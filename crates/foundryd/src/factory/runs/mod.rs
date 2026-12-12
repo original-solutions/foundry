@@ -929,9 +929,9 @@ pub(super) fn record_send_typed(
 ///   pending. Every later try of the key goes under that try's count, and a count risen above
 ///   it is the message typed. A later try's refusal is of that try only.
 /// - One message at a time per session: while a key is pending, a send of any other key waits
-///   ([`RunError::SendPending`] names it). A pending key the session's count has risen above is
-///   recorded typed first, and stops holding others back. A key also stops being pending once
-///   it is known typed, or when its only tries were refused.
+///   ([`RunError::SendPending`] names it), so no other send can raise the count the pending one
+///   is judged by. A key stops being pending once it is known typed, or when its only tries were
+///   refused.
 /// - A key with no try that may have typed reads the count anew, and a count risen above it is
 ///   other prompts: the risen count is recorded and the next pass sends under it.
 /// - No count, no send: a session the fleet shows no turn for waits

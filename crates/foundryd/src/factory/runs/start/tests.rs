@@ -1028,7 +1028,24 @@ mod a_cut_short_claim_whose_issue_left_ready {
     }
 
     #[test]
-    fn in_triage_or_building_is_not_finished() {
+    fn in_triage_or_building_with_someone_else_assigned_is_wound_up_with_nothing_written() {
+        for labels in [["factory:triage"], ["factory:building"]] {
+            let rig = cut_after_the_label();
+            let run = run_id(1);
+            rig.sim.set_labels(&labels);
+            rig.sim.set_assignees(&["someone"]);
+            let writes = rig.sim.writes().len();
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Released { .. }), "{step:?}");
+            assert!(rig.finished(&run));
+            assert_eq!(rig.sim.writes().len(), writes);
+            assert_eq!(rig.sim.labels(), labels);
+            assert_eq!(rig.sim.assignees(), ["someone"]);
+        }
+    }
+
+    #[test]
+    fn in_triage_or_building_with_no_other_assignee_is_not_finished() {
         for labels in [["factory:triage"], ["factory:building"]] {
             let rig = cut_after_the_label();
             let run = run_id(1);
