@@ -1011,6 +1011,9 @@ fn end_kept_session(
     live: &[Live],
     seen: &Seen,
 ) -> Result<ReconcileStep, RunError> {
+    if Target::claimed_host(seen.machine.as_deref()).is_some() {
+        return Ok(ReconcileStep::Unchanged);
+    }
     let at = progress_from(run, CauseStep::Watch, seen, State::Stuck);
     if at.thread_id.is_none() && !at.launch_sent {
         return Ok(ReconcileStep::Unchanged);
