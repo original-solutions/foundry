@@ -1062,6 +1062,23 @@ mod tests {
                 })
             );
         }
+
+        #[test]
+        fn a_workers_sentence_is_read_with_its_secrets_hidden_and_cut_short() {
+            let said = format!(
+                "fetch https://bot:ghs_secret0123@github.com/a/b failed {}",
+                "é".repeat(400)
+            );
+            let body = serde_json::json!({ "state": "lost", "why": said }).to_string();
+            let read = review_state_read(&answer(200, &body)).unwrap();
+            let why = read.why.unwrap();
+            assert!(!why.contains("ghs_secret0123"), "{why}");
+            assert!(
+                why.starts_with("fetch https://***@github.com/a/b failed"),
+                "{why}"
+            );
+            assert!(why.chars().count() <= 200, "{}", why.chars().count());
+        }
     }
 
     mod factory_file {
