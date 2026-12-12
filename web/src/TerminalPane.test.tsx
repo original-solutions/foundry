@@ -1064,6 +1064,19 @@ describe("TerminalPane in the Flow peek's look", () => {
     expect(screenOps.options?.lineHeight).toBe(1.385);
   });
 
+  it("finds the character height where the installed xterm keeps it", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+    const { Terminal } = await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm");
+    const term = new Terminal();
+    const box = document.createElement("div");
+    document.body.append(box);
+    term.open(box);
+    const measured = (term as unknown as { _core?: { _charSizeService?: { height?: number } } })._core?._charSizeService?.height;
+    term.dispose();
+    box.remove();
+    expect(measured).toBeTypeOf("number");
+  });
+
   it("rounds lineHeight up so a row is at least 18 px", () => {
     screenOps.charHeight = 9;
     peek();

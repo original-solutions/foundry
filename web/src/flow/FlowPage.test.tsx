@@ -1225,6 +1225,25 @@ describe("selecting a card and the peek", () => {
     dialog.remove();
   });
 
+  it("ignores the keys in a terminal", async () => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    const xterm = document.createElement("div");
+    xterm.className = "xterm";
+    const helper = document.createElement("textarea");
+    const screenRows = document.createElement("div");
+    xterm.append(helper, screenRows);
+    document.body.append(xterm);
+    for (const target of [helper, screenRows]) {
+      expect(press(" ", target)).toBe(true);
+      expect(press("j", target)).toBe(true);
+      expect(press("Enter", target)).toBe(true);
+    }
+    expect(peeked()).toBe("o__r__1__1");
+    expect(selected()).toEqual(["one"]);
+    xterm.remove();
+  });
+
   it("ignores the keys with a modifier", async () => {
     await showBoard();
     fireEvent.click(card("one"));
