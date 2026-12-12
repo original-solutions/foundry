@@ -106,7 +106,8 @@ describe("a run's stage, read from its lifecycle step", () => {
 
   it("says a run is at its building step whether or not it is gating", () => {
     expect(atBuildingStep({ step: "building" })).toBe(true);
-    expect(atBuildingStep({ step: "building", gating: true })).toBe(true);
+    const gating = { step: "building", gating: true };
+    expect(atBuildingStep(gating)).toBe(true);
     expect(atBuildingStep({ step: "triage" })).toBe(false);
     expect(atBuildingStep({})).toBe(false);
   });

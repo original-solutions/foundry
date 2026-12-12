@@ -129,7 +129,7 @@ export const PR_OPEN = "pr-open";
 
 export const inReview = (run: { step?: string }): boolean => run.step === PR_OPEN;
 
-export const atBuildingStep = (run: { step?: string; gating?: boolean }): boolean => run.step === "building";
+export const atBuildingStep = (run: { step?: string }): boolean => run.step === "building";
 
 export type StepStage = "triage" | "building" | "gate" | "review";
 
