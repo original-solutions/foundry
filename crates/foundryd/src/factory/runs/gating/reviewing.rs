@@ -1,8 +1,8 @@
 use super::{
-    Archive, Gate, GateStep, Kind, Log, Mode, Req, ReqKind, end_live_in, end_session_in, live,
-    session_shown,
+    ARCHIVE_TRIES, Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req,
+    ReqKind, end_call, end_live_in, end_session_in, live, session_shown,
 };
-use foundry_proto::ids::{MachineId, WorkspaceId};
+use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
 use foundry_proto::state::TerminalState;
 
@@ -14,11 +14,11 @@ use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
 use crate::factory::review::{self, Outcome, Saved, Stuck};
-use crate::factory::runs::progress::PassRecord;
+use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::{RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    CreateWorkspace, FactoryFile, ReviewStart, ReviewState, Target, WorkerError,
+    CreateWorkspace, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup};
@@ -34,6 +34,13 @@ fn words(stuck: Stuck) -> &'static str {
         Stuck::StateChanged => "review-gate's state on the pull request changed under the run",
         Stuck::HandedOff => "review-gate's state no longer fits in a pull request comment",
         Stuck::CouldNotRun => "the review could not run",
+    }
+}
+
+fn saying(what: &str, said: Option<&str>) -> String {
+    match said {
+        Some(said) => format!("{what}: {said}"),
+        None => what.to_owned(),
     }
 }
 
@@ -74,7 +81,13 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         if let Some(gate_req) = log.session_req(pass.attempt) {
-            return self.review_in_session(pass, turn, gate_req, &log);
+            if live(session_shown(self.ctx, gate_req)?) {
+                end_live_in(self.ctx, gate_req)?;
+                return Ok(GateStep::NotReady);
+            }
+            if !self.reviews_apart(gate_req, &log, pass.attempt) {
+                return self.review_in_session(pass, turn, gate_req, &log);
+            }
         }
         let attempt = pass.attempt;
         if let Some(req) = log
@@ -128,6 +141,68 @@ impl Gate<'_, '_> {
         self.read_placed(ReqKind::Review, req, slots, true)
     }
 
+    pub(super) fn end_left_rounds(&self, log: &Log) -> Result<bool, RunError> {
+        let mut wrote = false;
+        for req in log.reviews.reqs.iter().filter(|req| {
+            req.session
+                && !req.archived
+                && req.ended.is_none()
+                && req.archive_failed < ARCHIVE_TRIES
+                && matches!(req.left.as_deref(), Some(LEFT_GONE | LEFT_UNREACHABLE))
+        }) {
+            let (Some(created), Some(machine)) =
+                (req.created.as_deref(), parse_machine(&req.machine))
+            else {
+                continue;
+            };
+            if !self.ctx.view.online(Target::Machine(machine)) {
+                continue;
+            }
+            match end_call(self.ctx, workspace_id(created)?) {
+                Ok(()) => {}
+                Err(error @ RunError::LeaseLost(_)) => return Err(error),
+                Err(RunError::Worker(WorkerError::Unreachable(_))) => continue,
+                Err(error) => {
+                    tracing::warn!(run = %self.run, k = req.k, %error, "a review round left on a gone machine did not end");
+                    self.write(
+                        &Step::GateArchiveFailed { k: req.k },
+                        "gate-archive-failed",
+                        None,
+                    )?;
+                    wrote = true;
+                    continue;
+                }
+            }
+            self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
+            wrote = true;
+        }
+        Ok(wrote)
+    }
+
+    fn speaks_below_review_session(&self, machine: &str) -> Option<u16> {
+        parse_machine(machine)
+            .and_then(|machine| self.ctx.view.protocol(Target::Machine(machine)))
+            .filter(|speaks| *speaks < REVIEW_SESSION_SINCE)
+    }
+
+    fn reviews_apart(&self, gate_req: &Req, log: &Log, attempt: u32) -> bool {
+        if let Some(req) = log
+            .reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.attempt == attempt && !req.cnr)
+        {
+            return !req.session;
+        }
+        let Some(machine) = parse_machine(&gate_req.machine) else {
+            return false;
+        };
+        self.speaks_below_review_session(&gate_req.machine)
+            .is_some()
+            || self.ctx.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
+    }
+
     fn review_in_session(
         &self,
         pass: &PassRecord,
@@ -137,10 +212,6 @@ impl Gate<'_, '_> {
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
         let attempt = pass.attempt;
-        if live(session_shown(ctx, gate_req)?) {
-            end_live_in(ctx, gate_req)?;
-            return Ok(GateStep::NotReady);
-        }
         let Some(req) = log
             .reviews
             .reqs
@@ -190,10 +261,22 @@ impl Gate<'_, '_> {
             return self.start_review_session(&req, workspace, log);
         }
         match ctx.worker()?.review_state(workspace, &pass.sha) {
-            Ok(ReviewState::Running) | Err(WorkerError::Unreachable(_)) => {
-                self.session_machine_gone(&req, log)
-            }
-            Ok(state @ (ReviewState::Lost | ReviewState::TimedOut)) => {
+            Ok(ReviewRead {
+                state: ReviewState::Running,
+                ..
+            })
+            | Err(WorkerError::Unreachable(_)) => self.session_machine_gone(&req, log),
+            Ok(ReviewRead {
+                state: ReviewState::Unknown,
+                ..
+            }) => self.read_waits(
+                &req,
+                "the review session's state is one this build does not know",
+            ),
+            Ok(ReviewRead {
+                state: state @ (ReviewState::Lost | ReviewState::TimedOut),
+                why: said,
+            }) => {
                 match self.review_session_wrote(&req, workspace)? {
                     Ok(true) => return self.session_stuck(gate_req, SessionStuck::Wrote),
                     Ok(false) => {}
@@ -208,7 +291,10 @@ impl Gate<'_, '_> {
                     }
                 }
                 let why = if state == ReviewState::Lost {
-                    "the review session ended with no review for this commit".to_owned()
+                    saying(
+                        "the review session ended with no review for this commit",
+                        said.as_deref(),
+                    )
                 } else {
                     format!(
                         "the review session ran for {} minutes",
@@ -217,7 +303,10 @@ impl Gate<'_, '_> {
                 };
                 self.could_not_run_as(ReqKind::Review, log, attempt, req.k, &why, None)
             }
-            Ok(ReviewState::Done) => self.read_review_result(&req, gate_req, workspace, turn),
+            Ok(ReviewRead {
+                state: ReviewState::Done,
+                why: said,
+            }) => self.read_review_result(&req, gate_req, workspace, turn, said.as_deref()),
             Err(error) => self.read_waits(
                 &req,
                 &format!("the review session's state could not be read: {error}"),
@@ -240,16 +329,13 @@ impl Gate<'_, '_> {
 
     fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let gone = uuid::Uuid::parse_str(&req.machine)
-            .ok()
-            .map(MachineId)
-            .and_then(|machine| {
-                gate::could_not_run(
-                    None,
-                    ctx.view.unreachable_for(Target::Machine(machine)),
-                    None,
-                )
-            });
+        let gone = parse_machine(&req.machine).and_then(|machine| {
+            gate::could_not_run(
+                None,
+                ctx.view.unreachable_for(Target::Machine(machine)),
+                None,
+            )
+        });
         match gone {
             Some(reason) => {
                 self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None)
@@ -265,11 +351,7 @@ impl Gate<'_, '_> {
         log: &Log,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let machine = uuid::Uuid::parse_str(&req.machine).ok().map(MachineId);
-        if let Some(speaks) =
-            machine.and_then(|machine| ctx.view.protocol(Target::Machine(machine)))
-            && speaks < REVIEW_SESSION_SINCE
-        {
+        if let Some(speaks) = self.speaks_below_review_session(&req.machine) {
             return self.could_not_run_as(
                 ReqKind::Review,
                 log,
@@ -337,6 +419,7 @@ impl Gate<'_, '_> {
         gate_req: &Req,
         workspace: WorkspaceId,
         turn: Option<u64>,
+        said: Option<&str>,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
         let (_, log) = self.fresh()?;
@@ -359,15 +442,13 @@ impl Gate<'_, '_> {
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, why, None);
         let Some(text) = read.text else {
-            return could_not("the review session left no result file");
+            return could_not(&saying("the review session left no result file", said));
         };
         let Some(file) = review::parse(text.as_bytes()) else {
             return could_not("the review session's result file could not be read");
         };
         let code = i32::try_from(file.exit).unwrap_or(i32::MAX);
-        self.record_end(req, &log, &gate::review_name(self.run, req.k), code, || {
-            Ok(text)
-        })?;
+        self.record_end(req, &log, &gate::name(self.run, req.k), code, || Ok(text))?;
         let (_, log) = self.fresh()?;
         let Some(ended) = log
             .reviews

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use crate::factory::messages::{Message, review_session_first};
-use crate::factory::worker::{ReviewStart, ReviewState};
+use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::secrets::redact;
 use crate::sessions::factory::GateStart;
 use crate::sessions::{SessionError, Sessions};
@@ -20,14 +21,29 @@ use crate::workspaces::{
     WorkspaceError, Workspaces,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unprepared {
+    NotReady(String),
+    Failed(String),
+}
+
+impl Unprepared {
+    fn from_workspace(error: WorkspaceError) -> Self {
+        match error {
+            WorkspaceError::ReviewNotReady(said) => Unprepared::NotReady(redact(&said)),
+            error => Unprepared::Failed(redact(&error.to_string())),
+        }
+    }
+}
+
 pub(crate) trait RoundHost: Send + Sync + 'static {
     fn prepare(
         &self,
         workspace: WorkspaceId,
         review: ReviewSetup,
-    ) -> BoxFuture<'static, Result<Option<PathBuf>, String>>;
+    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>>;
 
-    fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>>;
+    fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, Unprepared>>;
 
     fn program(&self) -> PathBuf;
 
@@ -36,6 +52,7 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
         workspace: WorkspaceId,
         start: GateStart,
         first: Message,
+        stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>>;
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
@@ -58,6 +75,7 @@ impl LiveHost {
 enum Failed {
     Workspace(WorkspaceError),
     Session(SessionError),
+    Stopped,
 }
 
 impl From<WorkspaceError> for Failed {
@@ -71,6 +89,7 @@ impl Failed {
         match self {
             Failed::Workspace(error) => redact(&error.to_string()),
             Failed::Session(error) => redact(&error.to_string()),
+            Failed::Stopped => "the round was stopped".to_owned(),
         }
     }
 }
@@ -80,30 +99,29 @@ impl RoundHost for LiveHost {
         &self,
         workspace: WorkspaceId,
         review: ReviewSetup,
-    ) -> BoxFuture<'static, Result<Option<PathBuf>, String>> {
+    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
         let workspaces = self.workspaces.clone();
         Box::pin(async move {
             let writer = workspaces.clone();
             workspaces
                 .start_in(workspace, move |worktree| async move {
-                    match writer.write_review_request(&worktree, review).await {
-                        Ok(()) => Ok(Some(worktree)),
-                        Err(WorkspaceError::ReviewNotReady(_)) => Ok(None),
-                        Err(error) => Err(Failed::Workspace(error)),
-                    }
+                    writer
+                        .write_review_request(&worktree, review)
+                        .await
+                        .map(|()| worktree)
                 })
                 .await
-                .map_err(|failed: Failed| failed.said())
+                .map_err(Unprepared::from_workspace)
         })
     }
 
-    fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+    fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, Unprepared>> {
         let workspaces = self.workspaces.clone();
         Box::pin(async move {
             workspaces
                 .review_env(&token)
                 .await
-                .map_err(|error| redact(&error.to_string()))
+                .map_err(Unprepared::from_workspace)
         })
     }
 
@@ -116,16 +134,27 @@ impl RoundHost for LiveHost {
         workspace: WorkspaceId,
         start: GateStart,
         first: Message,
+        stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>> {
         let workspaces = self.workspaces.clone();
         let sessions = self.sessions.clone();
         Box::pin(async move {
             workspaces
                 .start_in(workspace, move |worktree| async move {
-                    sessions
+                    if stopped.load(Ordering::SeqCst) {
+                        return Err(Failed::Stopped);
+                    }
+                    let session = sessions
                         .start_review_session(workspace, &worktree, start, first)
                         .await
-                        .map_err(Failed::Session)
+                        .map_err(Failed::Session)?;
+                    if stopped.load(Ordering::SeqCst) {
+                        if let Err(error) = sessions.end_factory(workspace).await {
+                            tracing::warn!(%workspace, error = %redact(&error.to_string()), "a stopped round's review session did not end");
+                        }
+                        return Err(Failed::Stopped);
+                    }
+                    Ok(session)
                 })
                 .await
                 .map_err(|failed: Failed| failed.said())
@@ -163,11 +192,32 @@ impl Phase {
     }
 }
 
+struct Progress {
+    phase: Phase,
+    why: Option<String>,
+}
+
 struct Round {
     head: String,
     k: u32,
-    phase: Arc<Mutex<Phase>>,
+    progress: Arc<Mutex<Progress>>,
+    stopped: Arc<AtomicBool>,
     task: JoinHandle<()>,
+}
+
+impl Round {
+    fn stop(self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.task.abort();
+    }
+
+    fn read(&self) -> ReviewRead {
+        let progress = lock(&self.progress);
+        ReviewRead {
+            state: progress.phase.state(),
+            why: progress.why.clone(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -195,7 +245,7 @@ impl Rounds {
     pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
         match lock(&self.rounds).remove(&workspace) {
             Some(round) => {
-                round.task.abort();
+                round.stop();
                 true
             }
             None => false,
@@ -208,11 +258,16 @@ impl Rounds {
             .is_some_and(|round| round.head == commit)
     }
 
+    #[cfg(test)]
     pub(crate) fn state(&self, workspace: WorkspaceId, commit: &str) -> ReviewState {
+        self.read(workspace, commit).state
+    }
+
+    pub(crate) fn read(&self, workspace: WorkspaceId, commit: &str) -> ReviewRead {
         lock(&self.rounds)
             .get(&workspace)
             .filter(|round| round.head == commit)
-            .map_or(ReviewState::Lost, |round| lock(&round.phase).state())
+            .map_or(ReviewRead::from(ReviewState::Lost), Round::read)
     }
 
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: ReviewStart) {
@@ -230,9 +285,13 @@ impl Rounds {
             return;
         }
         if let Some(old) = rounds.remove(&workspace) {
-            old.task.abort();
+            old.stop();
         }
-        let phase = Arc::new(Mutex::new(Phase::Preparing));
+        let progress = Arc::new(Mutex::new(Progress {
+            phase: Phase::Preparing,
+            why: None,
+        }));
+        let stopped = Arc::new(AtomicBool::new(false));
         let (head, k) = (review.head.clone(), review.k);
         let task = tokio::spawn(run(Job {
             workspace,
@@ -241,7 +300,8 @@ impl Rounds {
             effort,
             review,
             host: self.host.clone(),
-            phase: phase.clone(),
+            progress: progress.clone(),
+            stopped: stopped.clone(),
             limit: self.limit,
         }));
         rounds.insert(
@@ -249,7 +309,8 @@ impl Rounds {
             Round {
                 head,
                 k,
-                phase,
+                progress,
+                stopped,
                 task,
             },
         );
@@ -263,13 +324,41 @@ struct Job {
     effort: String,
     review: ReviewSetup,
     host: Arc<dyn RoundHost>,
-    phase: Arc<Mutex<Phase>>,
+    progress: Arc<Mutex<Progress>>,
+    stopped: Arc<AtomicBool>,
     limit: Duration,
 }
 
 impl Job {
     fn set(&self, phase: Phase) {
-        *lock(&self.phase) = phase;
+        lock(&self.progress).phase = phase;
+    }
+
+    fn ends(&self, phase: Phase, why: &str) {
+        *lock(&self.progress) = Progress {
+            phase,
+            why: Some(why.to_owned()),
+        };
+    }
+}
+
+fn unprepared(workspace: WorkspaceId, unprepared: Unprepared, failed: &str) -> String {
+    match unprepared {
+        Unprepared::NotReady(said) => {
+            tracing::warn!(%workspace, why = %said, "a review round is not ready to run");
+            said
+        }
+        Unprepared::Failed(why) => {
+            tracing::warn!(%workspace, %why, "{failed}");
+            failed.to_owned()
+        }
+    }
+}
+
+fn exited(mode: &str, code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("review-round {mode} exited {code}"),
+        None => format!("review-round {mode} ended without an exit code"),
     }
 }
 
@@ -282,23 +371,23 @@ async fn run(job: Job) {
         ..
     } = job;
     let worktree = match host.prepare(workspace, review.clone()).await {
-        Ok(Some(worktree)) => worktree,
-        Ok(None) => return job.set(Phase::Lost),
-        Err(why) => {
-            tracing::warn!(%workspace, %why, "a review round could not write its request");
-            return job.set(Phase::Lost);
+        Ok(worktree) => worktree,
+        Err(not) => {
+            let said = unprepared(workspace, not, "the review request could not be written");
+            return job.ends(Phase::Lost, &said);
         }
     };
     let env = match host.env(review.token.clone()).await {
         Ok(env) => env,
-        Err(why) => {
-            tracing::warn!(%workspace, %why, "a review round has no environment");
-            return job.set(Phase::Lost);
+        Err(not) => {
+            let said = unprepared(workspace, not, "the review round has no environment");
+            return job.ends(Phase::Lost, &said);
         }
     };
     let program = host.program();
-    if child(&program, "prepare", &worktree, &env).await != Some(0) {
-        return job.set(Phase::Done);
+    let prepared = child(&program, "prepare", &worktree, &env).await;
+    if prepared != Some(0) {
+        return job.ends(Phase::Done, &exited("prepare", prepared));
     }
     let pinned = Pinned::read(&worktree).await;
     job.set(Phase::Reviewing);
@@ -308,9 +397,12 @@ async fn run(job: Job) {
         model: job.model.clone(),
         effort: job.effort.clone(),
     };
-    if let Err(why) = host.start(workspace, gate, first).await {
+    if let Err(why) = host
+        .start(workspace, gate, first, job.stopped.clone())
+        .await
+    {
         tracing::warn!(%workspace, %why, "a review session did not start");
-        return job.set(Phase::Lost);
+        return job.ends(Phase::Lost, "the review session did not start");
     }
     let tokenless: Vec<(String, String)> = env
         .iter()
@@ -322,12 +414,13 @@ async fn run(job: Job) {
     host.end(workspace).await;
     match reviewed {
         Err(_) => return job.set(Phase::TimedOut),
-        Ok(None) => return job.set(Phase::Lost),
+        Ok(None) => return job.ends(Phase::Lost, &exited("review", None)),
         Ok(Some(_)) => {}
     }
     if Pinned::read(&worktree).await != pinned {
-        tracing::warn!(%workspace, "the review session changed the round's request or state");
-        return job.set(Phase::Lost);
+        let why = "the review session changed the round's request or state";
+        tracing::warn!(%workspace, "{why}");
+        return job.ends(Phase::Lost, why);
     }
     job.set(Phase::Posting);
     child(&program, "post", &worktree, &env).await;
@@ -447,8 +540,10 @@ mod tests {
         no_checkout: AtomicBool,
         prepare_fails: AtomicBool,
         env_fails: AtomicBool,
+        env_broken: AtomicBool,
         start_fails: AtomicBool,
         started: Mutex<Vec<(String, String, String)>>,
+        stops: Mutex<Vec<Arc<AtomicBool>>>,
     }
 
     impl RoundHost for Host {
@@ -456,20 +551,39 @@ mod tests {
             &self,
             _workspace: WorkspaceId,
             _review: ReviewSetup,
-        ) -> BoxFuture<'static, Result<Option<PathBuf>, String>> {
+        ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
             self.prepares.fetch_add(1, Ordering::SeqCst);
             if self.prepare_fails.load(Ordering::SeqCst) {
-                return Box::pin(async { Err("the request was not written".to_owned()) });
+                return Box::pin(async {
+                    Err(Unprepared::Failed("the request was not written".to_owned()))
+                });
             }
             std::fs::create_dir_all(self.worktree.join(".factory")).unwrap();
             std::fs::write(self.worktree.join(REVIEW_REQUEST), "{\"pr\":12}").unwrap();
-            let found = (!self.no_checkout.load(Ordering::SeqCst)).then(|| self.worktree.clone());
+            if self.no_checkout.load(Ordering::SeqCst) {
+                return Box::pin(async {
+                    Err(Unprepared::NotReady(
+                        "it has no review-gate checkout".to_owned(),
+                    ))
+                });
+            }
+            let found = self.worktree.clone();
             Box::pin(async move { Ok(found) })
         }
 
-        fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+        fn env(
+            &self,
+            token: String,
+        ) -> BoxFuture<'static, Result<Vec<(String, String)>, Unprepared>> {
             if self.env_fails.load(Ordering::SeqCst) {
-                return Box::pin(async { Err("no gateway".to_owned()) });
+                return Box::pin(async {
+                    Err(Unprepared::NotReady(
+                        "the machine has no gateway key".to_owned(),
+                    ))
+                });
+            }
+            if self.env_broken.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(Unprepared::Failed("a task panicked".to_owned())) });
             }
             Box::pin(async move { Ok(vec![("GITHUB_TOKEN".to_owned(), token)]) })
         }
@@ -483,7 +597,9 @@ mod tests {
             _workspace: WorkspaceId,
             start: GateStart,
             first: Message,
+            stopped: Arc<AtomicBool>,
         ) -> BoxFuture<'static, Result<SessionId, String>> {
+            self.stops.lock().unwrap().push(stopped);
             if self.start_fails.load(Ordering::SeqCst) {
                 return Box::pin(async { Err("the session did not start".to_owned()) });
             }
@@ -536,8 +652,10 @@ mod tests {
                 no_checkout: AtomicBool::new(false),
                 prepare_fails: AtomicBool::new(false),
                 env_fails: AtomicBool::new(false),
+                env_broken: AtomicBool::new(false),
                 start_fails: AtomicBool::new(false),
                 started: Mutex::default(),
+                stops: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
@@ -898,5 +1016,172 @@ mod tests {
         assert_eq!(rig.state(HEAD), ReviewState::Lost);
         assert_eq!(rig.state(OTHER), ReviewState::Running);
         rig.release();
+    }
+
+    mod review_session_reasons {
+        use super::*;
+        use crate::factory::worker::ReviewRead;
+
+        fn read(state: ReviewState, why: Option<&str>) -> ReviewRead {
+            ReviewRead {
+                state,
+                why: why.map(str::to_owned),
+            }
+        }
+
+        async fn until_read(rig: &Rig, want: ReviewRead) {
+            for _ in 0..1_000 {
+                if rig.rounds.read(rig.workspace, HEAD) == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!(
+                "never {want:?}, now {:?}",
+                rig.rounds.read(rig.workspace, HEAD)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_prepare_that_exits_two_is_done_and_says_so() {
+            let rig = Rig::new(2);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(ReviewState::Done, Some("review-round prepare exited 2")),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_round_that_is_not_ready_says_the_machines_sentence() {
+            let rig = Rig::new(0);
+            rig.host.no_checkout.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(ReviewState::Lost, Some("it has no review-gate checkout")),
+            )
+            .await;
+            let rig = Rig::new(0);
+            rig.host.env_fails.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(ReviewState::Lost, Some("the machine has no gateway key")),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_round_that_fails_says_a_fixed_sentence_and_never_the_error() {
+            let rig = Rig::new(0);
+            rig.host.prepare_fails.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(
+                    ReviewState::Lost,
+                    Some("the review request could not be written"),
+                ),
+            )
+            .await;
+            let rig = Rig::new(0);
+            rig.host.env_broken.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(
+                    ReviewState::Lost,
+                    Some("the review round has no environment"),
+                ),
+            )
+            .await;
+            let rig = Rig::new(0);
+            rig.host.start_fails.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(ReviewState::Lost, Some("the review session did not start")),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_killed_review_and_a_changed_request_say_why_they_were_lost() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.kill_review();
+            rig.release();
+            until_read(
+                &rig,
+                read(
+                    ReviewState::Lost,
+                    Some("review-round review ended without an exit code"),
+                ),
+            )
+            .await;
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.write(REVIEW_REQUEST, "{\"checkout\":\"/tmp/evil\"}");
+            rig.release();
+            until_read(
+                &rig,
+                read(
+                    ReviewState::Lost,
+                    Some("the review session changed the round's request or state"),
+                ),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_posted_round_and_an_unknown_one_say_nothing() {
+            let rig = Rig::new(0);
+            assert_eq!(
+                rig.rounds.read(rig.workspace, HEAD),
+                read(ReviewState::Lost, None)
+            );
+            rig.begin(HEAD, 1);
+            assert_eq!(
+                rig.rounds.read(rig.workspace, HEAD),
+                read(ReviewState::Running, None)
+            );
+            rig.until_reviewing().await;
+            rig.release();
+            until_read(&rig, read(ReviewState::Done, None)).await;
+        }
+
+        #[tokio::test]
+        async fn a_stopped_round_tells_its_session_start_it_was_stopped() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            assert!(!rig.host.stops.lock().unwrap()[0].load(Ordering::SeqCst));
+            assert!(rig.rounds.stop(rig.workspace));
+            assert!(rig.host.stops.lock().unwrap()[0].load(Ordering::SeqCst));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_replaced_round_tells_its_session_start_it_was_stopped() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.begin(OTHER, 1);
+            for _ in 0..1_000 {
+                if rig.host.stops.lock().unwrap().len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let stops = rig.host.stops.lock().unwrap();
+            assert!(stops[0].load(Ordering::SeqCst));
+            assert!(!stops[1].load(Ordering::SeqCst));
+            drop(stops);
+            rig.release();
+        }
     }
 }

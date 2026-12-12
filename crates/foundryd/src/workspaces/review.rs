@@ -626,13 +626,9 @@ impl Round<'_> {
             return Err(INCOMPLETE);
         }
         let verdict = self.read_verdict()?;
-        verdict_code(&verdict)?;
+        let code = verdict_code(&verdict)?;
         let (url, moved) = self.post()?;
-        Ok(summary(
-            &verdict,
-            if moved { STALE } else { reviewed },
-            &url,
-        ))
+        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
 
     fn saved_state(&self) -> Result<Option<State>, u8> {
@@ -3303,6 +3299,35 @@ exit 0
                 .find(|c| c.get_name() == "review-round")
                 .unwrap();
             assert!(sub.is_hide_set());
+        }
+
+        mod review_session_post {
+            use super::*;
+
+            #[test]
+            fn post_exits_with_the_verdicts_code_and_not_the_reviewed_files() {
+                let f = fixture();
+                open_verdict(&f);
+                let (code, _) = go(&f, Mode::Prepare);
+                assert_eq!(code, 0);
+                let (code, _) = go(&f, Mode::Review);
+                assert_eq!(code, OPEN);
+                fs::write(
+                    f.ws.join(".factory/review-reviewed.txt"),
+                    format!("commit: {}\nexit: 0\n", f.head),
+                )
+                .unwrap();
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, OPEN);
+                assert!(
+                    printed.starts_with(&format!("commit: {}\nexit: 10\n", f.head)),
+                    "{printed}"
+                );
+                assert!(
+                    printed.contains("last: review-gate: open round 3"),
+                    "{printed}"
+                );
+            }
         }
     }
 }

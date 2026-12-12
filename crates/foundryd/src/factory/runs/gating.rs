@@ -1743,6 +1743,13 @@ fn archive_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     }
 }
 
+fn end_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
+    match ctx.end_sessions(id) {
+        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(()),
+        done => done,
+    }
+}
+
 /// Whether the worker's answer to an archive is P1's `WorkspaceError::Unknown`: the workspace
 /// "is not a live workspace of this machine".
 fn not_live(said: &str) -> bool {
@@ -2198,10 +2205,14 @@ impl Gate<'_, '_> {
 
     // ----- the pass -----
 
-    /// The pass over `events`, the ledger `advance` read: nothing is written between the two.
+    /// The pass over `events`, the ledger `advance` read, read again once a left round ends.
     fn pass(&self, events: &[RunEvent], slots: &mut Slots) -> Result<GateStep, RunError> {
-        let seen = read_progress(events);
         let log = Log::read(events);
+        let (seen, log) = if self.end_left_rounds(&log)? {
+            self.fresh()?
+        } else {
+            (read_progress(events), log)
+        };
         if seen.stuck.is_some() || seen.stuck_stop.is_some() {
             return self.resume_stuck(&seen);
         }
@@ -2210,8 +2221,8 @@ impl Gate<'_, '_> {
         }
         match seen.state {
             Some(State::PrOpen) => {
-                // A pass that finished everything decides from the ledger it holds and reads
-                // nothing more: a `pr-open` run is passed over on every pass.
+                // A pass that finished everything, its left rounds ended, decides from the ledger
+                // it holds and reads nothing more: a `pr-open` run is passed over on every pass.
                 let finished = log.session_done()
                     && (log.build_archived || log.build_left)
                     && log
