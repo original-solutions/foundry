@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,7 @@ use futures::future::BoxFuture;
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
-use crate::factory::messages::{Message, review_session_first};
+use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewStart, ReviewState};
 use crate::secrets::redact;
 use crate::sessions::factory::GateStart;
@@ -37,6 +38,8 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
         start: GateStart,
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, String>>;
+
+    fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), String>>;
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
@@ -132,6 +135,17 @@ impl RoundHost for LiveHost {
         })
     }
 
+    fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), String>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            sessions
+                .send_factory(session, message, None)
+                .await
+                .map(|_| ())
+                .map_err(|refused| redact(&refused.to_string()))
+        })
+    }
+
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
@@ -141,6 +155,9 @@ impl RoundHost for LiveHost {
         })
     }
 }
+
+pub(crate) const NUDGE_EVERY: Duration = Duration::from_secs(3 * 60);
+const LOOK_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -175,6 +192,8 @@ pub(crate) struct Rounds {
     host: Arc<dyn RoundHost>,
     rounds: Arc<Mutex<HashMap<WorkspaceId, Round>>>,
     limit: Duration,
+    nudge_every: Duration,
+    look_every: Duration,
 }
 
 impl Rounds {
@@ -183,6 +202,8 @@ impl Rounds {
             host,
             rounds: Arc::default(),
             limit: REVIEW_LIMIT,
+            nudge_every: NUDGE_EVERY,
+            look_every: LOOK_EVERY,
         }
     }
 
@@ -243,6 +264,8 @@ impl Rounds {
             host: self.host.clone(),
             phase: phase.clone(),
             limit: self.limit,
+            nudge_every: self.nudge_every,
+            look_every: self.look_every,
         }));
         rounds.insert(
             workspace,
@@ -265,6 +288,8 @@ struct Job {
     host: Arc<dyn RoundHost>,
     phase: Arc<Mutex<Phase>>,
     limit: Duration,
+    nudge_every: Duration,
+    look_every: Duration,
 }
 
 impl Job {
@@ -302,23 +327,40 @@ async fn run(job: Job) {
     }
     let pinned = Pinned::read(&worktree).await;
     job.set(Phase::Reviewing);
-    let first = review_session_first(&format!("{REVIEW_OUT}/report.md"));
+    let report = format!("{REVIEW_OUT}/report.md");
+    let first = review_session_first(&report);
     let gate = GateStart {
         project,
         model: job.model.clone(),
         effort: job.effort.clone(),
     };
-    if let Err(why) = host.start(workspace, gate, first).await {
-        tracing::warn!(%workspace, %why, "a review session did not start");
-        return job.set(Phase::Lost);
-    }
+    let session = match host.start(workspace, gate, first).await {
+        Ok(session) => session,
+        Err(why) => {
+            tracing::warn!(%workspace, %why, "a review session did not start");
+            return job.set(Phase::Lost);
+        }
+    };
     let tokenless: Vec<(String, String)> = env
         .iter()
         .filter(|(key, _)| key != REVIEW_TOKEN_VAR)
         .cloned()
         .collect();
-    let reviewed =
-        tokio::time::timeout(job.limit, child(&program, "review", &worktree, &tokenless)).await;
+    let watcher = Watcher {
+        host: host.as_ref(),
+        session,
+        worktree: &worktree,
+        report: &report,
+        nudge_every: job.nudge_every,
+        look_every: job.look_every,
+    };
+    let reviewed = tokio::time::timeout(job.limit, async {
+        tokio::select! {
+            code = child(&program, "review", &worktree, &tokenless) => code,
+            never = watcher.watch() => match never {},
+        }
+    })
+    .await;
     host.end(workspace).await;
     match reviewed {
         Err(_) => return job.set(Phase::TimedOut),
@@ -332,6 +374,67 @@ async fn run(job: Job) {
     job.set(Phase::Posting);
     child(&program, "post", &worktree, &env).await;
     job.set(Phase::Done);
+}
+
+#[derive(Default)]
+struct Seen {
+    phase: Option<String>,
+    report: Option<Vec<u8>>,
+}
+
+impl Seen {
+    async fn read(worktree: &Path, report: &str) -> Self {
+        let phase = tokio::fs::read(worktree.join(REVIEW_OUT).join("status.json"))
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|status| status.get("phase")?.as_str().map(str::to_owned));
+        Seen {
+            phase,
+            report: tokio::fs::read(worktree.join(report)).await.ok(),
+        }
+    }
+}
+
+struct Watcher<'a> {
+    host: &'a dyn RoundHost,
+    session: SessionId,
+    worktree: &'a Path,
+    report: &'a str,
+    nudge_every: Duration,
+    look_every: Duration,
+}
+
+impl Watcher<'_> {
+    async fn watch(&self) -> Infallible {
+        let mut told = Seen::read(self.worktree, self.report).await;
+        let mut since = tokio::time::Instant::now();
+        loop {
+            tokio::time::sleep(self.look_every).await;
+            let seen = Seen::read(self.worktree, self.report).await;
+            let moved = seen.phase.is_some() && seen.phase != told.phase;
+            let changed = seen.report != told.report && since.elapsed() >= self.nudge_every;
+            if !(moved || changed) {
+                continue;
+            }
+            match self
+                .host
+                .send(self.session, review_session_again(self.report))
+                .await
+            {
+                Ok(()) => {
+                    told = Seen {
+                        phase: seen.phase.or(told.phase),
+                        report: seen.report,
+                    };
+                    since = tokio::time::Instant::now();
+                }
+                Err(why) => {
+                    tracing::debug!(session = %self.session, %why, "a review session was not asked to read its report again");
+                }
+            }
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -508,7 +611,9 @@ mod tests {
             self.tries.fetch_add(1, Ordering::SeqCst);
             let refused = self
                 .refusals
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
                 .is_ok();
             if refused {
                 return Box::pin(async { Err("the session is not idle".to_owned()) });
