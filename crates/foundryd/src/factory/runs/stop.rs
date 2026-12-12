@@ -3950,6 +3950,22 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert!(calls(&rig).is_empty());
             }
+
+            #[test]
+            fn asks_nothing_of_a_host_for_a_run_claimed_at_it() {
+                let mut rig = Rig::on_fake();
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                let run = run_id(1);
+                built_at(&mut rig, &run, "vims");
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                let before = ended(&rig).len();
+                rig.view = back_with(&rig, SessionState::Working);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig).len(), before);
+                assert_eq!(archives(&rig), 0);
+            }
         }
     }
 
