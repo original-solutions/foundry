@@ -3,11 +3,19 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test as base, type Page } from "@playwright/test";
 
+interface FactoryStatus {
+  project: string;
+  typical_minutes: number;
+}
+
 interface Fixture {
   now: number;
   peek: string;
-  snapshot: { protocol: number };
-  factory: unknown[];
+  snapshot: {
+    protocol: number;
+    settings: { projects: { id: string; name: string }[]; factory: unknown; project_factory: Record<string, unknown> };
+  };
+  factory: FactoryStatus[];
   api: Record<string, unknown>;
   terminal: { id: string; bytes: string };
 }
@@ -80,7 +88,24 @@ function referenceAnswer(pathname: string): { body: string | Buffer; contentType
   return undefined;
 }
 
-async function own(page: Page): Promise<Guard> {
+function factoryRead(board: Fixture): unknown {
+  const { settings } = board.snapshot;
+  const writer = (board.api["GET /api/machine"] as { id: string }).id;
+  return {
+    settings: settings.factory,
+    projects: settings.projects.map(({ id, name }) => {
+      const status = board.factory.find((entry) => entry.project === id) ?? null;
+      return { id, name, factory: settings.project_factory[id], writer: status ? writer : null, status };
+    }),
+  };
+}
+
+function answer(board: Fixture, key: string): { json: unknown } | undefined {
+  if (key === "GET /api/factory") return { json: factoryRead(board) };
+  return key in board.api ? { json: board.api[key] } : undefined;
+}
+
+async function own(page: Page, board: Fixture = fixture): Promise<Guard> {
   const app = new URL(appUrl());
   const unanswered: string[] = [];
   await page.route(
@@ -100,7 +125,8 @@ async function own(page: Page): Promise<Guard> {
     const request = route.request();
     const url = new URL(request.url());
     const key = `${request.method()} ${url.pathname}`;
-    if (url.origin === app.origin && url.search === "" && key in fixture.api) return route.fulfill({ status: 200, json: fixture.api[key] });
+    const found = url.origin === app.origin && url.search === "" ? answer(board, key) : undefined;
+    if (found) return route.fulfill({ status: 200, ...found });
     unanswered.push(url.href);
     return route.abort("blockedbyclient");
   });
@@ -110,13 +136,13 @@ async function own(page: Page): Promise<Guard> {
       const url = new URL(ws.url());
       if (url.host === app.host && url.pathname === "/api/events") {
         ws.onMessage(() => {});
-        ws.send(JSON.stringify(fixture.snapshot));
-        for (const status of fixture.factory) ws.send(JSON.stringify({ type: "factory_status", protocol: fixture.snapshot.protocol, status }));
+        ws.send(JSON.stringify(board.snapshot));
+        for (const status of board.factory) ws.send(JSON.stringify({ type: "factory_status", protocol: board.snapshot.protocol, status }));
         return;
       }
-      if (url.host === app.host && url.pathname === `/api/terminals/${encodeURIComponent(fixture.terminal.id)}`) {
+      if (url.host === app.host && url.pathname === `/api/terminals/${encodeURIComponent(board.terminal.id)}`) {
         ws.onMessage(() => {});
-        ws.send(Buffer.from(fixture.terminal.bytes, "utf8"));
+        ws.send(Buffer.from(board.terminal.bytes, "utf8"));
         return;
       }
       unanswered.push(url.href);
@@ -364,6 +390,29 @@ test("a test whose page makes a request the fixture does not answer fails when i
   await page.goto(`${appUrl()}/flow`);
   await expect(page.getByRole("article", { name: fixture.peek, exact: true })).toBeVisible();
   await page.evaluate((api) => fetch(api).catch(() => undefined), `${appUrl()}/api/not-in-the-fixture`);
+});
+
+test("the factory read answers each project's status from the one copy the events socket sends", async ({ page }) => {
+  const board = structuredClone(fixture);
+  board.factory[0].typical_minutes = 999;
+  const guard = await own(page, board);
+  await page.goto(`${appUrl()}/flow`);
+  await expect(page.getByRole("article", { name: board.peek, exact: true })).toBeVisible();
+  const overview = (await page.evaluate(async (url) => (await fetch(url)).json(), `${appUrl()}/api/factory`)) as {
+    settings: unknown;
+    projects: { id: string; factory: unknown; status: FactoryStatus }[];
+  };
+  expect(overview.settings, "the factory settings in the read").toEqual(board.snapshot.settings.factory);
+  expect(
+    overview.projects.map((project) => project.status),
+    "each project's status in the read",
+  ).toEqual(board.snapshot.settings.projects.map((project) => board.factory.find((status) => status.project === project.id)));
+  expect(overview.projects[0].status.typical_minutes, "a status changed only in the fixture's factory list").toBe(999);
+  expect(
+    overview.projects.map((project) => project.factory),
+    "each project's factory settings in the read",
+  ).toEqual(board.snapshot.settings.projects.map((project) => board.snapshot.settings.project_factory[project.id]));
+  guard.check();
 });
 
 async function square(page: Page, color?: string): Promise<Buffer> {
