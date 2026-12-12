@@ -7856,6 +7856,7 @@ mod ci_gate {
                 &Step::GatePassed {
                     sha: HEAD.into(),
                     n: 2,
+                    checks_ms: None,
                 },
                 &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
             )
@@ -9386,7 +9387,11 @@ mod review_stage {
         rig.ctx()
             .write_step(
                 run,
-                &Step::GatePassed { sha: head, n: 1 },
+                &Step::GatePassed {
+                    sha: head,
+                    n: 1,
+                    checks_ms: None,
+                },
                 &cause("gate-passed"),
             )
             .unwrap();
@@ -15396,7 +15401,11 @@ mod gate_session_review {
         assert_eq!(log.tally(2).review_rounds, 0);
         let reviews: Vec<&Req> = log.reviews.reqs.iter().filter(|r| r.attempt == 1).collect();
         assert!(!reviews.is_empty());
-        assert!(reviews.iter().all(|req| req.archived), "{:?}", flow.rig.steps(&flow.run));
+        assert!(
+            reviews.iter().all(|req| req.archived),
+            "{:?}",
+            flow.rig.steps(&flow.run)
+        );
         flow.rig.worker.on_create(Ok(gate_ws(2)));
         flow.rig.worker.on_start_session(Ok(gsession(2)));
         flow.go();
@@ -15407,7 +15416,10 @@ mod gate_session_review {
             .filter(|step| step.starts_with("gate-session-requested 2 "))
             .collect();
         assert_eq!(requested.len(), 1, "{:?}", flow.rig.steps(&flow.run));
-        assert!(requested[0].contains(&format!(" {MOVED} ")), "{requested:?}");
+        assert!(
+            requested[0].contains(&format!(" {MOVED} ")),
+            "{requested:?}"
+        );
     }
 
     #[test]
@@ -15437,7 +15449,7 @@ mod gate_session_review {
 
     #[test]
     fn a_ready_mark_that_fails_after_a_green_read_after_5_of_5_is_made_next_pass_without_a_new_read()
-    {
+     {
         let mut flow = Flow::ci();
         flow.started();
         pending(&flow.hub);
@@ -15461,7 +15473,7 @@ mod gate_session_review {
 
     #[test]
     fn a_gate_passed_line_without_the_checks_time_gives_the_read_after_5_of_5_all_of_checks_minutes()
-    {
+     {
         let mut flow = Flow::ci();
         pending(&flow.hub);
         placed(&mut flow.rig, &flow.run, 1);

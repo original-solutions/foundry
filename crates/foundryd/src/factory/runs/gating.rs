@@ -931,9 +931,7 @@ struct Log {
     review_passed: BTreeSet<u32>,
     posted: Option<(u32, String)>,
     reread: BTreeSet<u32>,
-    prior_wait: Option<(u64, u64)>,
     checks_spent: Duration,
-    rereading: bool,
     reread_since: Option<(u64, u64)>,
 }
 
@@ -1354,30 +1352,20 @@ impl Log {
                     // The wait for the checks begins with the attempt: a takeover restarts it with a
                     // `checks-waiting` step, as the wait after a local gate's pass does.
                     self.checks_wait = Some(wait.since);
-                    self.prior_wait = None;
                     self.checks_spent = Duration::ZERO;
-                    self.rereading = false;
                     self.reread_since = None;
                     self.ci.push((wait, self.gates.reqs.len()));
                 }
             }
             Step::ChecksWaiting { generation, ms } => {
-                self.prior_wait = self.checks_wait.replace((generation, ms));
-                if self.rereading {
-                    self.reread_since = Some((generation, ms));
-                }
+                self.checks_wait = Some((generation, ms));
             }
-            Step::GatePassed { .. } => {
-                self.checks_spent = self
-                    .checks_wait
-                    .and_then(|(generation, ms)| {
-                        super::time_waited(self.prior_wait, generation, ms)
-                    })
-                    .unwrap_or_default();
+            Step::ChecksRereading { generation, ms, .. } => {
+                self.reread_since = Some((generation, ms));
+            }
+            Step::GatePassed { checks_ms, .. } => {
+                self.checks_spent = Duration::from_millis(checks_ms.unwrap_or(0));
                 self.checks_wait = None;
-                self.prior_wait = None;
-                self.rereading = false;
-                self.reread_since = None;
             }
             Step::GateHeadMoved { attempt, .. } => {
                 self.queued_now = None;
@@ -1599,7 +1587,6 @@ impl Log {
                     .find(|(_, req)| req.k == k)
                     .map(|(_, req)| (req.attempt, req.sha.clone()));
                 self.posted = posted;
-                self.rereading = true;
             }
         }
     }
@@ -3164,6 +3151,7 @@ impl Gate<'_, '_> {
             &Step::GatePassed {
                 sha: req.sha.clone(),
                 n: u32::try_from(commands.len()).unwrap_or(u32::MAX),
+                checks_ms: None,
             },
             "gate-passed",
             Some(req.attempt),

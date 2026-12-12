@@ -491,7 +491,7 @@ fn sending_of(step: &Step) -> Option<Sending> {
 
 fn passed_of(step: &Step) -> Option<(String, u32)> {
     match step {
-        Step::GatePassed { sha, n } => Some((sha.to_lowercase(), *n)),
+        Step::GatePassed { sha, n, .. } => Some((sha.to_lowercase(), *n)),
         _ => None,
     }
 }
@@ -600,14 +600,14 @@ pub fn regate_branch<'a>(seen: &'a Seen, run: &RunId) -> Option<&'a str> {
     }
 }
 
-/// Whether a resume is owed: an interruption whose resume (or relaunch) is not yet `sent`. The
-/// resume step sends it; the Factory view's slots read a run that owes one as waiting for a newer
-/// session, not as dead. `stop.rs`'s `building` skips on a wider rule (`relaunch || !sent`) of
-/// its own, which this is not.
 pub(crate) fn read_is_green(checks: &[CheckRead]) -> bool {
     !checks.is_empty() && checks.iter().all(|check| check.state == "passed")
 }
 
+/// Whether a resume is owed: an interruption whose resume (or relaunch) is not yet `sent`. The
+/// resume step sends it; the Factory view's slots read a run that owes one as waiting for a newer
+/// session, not as dead. `stop.rs`'s `building` skips on a wider rule (`relaunch || !sent`) of
+/// its own, which this is not.
 pub(crate) fn resume_owed(seen: &Seen) -> bool {
     seen.interruption
         .as_ref()

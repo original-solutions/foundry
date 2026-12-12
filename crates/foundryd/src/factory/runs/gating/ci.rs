@@ -32,6 +32,7 @@ pub(super) struct Gated {
 pub(super) struct Budget {
     since: Option<(u64, u64)>,
     limit: Duration,
+    reread: bool,
 }
 
 impl From<&CiWaiting> for Gated {
@@ -135,22 +136,17 @@ impl Gate<'_, '_> {
             checks.iter().map(|check| (check.name.clone(), 0)).collect();
         self.ci_lines(attempt, &lines)?;
         if !seen.passed_attempts.contains(&attempt) {
-            if self.ctx.config.review_gate {
-                let generation = self.ctx.held()?;
-                let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
-                self.write(
-                    &Step::ChecksWaiting {
-                        generation,
-                        ms: now,
-                    },
-                    "checks-waiting",
-                    Some(attempt),
-                )?;
-            }
+            let checks_ms = match self.ctx.config.review_gate {
+                false => None,
+                true => Some(self.wait_reading(log.checks_wait)?.map_or(0, |waited| {
+                    u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)
+                })),
+            };
             self.write(
                 &Step::GatePassed {
                     sha: wait.sha.clone(),
                     n: u32::try_from(lines.len()).unwrap_or(u32::MAX),
+                    checks_ms,
                 },
                 "gate-passed",
                 Some(attempt),
@@ -177,7 +173,23 @@ impl Gate<'_, '_> {
         let wait = log
             .ci_of(attempt)
             .ok_or_else(|| RunError::Invalid("the CI wait is not on record".into()))?;
-        let budget = self.reread_budget(log);
+        let since = match log.reread_since {
+            Some(since) => since,
+            None => {
+                let (generation, ms) = self.wait_reading(None)?.err().unwrap_or_default();
+                self.write(
+                    &Step::ChecksRereading {
+                        attempt,
+                        generation,
+                        ms,
+                    },
+                    "checks-rereading",
+                    Some(attempt),
+                )?;
+                (generation, ms)
+            }
+        };
+        let budget = self.reread_budget(log, since);
         let pull = match self.read_pull(&budget, attempt)? {
             Ok(pull) => pull,
             Err(step) => return Ok(step),
@@ -285,13 +297,15 @@ impl Gate<'_, '_> {
         Budget {
             since: log.checks_wait,
             limit: self.checks_limit(),
+            reread: false,
         }
     }
 
-    fn reread_budget(&self, log: &Log) -> Budget {
+    fn reread_budget(&self, log: &Log, since: (u64, u64)) -> Budget {
         Budget {
-            since: log.reread_since,
+            since: Some(since),
             limit: self.checks_limit().saturating_sub(log.checks_spent),
+            reread: true,
         }
     }
 
@@ -432,14 +446,24 @@ impl Gate<'_, '_> {
         let waited = match self.wait_reading(budget.since)? {
             Ok(waited) => waited,
             Err((generation, now)) => {
-                self.write(
-                    &Step::ChecksWaiting {
-                        generation,
-                        ms: now,
-                    },
-                    "checks-waiting",
-                    Some(attempt),
-                )?;
+                let (restart, reason) = match budget.reread {
+                    true => (
+                        Step::ChecksRereading {
+                            attempt,
+                            generation,
+                            ms: now,
+                        },
+                        "checks-rereading",
+                    ),
+                    false => (
+                        Step::ChecksWaiting {
+                            generation,
+                            ms: now,
+                        },
+                        "checks-waiting",
+                    ),
+                };
+                self.write(&restart, reason, Some(attempt))?;
                 Duration::ZERO
             }
         };
