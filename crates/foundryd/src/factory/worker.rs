@@ -114,6 +114,21 @@ pub enum ReviewState {
     Done,
     Lost,
     TimedOut,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRead {
+    pub state: ReviewState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl From<ReviewState> for ReviewRead {
+    fn from(state: ReviewState) -> Self {
+        Self { state, why: None }
+    }
 }
 
 pub use foundry_proto::factory::Target;
@@ -209,11 +224,8 @@ pub trait Worker: Send + Sync {
 
     fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError>;
 
-    fn review_state(
-        &self,
-        workspace: WorkspaceId,
-        commit: &str,
-    ) -> Result<ReviewState, WorkerError>;
+    fn review_state(&self, workspace: WorkspaceId, commit: &str)
+    -> Result<ReviewRead, WorkerError>;
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -803,7 +815,7 @@ impl Worker for Routed<'_> {
         &self,
         workspace: WorkspaceId,
         commit: &str,
-    ) -> Result<ReviewState, WorkerError> {
+    ) -> Result<ReviewRead, WorkerError> {
         self.of_workspace(workspace).review_state(workspace, commit)
     }
 
@@ -1084,7 +1096,7 @@ struct FakeState {
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
     start_review: VecDeque<Result<(), WorkerError>>,
     review_starts: Vec<ReviewStart>,
-    review_state: VecDeque<Result<ReviewState, WorkerError>>,
+    review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
@@ -1186,6 +1198,10 @@ impl FakeWorker {
     }
 
     pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
+        self.on_review_read(answer.map(ReviewRead::from))
+    }
+
+    pub fn on_review_read(&self, answer: Result<ReviewRead, WorkerError>) -> &Self {
         self.lock().review_state.push_back(answer);
         self
     }
@@ -1434,7 +1450,7 @@ impl Worker for FakeWorker {
         &self,
         workspace: WorkspaceId,
         commit: &str,
-    ) -> Result<ReviewState, WorkerError> {
+    ) -> Result<ReviewRead, WorkerError> {
         let mut state = self.lock();
         state.calls.push(Call::ReviewState {
             workspace,
@@ -1443,7 +1459,7 @@ impl Worker for FakeWorker {
         state
             .review_state
             .pop_front()
-            .unwrap_or(Ok(ReviewState::Running))
+            .unwrap_or(Ok(ReviewRead::from(ReviewState::Running)))
     }
 
     fn send(
@@ -3234,7 +3250,7 @@ mod tests {
         fn start_review(&self, w: WorkspaceId, s: ReviewStart) -> Result<(), WorkerError> {
             self.worker.start_review(w, s)
         }
-        fn review_state(&self, w: WorkspaceId, c: &str) -> Result<ReviewState, WorkerError> {
+        fn review_state(&self, w: WorkspaceId, c: &str) -> Result<ReviewRead, WorkerError> {
             self.worker.review_state(w, c)
         }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
@@ -3826,7 +3842,7 @@ mod tests {
             fn start_review(&self, _: WorkspaceId, _: ReviewStart) -> Result<(), WorkerError> {
                 Err(bare())
             }
-            fn review_state(&self, _: WorkspaceId, _: &str) -> Result<ReviewState, WorkerError> {
+            fn review_state(&self, _: WorkspaceId, _: &str) -> Result<ReviewRead, WorkerError> {
                 Err(bare())
             }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {

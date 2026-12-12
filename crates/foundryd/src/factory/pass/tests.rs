@@ -114,7 +114,7 @@ impl Worker for Watched {
         &self,
         w: WorkspaceId,
         c: &str,
-    ) -> Result<crate::factory::worker::ReviewState, WorkerError> {
+    ) -> Result<crate::factory::worker::ReviewRead, WorkerError> {
         self.inner.review_state(w, c)
     }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {

@@ -626,13 +626,9 @@ impl Round<'_> {
             return Err(INCOMPLETE);
         }
         let verdict = self.read_verdict()?;
-        verdict_code(&verdict)?;
+        let code = verdict_code(&verdict)?;
         let (url, moved) = self.post()?;
-        Ok(summary(
-            &verdict,
-            if moved { STALE } else { reviewed },
-            &url,
-        ))
+        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
 
     fn saved_state(&self) -> Result<Option<State>, u8> {

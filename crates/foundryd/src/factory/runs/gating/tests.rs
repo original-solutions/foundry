@@ -15190,7 +15190,7 @@ mod review_session {
             assert!(flow.rig.finished(&flow.run), "{events:?}");
             assert!(ends(&flow.rig, 1) > before, "{:?}", calls(&flow.rig));
             assert!(
-                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                has_step(&flow.rig, &flow.run, "gate-archived 2"),
                 "{events:?}"
             );
         }

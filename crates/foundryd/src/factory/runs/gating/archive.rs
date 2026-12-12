@@ -107,7 +107,7 @@ impl Gate<'_, '_> {
             return Ok(Archive::Done);
         }
         let session = kind == ReqKind::Review && req.session;
-        if session && !(req.review_started && req.ended.is_none() && req.created.is_some()) {
+        if session && !(req.ended.is_none() && req.created.is_some()) {
             self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
             return Ok(Archive::Done);
         }

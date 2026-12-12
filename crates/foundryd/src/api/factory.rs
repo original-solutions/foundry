@@ -165,7 +165,7 @@ use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
-use crate::factory::worker::{FactoryFile, Guard, ReviewStart};
+use crate::factory::worker::{FactoryFile, Guard, ReviewRead, ReviewStart};
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
@@ -666,11 +666,11 @@ async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respon
     if !is_commit_id(&ask.commit) {
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
-    let mut state = api.rounds.state(id, &ask.commit);
+    let mut read = api.rounds.read(id, &ask.commit);
     if !api.rounds.holds(id, &ask.commit) && posted(api, id, ask.commit).await? {
-        state = crate::factory::worker::ReviewState::Done;
+        read = ReviewRead::from(crate::factory::worker::ReviewState::Done);
     }
-    Ok(Json(serde_json::json!({ "state": state })).into_response())
+    Ok(Json(read).into_response())
 }
 
 async fn posted(api: &Api, id: WorkspaceId, commit: String) -> Result<bool, ApiError> {

@@ -1362,7 +1362,7 @@ impl Worker for NoWorker {
         &self,
         _: foundry_proto::ids::WorkspaceId,
         _: &str,
-    ) -> Result<worker::ReviewState, worker::WorkerError> {
+    ) -> Result<worker::ReviewRead, worker::WorkerError> {
         Err(Self::refused())
     }
     fn send(

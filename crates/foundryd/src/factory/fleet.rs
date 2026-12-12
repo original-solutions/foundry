@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{
-    CreateWorkspace, FactoryFile, FileRead, ReviewStart, ReviewState, Target, Worker, WorkerError,
+    CreateWorkspace, FactoryFile, FileRead, ReviewRead, ReviewStart, Target, Worker, WorkerError,
     fleet_machine,
 };
 use crate::api::factory::{NotSent, NotSentReason};
@@ -296,19 +296,13 @@ fn review_started(answer: &Answer) -> Result<(), WorkerError> {
     }
 }
 
-fn review_state_read(answer: &Answer) -> Result<ReviewState, WorkerError> {
+fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
     if !success(answer) {
         return Err(WorkerError::Failed(reason(answer)));
     }
-    #[derive(serde::Deserialize)]
-    struct Read {
-        state: ReviewState,
-    }
-    serde_json::from_slice::<Read>(&answer.body)
-        .map(|read| read.state)
-        .map_err(|e| {
-            WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
-        })
+    serde_json::from_slice::<ReviewRead>(&answer.body).map_err(|e| {
+        WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
+    })
 }
 
 fn file_read(answer: &Answer) -> Result<FileRead, WorkerError> {
@@ -405,7 +399,7 @@ impl Worker for FleetWorker {
         &self,
         workspace: WorkspaceId,
         commit: &str,
-    ) -> Result<ReviewState, WorkerError> {
+    ) -> Result<ReviewRead, WorkerError> {
         let answer = self.answered(review_state_request(workspace, commit))?;
         review_state_read(&answer)
     }
