@@ -908,6 +908,39 @@ describe("flow PR reads", () => {
     expect(reads("w1")).toBe(2);
   });
 
+  it("keeps saying the PR read failed while the read is tried again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answers = 0;
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => (answers++ === 0 ? json(503, { error: "offline" }) : new Promise<Response>(() => {})) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    const failing = await within(screen.getByRole("region", { name: "Need you" })).findByRole("article", { name: "first" });
+    await waitFor(() => expect(within(failing).getByText("PR read failed")).toBeDefined());
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    await act(async () => {});
+    expect(within(screen.getByRole("region", { name: "Need you" })).getByText("PR read failed")).toBeDefined();
+  });
+
+  it("reads a PR again every minute while each read fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(503, { error: "offline" }) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await waitFor(() => expect(reads("w1")).toBe(3));
+    expect(screen.getByText("PR read failed")).toBeDefined();
+  });
+
   it("does not read a successful PR again when a minute passes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });

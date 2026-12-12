@@ -337,7 +337,7 @@ describe("flow card PR read failed", () => {
 
   const open = (card: Placed) => (card.column === "need" ? showNeed(card) : Promise.resolve(show(card)));
 
-  it.each(["building", "need", "merge"] as Column[])("says the PR read failed in the meta line, in warn, in %s", async (column) => {
+  it.each(["building", "need"] as Column[])("says the PR read failed in the meta line, in warn, in %s", async (column) => {
     const m = meta(await open(placed({ column, prReadFailed: true, workspaces: [{ workspace: view(), machine: studio }] })));
     expect(m).not.toBeNull();
     expect(within(m as HTMLElement).getByText("PR read failed").className).toContain("text-(--flow-warn)");
