@@ -663,7 +663,7 @@ impl Round<'_> {
     fn saved_on_head(&self, before: Option<&State>) -> Result<Option<Posted>, u8> {
         let state = parse_state(&self.read_pr_state(Step::Reread)?)?;
         let Some(state) = state.filter(|state| {
-            state.head.eq_ignore_ascii_case(&self.request.head) && !same_round(before, state)
+            state.head.eq_ignore_ascii_case(&self.request.head) && !reviewed_again(before, state)
         }) else {
             return Ok(None);
         };
@@ -671,7 +671,7 @@ impl Round<'_> {
             Some(saved) => Ok(Some(saved)),
             None => {
                 eprintln!(
-                    "foundryd review-round: pr-state names another round on the head that cannot be written as a result, so the round does not post"
+                    "foundryd review-round: pr-state names a round on the head that cannot be written as a result, so the round does not post"
                 );
                 Err(POST_FAILED)
             }
@@ -1003,6 +1003,14 @@ fn same_round(before: Option<&State>, state: &State) -> bool {
     })
 }
 
+fn reviewed_again(before: Option<&State>, state: &State) -> bool {
+    same_round(before, state)
+        && state
+            .status
+            .as_deref()
+            .is_none_or(|status| status == "open")
+}
+
 fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {
     if stdout.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
@@ -1025,14 +1033,25 @@ fn read_verdict_file(path: &Path) -> Result<Verdict, u8> {
 }
 
 fn verdict_code(verdict: &Verdict) -> Result<u8, u8> {
+    if let Some(code) = round_code(&verdict.status, &scalar(&verdict.score)) {
+        return Ok(code);
+    }
     match verdict.status.as_str() {
-        "done" => Ok(DONE),
-        "open" => Ok(OPEN),
         "incomplete" => Err(INCOMPLETE),
         _ => {
-            eprintln!("foundryd review-round: review wrote an unknown status");
+            eprintln!(
+                "foundryd review-round: review wrote a status that is neither done at 5/5, open nor incomplete"
+            );
             Err(REVIEW_FAILED)
         }
+    }
+}
+
+fn round_code(status: &str, score: &str) -> Option<u8> {
+    match status {
+        "done" if score == "5" => Some(DONE),
+        "open" => Some(OPEN),
+        _ => None,
     }
 }
 
@@ -1266,11 +1285,10 @@ fn saved_summary(state: &State) -> Option<Posted> {
         .map(scalar)
         .filter(|score| is_word(score))?;
     let tally = Tally::of(state.findings.iter().map(StateFinding::view));
-    let code = match status {
-        "done" if score == "5" => DONE,
-        "open" if tally.blockers + tally.actions > 0 => OPEN,
-        "open" => return None,
-        _ => POST_FAILED,
+    let code = match round_code(status, &score) {
+        Some(OPEN) if tally.blockers + tally.actions == 0 => return None,
+        Some(code) => code,
+        None => POST_FAILED,
     };
     Some(tally.posted(
         code,
