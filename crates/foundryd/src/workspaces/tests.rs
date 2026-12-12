@@ -6553,6 +6553,7 @@ mod review_setup {
             attempt: 1,
             k: 2,
             base: "main".into(),
+            base_sha: String::new(),
             head: sha.into(),
             title: "$(touch pwned)".into(),
             body: "-rf the body\n\n## Issue #9\n\nDo it; rm -rf /".into(),

@@ -486,6 +486,8 @@ pub struct ReviewSetup {
     pub attempt: u32,
     pub k: u32,
     pub base: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub base_sha: String,
     pub head: String,
     pub title: String,
     pub body: String,
@@ -502,6 +504,7 @@ impl fmt::Debug for ReviewSetup {
             .field("attempt", &self.attempt)
             .field("k", &self.k)
             .field("base", &self.base)
+            .field("base_sha", &self.base_sha)
             .field("head", &self.head)
             .field("poster", &self.poster)
             .finish_non_exhaustive()

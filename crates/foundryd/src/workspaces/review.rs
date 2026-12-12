@@ -97,6 +97,8 @@ struct Request {
     attempt: u64,
     k: u64,
     base: String,
+    #[serde(default)]
+    base_sha: String,
     head: String,
     title: String,
     body: String,
@@ -413,6 +415,15 @@ fn read_request(path: &Path) -> Result<Request, String> {
     if !commit {
         return Err("the request's head is not a commit id".to_string());
     }
+    let base_sha = &request.base_sha;
+    if !base_sha.is_empty()
+        && !(base_sha.len() == 40
+            && base_sha
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    {
+        return Err("the request's base_sha is not a commit id".to_string());
+    }
     for (name, value) in [
         ("repo", &request.repo),
         ("base", &request.base),
@@ -654,14 +665,27 @@ impl Round<'_> {
         Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
 
+    fn base_ref(&self) -> String {
+        if self.request.base_sha.is_empty() {
+            format!("origin/{}", self.request.base)
+        } else {
+            self.request.base_sha.clone()
+        }
+    }
+
     fn review_file_changed(&self) -> Result<bool, u8> {
-        let short = format!("origin/{}", self.request.base);
-        let full = format!("refs/remotes/origin/{}", self.request.base);
-        if self.resolve(&short, DIFF_FAILED)? != self.resolve(&full, DIFF_FAILED)? {
-            eprintln!("foundryd review-round: {short} names something other than {full}");
+        if self.request.base_sha.is_empty() {
+            let short = format!("origin/{}", self.request.base);
+            let full = format!("refs/remotes/origin/{}", self.request.base);
+            if self.resolve(&short, DIFF_FAILED)? != self.resolve(&full, DIFF_FAILED)? {
+                eprintln!("foundryd review-round: {short} names something other than {full}");
+                return Err(DIFF_FAILED);
+            }
+        } else if self.resolve(&self.request.base_sha, DIFF_FAILED)? != self.request.base_sha {
+            eprintln!("foundryd review-round: the base commit is not in this clone");
             return Err(DIFF_FAILED);
         }
-        let range = format!("origin/{}...{}", self.request.base, self.request.head);
+        let range = format!("{}...{}", self.base_ref(), self.request.head);
         let mut git = Command::new(&self.tools.git);
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
         let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED, false)?;
@@ -752,7 +776,7 @@ impl Round<'_> {
             }
         };
         let pr = self.request.pr.to_string();
-        let base = format!("origin/{}", self.request.base);
+        let base = self.base_ref();
         let title = format!("--title={}", self.request.title);
         let body = format!("--body={}", self.request.body);
         let command = self.python([
@@ -1664,6 +1688,48 @@ exit 0
                 assert_eq!(printed, format!("commit: {}\nexit: 13\n", f.head));
                 assert_eq!(f.result_file(), printed);
                 assert!(f.calls().is_empty());
+            }
+        }
+
+        #[test]
+        fn a_base_sha_in_the_request_is_the_base_even_when_origin_base_was_moved_to_the_head() {
+            let f = fixture_with(&[], |ws| fs::write(ws.join(".review.md"), "x\n").unwrap());
+            let base = git(&f.ws, &["rev-parse", &format!("{}^", f.head)]);
+            git(&f.ws, &["update-ref", "refs/remotes/origin/main", &f.head]);
+            f.done();
+            let mut request = f.request();
+            request["base_sha"] = json!(base);
+            let (code, _) = f.run_with(request, &f.tools());
+            assert_eq!(code, 13);
+            assert!(f.calls().is_empty());
+
+            let f = fixture();
+            let base = git(&f.ws, &["rev-parse", &format!("{}^", f.head)]);
+            git(&f.ws, &["update-ref", "refs/remotes/origin/main", &f.head]);
+            f.done();
+            let mut request = f.request();
+            request["base_sha"] = json!(base);
+            let (code, _) = f.run_with(request, &f.tools());
+            assert_eq!(code, 0);
+            let review = f
+                .calls()
+                .into_iter()
+                .find(|call| sub(call) == "review")
+                .unwrap();
+            let at = review.iter().position(|a| a == "--base").unwrap();
+            assert_eq!(review[at + 1], base);
+        }
+
+        #[test]
+        fn a_base_sha_that_is_not_a_commit_id_or_not_in_the_clone_runs_nothing() {
+            for base in ["main", "0123456789abcdef0123456789abcdef01234567"] {
+                let f = fixture();
+                f.done();
+                let mut request = f.request();
+                request["base_sha"] = json!(base);
+                let (code, _) = f.run_with(request, &f.tools());
+                assert_ne!(code, 0, "{base}");
+                assert!(f.calls().is_empty(), "{base}");
             }
         }
 

@@ -270,6 +270,11 @@ impl Gate<'_, '_> {
             Err(RunError::Tracker(error)) => return self.request_waits(req, &error),
             Err(error) => return Err(error),
         };
+        let base_sha = match ctx.tracker()?.branch_tip(ctx.repo(), &review.base) {
+            Ok(tip) => tip.to_lowercase(),
+            Err(error) => return self.request_waits(req, &error),
+        };
+        let review = ReviewSetup { base_sha, ..review };
         let start = ReviewStart {
             project: ctx.project.id,
             model: ctx.settings.fleet.model.clone(),
@@ -492,6 +497,7 @@ impl Gate<'_, '_> {
             attempt: req.attempt,
             k: req.k,
             base: self.base(&seen).to_owned(),
+            base_sha: String::new(),
             head: req.sha.clone(),
             title,
             body: review::request_body(&body, self.issue, &issue.body),

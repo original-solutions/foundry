@@ -516,6 +516,7 @@ mod tests {
                     attempt: 1,
                     k,
                     base: "main".into(),
+                    base_sha: String::new(),
                     head: head.into(),
                     title: "a title".into(),
                     body: "a body".into(),

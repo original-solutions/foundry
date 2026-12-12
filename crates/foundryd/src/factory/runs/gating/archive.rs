@@ -106,16 +106,18 @@ impl Gate<'_, '_> {
         if req.left.is_some() && mode != Mode::PrOpen {
             return Ok(Archive::Done);
         }
-        if kind == ReqKind::Review && req.session {
-            if req.review_started && req.ended.is_none() {
-                super::end_session_in(self.ctx, req)?;
-            }
+        let session = kind == ReqKind::Review && req.session;
+        if session && !(req.review_started && req.ended.is_none() && req.created.is_some()) {
             self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
             return Ok(Archive::Done);
         }
         let ctx = self.ctx;
         let name = kind.workspace_name(self.run, req.k);
-        let live = ctx.view.workspaces_named(ctx.project.id, &name);
+        let live = if session {
+            Vec::new()
+        } else {
+            ctx.view.workspaces_named(ctx.project.id, &name)
+        };
         let recorded = req.created.as_deref().map(workspace_id).transpose()?;
         let mut ids: Vec<WorkspaceId> = recorded.into_iter().collect();
         for record in &live {
@@ -163,7 +165,17 @@ impl Gate<'_, '_> {
             self.write(&Step::GateArchiving { k: req.k }, "gate-archiving", None)?;
         }
         for id in ids.clone() {
-            match archive_call(ctx, id) {
+            let called = if session {
+                match ctx.end_sessions(id) {
+                    Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {
+                        Ok(())
+                    }
+                    done => done,
+                }
+            } else {
+                archive_call(ctx, id)
+            };
+            match called {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
                 Err(error) => {

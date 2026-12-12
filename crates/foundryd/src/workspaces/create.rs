@@ -659,6 +659,8 @@ struct ReviewRequest<'a> {
     attempt: u32,
     k: u32,
     base: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    base_sha: &'a str,
     head: &'a str,
     title: &'a str,
     body: &'a str,
@@ -696,6 +698,7 @@ fn write_request(
         attempt: review.attempt,
         k: review.k,
         base: &review.base,
+        base_sha: &review.base_sha,
         head: &review.head,
         title: &review.title,
         body: &review.body,

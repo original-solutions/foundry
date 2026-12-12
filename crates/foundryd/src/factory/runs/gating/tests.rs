@@ -14557,6 +14557,26 @@ mod review_session {
     }
 
     #[test]
+    fn a_review_session_that_could_not_be_ended_is_not_recorded_archived() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.rig
+            .worker
+            .on_end_sessions(Err(WorkerError::Unreachable("asleep".into())));
+        flow.rig.sim.set_closed(true);
+        flow.rig.snapshot = None;
+        flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+        flow.go();
+        let events = flow.rig.events(&flow.run);
+        assert!(flow.rig.finished(&flow.run), "{events:?}");
+        assert!(
+            !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+            "{events:?}"
+        );
+        assert!(has_step(&flow.rig, &flow.run, "gate-left 2"), "{events:?}");
+    }
+
+    #[test]
     fn a_gate_machine_below_review_session_since_is_a_could_not_run_with_no_start() {
         let mut flow = Flow::ci();
         flow.accepted();
@@ -14578,6 +14598,25 @@ mod review_session {
             }
         }
         panic!("no could-not-run: {:?}", flow.rig.events(&flow.run));
+    }
+
+    #[test]
+    fn the_review_start_pins_the_base_tip_read_from_github() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        let moved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        flow.hub.set_tip("main", moved);
+        flow.show(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if !flow.rig.worker.review_starts().is_empty() {
+                break;
+            }
+        }
+        let starts = flow.rig.worker.review_starts();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].review.base, "main");
+        assert_eq!(starts[0].review.base_sha, moved);
     }
 
     #[test]
