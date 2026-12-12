@@ -51,6 +51,7 @@ use state::{Event, Hook, next_state};
 
 pub mod brief;
 pub mod claude;
+pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
 pub mod state;
@@ -282,6 +283,7 @@ struct Inner {
     #[cfg(test)]
     inherited: OnceLock<Vec<(String, String)>>,
     folders: OnceLock<FolderOf>,
+    wall: OnceLock<Arc<dyn crate::coordinator::WallClock>>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
@@ -353,6 +355,7 @@ impl Sessions {
                 #[cfg(test)]
                 inherited: OnceLock::new(),
                 folders: OnceLock::new(),
+                wall: OnceLock::new(),
                 factory: Mutex::default(),
                 login: Arc::new(claude::Login::new(
                     config.claude.clone(),
@@ -391,6 +394,12 @@ impl Sessions {
 
     pub fn with_folders(self, folder_of: FolderOf) -> Self {
         let _ = self.inner.folders.set(folder_of);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_wall(self, wall: Arc<dyn crate::coordinator::WallClock>) -> Self {
+        let _ = self.inner.wall.set(wall);
         self
     }
 
