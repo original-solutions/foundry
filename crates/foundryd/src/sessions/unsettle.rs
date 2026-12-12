@@ -7,10 +7,9 @@ use std::sync::{Arc, Mutex};
 use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 
-use super::{SessionError, Sessions, blocking, lock, wall_ms};
+use super::expiry::past_window;
+use super::{SessionError, Sessions, blocking, lock};
 use crate::terminals::TerminalError;
-
-const RESUMABLE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 pub(super) type Turns = Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>;
 
@@ -119,16 +118,14 @@ impl Sessions {
 
     async fn resumable(&self, id: SessionId) -> Result<Option<Found>, SessionError> {
         let me = self.inner.me;
-        let now = wall_ms();
+        let now = self.inner.wall_now();
         self.inner
             .on_store(move |store| {
                 let Some(record) = store.session(id)? else {
                     return Ok(None);
                 };
                 let body = &record.body;
-                let fresh = body
-                    .since
-                    .is_some_and(|since| now.saturating_sub(since) < RESUMABLE_MS);
+                let fresh = body.since.is_some() && !past_window(body.since, now);
                 if record.owner != me
                     || record.deleted
                     || !body.state.is_ended()
