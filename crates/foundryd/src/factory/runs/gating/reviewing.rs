@@ -77,11 +77,6 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         let (_, log) = self.fresh()?;
-        let log = if self.end_left_rounds(&log)? {
-            self.fresh()?.1
-        } else {
-            log
-        };
         if log.passed_review(pass.attempt, &pass.sha).is_some() {
             return self.finish_pass(pass, true);
         }
@@ -146,7 +141,7 @@ impl Gate<'_, '_> {
         self.read_placed(ReqKind::Review, req, slots, true)
     }
 
-    fn end_left_rounds(&self, log: &Log) -> Result<bool, RunError> {
+    pub(super) fn end_left_rounds(&self, log: &Log) -> Result<bool, RunError> {
         let mut ended = false;
         for req in log.reviews.reqs.iter().filter(|req| {
             req.session

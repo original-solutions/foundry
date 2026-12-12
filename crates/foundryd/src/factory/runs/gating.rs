@@ -2154,8 +2154,12 @@ impl Gate<'_, '_> {
 
     /// The pass over `events`, the ledger `advance` read: nothing is written between the two.
     fn pass(&self, events: &[RunEvent], slots: &mut Slots) -> Result<GateStep, RunError> {
-        let seen = read_progress(events);
         let log = Log::read(events);
+        let (seen, log) = if self.end_left_rounds(&log)? {
+            self.fresh()?
+        } else {
+            (read_progress(events), log)
+        };
         if seen.stuck.is_some() || seen.stuck_stop.is_some() {
             return self.resume_stuck(&seen);
         }
