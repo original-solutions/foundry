@@ -2246,7 +2246,7 @@ exit 0
             fs::write(
                 &wrapper,
                 format!(
-                    "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
+                    "#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"${{GIT_GRAFT_FILE-unset}}\" \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
                     log.display()
                 ),
             )
@@ -2283,7 +2283,7 @@ exit 0
                 .lines()
                 .filter(|line| !line.ends_with("|remote get-url origin"))
             {
-                assert!(line.starts_with("unset|unset|1|"), "{line}");
+                assert!(line.starts_with("unset|unset|1|/dev/null|"), "{line}");
                 assert!(line.contains("-c core.hooksPath=/dev/null"), "{line}");
                 assert!(line.contains("-c core.fsmonitor=false"), "{line}");
             }
@@ -2295,6 +2295,7 @@ exit 0
                     .collect();
                 for (key, value) in [
                     ("GIT_NO_REPLACE_OBJECTS", "1"),
+                    ("GIT_GRAFT_FILE", "/dev/null"),
                     ("GIT_CONFIG_NOSYSTEM", "1"),
                     ("GIT_CONFIG_GLOBAL", "/dev/null"),
                 ] {
@@ -2317,36 +2318,55 @@ exit 0
             }
         }
 
-        #[test]
-        fn a_replace_ref_or_a_graft_in_the_clone_refuses_the_round_before_any_cli_call() {
+        fn the_round_in_the_clone_sees_the_true_diff(tamper: impl Fn(&Fixture)) {
             let f = fixture();
-            let base = git(&f.ws, &["rev-parse", "refs/remotes/origin/main"]);
-            let tree = format!("{}^{{tree}}", f.head);
-            let same = git(&f.ws, &["commit-tree", &tree, "-m", "base"]);
-            git(&f.ws, &["replace", &base, &same]);
+            let truth = git(
+                &f.ws,
+                &["diff", &format!("refs/remotes/origin/main...{}", f.head)],
+            );
+            assert!(truth.contains("+b"), "{truth}");
+            tamper(&f);
             f.done();
+            f.canned("review.diff", "");
             let (code, _) = f.run();
-            assert_eq!(code, DIFF_FAILED);
-            assert!(f.calls().is_empty(), "{:?}", f.calls());
+            assert_eq!(code, 0);
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.call_file(1, "diff").unwrap().trim(), truth);
 
-            let g = fixture();
-            let common = PathBuf::from(git(&g.ws, &["rev-parse", "--git-common-dir"]));
-            let common = if common.is_absolute() {
-                common
-            } else {
-                g.ws.join(common)
-            };
-            fs::create_dir_all(common.join("info")).unwrap();
-            let base = git(&g.ws, &["rev-parse", "refs/remotes/origin/main"]);
-            fs::write(
-                common.join("info").join("grafts"),
-                format!("{} {base}\n", g.head),
-            )
-            .unwrap();
+            let g = fixture_with(&[], |ws| fs::write(ws.join(REVIEW_FILE), "x\n").unwrap());
+            tamper(&g);
             g.done();
             let (code, _) = g.run();
-            assert_eq!(code, DIFF_FAILED);
+            assert_eq!(code, FILE_CHANGED);
             assert!(g.calls().is_empty(), "{:?}", g.calls());
+        }
+
+        fn common_dir(f: &Fixture) -> PathBuf {
+            let common = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
+            if common.is_absolute() {
+                common
+            } else {
+                f.ws.join(common)
+            }
+        }
+
+        #[test]
+        fn a_replace_ref_in_the_clone_is_ignored_and_the_round_runs_on_the_true_diff() {
+            the_round_in_the_clone_sees_the_true_diff(|f| {
+                let base = git(&f.ws, &["rev-parse", "refs/remotes/origin/main"]);
+                let tree = format!("{}^{{tree}}", f.head);
+                let same = git(&f.ws, &["commit-tree", &tree, "-m", "base"]);
+                git(&f.ws, &["replace", &base, &same]);
+            });
+        }
+
+        #[test]
+        fn a_grafts_file_in_the_clone_is_ignored_and_the_round_runs_on_the_true_diff() {
+            the_round_in_the_clone_sees_the_true_diff(|f| {
+                let info = common_dir(f).join("info");
+                fs::create_dir_all(&info).unwrap();
+                fs::write(info.join("grafts"), format!("{}\n", f.head)).unwrap();
+            });
         }
 
         #[test]
