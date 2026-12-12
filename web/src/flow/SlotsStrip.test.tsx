@@ -62,6 +62,11 @@ describe("slots strip pause", () => {
     expect(qualifier(region)).toBe("claims paused in demo");
   });
 
+  it("reads a project's own pause when its Vims host is turned off, even if that host is paused", () => {
+    const region = strip({ p1: status("p1", []) }, { settings: { project_host: { p1: { ...host(true), on: false } }, project_factory: { p1: project(false) } } });
+    expect(qualifier(region)).toBe("");
+  });
+
   it("says only claims paused when the whole fleet is paused", () => {
     const region = strip({ p1: status("p1", []) }, { paused: true, settings: { project_factory: { p1: project(true) } } });
     expect(qualifier(region)).toBe("claims paused");
