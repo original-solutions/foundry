@@ -193,7 +193,12 @@ pub(super) fn carry_on(
         no_approval,
         with_launch,
     } = round;
-    if unreachable_long(ctx, fleet_machine(target)?) {
+    if kind == RoundKind::Feedback {
+        fleet_machine(target)?;
+    }
+    if let Target::Machine(machine) = target
+        && unreachable_long(ctx, machine)
+    {
         note_step(
             ctx,
             run,
