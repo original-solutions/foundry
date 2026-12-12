@@ -7104,6 +7104,17 @@ mod tidy_workspaces {
             terminal: TerminalId,
             state: SessionState,
         ) {
+            self.write_session_with(session, id, terminal, state, None);
+        }
+
+        fn write_session_with(
+            &self,
+            session: SessionId,
+            id: WorkspaceId,
+            terminal: TerminalId,
+            state: SessionState,
+            conversation: Option<&str>,
+        ) {
             let mut store = self.setup.store.lock().unwrap();
             let record = AnyRecord::Session(Record {
                 owner: self.setup.me,
@@ -7118,7 +7129,7 @@ mod tidy_workspaces {
                     name: None,
                     since: None,
                     folder: None,
-                    conversation: None,
+                    conversation: conversation.map(str::to_owned),
                     transcript: None,
                     resumed_from: None,
                 },
@@ -7159,6 +7170,69 @@ mod tidy_workspaces {
         assert!(!worktree.exists());
         let clone = t.setup.clone_of(t.remote.project);
         git(&clone, &["rev-parse", "--verify", "refs/heads/merged"]);
+    }
+
+    mod settled_sessions {
+        use super::*;
+
+        fn session_of(t: &Tidying, session: SessionId) -> Record<Session> {
+            t.setup
+                .store
+                .lock()
+                .unwrap()
+                .session(session)
+                .unwrap()
+                .unwrap()
+        }
+
+        fn assert_kept(t: &Tidying, session: SessionId) {
+            let record = session_of(t, session);
+            assert!(!record.deleted, "the session record was deleted");
+            assert!(record.body.state.is_ended());
+            assert_eq!(record.body.conversation.as_deref(), Some("conv-a"));
+        }
+
+        #[tokio::test]
+        async fn an_archive_by_hand_keeps_an_ended_session_record_with_its_conversation() {
+            let t = Tidying::new();
+            let (id, worktree, _) = t.pushed("by-hand").await;
+            let terminal = t.setup.sleeper(id, &worktree).await;
+            let session = SessionId::random();
+            t.write_session_with(
+                session,
+                id,
+                terminal,
+                SessionState::Finished,
+                Some("conv-a"),
+            );
+
+            t.setup.workspaces.archive(id, false).await.unwrap();
+
+            assert!(!t.live(id));
+            assert_kept(&t, session);
+        }
+
+        #[tokio::test]
+        async fn the_tidys_hour_archive_keeps_an_ended_session_record_with_its_conversation() {
+            let t = Tidying::new();
+            let (id, _, head) = t.pushed("merged-settled").await;
+            let session = SessionId::random();
+            t.write_session_with(
+                session,
+                id,
+                TerminalId::random(),
+                SessionState::Finished,
+                Some("conv-a"),
+            );
+            let mut tidy = t.tidy("MERGED", &head);
+
+            tidy.pass().await;
+            t.clock.advance(MERGED_QUIET_FOR);
+            tidy.pass().await;
+
+            assert!(!t.live(id), "the merged, quiet workspace was kept");
+            assert_kept(&t, session);
+        }
     }
 
     #[tokio::test]
