@@ -1702,6 +1702,13 @@ fn archive_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     }
 }
 
+fn end_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
+    match ctx.end_sessions(id) {
+        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(()),
+        done => done,
+    }
+}
+
 /// Whether the worker's answer to an archive is P1's `WorkspaceError::Unknown`: the workspace
 /// "is not a live workspace of this machine".
 fn not_live(said: &str) -> bool {

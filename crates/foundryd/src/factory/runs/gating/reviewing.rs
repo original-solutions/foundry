@@ -1,6 +1,6 @@
 use super::{
     ARCHIVE_TRIES, Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req,
-    ReqKind, end_live_in, end_session_in, live, session_shown,
+    ReqKind, end_call, end_live_in, end_session_in, live, session_shown,
 };
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
@@ -158,9 +158,8 @@ impl Gate<'_, '_> {
             if !self.ctx.view.online(Target::Machine(machine)) {
                 continue;
             }
-            match self.ctx.end_sessions(workspace_id(created)?) {
+            match end_call(self.ctx, workspace_id(created)?) {
                 Ok(()) => {}
-                Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
                 Err(RunError::Worker(WorkerError::Unreachable(_))) => continue,
                 Err(error) => {

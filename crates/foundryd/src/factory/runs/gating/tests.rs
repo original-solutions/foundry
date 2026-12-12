@@ -15704,6 +15704,49 @@ mod review_session {
         }
 
         #[test]
+        fn a_round_left_on_a_gone_gate_machine_is_ended_after_the_run_reached_pr_open() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let gone = Some(gate::MACHINE_GONE_AFTER);
+            passed_on(&mut flow, gone, REVIEW_SESSION_SINCE, builder());
+            let mut step = GateStep::NotReady;
+            for _ in 0..8 {
+                flow.rig.view = with_review(
+                    fleet(&flow, gone, REVIEW_SESSION_SINCE),
+                    &flow,
+                    builder(),
+                    k,
+                    Some(0),
+                )
+                .build();
+                step = flow.go();
+                if step == (GateStep::Passed { pr: 12 }) {
+                    break;
+                }
+            }
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(step, GateStep::Passed { pr: 12 }, "{events:?}");
+            assert_eq!(read_progress(&events).state, Some(State::PrOpen));
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            let before = ends(&flow.rig, 1);
+            back(&mut flow, k, Some(0));
+            assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+            back(&mut flow, k, Some(0));
+            assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+        }
+
+        #[test]
         fn a_round_left_on_a_gate_machine_that_is_not_online_gets_no_end_call() {
             let mut flow = Flow::ci();
             let k = left_gone(&mut flow);
