@@ -167,29 +167,29 @@ describe("TerminalPane taking the session's size back", () => {
       .map((m) => JSON.parse(m));
 
   it("sends nothing when it becomes the shown terminal again, as today, while no peek has sized the session", () => {
-    const { socket, view } = mount();
+    const { socket, view } = mount("p1");
     act(() => socket.open());
-    view.rerender(<TerminalPane id="t1" running name="opus" here active={false} />);
+    view.rerender(<TerminalPane id="p1" running name="opus" here active={false} />);
     const before = socket.sent.length;
-    view.rerender(<TerminalPane id="t1" running name="opus" here active />);
+    view.rerender(<TerminalPane id="p1" running name="opus" here active />);
     expect(sizes(socket, before)).toEqual([]);
   });
 
   it("takes the session back at its own size when it is shown again after the board's peek sized it to 12 rows", () => {
     const client = new QueryClient();
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
-    const full = render(<TerminalPane id="t1" running name="opus" here active={false} />, { wrapper });
+    const full = render(<TerminalPane id="p2" running name="opus" here active={false} />, { wrapper });
     const socket = FakeSocket.last();
     const fullTerm = screenOps.term;
     act(() => socket.open());
-    const tail = render(<TerminalPane id="t1" running name="opus" here look="flow" />, { wrapper });
+    const tail = render(<TerminalPane id="p2" running name="opus" here look="flow" />, { wrapper });
     act(() => FakeSocket.last().open());
     tail.unmount();
     const before = socket.sent.length;
-    full.rerender(<TerminalPane id="t1" running name="opus" here active />);
+    full.rerender(<TerminalPane id="p2" running name="opus" here active />);
     expect(sizes(socket, before)).toEqual([{ type: "resize", cols: fullTerm?.cols, rows: fullTerm?.rows }]);
-    full.rerender(<TerminalPane id="t1" running name="opus" here active={false} />);
-    full.rerender(<TerminalPane id="t1" running name="opus" here active />);
+    full.rerender(<TerminalPane id="p2" running name="opus" here active={false} />);
+    full.rerender(<TerminalPane id="p2" running name="opus" here active />);
     expect(sizes(socket, before)).toHaveLength(1);
   });
 });
