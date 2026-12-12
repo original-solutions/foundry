@@ -4923,6 +4923,26 @@ mod tests {
         }
 
         #[test]
+        fn an_orphan_that_was_not_archived_is_warned_with_its_secrets_hidden() {
+            let logged = Logged::default();
+            let mut said = BTreeMap::new();
+            {
+                let _capture = logged.capture();
+                let failing = report(&[(
+                    5,
+                    "an orphan was not archived: the store refused: ghp_secret123",
+                )]);
+                log_run_notes(project(1), &failing, &mut said, &hiding());
+            }
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("an orphan was not archived: the store refused: [hidden]"),
+                "{warnings:?}"
+            );
+        }
+
+        #[test]
         fn a_run_with_an_error_among_its_notes_is_warned_once_with_all_of_them() {
             let logged = Logged::default();
             let mut said = BTreeMap::new();
