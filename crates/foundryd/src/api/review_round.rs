@@ -525,7 +525,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
@@ -534,7 +534,7 @@ mod tests {
     use super::*;
     use crate::factory::messages::Message;
     use crate::factory::worker::{ReviewStart, ReviewState};
-    use crate::sessions::factory::GateStart;
+    use crate::sessions::factory::{GateStart, SendRefused};
     use crate::workspaces::ReviewSetup;
     use crate::workspaces::{REVIEW_RESULT, REVIEW_REVIEWED};
 
@@ -554,7 +554,11 @@ mod tests {
         started: Mutex<Vec<(String, String, String)>>,
         session: Mutex<Option<SessionId>>,
         refusals: AtomicUsize,
+        typed_then_fails: AtomicUsize,
+        gone: AtomicBool,
+        prompts: AtomicU64,
         tries: AtomicUsize,
+        guards: Mutex<Vec<Option<u64>>>,
         sent: Mutex<Vec<(SessionId, String)>>,
     }
 
@@ -607,19 +611,41 @@ mod tests {
             &self,
             session: SessionId,
             message: Message,
-        ) -> BoxFuture<'static, Result<(), String>> {
+            only_if_prompts: Option<u64>,
+        ) -> BoxFuture<'static, Result<u64, SendRefused>> {
             self.tries.fetch_add(1, Ordering::SeqCst);
-            let refused = self
-                .refusals
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            self.guards.lock().unwrap().push(only_if_prompts);
+            let refused = |left: &AtomicUsize| {
+                left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                     left.checked_sub(1)
                 })
-                .is_ok();
-            if refused {
-                return Box::pin(async { Err("the session is not idle".to_owned()) });
-            }
-            self.sent.lock().unwrap().push((session, message.line));
-            Box::pin(async { Ok(()) })
+                .is_ok()
+            };
+            let answer = if self.gone.load(Ordering::SeqCst) {
+                Err(SendRefused::NoSuchSession)
+            } else if refused(&self.refusals) {
+                Err(SendRefused::NotIdle)
+            } else {
+                let prompts = self.prompts.load(Ordering::SeqCst);
+                match only_if_prompts {
+                    Some(wanted) if prompts > wanted => {
+                        Err(SendRefused::CountRose { now: prompts })
+                    }
+                    _ => {
+                        self.sent.lock().unwrap().push((session, message.line));
+                        self.prompts.fetch_add(1, Ordering::SeqCst);
+                        if refused(&self.typed_then_fails) {
+                            Err(SendRefused::Failed {
+                                reason: "the terminal did not answer".to_owned(),
+                                prompts: Some(prompts),
+                            })
+                        } else {
+                            Ok(prompts)
+                        }
+                    }
+                }
+            };
+            Box::pin(async move { answer })
         }
 
         fn end(&self, _workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -668,7 +694,11 @@ mod tests {
                 started: Mutex::default(),
                 session: Mutex::default(),
                 refusals: AtomicUsize::new(0),
+                typed_then_fails: AtomicUsize::new(0),
+                gone: AtomicBool::new(false),
+                prompts: AtomicU64::new(0),
                 tries: AtomicUsize::new(0),
+                guards: Mutex::default(),
                 sent: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
@@ -743,7 +773,9 @@ mod tests {
         fn write(&self, path: &str, text: &str) {
             let path = self.host.worktree.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+            let fresh = path.with_extension("fresh");
+            std::fs::write(&fresh, text).unwrap();
+            std::fs::rename(fresh, path).unwrap();
         }
 
         async fn until_reviewing(&self) {
@@ -1069,8 +1101,7 @@ mod tests {
         }
 
         #[test]
-        fn the_session_is_asked_again_at_most_every_three_minutes_and_looked_at_every_ten_seconds()
-        {
+        fn the_constants_are_three_minutes_between_messages_and_ten_seconds_between_looks() {
             let rig = Rig::new(0);
             let rounds = Rounds::new(rig.host.clone());
             assert_eq!(rounds.nudge_every, NUDGE_EVERY);
@@ -1173,6 +1204,136 @@ mod tests {
             report(&rig, "5/5");
             settle().await;
             assert_eq!(rig.host.tries.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn a_changed_report_waits_for_the_interval_since_the_last_message() {
+            let mut rig = Rig::new(0);
+            rig.rounds.nudge_every = Duration::from_millis(600);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            phase(&rig, "personas");
+            report(&rig, "one persona done");
+            until_sent(&rig, 1).await;
+            let first = std::time::Instant::now();
+            for n in 0..15 {
+                report(&rig, &format!("{n} lines of findings"));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            until_sent(&rig, 2).await;
+            assert!(first.elapsed() >= Duration::from_millis(600));
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_line_typed_by_a_send_that_failed_is_not_typed_again() {
+            let rig = Rig::new(0);
+            rig.host.typed_then_fails.store(1, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            until_sent(&rig, 1).await;
+            settle().await;
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            assert_eq!(*rig.host.guards.lock().unwrap(), [None, Some(0)]);
+            phase(&rig, "personas");
+            until_sent(&rig, 2).await;
+            settle().await;
+            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            assert_eq!(rig.host.guards.lock().unwrap()[2], None);
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_session_that_is_gone_is_asked_once_and_never_again() {
+            let rig = Rig::new(0);
+            rig.host.gone.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            settle().await;
+            phase(&rig, "personas");
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 1);
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+        }
+
+        #[tokio::test]
+        async fn a_round_that_has_ended_in_its_status_sends_nothing() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "personas");
+            until_sent(&rig, 1).await;
+            for end in ["done", "aborted", "incomplete"] {
+                phase(&rig, end);
+                report(&rig, end);
+                settle().await;
+            }
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 1);
+            rig.release();
+        }
+
+        fn linked(rig: &Rig, path: &str, target: &std::path::Path) {
+            let path = rig.host.worktree.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, path).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_report_or_status_behind_a_symlink_is_never_read() {
+            let rig = Rig::new(0);
+            let outside = rig.dir.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("status.json"), "{\"phase\": \"gate\"}").unwrap();
+            std::fs::write(outside.join("report.md"), "first").unwrap();
+            linked(
+                &rig,
+                &format!("{REVIEW_OUT}/status.json"),
+                &outside.join("status.json"),
+            );
+            linked(&rig, REPORT, &outside.join("report.md"));
+            let mut rig = rig;
+            rig.rounds.nudge_every = Duration::ZERO;
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            std::fs::write(outside.join("status.json"), "{\"phase\": \"personas\"}").unwrap();
+            std::fs::write(outside.join("report.md"), "second").unwrap();
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 0);
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_review_out_folder_behind_a_symlink_is_never_read() {
+            let rig = Rig::new(0);
+            let outside = rig.dir.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::create_dir_all(rig.host.worktree.join(".factory")).unwrap();
+            std::os::unix::fs::symlink(&outside, rig.host.worktree.join(REVIEW_OUT)).unwrap();
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            std::fs::write(outside.join("status.json"), "{\"phase\": \"personas\"}").unwrap();
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 0);
+            rig.release();
+        }
+
+        #[test]
+        fn a_report_longer_than_the_cap_is_read_only_to_the_cap() {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join(REVIEW_OUT);
+            std::fs::create_dir_all(&out).unwrap();
+            let long = vec![b'x'; usize::try_from(SEEN_CAP).unwrap() + 10];
+            std::fs::write(out.join("report.md"), &long).unwrap();
+            let seen = plain_file(dir.path(), REPORT).unwrap();
+            assert_eq!(seen.len, SEEN_CAP + 10);
+            assert_eq!(seen.head.len(), usize::try_from(SEEN_CAP).unwrap());
         }
     }
 }
