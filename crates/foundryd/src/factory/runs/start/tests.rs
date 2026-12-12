@@ -6627,6 +6627,37 @@ mod the_launch {
         }
 
         #[test]
+        fn a_triage_run_whose_issue_moved_to_building_is_not_wound_up() {
+            let (rig, run) = launch_sent_in_triage();
+            rig.sim.set_labels(&["factory:building"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            assert!(!matches!(pass(&rig, &run), StartStep::Released { .. }));
+            assert!(!rig.finished(&run));
+        }
+
+        #[test]
+        fn a_triage_run_assigned_to_two_logins_of_the_project_is_not_wound_up() {
+            let (mut rig, run) = launch_sent_in_triage();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.set_assignees(&[LOGIN, "second"]);
+            assert!(!matches!(pass(&rig, &run), StartStep::Released { .. }));
+            assert!(!rig.finished(&run));
+        }
+
+        #[test]
+        fn a_run_with_no_state_whose_triage_issue_was_given_to_someone_else_is_wound_up() {
+            let (rig, run) = workspace_shown();
+            assert_eq!(read_progress(&rig.events(&run)).state, None);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&["someone"]);
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes);
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            assert_eq!(rig.sim.assignees(), vec!["someone"]);
+            assert_eq!(calls_of(&rig, false).len(), 1);
+        }
+
+        #[test]
         fn a_withdraw_on_a_machine_gone_past_the_wait_archives_nothing_and_finishes() {
             let (mut rig, run) = workspace_shown();
             rig.step(&run, "approval-withdrawn");

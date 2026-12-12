@@ -4364,6 +4364,7 @@ mod tests {
     mod building_recovery_gaps {
         use super::*;
         use crate::factory::runs::progress::UNREACHABLE_FOR;
+        use crate::factory::worker::Lost;
 
         fn gone_for(span: std::time::Duration) -> StoreView {
             StoreView::builder()
@@ -4580,8 +4581,10 @@ mod tests {
             rig.step(&run, "result-line-reminding 2");
             rig.step(&run, "turn-read 2");
             show(&mut rig, SessionState::Idle, 2, 2);
+            let before = rig.events(&run).len();
             let step = pass(&rig, &run);
-            assert!(!matches!(step, BuildStep::ReadyForGate { .. }), "{step:?}");
+            assert_eq!(step, BuildStep::Running);
+            assert_eq!(rig.events(&run).len(), before);
         }
 
         #[test]
@@ -4610,8 +4613,14 @@ mod tests {
             assert!(seen.pass.is_some() && seen.owed_send().is_some());
             show_with(&mut rig, SessionState::WaitingForYou, 1, 1, true);
             say(&rig, "Which one?");
-            let step = pass(&rig, &run);
-            assert!(!matches!(step, BuildStep::ReadyForGate { .. }), "{step:?}");
+            assert_eq!(
+                pass(&rig, &run),
+                BuildStep::Stuck {
+                    reason: SESSION_WAITING.into()
+                }
+            );
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+            assert!(rig.finished(&run));
         }
 
         #[test]
@@ -4641,6 +4650,126 @@ mod tests {
                     pr: 12,
                     url: URL12.into()
                 }
+            );
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_whose_issue_was_put_back_to_ready_is_wound_up() {
+            for assignees in [&[LOGIN][..], &[][..]] {
+                let (rig, run, cell) = triage_past_the_limit(&["factory:ready"], assignees);
+                wound_up_with_nothing_written(&rig, &run, &cell);
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
+            }
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_whose_issue_moved_to_building_goes_stuck() {
+            let (rig, run, cell) = triage_past_the_limit(&["factory:building"], &[LOGIN]);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_with_its_claim_label_and_no_assignee_goes_stuck() {
+            let (rig, run, cell) = triage_past_the_limit(&["factory:triage"], &[]);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_assigned_to_two_logins_of_the_project_goes_stuck() {
+            let (mut rig, run, cell) =
+                triage_past_the_limit(&["factory:triage"], &[LOGIN, "second"]);
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        }
+
+        fn claimed_past_the_limit(labels: &[&str]) -> (Rig, RunId, Arc<AtomicU64>) {
+            let (mut rig, cell) = timed();
+            let run = run_id(1);
+            rig.step(&run, &format!("approved {LABELED_AT}"));
+            rig.write(
+                &run,
+                Event::Claimed {
+                    machine: machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            rig.step(&run, &format!("workspace-created {WORKSPACE}"));
+            rig.step(&run, "launch-sending");
+            rig.view = shown_live();
+            rig.sim.set_labels(labels);
+            rig.sim.set_assignees(&[LOGIN]);
+            clock_to(&cell, 10 * LIMIT_MS);
+            (rig, run, cell)
+        }
+
+        #[test]
+        fn a_run_with_no_state_past_the_limit_whose_issue_lost_its_claim_label_is_wound_up() {
+            let (rig, run, cell) = claimed_past_the_limit(&[]);
+            assert_eq!(rig.ctx().seen(&run).unwrap().state, None);
+            wound_up_with_nothing_written(&rig, &run, &cell);
+        }
+
+        #[test]
+        fn a_run_with_no_state_past_the_limit_whose_issue_is_still_ready_goes_stuck() {
+            let (rig, run, cell) = claimed_past_the_limit(&["factory:ready"]);
+            assert!(matches!(
+                limit(&rig, &run, &cell),
+                LimitStep::Stopped { .. }
+            ));
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        }
+
+        #[test]
+        fn a_lost_lease_on_a_machine_gone_past_the_wait_finishes_nothing() {
+            let (mut rig, run) = built();
+            rig.view = gone();
+            rig.guard = Box::new(Lost);
+            let before = rig.names(&run);
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(matches!(
+                abandon(&rig.ctx(), &run, &seen, CauseStep::Advance),
+                Err(RunError::LeaseLost(_))
+            ));
+            let at = progress_from(&run, CauseStep::Advance, &seen, State::Building);
+            assert!(matches!(
+                end_needs_info(&rig.ctx(), &at),
+                Err(RunError::LeaseLost(_))
+            ));
+            assert_eq!(rig.names(&run), before);
+            assert!(!rig.finished(&run));
+        }
+
+        #[test]
+        fn a_lost_lease_stops_an_orphaned_triage_run_from_being_wound_up() {
+            let (mut rig, run, cell) = triage_past_the_limit(&[], &[LOGIN]);
+            let before = rig.names(&run);
+            let seen = rig.ctx().seen(&run).unwrap();
+            rig.guard = Box::new(Lost);
+            assert!(matches!(
+                wind_up_orphaned(&rig.ctx(), &run, &seen, CauseStep::Pass, "label-removed"),
+                Err(RunError::LeaseLost(_))
+            ));
+            assert_eq!(calls(&rig), vec![]);
+            assert_eq!(rig.names(&run), before);
+            let _ = cell;
+        }
+
+        #[test]
+        fn a_reminder_is_not_held_back_by_a_forward_the_prompt_count_has_passed() {
+            let (mut rig, run) = built();
+            rig.step(&run, "send-intent forward-comment 77 1");
+            show(&mut rig, SessionState::Idle, 1, 2);
+            say(&rig, WORKING_MESSAGE);
+            assert_eq!(pass(&rig, &run), BuildStep::Reminded);
+            assert_eq!(sends(&rig).len(), 1);
+            assert!(
+                rig.steps(&run)
+                    .contains(&"send-typed forward-comment 77".to_string()),
+                "{:?}",
+                rig.steps(&run)
             );
         }
     }
