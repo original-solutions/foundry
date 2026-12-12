@@ -860,10 +860,7 @@ impl Inner {
         let (terminal, floor) = match started {
             Ok(started) => started,
             Err(error) => {
-                lock(&self.live).remove(&id);
-                lock(&self.factory).forget(id);
-                drop(body);
-                self.discard(id).await;
+                self.abandon(id, body, None).await;
                 return Err(error);
             }
         };
@@ -871,11 +868,7 @@ impl Inner {
         if resume.is_some()
             && let Err(error) = self.write_resumed_marker(body.clone()).await
         {
-            lock(&self.live).remove(&id);
-            lock(&self.factory).forget(id);
-            drop(body);
-            let _ = self.terminals.close(terminal).await;
-            self.discard(id).await;
+            self.abandon(id, body, Some(terminal)).await;
             return Err(error);
         }
         #[cfg(test)]
@@ -885,11 +878,7 @@ impl Inner {
             return Err(SessionError::Ended);
         }
         if let Err(error) = self.write(body.clone()).await {
-            lock(&self.live).remove(&id);
-            lock(&self.factory).forget(id);
-            drop(body);
-            let _ = self.terminals.close(terminal).await;
-            self.discard(id).await;
+            self.abandon(id, body, Some(terminal)).await;
             return Err(error);
         }
         if resume.is_some() {
@@ -1084,28 +1073,35 @@ impl Inner {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
             let sessions = store.sessions_of(me)?;
-            let known: HashSet<SessionId> = sessions
-                .iter()
-                .map(|record| record.body.id)
-                .chain(starting.iter().copied())
-                .chain(
-                    {
-                        let listed = resume_marker_files(&dir);
-                        #[cfg(test)]
-                        let listed = if refuse_listing {
-                            Err(io::Error::other("the listing was refused"))
-                        } else {
-                            listed
-                        };
-                        listed
-                    }
-                    .unwrap_or_default()
-                        .into_iter()
-                        .filter(|(_, _, partial)| !partial)
-                        .map(|(_, id, _)| id),
-                )
-                .collect();
-            remove_orphan_given(&dir, known.iter().copied());
+            let listed = resume_marker_files(&dir);
+            #[cfg(test)]
+            let listed = if refuse_listing {
+                Err(io::Error::other("the listing was refused"))
+            } else {
+                listed
+            };
+            let known: Option<HashSet<SessionId>> = match listed {
+                Ok(files) => Some(
+                    sessions
+                        .iter()
+                        .map(|record| record.body.id)
+                        .chain(starting.iter().copied())
+                        .chain(
+                            files
+                                .into_iter()
+                                .filter(|(_, _, partial)| !partial)
+                                .map(|(_, id, _)| id),
+                        )
+                        .collect(),
+                ),
+                Err(error) => {
+                    tracing::warn!(dir = %dir.display(), %error, "the resume markers cannot be listed, so no orphaned files are removed");
+                    None
+                }
+            };
+            if let Some(known) = &known {
+                remove_orphan_given(&dir, known.iter().copied());
+            }
             for record in sessions {
                 let done = match record.body.state {
                     // Its exit was applied once its files are gone: `event` removes them then.
@@ -1135,7 +1131,9 @@ impl Inner {
             Ok(((open, cursor), known))
         })
         .await?;
-        let _ = blocking(move || remove_orphan_skills(&held, &swept, &known)).await;
+        if let Some(known) = known {
+            let _ = blocking(move || remove_orphan_skills(&held, &swept, &known)).await;
+        }
         Ok(open)
     }
 
@@ -1531,6 +1529,21 @@ impl Inner {
         work: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, SessionError> {
         Ok(SharedStore::from(self.store.clone()).run(work).await?)
+    }
+
+    async fn abandon(
+        &self,
+        id: SessionId,
+        body: tokio::sync::MutexGuard<'_, Session>,
+        terminal: Option<TerminalId>,
+    ) {
+        lock(&self.live).remove(&id);
+        lock(&self.factory).forget(id);
+        drop(body);
+        if let Some(terminal) = terminal {
+            let _ = self.terminals.close(terminal).await;
+        }
+        self.discard(id).await;
     }
 
     async fn discard(&self, id: SessionId) {
@@ -2085,17 +2098,17 @@ fn read_resume_marker(path: &Path, id: SessionId) -> io::Result<Option<Session>>
         .filter(|body| body.id == id))
 }
 
-type Leftovers = (Vec<(PathBuf, Session)>, Option<io::Error>);
+type Leftovers = (Vec<(PathBuf, Session)>, Vec<(Option<SessionId>, io::Error)>);
 
 fn leftover_markers(dir: &Path, starting: &HashSet<SessionId>, tidy: bool) -> Leftovers {
     let files = match resume_marker_files(dir) {
         Ok(files) => files,
         Err(error) => {
             tracing::warn!(dir = %dir.display(), %error, "the resume markers cannot be listed");
-            return (Vec::new(), Some(error));
+            return (Vec::new(), vec![(None, error)]);
         }
     };
-    let (mut found, mut unread) = (Vec::new(), None);
+    let (mut found, mut unread) = (Vec::new(), Vec::new());
     for (path, id, partial) in files {
         if starting.contains(&id) || (partial && !tidy) {
             continue;
@@ -2113,7 +2126,7 @@ fn leftover_markers(dir: &Path, starting: &HashSet<SessionId>, tidy: bool) -> Le
             Ok(None) => {}
             Err(error) => {
                 tracing::warn!(session = %id, %error, "the resume marker cannot be read, so it is kept");
-                unread = Some(error);
+                unread.push((Some(id), error));
             }
         }
     }

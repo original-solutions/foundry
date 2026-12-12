@@ -182,7 +182,7 @@ impl Sessions {
                 let replacement = store
                     .sessions_of(me)?
                     .into_iter()
-                    .filter(|r| !r.deleted && r.body.resumed_from == Some(id))
+                    .filter(|r| r.body.resumed_from == Some(id))
                     .max_by_key(|r| r.version);
                 let Some(replacement) = replacement else {
                     return Ok(None);
@@ -252,7 +252,8 @@ impl Inner {
     async fn recover_resumed_from(self: &Arc<Self>, from: SessionId) -> Result<bool, SessionError> {
         let dir = self.dir.clone();
         let starting: HashSet<SessionId> = lock(&self.live).keys().copied().collect();
-        let (found, unread) = blocking(move || leftover_markers(&dir, &starting, false)).await?;
+        let (found, mut unread) =
+            blocking(move || leftover_markers(&dir, &starting, false)).await?;
         let mut recovered = false;
         for (path, body) in found {
             if body.resumed_from != Some(from) {
@@ -268,13 +269,37 @@ impl Inner {
                 tracing::warn!(session = %id, %error, "the resume marker was not removed after its record was written");
             }
         }
-        match unread {
-            Some(source) if !recovered => Err(SessionError::Io {
-                what: format!("{}: read the resume markers", self.dir.display()),
-                source,
-            }),
-            _ => Ok(recovered),
+        if recovered || unread.is_empty() {
+            return Ok(recovered);
         }
+        let me = self.me;
+        let ids: Vec<Option<SessionId>> = unread.iter().map(|(id, _)| *id).collect();
+        let unrecorded = self
+            .on_store(move |store| {
+                for (at, id) in ids.into_iter().enumerate() {
+                    let recorded = match id {
+                        Some(id) => store.session(id)?.is_some_and(|record| record.owner == me),
+                        None => false,
+                    };
+                    if !recorded {
+                        return Ok(Some(at));
+                    }
+                }
+                Ok(None)
+            })
+            .await?;
+        let Some(at) = unrecorded else {
+            return Ok(false);
+        };
+        let (id, source) = unread.swap_remove(at);
+        let what = match id {
+            Some(id) => format!(
+                "{}: read the resume marker of session {id}",
+                self.dir.display()
+            ),
+            None => format!("{}: read the resume markers", self.dir.display()),
+        };
+        Err(SessionError::Io { what, source })
     }
 
     async fn pick_up(self: &Arc<Self>, session: Session) -> Result<(), SessionError> {
