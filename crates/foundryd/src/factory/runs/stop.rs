@@ -373,7 +373,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
     // A closed issue is a person's move, or the run's own merge, before the stop is carried out:
     // read live, since the stop must not rest on the snapshot.
     let closing = closed_issue_live(ctx, run, &seen)?;
-    let unreachable = session_unreachable(ctx, run, &events, &at);
+    let unreachable = session_unreachable(ctx, run, &events, at.worktree.as_deref());
     let bare;
     let session_seen = if unreachable {
         bare = without_session(&seen);
@@ -459,17 +459,13 @@ fn finish_begun(
 /// Whether the machine of the workspace the run's session is in has been unreachable for as
 /// long as its machine's workspaces are given up on: nothing is asked of it, and it ends its
 /// own factory sessions when it is heard from again.
-fn session_unreachable(
+pub(super) fn session_unreachable(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
-    at: &Progress,
+    worktree: Option<&str>,
 ) -> bool {
-    let Some(id) = at
-        .worktree
-        .as_deref()
-        .and_then(|worktree| workspace_id(worktree).ok())
-    else {
+    let Some(id) = worktree.and_then(|worktree| workspace_id(worktree).ok()) else {
         return false;
     };
     live_workspaces(ctx, run, events)
@@ -484,7 +480,7 @@ fn forget_unreachable_session(
     events: &[RunEvent],
     at: &mut Progress,
 ) {
-    if session_unreachable(ctx, run, events, at) {
+    if session_unreachable(ctx, run, events, at.worktree.as_deref()) {
         at.worktree = None;
     }
 }
@@ -849,7 +845,7 @@ fn wind_up(
         {
             match ctx.end_sessions(live.id) {
                 Ok(()) => {}
-                Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {}
+                Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
                 Err(RunError::Worker(WorkerError::Unreachable(_))) => {
                     return Ok(Wound::Waiting(vec![live.id]));
                 }
@@ -881,11 +877,6 @@ enum Archived {
     Done,
     Left,
     Waiting,
-}
-
-/// Whether the worker's answer to an archive is P1's "is not a live workspace of this machine".
-fn not_live(said: &str) -> bool {
-    said.contains("is not a live workspace of this machine")
 }
 
 /// One workspace archived by force. With `log` (a run not finished) the intent is recorded
@@ -922,7 +913,7 @@ fn archive_one(
     }
     match ctx.archive(live.id) {
         Ok(()) => {}
-        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {}
+        Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
         Err(RunError::Worker(WorkerError::Unreachable(_))) => return Ok(Archived::Waiting),
         Err(error) => return Err(error),
     }

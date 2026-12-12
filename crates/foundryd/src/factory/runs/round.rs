@@ -96,8 +96,7 @@ pub(super) fn archive_old(
     if let Some(old) = old {
         match ctx.archive(old) {
             Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
-            Err(RunError::Worker(WorkerError::Failed(said)))
-                if said.contains("is not a live workspace of this machine") => {}
+            Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
             Err(error) => return Err(error),
         }
     }
@@ -162,7 +161,28 @@ pub(super) struct RoundLaunch<'a> {
     pub(super) with_launch: Option<(Event, Cause)>,
 }
 
-const ARCHIVED_TRIES: usize = 3;
+const WORKSPACE_TRIES: usize = 3;
+
+fn give_up(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    kind: RoundKind,
+    k: u32,
+    target: Target,
+) -> Result<RoundStep, RunError> {
+    note_step(
+        ctx,
+        run,
+        kind,
+        &Step::RoundMachineGivenUp {
+            kind,
+            k,
+            machine: Some(target.to_string()),
+        },
+        kind.machine_given_up().trim_end(),
+    )?;
+    Ok(RoundStep::GivenUp)
+}
 
 fn give_up_archived(
     ctx: &RunContext<'_>,
@@ -180,7 +200,7 @@ fn give_up_archived(
             matches!(Step::parse(step), Step::RoundWorkspace { kind: of, k: round, .. } if of == kind && round == k)
         })
         .count();
-    if tries >= ARCHIVED_TRIES {
+    if tries >= WORKSPACE_TRIES {
         return Ok(RoundStep::Stuck {
             code: launch_failed(kind),
             stop: Stop {
@@ -192,18 +212,7 @@ fn give_up_archived(
             },
         });
     }
-    note_step(
-        ctx,
-        run,
-        kind,
-        &Step::RoundMachineGivenUp {
-            kind,
-            k,
-            machine: Some(target.to_string()),
-        },
-        kind.machine_given_up().trim_end(),
-    )?;
-    Ok(RoundStep::GivenUp)
+    give_up(ctx, run, kind, k, target)
 }
 
 #[derive(Debug)]
@@ -244,18 +253,7 @@ pub(super) fn carry_on(
         _ => Some(fleet_machine(target)?),
     };
     if machine.is_some_and(|machine| unreachable_long(ctx, machine)) {
-        note_step(
-            ctx,
-            run,
-            kind,
-            &Step::RoundMachineGivenUp {
-                kind,
-                k,
-                machine: Some(target.to_string()),
-            },
-            kind.machine_given_up().trim_end(),
-        )?;
-        return Ok(RoundStep::GivenUp);
+        return give_up(ctx, run, kind, k, target);
     }
     let named = ctx.view.workspaces_named(ctx.project.id, &name);
     let record = match workspace {
@@ -778,6 +776,25 @@ mod tests {
                     );
                 }
             }
+        }
+
+        #[test]
+        fn an_archive_that_fails_for_another_reason_is_an_error() {
+            let old = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+            let rig = Rig::new();
+            rig.worker
+                .on_archive(Err(WorkerError::Failed("the worktree is busy".into())));
+            assert!(
+                archive_old(
+                    &rig.ctx(),
+                    &run_id(1),
+                    RoundKind::Feedback,
+                    Some(old),
+                    1,
+                    Records::Asked
+                )
+                .is_err()
+            );
         }
     }
 }

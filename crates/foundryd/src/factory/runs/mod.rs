@@ -1616,6 +1616,10 @@ pub fn workspace_id(text: &str) -> Result<WorkspaceId, RunError> {
         .map_err(|_| RunError::Invalid(format!("the ledger's workspace id {text:?} is not an id")))
 }
 
+pub(super) fn not_live(said: &str) -> bool {
+    said.contains("is not a live workspace of this machine")
+}
+
 /// What the run tests share: GitHub in memory, the worker's fake, a ledger in a store of its
 /// own and a context built from them.
 #[cfg(test)]

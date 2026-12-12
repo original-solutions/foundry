@@ -439,7 +439,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     if decided {
         return skip(Skip::Relaunching);
     }
-    let (Some(thread), Some(first)) = (&seen.thread_id, events.first()) else {
+    let (Some(thread), Some(first)) = (seen.thread_id.clone(), events.first()) else {
         return skip(Skip::NoSession);
     };
     // `state_changed` is the commit marker, so a stuck decision or posted questions without it
@@ -452,6 +452,16 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         || seen.questions_posted
     {
         return skip(Skip::NotBuilding);
+    }
+    let mut seen = seen;
+    let mut pending = pending_send(&seen, "")
+        .filter(|key| key.starts_with("forward-"))
+        .map(str::to_owned);
+    if let Some(key) = &pending
+        && (seen.owed_send().is_some() || seen.pr_reported || super::gating::gate_running(&events))
+    {
+        settle_forward(ctx, run, &mut seen, session_id(&thread)?, key)?;
+        pending = None;
     }
     // The gate infers that a send-back reached the session from what the session did after it,
     // so a message waits until the gate has sent the failure and recorded it.
@@ -482,7 +492,8 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         skipped: None,
         held_back,
     };
-    if let Some(updated_at) = &watched
+    if pending.is_none()
+        && let Some(updated_at) = &watched
         && ctx.reads().activity_holds(run, updated_at, now)
     {
         return Ok(done(0, false, false));
@@ -510,7 +521,23 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
             .chain(drops.iter().map(|dropped| drop_notice(ctx, issue, dropped)))
             .collect()
     };
-    if comments.is_empty() && body_edit.is_none() {
+    // The comments in order, then the edit; but a message whose send may have been typed and is
+    // not known typed goes first, since no other goes before it is known.
+    let mut queue: Vec<Outgoing<'_>> = comments.iter().map(Outgoing::Comment).collect();
+    queue.extend(body_edit.as_ref().map(Outgoing::Edit));
+    if let Some(key) = pending.take() {
+        match queue.iter().position(|item| item.key() == key) {
+            Some(at) => {
+                let item = queue.remove(at);
+                queue.insert(0, item);
+                pending = Some(key);
+            }
+            None => {
+                settle_forward(ctx, run, &mut seen, session_id(&thread)?, &key)?;
+            }
+        }
+    }
+    if queue.is_empty() {
         tell_issue(ctx, run, &notices(Vec::new()))?;
         if let Some(updated_at) = &watched {
             ctx.reads().keep_activity(run, updated_at, now);
@@ -519,7 +546,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     // Something is to be sent: to a session the fleet shows, and only when it can take a
     // message now.
-    let session = session_id(thread)?;
+    let session = session_id(&thread)?;
     if ctx.view.session_state(session).is_none() {
         return skip(Skip::SessionGone);
     }
@@ -530,22 +557,6 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     let mut at = progress_from(run, CauseStep::Forward, &seen, State::Building);
     let mut refused: Vec<Notice> = Vec::new();
     let (mut sent, mut edit_sent, mut held_back) = (0, false, false);
-    // The comments in order, then the edit; but a message whose send may have been typed and is
-    // not known typed goes first, since no other goes before it is known.
-    let mut queue: Vec<Outgoing<'_>> = comments.iter().map(Outgoing::Comment).collect();
-    queue.extend(body_edit.as_ref().map(Outgoing::Edit));
-    let pending = pending_send(&seen, "")
-        .filter(|key| key.starts_with("forward-"))
-        .map(str::to_owned);
-    if let Some(pending) = &pending {
-        match queue.iter().position(|item| item.key() == *pending) {
-            Some(at) => {
-                let item = queue.remove(at);
-                queue.insert(0, item);
-            }
-            None => settle_forward(ctx, run, &mut at.seen, session, pending)?,
-        }
-    }
     // One message goes in per pass: the count of prompts the next send is guarded by is read
     // from the fleet, which shows it a pass later.
     for item in queue {
@@ -603,8 +614,10 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                 break;
             }
             Sent::Refused => {
-                if pending.as_deref() == Some(item.key().as_str()) {
-                    settle_forward(ctx, run, &mut at.seen, session, &item.key())?;
+                if pending.as_deref() == Some(item.key().as_str())
+                    && settle_forward(ctx, run, &mut at.seen, session, &item.key())?
+                {
+                    continue;
                 }
                 refused.push(match item {
                     Outgoing::Comment(comment) => drop_notice(
@@ -641,9 +654,9 @@ fn settle_forward(
     seen: &mut Seen,
     session: SessionId,
     key: &str,
-) -> Result<(), RunError> {
+) -> Result<bool, RunError> {
     let Some(sent) = seen.sends.get_mut(key) else {
-        return Ok(());
+        return Ok(false);
     };
     if ctx
         .view
@@ -652,7 +665,7 @@ fn settle_forward(
     {
         record_send_typed(ctx, run, CauseStep::Forward, key)?;
         sent.typed = true;
-        return Ok(());
+        return Ok(true);
     }
     for _ in sent.refused..sent.tries {
         ctx.write_step(
@@ -664,7 +677,7 @@ fn settle_forward(
         )?;
     }
     sent.refused = sent.tries;
-    Ok(())
+    Ok(false)
 }
 
 /// A message that is to go into the session.
@@ -1088,13 +1101,11 @@ fn live_workspace(
 }
 
 fn forgiving(ctx: &RunContext<'_>, run: &RunId, events: &[RunEvent], seen: &Seen) -> Seen {
-    let gone = seen
+    let worktree = seen
         .current
         .as_ref()
-        .and_then(|current| workspace_id(&current.workspace).ok())
-        .and_then(|id| live_workspace(ctx, run, events, id))
-        .is_some_and(|live| live.gone(ctx));
-    if gone {
+        .map(|current| current.workspace.as_str());
+    if super::stop::session_unreachable(ctx, run, events, worktree) {
         seen.nothing_live()
     } else {
         seen.clone()
@@ -1187,7 +1198,7 @@ fn read_and_decide(
         if !log.found {
             return Ok(FeedbackStep::None);
         }
-        if let Some(reason) = cannot_start(ctx, shared, slots, reserved) {
+        if let Err(reason) = room_to_start(ctx, shared, slots, reserved) {
             return Ok(FeedbackStep::Waiting { reason });
         }
     }
@@ -1208,10 +1219,13 @@ fn read_and_decide(
     }
     // A round that cannot start writes the read's step and nothing else: the items are not
     // kept, and are read again when the next read is due or a slot and a machine are free.
-    if let Some(reason) = cannot_start(ctx, shared, slots, reserved) {
-        record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
-        return Ok(FeedbackStep::Waiting { reason });
-    }
+    let placed = match room_to_start(ctx, shared, slots, reserved) {
+        Ok(placed) => placed,
+        Err(reason) => {
+            record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
+            return Ok(FeedbackStep::Waiting { reason });
+        }
+    };
     record_read(ctx, run, generation, now, None)?;
 
     let issue = run.issue();
@@ -1240,7 +1254,11 @@ fn read_and_decide(
         };
         return stuck(ctx, run, &mut at, STUCK_BRANCH, stop);
     }
-    let Ok(target) = place_round(ctx, shared, reserved) else {
+    let placed = match placed {
+        Target::Host(_) => Ok(placed),
+        Target::Machine(_) => place_round(ctx, shared, reserved),
+    };
+    let Ok(target) = placed else {
         return Ok(FeedbackStep::Waiting {
             reason: NO_MACHINE.into(),
         });
@@ -1292,20 +1310,18 @@ fn read_and_decide(
     })
 }
 
-/// Why a round cannot start now: no run slot is free, or placement has no machine for its
-/// session. Nothing is taken and nothing is reserved.
-fn cannot_start(
+/// Where a round could start now, or why it cannot: no run slot is free, or placement has no
+/// machine for its session. Nothing is taken and nothing is reserved.
+fn room_to_start(
     ctx: &RunContext<'_>,
     shared: &SharedSettings,
     slots: &Slots,
     reserved: &Reserved,
-) -> Option<String> {
+) -> Result<Target, String> {
     if slots.runs_free == 0 {
-        return Some(NO_SLOT.into());
+        return Err(NO_SLOT.into());
     }
-    place_round(ctx, shared, &mut reserved.counting())
-        .err()
-        .map(|reasons| waiting_reason(&reasons))
+    place_round(ctx, shared, &mut reserved.counting()).map_err(|reasons| waiting_reason(&reasons))
 }
 
 fn place_round(
@@ -7445,6 +7461,99 @@ mod tests {
             assert_eq!(pending_send(&world.seen(), ""), None);
         }
 
+        fn settled_refused(world: &World) -> bool {
+            world
+                .steps()
+                .contains(&"send-refused forward-comment 101".to_owned())
+                && pending_send(&world.seen(), "").is_none()
+        }
+
+        #[test]
+        fn a_pending_send_is_settled_when_the_run_stops_taking_comments() {
+            for held in ["pr", "gate", "send-back"] {
+                let world = forwarding();
+                a_failed_send_of_comment_101(&world);
+                match held {
+                    "pr" => world.rig.write(
+                        &world.run,
+                        Event::PrOpened {
+                            pr: 12,
+                            url: URL12.into(),
+                        },
+                    ),
+                    "gate" => world.rig.step(
+                        &world.run,
+                        &format!("gate-requested 1 1 {HEAD} {HEAD} {}", Target::Machine(m1())),
+                    ),
+                    _ => world.rig.step(&world.run, "gate-sending 1 1"),
+                }
+                assert!(forward_in(&world).skipped.is_some(), "{held}");
+                assert!(settled_refused(&world), "{held}: {:?}", world.steps());
+                assert_eq!(sends(&world), 1, "{held}");
+            }
+        }
+
+        #[test]
+        fn a_pending_send_of_a_deleted_comment_is_settled_when_nothing_else_is_queued() {
+            let world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            script(&world, Vec::new(), None);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert!(settled_refused(&world), "{:?}", world.steps());
+        }
+
+        #[test]
+        fn a_pending_send_is_settled_while_the_issue_activity_is_held() {
+            let mut world = forwarding();
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            a_failed_send_of_comment_101(&world);
+            world
+                .ctx()
+                .reads()
+                .keep_activity(&world.run, UPDATED, world.ctx().clock.now());
+            script(&world, Vec::new(), None);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert!(settled_refused(&world), "{:?}", world.steps());
+        }
+
+        #[test]
+        fn a_pending_send_of_another_kind_is_left_to_its_owner() {
+            let world = forwarding();
+            world
+                .rig
+                .step(&world.run, "send-intent result-line-reminder 1 1");
+            script(&world, vec![bare_comment("102", "tom", "two")], None);
+            allow(&world, 1);
+            let _ = forward(&world.ctx(), &world.run);
+            assert!(
+                !world
+                    .steps()
+                    .iter()
+                    .any(|step| step.starts_with("send-refused result-line-reminder"))
+            );
+            assert_eq!(
+                pending_send(&world.seen(), ""),
+                Some("result-line-reminder 1")
+            );
+            assert_eq!(sends(&world), 0);
+        }
+
+        #[test]
+        fn a_retry_refused_after_the_session_counted_it_drops_nothing() {
+            let mut world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            world.rig.view = building_view(SessionState::Idle, Some((1, 2)));
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
+            allow(&world, 1);
+            let _ = forward(&world.ctx(), &world.run);
+            assert!(
+                world.steps_of("comment-dropped").is_empty(),
+                "{:?}",
+                world.steps()
+            );
+        }
+
         #[test]
         fn a_pending_send_whose_retry_is_refused_does_not_hold_the_next_comment() {
             let world = forwarding();
@@ -7520,6 +7629,28 @@ mod tests {
         }
 
         #[test]
+        fn a_failed_setup_ends_the_round_session_while_the_round_machine_answers() {
+            let world = round_in_setup();
+            world.rig.step(
+                &world.run,
+                &format!(
+                    "stuck-stop {{\"code\":\"{STUCK_SETUP}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}"
+                ),
+            );
+            assert!(matches!(
+                world.try_go().unwrap(),
+                FeedbackStep::Stuck { .. }
+            ));
+            assert!(
+                world
+                    .rig
+                    .worker
+                    .calls()
+                    .contains(&Call::EndSessions { workspace: fresh() })
+            );
+        }
+
+        #[test]
         fn a_project_on_a_host_places_its_round_on_the_host() {
             let world = vims_world();
             let host = Host { online: true };
@@ -7540,6 +7671,17 @@ mod tests {
                     ..
                 }
             )));
+        }
+
+        #[test]
+        fn a_project_on_a_host_needs_no_fleet_machine_and_asks_the_host_for_room_once() {
+            let mut world = vims_world();
+            world.rig.view = StoreView::builder().build();
+            assert!(matches!(
+                on_vims(&world, &Host { online: true }).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            assert_eq!(world.rig.worker.rooms().len(), 1);
         }
 
         #[test]
