@@ -37,12 +37,6 @@
 //!    message is asked for again by count when the session is idle with no prompt a pass
 //!    later, under `resume-resending <k> <count>`.
 //!
-//! A claim whose named machine has been unreachable for 15 minutes with no workspace is carried
-//! on the same way ([`Placing::MovedClaim`]): [`placed`] records `claim-moved <machine>`, updates
-//! the status comment, asks for `fac/<N>-<attempt>` on the new machine with the checkout
-//! `start` decided, and records `workspace-created <id>`, which `start` then finds by id. No
-//! resume is spent.
-//!
 //! [`orphans`] lists the workspaces of a run that has moved on, on machines that are heard from
 //! again, for the pass to archive by force.
 //!
@@ -431,9 +425,7 @@ pub enum Wait {
 /// What the pass places a run for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placing {
-    /// The k-th resume workspace.
     Resume { resumes: u32 },
-    /// The build workspace of a claim whose machine is unreachable.
     MovedClaim { unreachable: MachineId },
 }
 
@@ -442,10 +434,6 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<ResumeStep, RunError
     pass(ctx, run, None)
 }
 
-/// [`advance`] after placement picked `target` for what [`ResumeStep::NeedsMachine`] asked.
-/// The target is recorded as a step before anything is asked of it, and a target already
-/// recorded for the resume stands. A call when nothing needs a machine is skipped, and a claim
-/// is never moved to the machine it is unreachable on.
 pub fn placed(ctx: &RunContext<'_>, run: &RunId, target: Target) -> Result<ResumeStep, RunError> {
     pass(ctx, run, Some(target))
 }
