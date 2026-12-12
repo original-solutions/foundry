@@ -15420,6 +15420,85 @@ mod pass_routing_recovery {
         );
     }
 
+    #[test]
+    fn a_building_run_whose_gate_is_in_flight_while_a_resume_has_it_forwards_no_comment() {
+        let mut rig = Rig::new();
+        let run = building_with_report(&mut rig);
+        write(
+            &rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(
+            &rig,
+            &run,
+            &format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+        );
+        write(
+            &rig,
+            &run,
+            Event::SessionInterrupted {
+                resumes: 1,
+                relaunch: false,
+                run_ordinal: Some(1),
+                branch: Some("fac/5-1".into()),
+                t3_error: None,
+                ended_in_pass: 1,
+            },
+        );
+        write(
+            &rig,
+            &run,
+            Event::SessionLaunched {
+                thread_id: SessionId(uuid::Uuid::from_u128(0x56)).to_string(),
+                worktree: None,
+                branch: Some("fac/5-1".into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: None,
+                base: Some("main".into()),
+                title: None,
+            },
+        );
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Working).at(2),
+            )
+            .build();
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.hub
+            .comment_as(5, "tom", "please also handle the empty case");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert_eq!(said, "build: Running");
+        let activity_reads = rig
+            .hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+            .count();
+        assert_eq!(activity_reads, 0, "{said}");
+    }
+
     fn finish(rig: &Rig, run: &RunId) {
         write(
             rig,
