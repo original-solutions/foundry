@@ -16,5 +16,6 @@ A click on a session on the board opens a panel over its right side. It showed a
 ## Code
 
 - `web/src/BoardPeek.tsx`: `BoardPeek`
-- `web/src/BoardPeek.tsx`: `onKeyInside`
+- `web/src/usePeekEscape.ts`: `usePeekEscape`
+- `web/src/flow/FlowPeek.tsx`: `FlowPeek`
 - `web/src/Board.tsx`: `closePeek`

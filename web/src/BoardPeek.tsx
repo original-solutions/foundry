@@ -5,6 +5,7 @@ import { machineQuery } from "./api";
 import { branchOf, locate, type MachineView } from "./fleet";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { TerminalPane } from "./TerminalPane";
+import { usePeekEscape } from "./usePeekEscape";
 
 export const BoardPeeking = createContext<{ peeked?: string; peek: (terminal: string) => void } | undefined>(undefined);
 
@@ -31,27 +32,15 @@ export function BoardPeek({ terminal, machines, onClose }: { terminal: string; m
     },
     [],
   );
+  usePeekEscape(panel, onClose);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    const onKeyInside = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !(event.target instanceof Node) || !panel.current?.contains(event.target)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    };
     const onPress = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (panel.current?.contains(target) || target?.closest?.("[data-peeks]")) return;
       onClose();
     };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("keydown", onKeyInside, true);
     document.addEventListener("pointerdown", onPress);
     return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keydown", onKeyInside, true);
       document.removeEventListener("pointerdown", onPress);
     };
   }, [onClose]);
