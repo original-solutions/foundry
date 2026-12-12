@@ -4,10 +4,10 @@ use super::progress::step_text;
 use crate::factory::ledger::steps::Step;
 
 pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
-    let mut steps = events
-        .iter()
-        .rev()
-        .filter_map(|event| Some((activity_of(&Step::parse(&step_text(event)?)), event.ms)));
+    let mut steps = events.iter().rev().filter_map(|event| {
+        let step = Step::parse(&step_text(event)?);
+        (!aside(&step)).then(|| (activity_of(&step), event.ms))
+    });
     let Some((Some(activity), mut since)) = steps.next() else {
         return (None, None);
     };
@@ -18,6 +18,19 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
         since = ms;
     }
     (Some(activity), Some(since))
+}
+
+fn aside(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::ForwardWait { .. }
+            | Step::ForwardWaitCancelled { .. }
+            | Step::CommentRefused { .. }
+            | Step::CommentDropped { .. }
+            | Step::BodyEditRefused { .. }
+            | Step::BodyEditDropped { .. }
+            | Step::BodyEditForwarded { .. }
+    )
 }
 
 pub fn activity_of(step: &Step) -> Option<RunActivity> {
@@ -57,17 +70,23 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::InterruptionSent { .. }
         | Step::RateLimitedSent { .. }
         | Step::AgentDiedResumed { .. }
-        | Step::ResumeTurnFailing { .. }
         | Step::ResumeTurnAnswered { .. }
-        | Step::ResumeTurnWaiting { .. }
         | Step::ResumeTurnShown { .. } => Some(RunActivity::Building),
+        Step::ResumeTurnWaiting { .. } | Step::ResumeTurnFailing { .. } => {
+            Some(RunActivity::WaitingForTurn)
+        }
         Step::GateRequested { .. }
         | Step::GateCreated { .. }
-        | Step::GateUnseen { .. }
-        | Step::GateCouldNotRun { .. }
         | Step::GateHeadMoved { .. }
         | Step::GateMovedWhilePending { .. } => Some(RunActivity::GateRunning),
-        Step::GateWaiting { .. } | Step::GateQueued { .. } => Some(RunActivity::GateSlot),
+        Step::GateQueued { .. } => Some(RunActivity::GateSlot),
+        Step::GateCouldNotRun { .. }
+        | Step::GateWaiting { .. }
+        | Step::ReviewCouldNotRun { .. }
+        | Step::ReviewWaiting { .. } => Some(RunActivity::BackingOff),
+        Step::GateUnseen { .. } | Step::BuildSessionWaiting { .. } => {
+            Some(RunActivity::WaitingOnMachine)
+        }
         Step::GateSessionRequested { .. }
         | Step::GateSessionStarted { .. }
         | Step::GateSessionRetried { .. } => Some(RunActivity::GateSession),
@@ -77,34 +96,31 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ChecksSpent { .. }
         | Step::GateReceiptPassed { .. } => Some(RunActivity::Checks),
         Step::ReviewRequested { .. }
-        | Step::ReviewWaiting { .. }
         | Step::ReviewSaved { .. }
-        | Step::ReviewCouldNotRun { .. }
         | Step::ReviewSessionRequested { .. }
         | Step::ReviewSessionStarted { .. } => Some(RunActivity::Reviewing),
-        Step::GateReceiptFailed { .. }
-        | Step::GateFailing { .. }
-        | Step::GateSending { .. }
-        | Step::GateSessionStuck { .. } => Some(RunActivity::SendingBack),
+        Step::GateReceiptFailed { .. } | Step::GateFailing { .. } | Step::GateSending { .. } => {
+            Some(RunActivity::SendingBack)
+        }
+        Step::GateSessionStuck { .. } => Some(RunActivity::Unknown),
         Step::GatePassed { .. }
         | Step::ReviewPassed { .. }
         | Step::GateReadyMarked { .. }
         | Step::GateResultsCommenting { .. }
         | Step::GateResultsPosted
         | Step::GateEnded { .. }
-        | Step::GateArchiving { .. }
         | Step::GateArchived { .. }
-        | Step::GateArchiveWaiting { .. }
-        | Step::GateArchiveFailed { .. }
         | Step::GateLeft { .. }
         | Step::BuildSessionEnded
-        | Step::BuildSessionWaiting { .. }
         | Step::BuildSessionLeft { .. }
-        | Step::BuildArchiving
         | Step::BuildArchived
-        | Step::BuildArchiveFailed
-        | Step::BuildArchiveWaiting { .. }
         | Step::BuildLeft { .. } => Some(RunActivity::Finishing),
+        Step::GateArchiving { .. }
+        | Step::BuildArchiving
+        | Step::GateArchiveWaiting { .. }
+        | Step::GateArchiveFailed { .. }
+        | Step::BuildArchiveWaiting { .. }
+        | Step::BuildArchiveFailed => Some(RunActivity::Archiving),
         Step::ReconcileSessionEnded
         | Step::ReconcileArchiving { .. }
         | Step::ReconcileArchived { .. }
@@ -188,7 +204,7 @@ mod tests {
                 &format!("gate-requested 1 1 {HEAD} main fleet"),
                 Some(RunActivity::GateRunning),
             ),
-            ("gate-waiting 2", Some(RunActivity::GateSlot)),
+            ("gate-waiting 2", Some(RunActivity::BackingOff)),
             (
                 "gate-queued 1 gate 1700000000000",
                 Some(RunActivity::GateSlot),
@@ -206,7 +222,7 @@ mod tests {
             ("checks-waiting 6 3827778", Some(RunActivity::Checks)),
             ("checks-rereading 1 6 3827778", Some(RunActivity::Checks)),
             ("checks-spent 600000", Some(RunActivity::Checks)),
-            ("review-waiting 1", Some(RunActivity::Reviewing)),
+            ("review-waiting 1", Some(RunActivity::BackingOff)),
             (
                 "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02",
                 Some(RunActivity::Reviewing),
@@ -218,8 +234,8 @@ mod tests {
                 &format!("gate-passed {HEAD} 1"),
                 Some(RunActivity::Finishing),
             ),
-            ("gate-archive-failed 1", Some(RunActivity::Finishing)),
-            ("build-archiving", Some(RunActivity::Finishing)),
+            ("gate-archive-failed 1", Some(RunActivity::Archiving)),
+            ("build-archiving", Some(RunActivity::Archiving)),
             ("build-session-ended", Some(RunActivity::Finishing)),
             ("feedback-read 6 3827778", None),
             ("stuck-stop gate", None),
@@ -261,6 +277,282 @@ mod tests {
             step(10, &format!("gate-passed {HEAD} 1")),
             step(20, "feedback-read 6 3827778"),
         ];
+        assert_eq!(activity_now(&events), (None, None));
+    }
+}
+
+#[cfg(test)]
+mod truthful_activities {
+    use foundry_proto::factory::{RunActivity, RunEvent, RunId};
+    use foundry_proto::ids::SessionId;
+
+    use super::{activity_now, activity_of};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::{SessionStuck, Step};
+
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+
+    fn session() -> SessionId {
+        SessionId(uuid::Uuid::parse_str("5b0f8a52-7c4e-4a8e-9d55-0b5e8f1f6a10").unwrap())
+    }
+
+    fn step(ms: u64, step: &Step) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("o/foundry", 7, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn assert_maps(rows: Vec<(Step, Option<RunActivity>)>) {
+        for (step, activity) in rows {
+            assert_eq!(activity_of(&step), activity, "{step:?}");
+            assert_eq!(
+                activity_of(&Step::parse(&step.to_string())),
+                activity,
+                "{step} parsed as {:?}",
+                Step::parse(&step.to_string())
+            );
+        }
+    }
+
+    fn could_not_run(review: bool) -> Step {
+        let (attempt, k, failures, wait, reason) =
+            (1, 2, 1, "3".to_owned(), "its machine is gone".to_owned());
+        if review {
+            Step::ReviewCouldNotRun {
+                attempt,
+                k,
+                failures,
+                wait,
+                reason,
+            }
+        } else {
+            Step::GateCouldNotRun {
+                attempt,
+                k,
+                failures,
+                wait,
+                reason,
+            }
+        }
+    }
+
+    fn checks() -> Step {
+        Step::ChecksWaiting {
+            generation: 6,
+            ms: 3827778,
+        }
+    }
+
+    fn side_effects() -> Vec<Step> {
+        let at = "2026-12-02T09:10:00Z".to_owned();
+        vec![
+            Step::ForwardWait { k: 2 },
+            Step::ForwardWaitCancelled { k: 2 },
+            Step::CommentRefused {
+                id: "7340045757".into(),
+            },
+            Step::CommentDropped {
+                id: "7340045757".into(),
+            },
+            Step::BodyEditRefused {
+                edited_at: at.clone(),
+            },
+            Step::BodyEditDropped {
+                edited_at: at.clone(),
+            },
+            Step::BodyEditForwarded { edited_at: at },
+        ]
+    }
+
+    #[test]
+    fn a_gate_or_review_that_could_not_run_is_backing_off() {
+        assert_maps(vec![
+            (could_not_run(false), Some(RunActivity::BackingOff)),
+            (could_not_run(true), Some(RunActivity::BackingOff)),
+            (
+                Step::GateWaiting {
+                    failures: "2".into(),
+                },
+                Some(RunActivity::BackingOff),
+            ),
+            (
+                Step::ReviewWaiting {
+                    failures: "1".into(),
+                },
+                Some(RunActivity::BackingOff),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn only_a_queued_gate_waits_for_a_gate_machine() {
+        assert_maps(vec![
+            (
+                Step::GateQueued {
+                    attempt: 1,
+                    review: false,
+                    ms: 1_700_000_000_000,
+                },
+                Some(RunActivity::GateSlot),
+            ),
+            (
+                Step::GateQueued {
+                    attempt: 2,
+                    review: true,
+                    ms: 0,
+                },
+                Some(RunActivity::GateSlot),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn archiving_a_gate_or_build_workspace_is_archiving() {
+        assert_maps(vec![
+            (Step::GateArchiving { k: 1 }, Some(RunActivity::Archiving)),
+            (Step::BuildArchiving, Some(RunActivity::Archiving)),
+            (
+                Step::GateArchiveWaiting {
+                    k: 1,
+                    generation: 2,
+                    ms: 5_000,
+                },
+                Some(RunActivity::Archiving),
+            ),
+            (
+                Step::GateArchiveFailed { k: 1 },
+                Some(RunActivity::Archiving),
+            ),
+            (
+                Step::BuildArchiveWaiting {
+                    generation: 2,
+                    ms: 5_000,
+                },
+                Some(RunActivity::Archiving),
+            ),
+            (Step::BuildArchiveFailed, Some(RunActivity::Archiving)),
+        ]);
+    }
+
+    #[test]
+    fn an_unseen_gate_or_a_waiting_build_session_is_waiting_on_its_machine() {
+        assert_maps(vec![
+            (
+                Step::GateUnseen { k: 1 },
+                Some(RunActivity::WaitingOnMachine),
+            ),
+            (
+                Step::BuildSessionWaiting {
+                    generation: 2,
+                    ms: 5_000,
+                },
+                Some(RunActivity::WaitingOnMachine),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_resume_turn_waiting_or_failing_is_waiting_for_its_turn() {
+        assert_maps(vec![
+            (
+                Step::ResumeTurnWaiting {
+                    session: session(),
+                    turn: 3,
+                    generation: 2,
+                    ms: 5_000,
+                },
+                Some(RunActivity::WaitingForTurn),
+            ),
+            (
+                Step::ResumeTurnFailing {
+                    session: session(),
+                    turn: 3,
+                    generation: 2,
+                    ms: 5_000,
+                },
+                Some(RunActivity::WaitingForTurn),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_gate_session_gone_stuck_is_not_sending_findings_back() {
+        assert_maps(vec![
+            (
+                Step::GateSessionStuck {
+                    attempt: 1,
+                    k: 2,
+                    verdict: SessionStuck::Wrote,
+                },
+                Some(RunActivity::Unknown),
+            ),
+            (
+                Step::GateSessionStuck {
+                    attempt: 1,
+                    k: 2,
+                    verdict: SessionStuck::Waited,
+                },
+                Some(RunActivity::Unknown),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_forwarded_comment_keeps_the_active_phase_and_its_start() {
+        for aside in side_effects() {
+            let events = [step(10, &checks()), step(20, &checks()), step(30, &aside)];
+            assert_eq!(
+                activity_now(&events),
+                (Some(RunActivity::Checks), Some(10)),
+                "{aside}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_trail_runs_on_across_side_effect_steps() {
+        let mut events = vec![step(10, &checks())];
+        for (n, aside) in side_effects().iter().enumerate() {
+            events.push(step(20 + n as u64, aside));
+        }
+        events.push(step(100, &checks()));
+        assert_eq!(activity_now(&events), (Some(RunActivity::Checks), Some(10)));
+    }
+
+    #[test]
+    fn a_side_effect_step_does_not_join_two_different_phases() {
+        let events = [
+            step(10, &checks()),
+            step(
+                15,
+                &Step::GatePassed {
+                    sha: HEAD.into(),
+                    n: 1,
+                },
+            ),
+            step(20, &Step::ForwardWait { k: 1 }),
+            step(30, &checks()),
+        ];
+        assert_eq!(activity_now(&events), (Some(RunActivity::Checks), Some(30)));
+    }
+
+    #[test]
+    fn a_run_whose_only_steps_are_side_effects_has_no_activity() {
+        let events: Vec<RunEvent> = side_effects()
+            .iter()
+            .enumerate()
+            .map(|(n, aside)| step(n as u64, aside))
+            .collect();
         assert_eq!(activity_now(&events), (None, None));
     }
 }
