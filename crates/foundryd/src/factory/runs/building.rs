@@ -115,9 +115,9 @@ use super::start::{self, StartStep};
 use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, abandon,
     apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run, finish_building,
-    finish_decision, finish_reason, go_stuck, machine_gone, pending_send, progress_from,
-    record_send_typed, recorded_decision, recorded_reason, send_once, session_id, stop_session,
-    wind_up_orphaned, workspace_id,
+    finish_decision, finish_reason, go_stuck, machine_gone, orphaned, pending_send, progress_from,
+    record_send_typed, recorded_decision, recorded_reason, send_once, session_id,
+    settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, TrackerError};
@@ -249,8 +249,8 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
             )))
         };
     };
-    // The gate has the pull request: it finishes a recorded pass, and nothing here looks at
-    // the session or the pull request again.
+    // The gate has the pull request: it finishes a recorded pass, unless a send it owes the
+    // session finds the session waiting for a person, which is stuck below.
     let waits_on_owed = seen.owed_send().is_some()
         && session_id(&thread)
             .ok()
@@ -729,11 +729,23 @@ impl Step<'_, '_> {
                     return self.stuck(at, WRONG_ACCOUNT_CODE, stop);
                 }
                 if lacks_result_line(reason) && !reminded {
-                    // `send_once`'s rule (one message at a time to a session), applied before
-                    // the step that begins the reminder is written, so that a pass that cannot
-                    // send writes nothing.
-                    if pending_send(seen, &reminder_key(turn.turn)).is_some() {
-                        return Ok(BuildStep::Running);
+                    // `send_once`'s rule (one message at a time to a session, a passed one
+                    // settled), applied before the step that begins the reminder is written,
+                    // so that a pass that cannot send writes nothing.
+                    let key = reminder_key(turn.turn);
+                    if pending_send(&at.seen, &key).is_some() {
+                        let pending = settle_pending_sends(
+                            self.ctx,
+                            self.run,
+                            CauseStep::Advance,
+                            &at.seen,
+                            self.session,
+                            &key,
+                        )?;
+                        if pending.is_some() {
+                            return Ok(BuildStep::Running);
+                        }
+                        at.seen = self.ctx.seen(self.run)?;
                     }
                     self.ctx.write_step(
                         self.run,
@@ -1038,7 +1050,11 @@ fn time_limit_at(
         return skipped("was ended by its own merged pull request");
     }
     if matches!(seen.state, None | Some(State::Triage))
-        && let Some(code) = orphaned(ctx, run)?
+        && let Some(code) = orphaned(
+            ctx,
+            seen.state,
+            &ctx.tracker()?.issue(ctx.repo(), run.issue())?,
+        )
     {
         wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code)?;
         return Ok(LimitStep::Abandoned);
@@ -1057,24 +1073,6 @@ fn time_limit_at(
         go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)?,
         LimitStep::Stopped { reason },
     ))
-}
-
-fn orphaned(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<&'static str>, RunError> {
-    let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
-    let ours =
-        detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
-    Ok(
-        if !matches!(
-            detail.state,
-            Some(State::Ready | State::Triage | State::Building)
-        ) {
-            Some("label-removed")
-        } else if !detail.assignees.is_empty() && !ours {
-            Some("assignee-changed")
-        } else {
-            None
-        },
-    )
 }
 
 #[cfg(test)]

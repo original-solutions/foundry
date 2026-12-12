@@ -878,6 +878,28 @@ pub(super) fn pending_send<'a>(seen: &'a Seen, key: &str) -> Option<&'a str> {
         .map(|(other, _)| other.as_str())
 }
 
+pub(super) fn settle_pending_sends(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    step: CauseStep,
+    seen: &Seen,
+    session: SessionId,
+    key: &str,
+) -> Result<Option<String>, RunError> {
+    let prompts = ctx.view.session_turn(session).map(|turn| turn.prompts);
+    for (other, sent) in &seen.sends {
+        if other.as_str() == key || !sent.pending() {
+            continue;
+        }
+        if prompts.is_some_and(|prompts| prompts > sent.count) {
+            record_send_typed(ctx, run, step, other)?;
+            continue;
+        }
+        return Ok(Some(other.clone()));
+    }
+    Ok(None)
+}
+
 /// Records that the message under `key` is known typed: the step `send-typed <key>`, written
 /// by `step` of the runner.
 pub(super) fn record_send_typed(
@@ -907,9 +929,9 @@ pub(super) fn record_send_typed(
 ///   pending. Every later try of the key goes under that try's count, and a count risen above
 ///   it is the message typed. A later try's refusal is of that try only.
 /// - One message at a time per session: while a key is pending, a send of any other key waits
-///   ([`RunError::SendPending`] names it), so no other send can raise the count the pending one
-///   is judged by. A key stops being pending once it is known typed, or when its only tries were
-///   refused.
+///   ([`RunError::SendPending`] names it). A pending key the session's count has risen above is
+///   recorded typed first, and stops holding others back. A key also stops being pending once
+///   it is known typed, or when its only tries were refused.
 /// - A key with no try that may have typed reads the count anew, and a count risen above it is
 ///   other prompts: the risen count is recorded and the next pass sends under it.
 /// - No count, no send: a session the fleet shows no turn for waits
@@ -929,16 +951,8 @@ fn send_once(
     if before.is_some_and(|sent| sent.typed) {
         return Ok(());
     }
-    let prompts = ctx.view.session_turn(session).map(|turn| turn.prompts);
-    for (other, sent) in &at.seen.sends {
-        if other.as_str() == key || !sent.pending() {
-            continue;
-        }
-        if prompts.is_some_and(|prompts| prompts > sent.count) {
-            record_send_typed(ctx, &at.run, at.step, other)?;
-            continue;
-        }
-        return Err(RunError::SendPending { key: other.clone() });
+    if let Some(other) = settle_pending_sends(ctx, &at.run, at.step, &at.seen, session, key)? {
+        return Err(RunError::SendPending { key: other });
     }
     let may_have_typed = before.is_some_and(SendTries::may_have_typed);
     let count = match before {
@@ -1113,7 +1127,7 @@ pub fn stop_session(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError>
     };
     let workspace = workspace_id(workspace)?;
     if machine_gone(ctx, workspace, at.machine.as_deref()) {
-        return Ok(());
+        return ctx.held().map(drop);
     }
     ctx.end_sessions(workspace)
 }
@@ -1127,9 +1141,7 @@ pub(super) fn machine_gone(
         .session_of(workspace)
         .map(|session| session.owner)
         .or_else(|| machine.and_then(progress::parse_machine))
-        .is_some_and(|machine| {
-            ctx.view.unreachable_for(Target::Machine(machine)) >= progress::UNREACHABLE_FOR
-        })
+        .is_some_and(|machine| round::unreachable_long(ctx, machine))
 }
 
 /// Why a run goes stuck. `reason` is the public one: a fixed factory line, the only text that
@@ -1581,6 +1593,33 @@ pub fn abandon(
         None,
     )?;
     Ok(at.launch_sent && at.thread_id.is_none())
+}
+
+const LABEL_REMOVED_CODE: &str = "label-removed";
+const ASSIGNEE_CHANGED_CODE: &str = "assignee-changed";
+
+pub(super) fn orphaned(
+    ctx: &RunContext<'_>,
+    state: Option<State>,
+    detail: &IssueDetail,
+) -> Option<&'static str> {
+    let held = match detail.state {
+        Some(State::Triage | State::Building) => true,
+        Some(State::Ready) => state.is_none(),
+        _ => false,
+    };
+    let identity = ctx.project.identity();
+    if !held {
+        Some(LABEL_REMOVED_CODE)
+    } else if detail
+        .assignees
+        .iter()
+        .any(|login| !identity.is_own_login(login))
+    {
+        Some(ASSIGNEE_CHANGED_CODE)
+    } else {
+        None
+    }
 }
 
 pub(super) fn wind_up_orphaned(

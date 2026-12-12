@@ -40,7 +40,7 @@ use super::round::stuck_step;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
-    newest_own, progress_from, session_id, stop_session, wind_up_orphaned, workspace_id,
+    newest_own, orphaned, progress_from, session_id, stop_session, wind_up_orphaned, workspace_id,
 };
 use crate::factory::github::read::{
     is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
@@ -642,23 +642,15 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     let claimed_label = matches!(detail.state, Some(State::Triage | State::Building));
     let ours =
         detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
-    if seen.state == Some(State::Triage) {
-        let orphaned = if !claimed_label {
-            Some((
-                "label-removed",
-                "no longer holds factory:triage or factory:building",
-            ))
-        } else if !detail.assignees.is_empty() && !ours {
-            Some(("assignee-changed", "is assigned to someone else"))
-        } else {
-            None
-        };
-        if let Some((code, why)) = orphaned {
-            wind_up_orphaned(ctx, run, &seen, CauseStep::Start, code)?;
-            return Ok(StartStep::Released {
-                reason: format!("issue #{issue} {why}, so run {run} is wound up"),
-            });
-        }
+    if (seen.state == Some(State::Triage) || claimed_label)
+        && let Some(code) = orphaned(ctx, seen.state, &detail)
+    {
+        wind_up_orphaned(ctx, run, &seen, CauseStep::Start, code)?;
+        return Ok(StartStep::Released {
+            reason: format!(
+                "issue #{issue} is no longer held by the factory ({code}), so run {run} is wound up"
+            ),
+        });
     }
     if !claimed_label {
         if seen.state.is_none() && !holds_claim_label(&detail.labels) {
