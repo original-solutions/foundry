@@ -168,6 +168,16 @@ describe("flow peek header", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("stays open on an Esc something on the board already handled", async () => {
+    const onClose = vi.fn();
+    await peek(placed(), { onClose });
+    const handled = (event: KeyboardEvent) => event.preventDefault();
+    document.body.addEventListener("keydown", handled);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    document.body.removeEventListener("keydown", handled);
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
 
 describe("flow peek stage track", () => {
