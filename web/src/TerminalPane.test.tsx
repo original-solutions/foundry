@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
+import type { ReactNode } from "react";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { emptyState, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
@@ -159,14 +160,37 @@ function mount(id = "t1", { running, glyph, here = true }: { running: boolean | 
 }
 
 describe("TerminalPane taking the session's size back", () => {
-  it("sends its size again when it becomes the shown terminal, so a size another screen sent does not stay", () => {
+  const sizes = (socket: FakeSocket, from: number) =>
+    socket.sent
+      .slice(from)
+      .filter((m): m is string => typeof m === "string")
+      .map((m) => JSON.parse(m));
+
+  it("sends nothing when it becomes the shown terminal again, as today, while no peek has sized the session", () => {
     const { socket, view } = mount();
     act(() => socket.open());
     view.rerender(<TerminalPane id="t1" running name="opus" here active={false} />);
     const before = socket.sent.length;
     view.rerender(<TerminalPane id="t1" running name="opus" here active />);
-    const sent = socket.sent.slice(before).filter((m): m is string => typeof m === "string");
-    expect(sent.map((m) => JSON.parse(m))).toContainEqual({ type: "resize", cols: screenOps.term?.cols, rows: screenOps.term?.rows });
+    expect(sizes(socket, before)).toEqual([]);
+  });
+
+  it("takes the session back at its own size when it is shown again after the board's peek sized it to 12 rows", () => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const full = render(<TerminalPane id="t1" running name="opus" here active={false} />, { wrapper });
+    const socket = FakeSocket.last();
+    const fullTerm = screenOps.term;
+    act(() => socket.open());
+    const tail = render(<TerminalPane id="t1" running name="opus" here look="flow" />, { wrapper });
+    act(() => FakeSocket.last().open());
+    tail.unmount();
+    const before = socket.sent.length;
+    full.rerender(<TerminalPane id="t1" running name="opus" here active />);
+    expect(sizes(socket, before)).toEqual([{ type: "resize", cols: fullTerm?.cols, rows: fullTerm?.rows }]);
+    full.rerender(<TerminalPane id="t1" running name="opus" here active={false} />);
+    full.rerender(<TerminalPane id="t1" running name="opus" here active />);
+    expect(sizes(socket, before)).toHaveLength(1);
   });
 });
 

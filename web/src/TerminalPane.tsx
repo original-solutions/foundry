@@ -24,6 +24,7 @@ const NAMES_FILE = /[\w-]\.[A-Za-z0-9]{1,10}\b/;
 const FLOW_ROW_PX = 18;
 const FLOW_MAX_ROWS = 12;
 const FLOW_THEME = { foreground: "#C9CDD3", background: "#08090A" };
+const sizedByPeek = new Set<string>();
 
 export const TerminalPane = memo(function TerminalPane({
   id,
@@ -139,7 +140,9 @@ export const TerminalPane = memo(function TerminalPane({
     let missedSince: number | undefined;
     const encoder = new TextEncoder();
     const sendSize = () => {
-      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      if (flow) sizedByPeek.add(id);
     };
     shown.current = { term, size, send: sendSize };
     const gone = () => {
@@ -258,9 +261,9 @@ export const TerminalPane = memo(function TerminalPane({
   useEffect(() => {
     if (!active || !shown.current) return;
     shown.current.size();
-    shown.current.send();
+    if (!flow && sizedByPeek.delete(id)) shown.current.send();
     takeKeyboard();
-  }, [active, id]);
+  }, [active, id, flow]);
 
   const wasRenaming = useRef(false);
   useEffect(() => {
