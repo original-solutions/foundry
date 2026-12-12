@@ -77,17 +77,12 @@ impl Sessions {
     {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
-        if let Some((old, replacement, terminal_there)) = self.half_done(id).await? {
-            if let Some(live) = self.inner.live(id) {
-                live.ended_on_purpose.store(true, Ordering::SeqCst);
-            }
-            if terminal_there {
-                match self.inner.terminals.close(old.terminal).await {
-                    Ok(()) | Err(TerminalError::Unknown(_)) => {}
-                    Err(error) => return Err(SessionError::from(error).into()),
-                }
-            }
-            self.forget(old, true).await?;
+        let mut half_done = self.half_done(id).await?;
+        if half_done.is_none() && self.inner.recover_resumed_from(id).await? {
+            half_done = self.half_done(id).await?;
+        }
+        if let Some((old, replacement, terminal_there)) = half_done {
+            self.hand_over(old, terminal_there).await?;
             return Ok(Unsettled::Started(replacement));
         }
         let Some(found) = self.resumable(id).await? else {
@@ -116,17 +111,21 @@ impl Sessions {
             transcript: old.transcript.clone(),
         })
         .await?;
-        if let Some(live) = self.inner.live(id) {
+        self.hand_over(old, found.terminal_there).await?;
+        Ok(Unsettled::Started(terminal))
+    }
+
+    async fn hand_over(&self, old: Session, terminal_there: bool) -> Result<(), SessionError> {
+        if let Some(live) = self.inner.live(old.id) {
             live.ended_on_purpose.store(true, Ordering::SeqCst);
         }
-        if found.terminal_there {
+        if terminal_there {
             match self.inner.terminals.close(old.terminal).await {
                 Ok(()) | Err(TerminalError::Unknown(_)) => {}
-                Err(error) => return Err(SessionError::from(error).into()),
+                Err(error) => return Err(error.into()),
             }
         }
-        self.forget(old, true).await?;
-        Ok(Unsettled::Started(terminal))
+        self.forget(old, true).await
     }
 
     async fn half_done(
@@ -136,6 +135,12 @@ impl Sessions {
         let me = self.inner.me;
         self.inner
             .on_store(move |store| {
+                let Some(old) = store.session(id)? else {
+                    return Ok(None);
+                };
+                if old.owner != me || old.deleted {
+                    return Ok(None);
+                }
                 let replacement = store
                     .sessions_of(me)?
                     .into_iter()
@@ -144,12 +149,6 @@ impl Sessions {
                 let Some(replacement) = replacement else {
                     return Ok(None);
                 };
-                let Some(old) = store.session(id)? else {
-                    return Ok(None);
-                };
-                if old.owner != me || old.deleted {
-                    return Ok(None);
-                }
                 let terminal_there = store
                     .terminal(old.body.terminal)?
                     .is_some_and(|terminal| !terminal.deleted);
