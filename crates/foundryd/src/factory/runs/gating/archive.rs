@@ -159,7 +159,7 @@ impl Gate<'_, '_> {
                 "gate-unseen",
                 Some(req.attempt),
             )?;
-            return Ok(Archive::Done);
+            return Ok(Archive::Waiting);
         }
         if !req.archiving {
             self.write(&Step::GateArchiving { k: req.k }, "gate-archiving", None)?;

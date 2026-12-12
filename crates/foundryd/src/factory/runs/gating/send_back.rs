@@ -12,7 +12,8 @@ use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
-    self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, prepare_output_tail,
+    self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE,
+    prepare_output_tail,
 };
 use crate::factory::runs::progress::Seen;
 use crate::factory::runs::{ActionPayload, RunError, SendPayload, Stop, apply_actions, resume};
@@ -361,6 +362,17 @@ impl Gate<'_, '_> {
         }
     }
 
+    pub(super) fn owed_to_a_gone_machine(&self, attempt: u32) -> Result<GateStep, RunError> {
+        let events = self.ctx.ledger.read(self.run)?;
+        if interrupted_since_failing(&events, attempt) {
+            return Ok(GateStep::NotReady);
+        }
+        match resume::gate_failure_owed_after_a_send(self.ctx, self.run, attempt)? {
+            None => Ok(GateStep::NotReady),
+            Some(step) => resumed(attempt, step),
+        }
+    }
+
     pub(super) fn send_back(
         &self,
         attempt: u32,
@@ -385,7 +397,23 @@ impl Gate<'_, '_> {
             }
             return self.owed_to_ended(attempt, state);
         }
-        if !state.is_some_and(can_take_a_message) {
+        let Some(state) = state else {
+            return self.stuck("session-gone", Stop::new(SESSION_GONE));
+        };
+        if self.builder_out_of_reach(&seen, state)? {
+            if !log.failing.contains_key(&attempt) {
+                self.write(
+                    &Step::GateFailing {
+                        attempt,
+                        kind: kind.name().to_owned(),
+                    },
+                    "gate-failing",
+                    Some(attempt),
+                )?;
+            }
+            return self.owed_to_a_gone_machine(attempt);
+        }
+        if !can_take_a_message(state) {
             return Ok(GateStep::NotReady);
         }
         let ordinal = match seen.sending {

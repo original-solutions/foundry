@@ -2999,7 +2999,7 @@ mod gate_a_closed_issue {
         let (rig, run, _hub) = built();
         rig.sim.set_closed(true);
         rig.worker
-            .on_end_sessions(Err(WorkerError::Unreachable("the machine is gone".into())));
+            .on_end_sessions(Err(WorkerError::Failed("the end was refused".into())));
         assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
         assert!(!rig.finished(&run));
         no_writes(&rig);
@@ -6156,14 +6156,12 @@ mod review6 {
     }
 
     #[test]
-    fn a_gate_recorded_at_a_host_is_refused_naming_the_kind() {
+    fn a_gate_recorded_at_a_host_and_not_shown_is_waited_on_and_not_refused() {
         let (rig, run, _hub) = built();
         rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
         rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
-        let Err(RunError::Worker(WorkerError::Failed(said))) = try_go(&rig, &run) else {
-            panic!("a gate at a host is refused");
-        };
-        assert!(said.contains("vims"), "{said}");
+        assert_eq!(try_go(&rig, &run).unwrap(), GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
     }
 }
 
@@ -13874,7 +13872,15 @@ mod local_gate_session {
         rig.step(&run, "gate-ended 1 0");
         rig.worker.on_create(Ok(gate_ws(2)));
         rig.worker.on_start_session(Ok(gsession(2)));
-        assert_eq!(go(&rig, &run), GateStep::Running);
+        let mut step = go(&rig, &run);
+        for _ in 0..UNSEEN_PASSES {
+            if step != GateStep::NotReady {
+                break;
+            }
+            step = go(&rig, &run);
+        }
+        assert_eq!(step, GateStep::Running);
+        assert!(has_step(&rig, &run, "gate-unseen 1"));
         let [(target, request)] = &sessions(&rig)[..] else {
             panic!("expected one fleet session workspace in {:?}", calls(&rig));
         };
@@ -14972,9 +14978,11 @@ mod review_session {
     fn a_review_session_that_could_not_be_ended_is_not_recorded_archived() {
         let mut flow = Flow::ci();
         flow.started();
-        flow.rig
-            .worker
-            .on_end_sessions(Err(WorkerError::Unreachable("asleep".into())));
+        for _ in 0..2 {
+            flow.rig
+                .worker
+                .on_end_sessions(Err(WorkerError::Unreachable("asleep".into())));
+        }
         flow.rig.sim.set_closed(true);
         flow.rig.snapshot = None;
         flow.rig.worker.on_review_state(Ok(ReviewState::Running));
@@ -16741,5 +16749,19 @@ mod gating_recovery_gaps {
         let step = go(&rig, &run);
         assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
         assert!(rig.finished(&run));
+    }
+
+    #[test]
+    fn a_pr_open_run_reads_unfinished_until_its_build_session_and_workspace_are_done() {
+        let (rig, run, _hub) = built();
+        assert!(!pr_open_unfinished(&rig.events(&run)));
+        rig.step(&run, &format!("gate-passed {HEAD} 1"));
+        rig.moved(&run, State::Building, State::PrOpen);
+        assert!(pr_open_unfinished(&rig.events(&run)));
+        rig.step(&run, "build-session-ended");
+        assert!(pr_open_unfinished(&rig.events(&run)));
+        rig.step(&run, "build-archiving");
+        rig.step(&run, "build-archived");
+        assert!(!pr_open_unfinished(&rig.events(&run)));
     }
 }

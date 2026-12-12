@@ -351,7 +351,7 @@ use super::{
     ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, STUCK_RESUMED, Stop,
     StuckEnd, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
     issue_detail, post_once, progress_from, recorded_decision, recorded_reason, session_id,
-    workspace_id,
+    without_session, workspace_id,
 };
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
@@ -367,7 +367,7 @@ use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
-use crate::factory::worker::{CreateWorkspace, FileRead, Target, WorkerError, fleet_machine};
+use crate::factory::worker::{CreateWorkspace, FileRead, Target, WorkerError};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -471,13 +471,15 @@ pub fn advance(
     gate.read = read;
     match closing {
         Closing::PersonsMove => {
+            gate.end_session(true)?;
             gate.archive_all()?;
-            abandon(ctx, run, &seen, CauseStep::Gate)?;
+            abandon(ctx, run, &without_session(&seen), CauseStep::Gate)?;
             return Ok(GateStep::Abandoned);
         }
         Closing::OwnMerge(pull) if seen.pass.is_none() => {
+            gate.end_session(true)?;
             gate.archive_all()?;
-            end_own_merge(ctx, run, &seen, CauseStep::Gate, &pull)?;
+            end_own_merge(ctx, run, &without_session(&seen), CauseStep::Gate, &pull)?;
             return Ok(GateStep::Ended);
         }
         Closing::OwnMerge(_) | Closing::Open => {}
@@ -490,6 +492,19 @@ pub fn advance(
 /// (`gate-could-not-run`) since.
 pub fn gate_running(events: &[RunEvent]) -> bool {
     Log::read(events).in_flight().next().is_some()
+}
+
+pub fn pr_open_unfinished(events: &[RunEvent]) -> bool {
+    let seen = read_progress(events);
+    seen.state == Some(State::PrOpen) && !seen.finished && !cleaned_up(&Log::read(events))
+}
+
+fn cleaned_up(log: &Log) -> bool {
+    log.session_done()
+        && (log.build_archived || log.build_left)
+        && log
+            .all_reqs()
+            .all(|(_, req)| req.archived || req.left.is_some())
 }
 
 pub fn queued(events: &[RunEvent]) -> Option<(u32, bool, u64)> {
@@ -723,13 +738,18 @@ pub fn interrupted(
         .gates
         .reqs
         .last()
-        .filter(|req| fifth.is_some() || (!req.cnr && req.ended.is_none()))
+        .filter(|req| {
+            fifth.is_some()
+                || (!req.cnr && req.ended.is_none() && !req.archived && req.left.is_none())
+        })
         .map(|req| (ReqKind::Gate, req))
         .or_else(|| {
             log.reviews
                 .reqs
                 .last()
-                .filter(|req| !req.cnr && req.ended.is_none())
+                .filter(|req| {
+                    !req.cnr && req.ended.is_none() && !req.archived && req.left.is_none()
+                })
                 .map(|req| (ReqKind::Review, req))
         })
         .map(|(kind, req)| (kind, req.clone()))
@@ -2025,6 +2045,15 @@ impl Gate<'_, '_> {
         })
     }
 
+    fn builder_out_of_reach(&self, seen: &Seen, state: SessionState) -> Result<bool, RunError> {
+        if state != SessionState::Unreachable {
+            return Ok(false);
+        }
+        Ok(self
+            .build_workspace(seen)?
+            .is_some_and(|workspace| self.build_machine_gone(seen, workspace)))
+    }
+
     /// The build session ended, once, by the build workspace's rule (`archive_build`): on a
     /// gone machine it is recorded left (`build-session-left <why>`) with no call, and an
     /// "unreachable" answer is waited out on the sleep-counting clock
@@ -2177,12 +2206,7 @@ impl Gate<'_, '_> {
             Some(State::PrOpen) => {
                 // A pass that finished everything, its left rounds ended, decides from the ledger
                 // it holds and reads nothing more: a `pr-open` run is passed over on every pass.
-                let finished = log.session_done()
-                    && (log.build_archived || log.build_left)
-                    && log
-                        .all_reqs()
-                        .all(|(_, req)| req.archived || req.left.is_some());
-                if finished {
+                if cleaned_up(&log) {
                     return Ok(GateStep::Passed { pr: self.pr });
                 }
                 if !self.end_session(false)? {
@@ -2215,6 +2239,9 @@ impl Gate<'_, '_> {
                     return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
                 }
                 return self.owed_after_a_send(owed.attempt, owed.run_ordinal);
+            }
+            if self.builder_out_of_reach(&seen, state)? {
+                return self.owed_to_a_gone_machine(owed.attempt);
             }
             if !can_take_a_message(state) || turn.is_none() {
                 return Ok(GateStep::NotReady);
@@ -2275,6 +2302,9 @@ impl Gate<'_, '_> {
                 return self.wait_ci(seen, log, &wait.clone(), None, turn, slots);
             }
             if let Some(step) = self.resume_session_stuck(log, wait.attempt)? {
+                return Ok(step);
+            }
+            if let Some(step) = self.drop_session(wait.attempt, log)? {
                 return Ok(step);
             }
         }
@@ -2437,8 +2467,9 @@ impl Gate<'_, '_> {
 
     /// The pull request was merged or closed before a pass: the run ends, with no pass.
     fn pr_ended(&self, seen: &Seen, pull: &PullRequest) -> Result<GateStep, RunError> {
+        self.end_session(true)?;
         self.archive_all()?;
-        let at = self.at(seen);
+        let at = self.at(&without_session(seen));
         end_run(self.ctx, &at, &self.url, Some(pull), CauseStep::Gate)?;
         Ok(GateStep::Ended)
     }
@@ -2790,16 +2821,8 @@ impl Gate<'_, '_> {
                 };
             }
             None => {
-                // The workspace's record has not reached the view, or is gone from it.
-                // The fleet shows only its machines: a host is refused as the fleet worker
-                // refuses one.
-                let machine = fleet_machine(target)?;
-                let gone = gate::could_not_run(
-                    None,
-                    ctx.view.unreachable_for(Target::Machine(machine)),
-                    None,
-                );
-                return self.unseen(&req, machine, gone);
+                let gone = gate::could_not_run(None, ctx.view.unreachable_for(target), None);
+                return self.unseen(&req, target, gone);
             }
         };
         let terminal = setup.and_then(|terminal| {
@@ -2828,7 +2851,7 @@ impl Gate<'_, '_> {
             return self.running_or_gone(&req, gone);
         }
         if terminal.is_none() {
-            return self.unseen(&req, owner, None);
+            return self.unseen(&req, Target::Machine(owner), None);
         }
         let Some((terminal, TerminalState::Exited, Some(code))) = terminal else {
             ctx.advance(gate_workspace)?;
@@ -2861,13 +2884,10 @@ impl Gate<'_, '_> {
     fn unseen(
         &self,
         req: &Req,
-        machine: MachineId,
+        target: Target,
         gone: Option<String>,
     ) -> Result<GateStep, RunError> {
-        if gone.is_some()
-            || req.created.is_none()
-            || !self.ctx.view.online(Target::Machine(machine))
-        {
+        if gone.is_some() || req.created.is_none() || !self.ctx.view.online(target) {
             return self.running_or_gone(req, gone);
         }
         self.write(
@@ -2957,6 +2977,10 @@ impl Gate<'_, '_> {
         let Some((code, tail)) = req.ended.clone() else {
             return Err(RunError::Invalid("the gate has no verdict".into()));
         };
+        let (_, held) = self.fresh()?;
+        if let Some(step) = self.resume_session_stuck(&held, req.attempt)? {
+            return Ok(step);
+        }
         // The verdict waits for the gate's workspace to be archived or left.
         if self.archive_gate(ReqKind::Gate, &req, Mode::Place)? == Archive::Waiting {
             return Ok(GateStep::NotReady);
@@ -3235,6 +3259,9 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
+        if let Some(step) = self.resume_session_stuck(log, pass.attempt)? {
+            return Ok(step);
+        }
         // A pass gated in CI is read as it was decided, by the Actions runs alone, and finished
         // on a recorded read: with the required checks since dropped from the config, the
         // checks its own lines name are read.
@@ -3327,7 +3354,11 @@ impl Gate<'_, '_> {
         let Some(state) = state else {
             return self.stuck("session-gone", Stop::new(SESSION_GONE));
         };
-        if !state.is_ended() && (!can_take_a_message(state) || turn.is_none()) {
+        let (seen, _) = self.fresh()?;
+        if !state.is_ended()
+            && !self.builder_out_of_reach(&seen, state)?
+            && (!can_take_a_message(state) || turn.is_none())
+        {
             return Ok(GateStep::NotReady);
         }
         if self.ctx.config.review_gate {

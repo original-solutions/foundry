@@ -5726,7 +5726,7 @@ mod a_reported_pull_request_cut_off_at_work {
     }
 
     #[test]
-    fn a_gate_archived_by_a_pass_cut_short_could_not_run_in_the_next() {
+    fn a_gate_archived_by_a_pass_cut_short_spends_no_retry_in_the_next() {
         let (mut rig, run) = reported();
         gate_on_m2(&rig, &run);
         rig.step(&run, "gate-archiving 1");
@@ -5735,8 +5735,16 @@ mod a_reported_pull_request_cut_off_at_work {
         rig.view = at_work(UNREACHABLE_FOR);
         pass_one(&rig, &run);
         assert!(
+            !rig.steps(&run)
+                .iter()
+                .any(|step| step.starts_with("gate-could-not-run ")),
+            "{:?}",
             rig.steps(&run)
-                .contains(&format!("gate-could-not-run 1 1 1 1 {GATE_CUT_OFF}")),
+        );
+        assert!(
+            rig.steps(&run)
+                .iter()
+                .any(|step| step.starts_with("resume-archiving ")),
             "{:?}",
             rig.steps(&run)
         );
