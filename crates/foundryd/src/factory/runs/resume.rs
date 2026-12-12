@@ -426,7 +426,7 @@ pub enum Wait {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placing {
     Resume { resumes: u32 },
-    MovedClaim { unreachable: MachineId },
+    MovedClaim,
 }
 
 /// One pass over `run`, which builds or is claimed. See the module's words.
@@ -474,10 +474,13 @@ pub fn orphans(
             match seen
                 .workspace
                 .as_deref()
-                .and_then(|id| workspace_id(id).ok())
+                .and_then(|text| Some((text, workspace_id(text).ok()?)))
             {
-                Some(id) => {
+                Some((text, id)) => {
                     active.insert(id);
+                    if moved_to(events).0.is_some() && created_on(events, text).1 {
+                        being_asked.extend(seen.workspace_requested.clone());
+                    }
                 }
                 None => {
                     being_asked.extend(seen.workspace_requested.clone());
@@ -827,17 +830,20 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
     Some(round)
 }
 
-fn created_on(events: &[RunEvent], claimed_on: MachineId, workspace: &str) -> (MachineId, bool) {
-    let (mut on, mut created, mut moved_since) = (claimed_on, claimed_on, false);
+fn created_on(events: &[RunEvent], workspace: &str) -> (Option<MachineId>, bool) {
+    let (mut on, mut created, mut moved_since) = (None, None, false);
     for step in events.iter().filter_map(step_text) {
         match Step::parse(&step) {
-            Step::WorkspaceRequested { .. } => on = claimed_on,
+            Step::WorkspaceRequested { .. } => {
+                on = None;
+                moved_since = false;
+            }
             Step::ClaimMoved { machine } => {
-                on = parse_machine(&machine).unwrap_or(on);
+                on = parse_machine(&machine).or(on);
                 moved_since = true;
             }
-            Step::ClaimMovedGivenUp { machine } if parse_machine(&machine) == Some(on) => {
-                on = claimed_on;
+            Step::ClaimMovedGivenUp { machine } if parse_machine(&machine) == on => {
+                on = None;
             }
             Step::WorkspaceCreated { workspace: made } if made == workspace => {
                 created = on;
@@ -847,6 +853,25 @@ fn created_on(events: &[RunEvent], claimed_on: MachineId, workspace: &str) -> (M
         }
     }
     (created, moved_since)
+}
+
+fn kept_branches(
+    view: &dyn FleetView,
+    events: &[RunEvent],
+    claimed_on: MachineId,
+) -> Vec<MachineId> {
+    let mut kept = Vec::new();
+    for step in events.iter().filter_map(step_text) {
+        if let Step::WorkspaceCreated { workspace } = Step::parse(&step)
+            && workspace_id(&workspace).is_ok_and(|id| view.archived(id))
+        {
+            let machine = created_on(events, &workspace).0.unwrap_or(claimed_on);
+            if !kept.contains(&machine) {
+                kept.push(machine);
+            }
+        }
+    }
+    kept
 }
 
 /// The machine a claim moved to since its workspace was last asked for, and the machines it
@@ -2150,11 +2175,12 @@ fn moved_claim(
         return skipped(run, "names no machine");
     };
     let (mut moved, gave_up) = moved_to(events);
-    let (rescued, archived_on) = match seen.workspace.as_deref() {
-        None => (false, None),
+    let (rescued, kept) = match seen.workspace.as_deref() {
+        None => (false, Vec::new()),
         Some(text) => {
             let workspace = workspace_id(text)?;
-            let (made_on, moved_since) = created_on(events, claimed_on, text);
+            let (made_on, moved_since) = created_on(events, text);
+            let made_on = made_on.unwrap_or(claimed_on);
             let owner = ctx
                 .view
                 .workspaces_named(ctx.project.id, &name)
@@ -2169,12 +2195,10 @@ fn moved_claim(
             if archived && moved == Some(owner) {
                 moved = None;
             }
-            (true, archived.then_some(owner))
+            (true, kept_branches(ctx.view, events, claimed_on))
         }
     };
-    let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim {
-        unreachable: claimed_on,
-    });
+    let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim);
     if moved.is_none() && !rescued {
         if ctx
             .view
@@ -2202,7 +2226,7 @@ fn moved_claim(
     }
     if let Some(machine) = placed
         && moved.is_none()
-        && archived_on == Some(machine)
+        && kept.contains(&machine)
     {
         return skipped(
             run,
