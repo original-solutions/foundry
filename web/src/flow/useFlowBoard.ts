@@ -4,10 +4,13 @@ import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSett
 import { namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
+import { pollEvery } from "../poll";
 import { hostOn } from "../SettingsFactoryStatus";
 import { shippingQuery } from "../shippingRead";
 import { useFlowAttention } from "./attention";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
+
+const PR_RETRY = 60_000;
 
 const seen = new WeakMap<QueryClient, Map<string, number>>();
 
@@ -48,11 +51,12 @@ export function useFlowBoard(): FlowBoard {
   const known = useMemo(() => settled(machines, statuses, settings), [machines, statuses, settings]);
   const manual = useMemo(() => manualWorkspaces(known, statuses, hostSessions, hostWorkspaces), [known, statuses, hostSessions, hostWorkspaces]);
   const combine = useCallback(
-    (reads: { data?: Shipping; isError: boolean }[]): FlowInput["prs"] => Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError ? "failed" : "pending")])),
+    (reads: { data?: Shipping; isError: boolean; errorUpdateCount: number }[]): FlowInput["prs"] =>
+      Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError || (reads[i]?.errorUpdateCount ?? 0) > 0 ? "failed" : "pending")])),
     [manual],
   );
   const prs = useQueries({
-    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false })),
+    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false, refetchInterval: (query: { state: { status: string; error: Error | null } }) => pollEvery(PR_RETRY, query.state.status === "error")(query) })),
     combine,
   });
   const versions = useMemo(() => manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0] as const), [manual, byWorkspace]);
