@@ -235,7 +235,7 @@ It posts the results comment, including `review-gate: round <n>, 5/5`, moves the
 - `docs/specs/ci-gate.md`. With `review_gate` on, the factory does judge the acceptance criteria, the build session does not run `factory.gate`, a CI attempt does place a gate workspace and take a gate slot, and a local attempt does not also wait for `required_checks`. A cancelled check on a commit whose head has moved spends nothing. Renaming a required check does not end `checks-timed-out` while this key is on. With the key off, those ci-gate rules stand.
 - The `factory-build` skill, in `original-solutions/factory-on-paradev`. It follows the launch line above when the line is present.
 
-`review_gate` and `limits.review_rounds` load as issue #952 specifies. The machine field in #953 and `.review.md` in #955 still apply. The verdict rules in #956 still apply, reading the result file. #954's `review-round` subcommand is kept, in its three modes. Its Review workspace is not used by this path. #957's "review after the suite, in a second workspace, with no receipt" is not built.
+`review_gate` and `limits.review_rounds` load as issue #952 specifies. The machine field in #953 and `.review.md` in #955 still apply. The verdict rules in #956 still apply, reading the result file. #954's `review-round` subcommand is kept, in its three modes. Its Review workspace is used by this path only when the review runs on another machine: the gate's machine is gone for `MACHINE_GONE_AFTER`, or it speaks below `REVIEW_SESSION_SINCE`. #957's "review after the suite, in a second workspace, with no receipt" is not built.
 
 ## Tests
 
