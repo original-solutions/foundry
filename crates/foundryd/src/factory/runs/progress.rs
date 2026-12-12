@@ -2920,6 +2920,64 @@ mod tests {
                 assert_eq!(seen.working_since, None);
             }
         }
+
+        fn wakes(ms: u64) -> [Line; 4] {
+            [
+                interrupted(ms, false),
+                launched(ms),
+                step(ms, "gate-sending 1 1"),
+                step(ms, "send-typed forward-comment c1"),
+            ]
+        }
+
+        #[test]
+        fn a_woken_turn_read_while_the_hold_is_open_holds_the_clock_again() {
+            for hold in [ci_waiting(), checkout(), gate_passed()] {
+                for (k, wake) in wakes(30 * MINUTE).into_iter().enumerate() {
+                    let seen = held_then(
+                        hold.clone(),
+                        vec![
+                            wake,
+                            step(32 * MINUTE, "turn-read 5"),
+                            step(90 * MINUTE, &format!("gate-passed {HEAD} 2")),
+                        ],
+                    );
+                    assert_eq!(seen.worked_ms, 14 * MINUTE, "wake {k}");
+                    assert_eq!(seen.working_since, None, "wake {k}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_turn_read_once_the_hold_ended_leaves_the_clock_running() {
+            let sent_back = line(
+                31 * MINUTE,
+                "gate_sent_back",
+                json!({"attempt": 1, "run_ordinal": 1}),
+            );
+            let seen = held_then(
+                ci_waiting(),
+                vec![
+                    step(30 * MINUTE, "send-typed forward-comment c1"),
+                    sent_back,
+                    step(32 * MINUTE, "turn-read 5"),
+                ],
+            );
+            assert_eq!(seen.worked_ms, 13 * MINUTE);
+            assert_eq!(seen.working_since, Some(31 * MINUTE));
+        }
+
+        #[test]
+        fn a_turn_read_with_no_wake_leaves_the_clock_as_it_was() {
+            let running = seen_of(&plus(
+                &building_to_pr(),
+                vec![step(11 * MINUTE, "turn-read 5")],
+            ));
+            assert_eq!(running.working_since, Some(0));
+            let held = held_then(ci_waiting(), vec![step(20 * MINUTE, "turn-read 5")]);
+            assert_eq!(held.worked_ms, 12 * MINUTE);
+            assert_eq!(held.working_since, None);
+        }
     }
 
     mod the_time_worked {
