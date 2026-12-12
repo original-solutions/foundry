@@ -4544,7 +4544,9 @@ mod a_first_turn_that_never_shows {
         let (mut rig, run) = answered_and_not_shown();
         waits(&rig, &run);
         minutes(&rig, 20);
-        rig.view = failed();
+        rig.view = fleet(Some(SessionState::Failed))
+            .turn(turn_of(session(), old(), 1, 1))
+            .build();
         never_written(&rig);
         pass_one(&rig, &run);
         assert_eq!(records(&rig, &run), [waiting(1, 0), shown()]);
@@ -4605,7 +4607,9 @@ mod a_first_turn_that_never_shows {
         let (mut rig, run) = answered_and_not_shown();
         waits(&rig, &run);
         minutes(&rig, 20);
-        rig.view = failed();
+        rig.view = fleet(Some(SessionState::Failed))
+            .turn(turn_of(session(), old(), 1, 1))
+            .build();
         for _ in 0..2 {
             rig.worker
                 .on_turn(Err(WorkerError::Unreachable("timed out".into())));

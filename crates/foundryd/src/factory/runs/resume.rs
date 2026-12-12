@@ -839,6 +839,19 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
     Some(round)
 }
 
+fn created_on(events: &[RunEvent], claimed_on: MachineId, workspace: &str) -> MachineId {
+    let (mut on, mut created) = (claimed_on, claimed_on);
+    for step in events.iter().filter_map(step_text) {
+        match Step::parse(&step) {
+            Step::WorkspaceRequested { .. } => on = claimed_on,
+            Step::ClaimMoved { machine } => on = parse_machine(&machine).unwrap_or(on),
+            Step::WorkspaceCreated { workspace: made } if made == workspace => created = on,
+            _ => {}
+        }
+    }
+    created
+}
+
 /// The machine a claim moved to since its workspace was last asked for, and the machines it
 /// was moved to and given up.
 pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
@@ -878,7 +891,7 @@ fn skipped(run: &RunId, why: &str) -> Result<ResumeStep, RunError> {
 
 /// Why a run is not this step's, or `None` for one that is.
 fn not_this_steps(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<String> {
-    let reason = if run.repo() != ctx.repo() {
+    let reason = if !run.repo().eq_ignore_ascii_case(ctx.repo()) {
         "is of another repo"
     } else if seen.finished {
         "is finished"
@@ -1424,21 +1437,10 @@ fn ended(
                     Err(_) => Some(Ended::AtLaunch { session, what }),
                 });
             }
-            // Its turn has shown since the first one was waited for: the wait is cleared, and the
-            // turn is read as any other.
-            if waiting.is_some() {
-                note_step(
-                    ctx,
-                    run,
-                    RoundKind::Resume,
-                    &Step::ResumeTurnShown { session, turn: 1 },
-                    "resume-turn-shown",
-                )?;
-            }
             // The newest unread turn shown is read; with none shown, the turn after the newest
             // read is asked for, since a turn record syncs apart from its session's and can be
             // written after the session ended. A turn not shown that the worker answers is
-            // written and not shown yet, so nothing is decided until it shows. One it says was
+            // written and not shown yet, and is waited for as the first. One it says was
             // never written means the process ended before a result line, and so does a shown
             // one whose text went with its workspace (the owner keeps it only while the session's
             // folder is there). Any other error decides nothing: the next pass asks again, unless
@@ -1449,19 +1451,51 @@ fn ended(
                 || seen.turn_read.map_or(1, |read| read + 1),
                 |turn| turn.turn,
             );
+            let waited = waiting_since(events, session, next);
+            // Its turn has shown since the first one was waited for: the wait is cleared, and the
+            // turn is read as any other.
+            if waiting.is_some() && next != 1 {
+                note_step(
+                    ctx,
+                    run,
+                    RoundKind::Resume,
+                    &Step::ResumeTurnShown { session, turn: 1 },
+                    "resume-turn-shown",
+                )?;
+            }
+            if waited.is_some() && shown.is_some() {
+                note_step(
+                    ctx,
+                    run,
+                    RoundKind::Resume,
+                    &Step::ResumeTurnShown {
+                        session,
+                        turn: next,
+                    },
+                    "resume-turn-shown",
+                )?;
+            }
             let generation = ctx.held()?;
             let since = failing_since(events, session, next);
             let text = match ctx.worker()?.turn(session, next) {
                 Ok(said) => {
                     probe_answered(ctx, run, since, session, next)?;
                     // A done message wins over the way the session ended.
-                    if shown.is_none()
-                        || matches!(
-                            result_line::read(Some(&said.message), ctx.repo()),
-                            SessionResult::Done { .. }
-                        )
-                    {
+                    if matches!(
+                        result_line::read(Some(&said.message), ctx.repo()),
+                        SessionResult::Done { .. }
+                    ) {
                         return Ok(None);
+                    }
+                    if shown.is_none() {
+                        return Ok(
+                            turn_waited_out(ctx, run, waited, generation, session, next)?.then(
+                                || Ended::Process {
+                                    what,
+                                    text: prepared(&said.message),
+                                },
+                            ),
+                        );
                     }
                     prepared(&said.message)
                 }
@@ -1498,7 +1532,7 @@ fn failing_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(
 }
 
 /// The lease generation and clock reading of the first answer to the probe of turn `turn` of
-/// `session`, a session that never got going, that is still on record: the newest
+/// `session`, a turn its record did not show, that is still on record: the newest
 /// `resume-turn-waiting` line of that turn with no `resume-turn-shown` line of it after.
 fn waiting_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(u64, u64)> {
     first_since(events, Probe::Waiting, session, turn)
@@ -1611,8 +1645,8 @@ fn probe_failed(
     counted_out(ctx, run, since, generation, Probe::Failing, session, turn)
 }
 
-/// An answer to the probe of turn `turn` of `session`, a session that never got going, whose
-/// turn has not shown: whether it has not shown for [`TURN_FAILING_FOR`], counted on the
+/// An answer to the probe of turn `turn` of `session`, a turn whose record the view does not
+/// show: whether it has not shown for [`TURN_FAILING_FOR`], counted on the
 /// sleep-counting clock from the first answer on record (`since`), with the same rules as
 /// [`probe_failed`]: with none, or one of another lease generation or above the clock now, the
 /// first answer is recorded now (#614).
@@ -2006,10 +2040,10 @@ fn owed_resume(
     let target = match (round.target, placed) {
         (Some(target), _) => target,
         (None, Some(target)) => {
-            // Placement puts a resume on the fleet: a host is refused as the fleet worker
-            // refuses one.
-            let machine = worker::fleet_machine(target)?;
-            if round.gave_up.contains(&machine) && !ctx.view.online(Target::Machine(machine)) {
+            if let Target::Machine(machine) = target
+                && round.gave_up.contains(&machine)
+                && !ctx.view.online(target)
+            {
                 return Err(RunError::Invalid(format!(
                     "run {run} gave up on machine {machine} for resume {k}"
                 )));
@@ -2098,8 +2132,8 @@ fn resend_first(
     resume_step(ctx, run, at, round.k, step)
 }
 
-/// A claim whose named machine has been unreachable for 15 minutes with no workspace is launched
-/// on another machine and spends no resume. `start` carries on from the workspace by its id.
+/// A claim whose named machine has been unreachable for 15 minutes with no launched workspace is
+/// launched on another machine and spends no resume. `start` carries on from the workspace by its id.
 fn moved_claim(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -2117,20 +2151,29 @@ fn moved_claim(
     let Some(name) = seen.workspace_requested.clone() else {
         return skipped(run, "has no decision of start's to carry out");
     };
-    if seen.workspace.is_some() {
-        return skipped(run, "has its build workspace");
-    }
     let Some(claimed_on) = seen.machine.as_deref().and_then(parse_machine) else {
         return skipped(run, "names no machine");
     };
     let (moved, gave_up) = moved_to(events);
+    let rescued = match seen.workspace.as_deref() {
+        None => false,
+        Some(text) => {
+            let workspace = workspace_id(text)?;
+            let lost = ctx.view.archived(workspace)
+                || unreachable_long(ctx, created_on(events, claimed_on, text));
+            if seen.thread_id.is_some() || seen.launch_sent || !lost {
+                return skipped(run, "has its build workspace");
+            }
+            true
+        }
+    };
     // Not yet moved: only a claim whose machine is gone for good and which made nothing is,
     // after a target was given up as before. A workspace a given-up machine made is not the
     // claim's: it is an orphan for when that machine is heard from again.
     let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim {
         unreachable: claimed_on,
     });
-    if moved.is_none() {
+    if moved.is_none() && !rescued {
         if ctx
             .view
             .workspaces_named(ctx.project.id, &name)
