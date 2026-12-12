@@ -3,8 +3,8 @@ export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts",
 const ENDED = ["finished", "failed"];
 const WORKSPACE_NAME = /(^|\W)fac\\?\//;
 const EQUALITY = new Set(["===", "!==", "==", "!="]);
+const STEPS = new Set(["claimed", "triage", "building", "pr-open"]);
 const STEP_ONLY = new Set(["claimed", "pr-open"]);
-const SHARED_STEPS = new Set(["triage", "building"]);
 const MEMBERSHIP = new Set(["includes", "has", "indexOf", "hasOwn"]);
 const WRAPPERS = new Set(["ChainExpression", "TSAsExpression", "TSNonNullExpression", "TSSatisfiesExpression"]);
 
@@ -74,9 +74,7 @@ export default {
     const step = (node) => {
       if (!owns("runStep")) context.report({ node, messageId: "runStep" });
     };
-    const stepOnly = (node, text) => {
-      if (STEP_ONLY.has(text)) step(node);
-    };
+    const listsSteps = (texts) => texts.some((text) => STEP_ONLY.has(text)) && texts.filter((text) => STEPS.has(text)).length > 1;
     const ready = (node) => {
       if (!owns("upNext")) context.report({ node, messageId: "upNext" });
     };
@@ -88,10 +86,7 @@ export default {
     };
     return {
       Literal(node) {
-        if (typeof node.value === "string") {
-          named(node, [node.value]);
-          stepOnly(node, node.value);
-        }
+        if (typeof node.value === "string") named(node, [node.value]);
         if (node.regex) named(node, [node.regex.pattern]);
       },
       JSXText(node) {
@@ -99,15 +94,13 @@ export default {
       },
       TemplateLiteral(node) {
         named(node, node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw));
-        const text = stringOf(node);
-        if (text !== undefined) stepOnly(node, text);
       },
       BinaryExpression(node) {
         if (node.operator === "in" && isStep(node.left)) return step(node);
         if (!EQUALITY.has(node.operator)) return;
         const left = stringOf(node.left);
         const right = stringOf(node.right);
-        if ((SHARED_STEPS.has(left) && isStep(node.right)) || (SHARED_STEPS.has(right) && isStep(node.left))) step(node);
+        if ((STEPS.has(left) && isStep(node.right)) || (STEPS.has(right) && isStep(node.left))) step(node);
       },
       CallExpression(node) {
         const callee = node.callee;
@@ -132,11 +125,17 @@ export default {
         if (node.parent.type === "ConditionalExpression" && node.parent.alternate === node) return;
         endedBySubject(node, ternaryTests(node));
       },
+      Property(node) {
+        const key = node.computed ? undefined : node.key.type === "Identifier" ? node.key.name : stringOf(node.key);
+        if (key === "step" && STEP_ONLY.has(stringOf(node.value))) step(node);
+      },
       ArrayExpression(node) {
-        ended(node, node.elements.map((element) => (element ? stringOf(element) : undefined)));
+        const texts = node.elements.map((element) => (element ? stringOf(element) : undefined));
+        ended(node, texts);
+        if (listsSteps(texts)) step(node);
       },
       SwitchStatement(node) {
-        if (isStep(node.discriminant) && node.cases.some((branch) => branch.test && SHARED_STEPS.has(stringOf(branch.test)))) step(node);
+        if (isStep(node.discriminant) && node.cases.some((branch) => branch.test && STEPS.has(stringOf(branch.test)))) step(node);
         let run = [];
         for (const branch of node.cases) {
           run.push(branch.test ? stringOf(branch.test) : undefined);
