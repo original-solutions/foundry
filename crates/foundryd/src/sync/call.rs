@@ -42,7 +42,7 @@ use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL,
-    PeerMessage, SKILLS_SINCE, UPDATES_SINCE,
+    PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -117,6 +117,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "projects", _, "factory-config"]
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
+        ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         _ => CALLS_SINCE,
     }
 }
@@ -1340,5 +1341,108 @@ mod tests {
             (status, unhex(&body).as_deref(), version),
             (201, Some(&b"{}"[..]), 9)
         );
+    }
+
+    mod unsettle {
+        use foundry_proto::messages::SETTLE_SINCE;
+
+        use super::*;
+
+        fn unsettle_path() -> String {
+            format!("/api/sessions/{}/unsettle", uuid::Uuid::new_v4())
+        }
+
+        #[test]
+        fn an_unsettle_needs_settle_since_and_a_sessions_other_calls_do_not() {
+            assert_eq!(needs(&unsettle_path(), b""), SETTLE_SINCE);
+            let id = uuid::Uuid::new_v4();
+            for other in ["rename", "trail", "stop"] {
+                let path = format!("/api/sessions/{id}/{other}");
+                assert_eq!(needs(&path, b"{}"), CALLS_SINCE, "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_unsettle_to_a_peer_below_settle_since_is_older_and_a_rename_on_that_link_still_goes()
+         {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, SETTLE_SINCE - 1, link);
+
+            match peers.call(old, &unsettle_path(), None, b"").await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("unsettle not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "an unsettle call was sent");
+
+            let path = format!("/api/sessions/{}/rename", uuid::Uuid::new_v4());
+            let calling = tokio::spawn({
+                let (peers, path) = (peers.clone(), path.clone());
+                async move {
+                    peers
+                        .call(old, &path, Some("application/json"), br#"{"name":"n"}"#)
+                        .await
+                }
+            });
+            let mut far = loop {
+                if let Some(far) = lock(&dialed).pop() {
+                    break far;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            let opened = far.recv.recv().await.unwrap();
+            match serde_json::from_str::<PeerMessage>(&opened).unwrap() {
+                PeerMessage::Call { call, .. } => assert_eq!(call.path, path),
+                other => panic!("not a call: {other:?}"),
+            }
+            let answer = Frame::Answer {
+                status: 200,
+                body: hex(b"{}"),
+                version: 0,
+            };
+            far.send
+                .send(serde_json::to_string(&answer).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(calling.await.unwrap().unwrap().status, 200);
+        }
+
+        #[tokio::test]
+        async fn an_unsettle_to_a_peer_at_settle_since_is_sent() {
+            let (me, new) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, new);
+            peers.inner.heard_from(new);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(new, SETTLE_SINCE, link);
+
+            let path = unsettle_path();
+            let calling = tokio::spawn({
+                let (peers, path) = (peers.clone(), path.clone());
+                async move { peers.call(new, &path, None, b"").await }
+            });
+            let mut far = loop {
+                if let Some(far) = lock(&dialed).pop() {
+                    break far;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            let opened = far.recv.recv().await.unwrap();
+            match serde_json::from_str::<PeerMessage>(&opened).unwrap() {
+                PeerMessage::Call { call, .. } => assert_eq!(call.path, path),
+                other => panic!("not a call: {other:?}"),
+            }
+            let answer = Frame::Answer {
+                status: 200,
+                body: hex(br#"{"terminal":"t"}"#),
+                version: 0,
+            };
+            far.send
+                .send(serde_json::to_string(&answer).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(calling.await.unwrap().unwrap().status, 200);
+        }
     }
 }

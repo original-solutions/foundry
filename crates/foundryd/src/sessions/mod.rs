@@ -58,6 +58,9 @@ pub mod state;
 #[cfg(test)]
 mod tests;
 pub mod turns;
+mod unsettle;
+
+pub use unsettle::{Resume, Unsettled};
 
 /// A working session with no output and no hook for this long is stuck.
 pub const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -289,6 +292,7 @@ struct Inner {
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
+    unsettle: unsettle::Turns,
     #[cfg(test)]
     launch_gate: tokio::sync::Mutex<()>,
 }
@@ -360,6 +364,7 @@ impl Sessions {
                 config,
                 trust: Mutex::new(()),
                 live: Mutex::default(),
+                unsettle: Mutex::default(),
                 #[cfg(test)]
                 launch_gate: tokio::sync::Mutex::new(()),
             }),
@@ -445,6 +450,29 @@ impl Sessions {
             inner
                 .start(workspace, &worktree, &model, prompt.as_deref(), None)
                 .await
+        })
+        .await?
+    }
+
+    pub async fn start_resumed(
+        &self,
+        worktree: &Path,
+        resume: &Resume,
+    ) -> Result<TerminalId, SessionError> {
+        let inner = self.inner.clone();
+        let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
+        tokio::spawn(async move {
+            let model = resume.model.clone();
+            inner
+                .start_kind_with_terminal(
+                    resume.workspace,
+                    &worktree,
+                    &model,
+                    None,
+                    Kind::Resume(&resume),
+                )
+                .await
+                .map(|(_, terminal)| terminal)
         })
         .await?
     }
@@ -582,10 +610,24 @@ impl Inner {
         prompt: Option<&str>,
         kind: Kind<'_>,
     ) -> Result<SessionId, SessionError> {
-        let (factory, gate) = match kind {
-            Kind::Plain => (None, false),
-            Kind::Factory(launch) => (Some(launch), false),
-            Kind::Gate(launch) => (Some(launch), true),
+        self.start_kind_with_terminal(workspace, worktree, model, prompt, kind)
+            .await
+            .map(|(id, _)| id)
+    }
+
+    async fn start_kind_with_terminal(
+        self: Arc<Self>,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        kind: Kind<'_>,
+    ) -> Result<(SessionId, TerminalId), SessionError> {
+        let (factory, gate, resume) = match kind {
+            Kind::Plain => (None, false, None),
+            Kind::Factory(launch) => (Some(launch), false, None),
+            Kind::Gate(launch) => (Some(launch), true, None),
+            Kind::Resume(resume) => (None, false, Some(resume)),
         };
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
@@ -737,12 +779,15 @@ impl Inner {
                 state: SessionState::Starting,
                 name: None,
                 since: Some(wall_ms()),
-                folder: factory
-                    .is_none()
-                    .then(|| worktree.to_string_lossy().into_owned()),
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
+                folder: match resume {
+                    Some(resume) => resume.folder.clone(),
+                    None => factory
+                        .is_none()
+                        .then(|| worktree.to_string_lossy().into_owned()),
+                },
+                conversation: resume.map(|resume| resume.conversation.clone()),
+                transcript: resume.and_then(|resume| resume.transcript.clone()),
+                resumed_from: resume.map(|resume| resume.from),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -797,6 +842,7 @@ impl Inner {
                 plugin.as_deref(),
                 lessons_prompt,
                 skill_stage.as_deref(),
+                resume.map(|resume| resume.conversation.as_str()),
             )
             .await;
         let (terminal, floor) = match started {
@@ -823,7 +869,7 @@ impl Inner {
         let first = FirstPrompt::new(prompt.as_deref()).tied_to(live.first_pending.clone());
         self.run(&live, terminal, floor, first);
         tracing::info!(session = %id, workspace = %workspace, model, "session started");
-        Ok(id)
+        Ok((id, terminal))
     }
 
     async fn typed_first(
@@ -1135,6 +1181,7 @@ impl Inner {
         plugin: Option<&Path>,
         lessons_prompt: Option<String>,
         skill_stage: Option<&Path>,
+        resume: Option<&str>,
     ) -> Result<(TerminalId, u64), SessionError> {
         #[cfg(test)]
         drop(self.launch_gate.lock().await);
@@ -1154,6 +1201,9 @@ impl Inner {
         }
         if let Some(prompt) = lessons_prompt {
             argv.extend(["--append-system-prompt".into(), prompt]);
+        }
+        if let Some(conversation) = resume {
+            argv.extend(claude::resume_args(conversation));
         }
         let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
         if let Some(factory) = factory {
@@ -1557,6 +1607,7 @@ enum Kind<'a> {
     Plain,
     Factory(&'a FactoryLaunch),
     Gate(&'a FactoryLaunch),
+    Resume(&'a Resume),
 }
 
 #[derive(Debug, PartialEq, Eq)]
