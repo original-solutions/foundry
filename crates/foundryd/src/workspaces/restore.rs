@@ -97,6 +97,9 @@ impl Inner {
             .git(&clone, "worktree", ["list", "--porcelain"])
             .await?;
         let listed = worktrees_in(&list);
+        if self.live_branch_of_another(project, &branch).await? {
+            return Ok(Restored::Refused(Refusal::BranchCheckedOut(branch)));
+        }
         let mut added = false;
         let mut half_done = false;
         for entry in &listed {
@@ -110,8 +113,7 @@ impl Inner {
             let checked_out = listed
                 .iter()
                 .filter_map(|entry| entry.branch.as_deref())
-                .any(|b| fold(b) == fold(&branch))
-                || self.live_branch_of_another(project, &branch).await?;
+                .any(|b| fold(b) == fold(&branch));
             if checked_out {
                 return Ok(Restored::Refused(Refusal::BranchCheckedOut(branch)));
             }
