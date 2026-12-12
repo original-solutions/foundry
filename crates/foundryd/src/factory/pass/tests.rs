@@ -114,7 +114,7 @@ impl Worker for Watched {
         &self,
         w: WorkspaceId,
         c: &str,
-    ) -> Result<crate::factory::worker::ReviewState, WorkerError> {
+    ) -> Result<crate::factory::worker::ReviewRead, WorkerError> {
         self.inner.review_state(w, c)
     }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
@@ -13562,45 +13562,6 @@ mod which_step_acts {
         assert_eq!(gate_session_ends(&rig), 1);
     }
 
-    fn review_session_open(rig: &mut Rig) -> RunId {
-        let run = gate_session_open(rig);
-        let sha = "1111111111111111111111111111111111111111";
-        step(rig, &run, "gate-receipt-passed 1");
-        step(
-            rig,
-            &run,
-            &format!(
-                "review-session-requested 1 2 {sha} {} {}",
-                me(),
-                WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
-            ),
-        );
-        step(rig, &run, "review-session-started 2");
-        gate_session_shown(rig, Some(SessionState::Finished));
-        run
-    }
-
-    #[test]
-    fn a_review_session_open_past_the_time_limit_is_not_stuck_for_the_time_limit() {
-        let mut rig = Rig::new();
-        let run = two_hours_ago(&mut rig, review_session_open);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        let report = rig.pass();
-        let events = rig.ledger.read(&run).unwrap();
-        assert!(
-            events.iter().all(|event| event.event != "finished"),
-            "{report:?}"
-        );
-        assert!(
-            report
-                .runs
-                .iter()
-                .all(|(_, said)| !said.contains(TIME_LIMIT)),
-            "{report:?}"
-        );
-        assert_eq!(gate_session_ends(&rig), 0);
-    }
-
     #[test]
     fn a_gate_session_the_time_limit_stops_gives_back_its_gate_slot() {
         let mut rig = Rig::new();
@@ -13926,6 +13887,49 @@ mod which_step_acts {
             },
         );
         acts(&mut rig, &run, "left in factory:ready", &[]);
+    }
+
+    mod review_session {
+        use super::*;
+
+        fn review_session_open(rig: &mut Rig) -> RunId {
+            let run = gate_session_open(rig);
+            let sha = "1111111111111111111111111111111111111111";
+            step(rig, &run, "gate-receipt-passed 1");
+            step(
+                rig,
+                &run,
+                &format!(
+                    "review-session-requested 1 2 {sha} {} {}",
+                    me(),
+                    WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
+                ),
+            );
+            step(rig, &run, "review-session-started 2");
+            gate_session_shown(rig, Some(SessionState::Finished));
+            run
+        }
+
+        #[test]
+        fn a_review_session_open_past_the_time_limit_is_not_stuck_for_the_time_limit() {
+            let mut rig = Rig::new();
+            let run = two_hours_ago(&mut rig, review_session_open);
+            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+            let report = rig.pass();
+            let events = rig.ledger.read(&run).unwrap();
+            assert!(
+                events.iter().all(|event| event.event != "finished"),
+                "{report:?}"
+            );
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .all(|(_, said)| !said.contains(TIME_LIMIT)),
+                "{report:?}"
+            );
+            assert_eq!(gate_session_ends(&rig), 0);
+        }
     }
 }
 

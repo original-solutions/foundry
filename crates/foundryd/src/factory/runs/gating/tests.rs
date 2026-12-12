@@ -14989,30 +14989,6 @@ mod review_session {
     }
 
     #[test]
-    fn a_gate_machine_below_review_session_since_is_a_could_not_run_with_no_start() {
-        let mut flow = Flow::ci();
-        flow.accepted();
-        for _ in 0..4 {
-            flow.show(SessionState::Finished);
-            flow.rig.view = std::mem::take(&mut flow.rig.view)
-                .speaking(machine(), foundry_proto::messages::REVIEW_SESSION_SINCE - 1);
-            flow.go();
-            if has_step(&flow.rig, &flow.run, "review-could-not-run") {
-                assert!(flow.rig.worker.review_starts().is_empty());
-                let events = flow.rig.events(&flow.run);
-                assert!(
-                    events
-                        .iter()
-                        .any(|e| e.data.to_string().contains("REVIEW_SESSION_SINCE")),
-                    "{events:?}"
-                );
-                return;
-            }
-        }
-        panic!("no could-not-run: {:?}", flow.rig.events(&flow.run));
-    }
-
-    #[test]
     fn the_review_start_pins_the_base_tip_read_from_github() {
         let mut flow = Flow::ci();
         flow.accepted();
@@ -15118,6 +15094,877 @@ mod review_session {
             req.created.as_deref(),
             Some(gate_ws(1).0.to_string().as_str())
         );
+    }
+
+    mod review_session_gaps {
+        use super::super::gate_session_in_ci::{gate_machine, gsession};
+        use super::*;
+        use crate::factory::worker::ReviewRead;
+        use foundry_proto::messages::REVIEW_SESSION_SINCE;
+
+        fn review_targets(rig: &Rig) -> Vec<Target> {
+            calls(rig)
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, request }
+                        if matches!(request.setup, Setup::Review(_)) =>
+                    {
+                        Some(target)
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn fleet(flow: &Flow, gone: Option<Duration>, speaks: u16) -> FleetViewBuilder {
+            let k = flow.gate;
+            let view = StoreView::builder()
+                .online(builder())
+                .sample(sample(builder(), 0))
+                .sample(sample(machine(), 0))
+                .held(builder(), gate_machine())
+                .speaks(builder(), REVIEW_SESSION_SINCE)
+                .held(machine(), gate_machine())
+                .speaks(machine(), speaks);
+            let view = match gone {
+                Some(span) => view.unreachable(machine(), span),
+                None => view.online(machine()),
+            };
+            view.session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .session(session_record(
+                machine(),
+                gsession(k),
+                gate_ws(k),
+                SessionState::Finished,
+            ))
+            .workspace(workspace_record(
+                machine(),
+                gate_ws(k),
+                &gate::name(&flow.run, k),
+            ))
+            .turn(SessionTurn {
+                session: gsession(k),
+                workspace: gate_ws(k),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+        }
+
+        fn gate_machine_gone(flow: &mut Flow) {
+            flow.rig.view =
+                fleet(flow, Some(gate::MACHINE_GONE_AFTER), REVIEW_SESSION_SINCE).build();
+        }
+
+        fn review_ws(k: u32) -> WorkspaceId {
+            WorkspaceId(uuid::Uuid::from_u128(0xc00 + u128::from(k)))
+        }
+
+        fn with_review(
+            view: FleetViewBuilder,
+            flow: &Flow,
+            owner: MachineId,
+            k: u32,
+            code: Option<i32>,
+        ) -> FleetViewBuilder {
+            let setup = gate_term(k);
+            let state = if code.is_some() {
+                TerminalState::Exited
+            } else {
+                TerminalState::Running
+            };
+            view.workspace(
+                workspace_record(owner, review_ws(k), &gate::review_name(&flow.run, k)).with(|w| {
+                    w.branch = String::new();
+                    w.setup = Some(setup);
+                }),
+            )
+            .terminal(Record {
+                owner,
+                version: 1,
+                deleted: false,
+                body: Terminal {
+                    id: setup,
+                    workspace: review_ws(k),
+                    state,
+                    exit_code: code,
+                },
+            })
+        }
+
+        fn requested(flow: &Flow) -> u32 {
+            flow.rig
+                .steps(&flow.run)
+                .iter()
+                .find_map(|step| {
+                    step.strip_prefix("review-requested ")?
+                        .split(' ')
+                        .nth(1)?
+                        .parse()
+                        .ok()
+                })
+                .expect("a review was requested")
+        }
+
+        fn passed_on(flow: &mut Flow, gone: Option<Duration>, speaks: u16, owner: MachineId) {
+            let k = requested(flow);
+            for _ in 0..4 {
+                flow.rig.view =
+                    with_review(fleet(flow, gone, speaks), flow, owner, k, Some(0)).build();
+                flow.rig.worker.on_tail(Ok(result(0, "done", 1, (0, 0))));
+                flow.go();
+                if has_step(&flow.rig, &flow.run, "review-passed") {
+                    return;
+                }
+            }
+            panic!("no review passed: {:?}", flow.rig.steps(&flow.run));
+        }
+
+        fn on_the_v_path_alone(flow: &Flow) {
+            let events = flow.rig.events(&flow.run);
+            assert!(flow.rig.worker.review_starts().is_empty());
+            assert!(
+                !has_step(&flow.rig, &flow.run, "review-session-requested"),
+                "{events:?}"
+            );
+            assert!(
+                !has_step(&flow.rig, &flow.run, "review-could-not-run"),
+                "{events:?}"
+            );
+        }
+
+        fn until_requested(flow: &mut Flow, gone: bool) {
+            for _ in 0..8 {
+                if gone {
+                    gate_machine_gone(flow);
+                } else {
+                    flow.show(SessionState::Finished);
+                }
+                flow.go();
+                if has_step(&flow.rig, &flow.run, "review-requested") {
+                    return;
+                }
+            }
+            panic!("no review requested: {:?}", flow.rig.events(&flow.run));
+        }
+
+        #[test]
+        fn a_gate_machine_below_review_session_since_reviews_on_the_v_path_with_no_start() {
+            let mut flow = Flow::ci();
+            flow.accepted();
+            for _ in 0..4 {
+                flow.show(SessionState::Finished);
+                flow.rig.view = std::mem::take(&mut flow.rig.view)
+                    .speaking(machine(), REVIEW_SESSION_SINCE - 1);
+                flow.go();
+                if has_step(&flow.rig, &flow.run, "review-requested") {
+                    break;
+                }
+            }
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                has_step(&flow.rig, &flow.run, "review-requested"),
+                "{events:?}"
+            );
+            assert_eq!(review_targets(&flow.rig), vec![Target::Machine(machine())]);
+            assert!(flow.rig.worker.review_starts().is_empty());
+            assert!(
+                !has_step(&flow.rig, &flow.run, "review-session-requested"),
+                "{events:?}"
+            );
+            assert!(
+                !has_step(&flow.rig, &flow.run, "review-could-not-run"),
+                "{events:?}"
+            );
+            passed_on(&mut flow, None, REVIEW_SESSION_SINCE - 1, machine());
+            on_the_v_path_alone(&flow);
+            assert_eq!(review_targets(&flow.rig), vec![Target::Machine(machine())]);
+        }
+
+        #[test]
+        fn a_gate_machine_gone_before_the_review_places_it_on_another_machine() {
+            let mut flow = Flow::ci();
+            flow.accepted();
+            until_requested(&mut flow, true);
+            assert_eq!(review_targets(&flow.rig), vec![Target::Machine(builder())]);
+            assert!(flow.rig.worker.review_starts().is_empty());
+            assert!(!has_step(&flow.rig, &flow.run, "review-session-requested"));
+            passed_on(
+                &mut flow,
+                Some(gate::MACHINE_GONE_AFTER),
+                REVIEW_SESSION_SINCE,
+                builder(),
+            );
+            on_the_v_path_alone(&flow);
+            assert_eq!(review_targets(&flow.rig), vec![Target::Machine(builder())]);
+        }
+
+        #[test]
+        fn a_gate_machine_back_after_its_review_was_placed_elsewhere_leaves_it_there() {
+            let mut flow = Flow::ci();
+            flow.accepted();
+            until_requested(&mut flow, true);
+            let k = requested(&flow);
+            for _ in 0..3 {
+                flow.rig.view = with_review(
+                    fleet(&flow, None, REVIEW_SESSION_SINCE),
+                    &flow,
+                    builder(),
+                    k,
+                    None,
+                )
+                .build();
+                flow.go();
+            }
+            assert_eq!(step_count(&flow.rig, &flow.run, "review-requested "), 1);
+            assert_eq!(review_targets(&flow.rig), vec![Target::Machine(builder())]);
+            on_the_v_path_alone(&flow);
+        }
+
+        #[test]
+        fn a_gate_machine_unreachable_short_of_gone_still_reviews_in_its_session() {
+            let mut flow = Flow::ci();
+            flow.accepted();
+            let short = gate::MACHINE_GONE_AFTER - Duration::from_secs(1);
+            for _ in 0..4 {
+                flow.rig.view = fleet(&flow, Some(short), REVIEW_SESSION_SINCE).build();
+                flow.go();
+                if has_step(&flow.rig, &flow.run, "review-session-requested") {
+                    break;
+                }
+            }
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                has_step(&flow.rig, &flow.run, "review-session-requested"),
+                "{events:?}"
+            );
+            assert!(
+                !has_step(&flow.rig, &flow.run, "review-requested"),
+                "{events:?}"
+            );
+            assert!(review_targets(&flow.rig).is_empty());
+        }
+
+        #[test]
+        fn a_gate_machine_that_drops_below_review_session_since_before_the_start_reviews_on_the_v_path()
+         {
+            let mut flow = Flow::ci();
+            flow.accepted();
+            flow.show(SessionState::Finished);
+            flow.rig
+                .worker
+                .on_start_review(Err(WorkerError::Unreachable("no route".into())));
+            for _ in 0..4 {
+                flow.go();
+                if !flow.rig.worker.review_starts().is_empty() {
+                    break;
+                }
+            }
+            assert_eq!(flow.rig.worker.review_starts().len(), 1);
+            assert!(!has_step(&flow.rig, &flow.run, "review-session-started"));
+            let low = |flow: &mut Flow| {
+                flow.show(SessionState::Finished);
+                flow.rig.view = std::mem::take(&mut flow.rig.view)
+                    .speaking(machine(), REVIEW_SESSION_SINCE - 1);
+            };
+            low(&mut flow);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(flow.rig.worker.review_starts().len(), 1);
+            let refused: Vec<String> = flow
+                .rig
+                .steps(&flow.run)
+                .into_iter()
+                .filter(|step| step.starts_with("review-could-not-run "))
+                .collect();
+            assert_eq!(refused.len(), 1, "{events:?}");
+            assert!(refused[0].contains("REVIEW_SESSION_SINCE"), "{refused:?}");
+            for _ in 0..8 {
+                low(&mut flow);
+                flow.go();
+                if has_step(&flow.rig, &flow.run, "review-requested") {
+                    break;
+                }
+            }
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                has_step(&flow.rig, &flow.run, "review-requested"),
+                "{events:?}"
+            );
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "review-session-requested"),
+                1,
+                "{events:?}"
+            );
+            assert_eq!(flow.rig.worker.review_starts().len(), 1);
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_is_ended_once_the_machine_answers_again() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            assert_eq!(review_targets(&flow.rig), vec![Target::Machine(builder())]);
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            let before = ends(&flow.rig, 1);
+            back(&mut flow, k, None);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+            back(&mut flow, k, None);
+            flow.go();
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        fn left_gone(flow: &mut Flow) -> u32 {
+            flow.started();
+            gate_machine_gone(flow);
+            flow.rig
+                .worker
+                .on_review_state(Err(WorkerError::Unreachable("no route".into())));
+            flow.go();
+            until_requested(flow, true);
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(
+                step_count(
+                    &flow.rig,
+                    &flow.run,
+                    &format!("gate-left 2 {} {LEFT_GONE}", gate_ws(1).0)
+                ),
+                1,
+                "{events:?}"
+            );
+            requested(flow)
+        }
+
+        fn back(flow: &mut Flow, k: u32, code: Option<i32>) {
+            flow.rig.view = with_review(
+                fleet(flow, None, REVIEW_SESSION_SINCE),
+                flow,
+                builder(),
+                k,
+                code,
+            )
+            .build();
+        }
+
+        fn next_attempt(flow: &Flow, gone: Option<Duration>, k: u32) -> FleetViewBuilder {
+            let g = k + 1;
+            with_review(
+                fleet(flow, gone, REVIEW_SESSION_SINCE),
+                flow,
+                builder(),
+                k,
+                Some(10),
+            )
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 2,
+                prompts: 2,
+                question: false,
+            })
+            .session(session_record(
+                builder(),
+                gsession(g),
+                gate_ws(g),
+                SessionState::Working,
+            ))
+            .workspace(workspace_record(
+                builder(),
+                gate_ws(g),
+                &gate::name(&flow.run, g),
+            ))
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_is_ended_while_a_later_attempts_gate_is_in_flight() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let gone = Some(gate::MACHINE_GONE_AFTER);
+            let mut step = GateStep::NotReady;
+            for _ in 0..4 {
+                flow.rig.view = with_review(
+                    fleet(&flow, gone, REVIEW_SESSION_SINCE),
+                    &flow,
+                    builder(),
+                    k,
+                    Some(10),
+                )
+                .build();
+                flow.rig.worker.on_tail(Ok(result(10, "open", 1, (1, 0))));
+                step = flow.go();
+                if step == (GateStep::SentBack { attempt: 1 }) {
+                    break;
+                }
+            }
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(step, GateStep::SentBack { attempt: 1 }, "{events:?}");
+            let g = k + 1;
+            flow.rig.worker.on_create(Ok(gate_ws(g)));
+            flow.rig.worker.on_start_session(Ok(gsession(g)));
+            flow.rig.write(
+                &flow.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            flow.rig.step(&flow.run, "turn-read 2");
+            flow.rig.view = next_attempt(&flow, gone, k).build();
+            assert_eq!(flow.go(), GateStep::Running);
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                has_step(
+                    &flow.rig,
+                    &flow.run,
+                    &format!("gate-session-requested 2 {g} ")
+                ),
+                "{events:?}"
+            );
+            assert!(gate_running(&events), "{events:?}");
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            let before = ends(&flow.rig, 1);
+            flow.rig.view = next_attempt(&flow, None, k).build();
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+            assert!(gate_running(&events), "{events:?}");
+            flow.rig.view = next_attempt(&flow, None, k).build();
+            flow.go();
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_whose_workspace_is_gone_on_its_return_is_archived_once()
+         {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let before = ends(&flow.rig, 1);
+            back(&mut flow, k, None);
+            flow.rig
+                .worker
+                .on_end_sessions(Err(WorkerError::Failed(format!(
+                    "workspace {} is not a live workspace of this machine",
+                    gate_ws(1).0
+                ))));
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+            back(&mut flow, k, None);
+            flow.go();
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        #[test]
+        fn a_round_left_after_its_end_was_unreachable_is_ended_once_the_end_answers() {
+            let mut flow = Flow::ci();
+            flow.started();
+            flow.show(SessionState::Finished);
+            flow.rig.worker.on_review_state(Ok(ReviewState::Lost));
+            flow.rig.worker.on_factory_file(Ok(FileRead {
+                text: None,
+                ..file("")
+            }));
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                1,
+                "{events:?}"
+            );
+            flow.rig
+                .worker
+                .on_end_sessions(Err(WorkerError::Unreachable("no route".into())));
+            flow.show(SessionState::Finished);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archive-waiting 2 "),
+                1,
+                "{events:?}"
+            );
+            flow.rig.clock.advance(gate::MACHINE_GONE_AFTER);
+            flow.rig
+                .worker
+                .on_end_sessions(Err(WorkerError::Unreachable("no route".into())));
+            flow.show(SessionState::Finished);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(
+                step_count(
+                    &flow.rig,
+                    &flow.run,
+                    &format!("gate-left 2 {} {LEFT_UNREACHABLE}", gate_ws(1).0)
+                ),
+                1,
+                "{events:?}"
+            );
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            let before = ends(&flow.rig, 1);
+            flow.show(SessionState::Finished);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_waits_while_its_end_is_unreachable() {
+            let mut flow = Flow::ci();
+            flow.started();
+            gate_machine_gone(&mut flow);
+            flow.rig
+                .worker
+                .on_review_state(Err(WorkerError::Unreachable("no route".into())));
+            flow.go();
+            until_requested(&mut flow, true);
+            let k = requested(&flow);
+            let back = |flow: &mut Flow| {
+                flow.rig.view = with_review(
+                    fleet(flow, None, REVIEW_SESSION_SINCE),
+                    flow,
+                    builder(),
+                    k,
+                    None,
+                )
+                .build();
+            };
+            let before = ends(&flow.rig, 1);
+            for _ in 0..ARCHIVE_TRIES {
+                back(&mut flow);
+                flow.rig
+                    .worker
+                    .on_end_sessions(Err(WorkerError::Unreachable("no route".into())));
+                assert_eq!(flow.go(), GateStep::Running);
+            }
+            let tries = ARCHIVE_TRIES as usize;
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + tries, "{:?}", calls(&flow.rig));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-archived 2"));
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                "{events:?}"
+            );
+            back(&mut flow);
+            flow.go();
+            assert_eq!(
+                ends(&flow.rig, 1),
+                before + tries + 1,
+                "{:?}",
+                calls(&flow.rig)
+            );
+            assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_is_ended_after_the_run_reached_pr_open() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let gone = Some(gate::MACHINE_GONE_AFTER);
+            passed_on(&mut flow, gone, REVIEW_SESSION_SINCE, builder());
+            let mut step = GateStep::NotReady;
+            for _ in 0..8 {
+                flow.rig.view = with_review(
+                    fleet(&flow, gone, REVIEW_SESSION_SINCE),
+                    &flow,
+                    builder(),
+                    k,
+                    Some(0),
+                )
+                .build();
+                step = flow.go();
+                if step == (GateStep::Passed { pr: 12 }) {
+                    break;
+                }
+            }
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(step, GateStep::Passed { pr: 12 }, "{events:?}");
+            assert_eq!(read_progress(&events).state, Some(State::PrOpen));
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            let before = ends(&flow.rig, 1);
+            back(&mut flow, k, Some(0));
+            assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+            back(&mut flow, k, Some(0));
+            assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+        }
+
+        #[test]
+        fn a_round_left_on_a_gate_machine_that_is_not_online_gets_no_end_call() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let before = ends(&flow.rig, 1);
+            for span in [Duration::ZERO, Duration::from_secs(60), Duration::ZERO] {
+                flow.rig.view = with_review(
+                    fleet(&flow, Some(span), REVIEW_SESSION_SINCE),
+                    &flow,
+                    builder(),
+                    k,
+                    None,
+                )
+                .build();
+                flow.go();
+            }
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before, "{:?}", calls(&flow.rig));
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                "{events:?}"
+            );
+            back(&mut flow, k, None);
+            flow.go();
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_whose_end_keeps_failing_is_tried_archive_tries_times()
+         {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let before = ends(&flow.rig, 1);
+            let tries = ARCHIVE_TRIES as usize;
+            for pass in 0..tries + 2 {
+                back(&mut flow, k, None);
+                if pass < tries {
+                    flow.rig.worker.on_end_sessions(Err(WorkerError::Failed(
+                        "the end was turned down".into(),
+                    )));
+                }
+                flow.go();
+            }
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + tries, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                tries,
+                "{events:?}"
+            );
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_whose_end_fails_once_is_ended_on_the_next_pass() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let before = ends(&flow.rig, 1);
+            back(&mut flow, k, None);
+            flow.rig
+                .worker
+                .on_end_sessions(Err(WorkerError::Failed("the end was turned down".into())));
+            flow.go();
+            back(&mut flow, k, None);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 2, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                1,
+                "{events:?}"
+            );
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+        }
+
+        #[test]
+        fn a_gate_machine_gone_mid_review_places_the_next_review_on_another_machine() {
+            let mut flow = Flow::ci();
+            flow.started();
+            gate_machine_gone(&mut flow);
+            flow.rig
+                .worker
+                .on_review_state(Err(WorkerError::Unreachable("no route".into())));
+            flow.go();
+            assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 1);
+            until_requested(&mut flow, true);
+            assert_eq!(review_targets(&flow.rig), vec![Target::Machine(builder())]);
+            assert_eq!(flow.rig.worker.review_starts().len(), 1);
+            assert_eq!(flow.rounds(), 0);
+        }
+
+        #[test]
+        fn a_round_whose_start_answer_was_lost_is_ended_when_the_run_finishes() {
+            let mut flow = Flow::ci();
+            flow.accepted();
+            flow.show(SessionState::Finished);
+            flow.rig
+                .worker
+                .on_start_review(Err(WorkerError::Unreachable("no route".into())));
+            for _ in 0..4 {
+                flow.go();
+                if !flow.rig.worker.review_starts().is_empty() {
+                    break;
+                }
+            }
+            assert_eq!(flow.rig.worker.review_starts().len(), 1);
+            assert!(!has_step(&flow.rig, &flow.run, "review-session-started"));
+            let before = ends(&flow.rig, 1);
+            flow.rig.sim.set_closed(true);
+            flow.rig.snapshot = None;
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert!(flow.rig.finished(&flow.run), "{events:?}");
+            assert!(ends(&flow.rig, 1) > before, "{:?}", calls(&flow.rig));
+            assert!(
+                has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+        }
+
+        #[test]
+        fn a_round_whose_start_failed_is_ended_when_it_is_archived() {
+            let mut flow = Flow::ci();
+            flow.accepted();
+            flow.show(SessionState::Finished);
+            flow.rig
+                .worker
+                .on_start_review(Err(WorkerError::Failed("refused".into())));
+            for _ in 0..4 {
+                flow.go();
+                if has_step(&flow.rig, &flow.run, "review-could-not-run ") {
+                    break;
+                }
+            }
+            assert!(has_step(&flow.rig, &flow.run, "review-could-not-run "));
+            let before = ends(&flow.rig, 1);
+            for _ in 0..4 {
+                flow.show(SessionState::Finished);
+                flow.go();
+                if has_step(&flow.rig, &flow.run, "gate-archived 2") {
+                    break;
+                }
+            }
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            assert!(ends(&flow.rig, 1) > before, "{:?}", calls(&flow.rig));
+        }
+
+        #[test]
+        fn a_session_rounds_output_is_named_for_its_round_and_not_a_review_workspace() {
+            let mut flow = Flow::ci();
+            flow.started();
+            let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+            assert_eq!(step, GateStep::SentBack { attempt: 1 });
+            let dirs: Vec<String> = flow
+                .rig
+                .events(&flow.run)
+                .iter()
+                .filter(|event| event.event == "gate_cleanup_failed")
+                .filter_map(|event| event.data["dir"].as_str().map(str::to_owned))
+                .collect();
+            assert_eq!(dirs, vec![gate::name(&flow.run, 2)]);
+            assert!(!dirs.contains(&gate::review_name(&flow.run, 2)));
+        }
+
+        #[test]
+        fn a_review_state_this_build_does_not_know_waits_like_a_failed_read() {
+            let mut flow = Flow::ci();
+            flow.started();
+            flow.show(SessionState::Finished);
+            flow.rig.worker.on_review_state(Ok(ReviewState::Unknown));
+            assert_eq!(flow.go(), GateStep::Running);
+            assert!(has_step(&flow.rig, &flow.run, "gate-unseen 2"));
+            assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
+        }
+
+        #[test]
+        fn the_workers_reason_for_a_lost_or_empty_round_reaches_the_could_not_run() {
+            for (state, said) in [
+                (
+                    ReviewState::Lost,
+                    "the review session ended with no review for this commit",
+                ),
+                (ReviewState::Done, "the review session left no result file"),
+            ] {
+                let mut flow = Flow::ci();
+                flow.started();
+                flow.show(SessionState::Finished);
+                flow.rig.worker.on_review_read(Ok(ReviewRead {
+                    state,
+                    why: Some("review-round prepare exited 2".into()),
+                }));
+                flow.rig.worker.on_factory_file(Ok(FileRead {
+                    text: None,
+                    ..file("")
+                }));
+                flow.go();
+                let wanted = format!("{said}: review-round prepare exited 2");
+                assert!(
+                    flow.rig
+                        .steps(&flow.run)
+                        .iter()
+                        .any(|step| step.contains(&wanted)),
+                    "{state:?}: {:?}",
+                    flow.rig.steps(&flow.run)
+                );
+            }
+        }
     }
 }
 

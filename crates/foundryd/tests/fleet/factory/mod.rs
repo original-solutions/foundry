@@ -444,7 +444,7 @@ impl Worker for Recording {
         &self,
         w: WorkspaceId,
         c: &str,
-    ) -> Result<foundryd::factory::worker::ReviewState, WorkerError> {
+    ) -> Result<foundryd::factory::worker::ReviewRead, WorkerError> {
         self.inner.review_state(w, c)
     }
 
