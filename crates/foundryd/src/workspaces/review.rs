@@ -4016,8 +4016,7 @@ exit 0
             }
 
             #[test]
-            fn prepare_on_a_head_whose_settled_round_still_lists_an_open_blocker_ends_unchanged()
-            {
+            fn prepare_on_a_head_whose_settled_round_still_lists_an_open_blocker_ends_unchanged() {
                 let f = fixture();
                 f.done();
                 f.canned(
