@@ -5355,5 +5355,44 @@ mod unsettle {
             assert_eq!(markers(&f), 0);
             assert!(f.sessions.inner.live(body.id).is_some());
         }
+
+        #[tokio::test]
+        async fn a_retry_leaves_an_earlier_session_handed_over_in_full_as_it_was() {
+            let f = Fixture::new("").await;
+            let path = transcript(&f);
+            let first = exited_with_its_terminal_there(&f, &path).await;
+            std::fs::write(f.data.path().join("script.yaml"), WAITS).unwrap();
+            started(unsettle(&f, first).await);
+            assert_cleared_and_deleted(&f, first);
+            let middle = replacements(&f, first)[0].body.clone();
+            finished(&f, &middle);
+            stopped_half_way(&f, middle.id).await;
+            let handed_over = stored(&f, first).version;
+
+            let last = started(unsettle(&f, middle.id).await);
+
+            assert_eq!(stored(&f, first).version, handed_over);
+            assert_cleared_and_deleted(&f, middle.id);
+            assert_eq!(live_replacements(&f, middle.id)[0].body.terminal, last);
+        }
+
+        #[tokio::test]
+        async fn a_restart_leaves_the_markers_of_a_session_already_running_alone() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            stopped_half_way(&f, old).await;
+            let running = replacements(&f, old)[0].body.clone();
+            assert!(f.sessions.inner.live(running.id).is_some());
+            let json = serde_json::to_vec(&running).unwrap();
+            let marker = sessions_dir(&f).join(format!("{}.resumed", running.id));
+            let partial = sessions_dir(&f).join(format!("{}.resumed.tmp", running.id));
+            std::fs::write(&marker, &json).unwrap();
+            std::fs::write(&partial, &json).unwrap();
+
+            f.sessions.adopt().await;
+
+            assert!(marker.exists());
+            assert!(partial.exists());
+        }
     }
 }
