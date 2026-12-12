@@ -172,7 +172,9 @@ impl Hold {
             Some(record) if record.body.id == id => {
                 self.noted((record.owner, record.version));
             }
-            _ if view.session_state(id).is_some_and(|state| state.is_ended()) => {
+            _ if view.session_state(id).is_some_and(|state| state.is_ended())
+                || view.archived(workspace) =>
+            {
                 self.session_at = Some(0);
             }
             _ => {}
@@ -454,6 +456,9 @@ impl BookState {
                 return false;
             };
             if now.launches > hold.launches {
+                if now.launches > hold.launches + 1 {
+                    return false;
+                }
                 if hold.session.is_none() {
                     hold.session = now.session;
                 }
@@ -472,9 +477,11 @@ impl BookState {
         });
         for now in &held.placing {
             if let Some(machine) = now.placed
-                && !holds
-                    .iter()
-                    .any(|hold| hold.gate.is_none() && hold.run.as_ref() == Some(&now.run))
+                && !holds.iter().any(|hold| {
+                    hold.gate.is_none()
+                        && hold.run.as_ref() == Some(&now.run)
+                        && hold.launches == now.launches
+                })
             {
                 holds.push(Hold {
                     run: Some(now.run.clone()),
@@ -496,9 +503,10 @@ impl BookState {
     pub(super) fn counted(&mut self, view: &dyn FleetView) -> BTreeMap<MachineId, u32> {
         let mut on = BTreeMap::new();
         for (project, holds) in &mut self.holds {
-            for hold in holds {
+            for hold in holds.iter_mut() {
                 hold.note(*project, view);
             }
+            holds.retain(|hold| hold.gate.is_some() || hold.counts(view));
         }
         for hold in self
             .holds
