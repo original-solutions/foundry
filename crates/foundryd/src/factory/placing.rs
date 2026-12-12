@@ -383,7 +383,7 @@ pub fn place_check(
         .iter()
         .map(|(machine, limits)| {
             let mut limits = limits.clone();
-            if !matches!(need, Need::GateSession) {
+            if !matches!(need, Need::GateSession) || limits.max_sessions > 0 {
                 limits.max_sessions = u32::MAX;
             }
             (*machine, limits)
@@ -1895,7 +1895,7 @@ mod tests {
         }
 
         #[test]
-        fn with_review_gate_a_gate_needs_a_free_session_and_a_paused_machine_takes_none() {
+        fn with_review_gate_a_gate_takes_a_machine_at_its_session_limit_but_no_paused_one() {
             let (mac, _, settings) = two();
             let full = StoreView::builder()
                 .sample(sample(mac, 4, 0.1))
@@ -1904,8 +1904,8 @@ mod tests {
                 .speaks(mac, REVIEW_SESSION_SINCE)
                 .build();
             assert_eq!(
-                place_gate(&full, &settings, LOGIN, true).map_err(|r| r.reasons),
-                Err(vec!["mac: sessions 4 at limit 4".to_owned()])
+                place_gate(&full, &settings, LOGIN, true),
+                Ok(Target::Machine(mac))
             );
             let free = StoreView::builder()
                 .sample(sample(mac, 3, 0.1))
@@ -2000,7 +2000,7 @@ mod tests {
             let (mac, vps, settings) = two();
             let view = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
-                .sample(sample(vps, 4, 0.5))
+                .sample(sample(vps, 4, 1.5))
                 .held(mac, holds(&[LOGIN], true))
                 .held(vps, reviewing())
                 .online(mac)
@@ -2012,7 +2012,7 @@ mod tests {
                 place_gate(&view, &settings, LOGIN, true).map_err(|r| r.reasons),
                 Err(vec![
                     "mac: no review-gate".to_owned(),
-                    "vps: sessions 4 at limit 4".to_owned(),
+                    "vps: load 1.5 over limit 1.0".to_owned(),
                 ])
             );
         }
@@ -2050,12 +2050,17 @@ mod tests {
         }
 
         #[test]
-        fn a_machine_at_its_session_limit_is_only_busy() {
+        fn a_machine_at_its_session_limit_is_only_busy_for_a_claim() {
             let vps = MachineId::random();
             let (view, settings) = one(sample(vps, 4, 0.1), reviewing(), true);
-            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            let refused =
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
             assert!(refused.busy);
             assert_eq!(refused.reasons, vec!["vps: sessions 4 at limit 4"]);
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
         }
 
         #[test]
@@ -2076,12 +2081,16 @@ mod tests {
         fn a_machine_at_its_session_and_load_limits_is_only_busy() {
             let vps = MachineId::random();
             let (view, settings) = one(sample(vps, 4, 1.5), reviewing(), true);
-            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            let refused =
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
             assert!(refused.busy);
             assert_eq!(
                 refused.reasons,
                 vec!["vps: sessions 4 at limit 4, load 1.5 over limit 1.0"]
             );
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(refused.reasons, vec!["vps: load 1.5 over limit 1.0"]);
         }
 
         #[test]
@@ -2100,9 +2109,13 @@ mod tests {
         fn a_machine_at_its_session_limit_and_over_its_disk_limit_is_not_busy() {
             let vps = MachineId::random();
             let (view, settings) = one(short_of_disk(vps, 4), reviewing(), true);
-            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            let refused =
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
             assert!(!refused.busy);
             assert!(refused.reasons[0].starts_with("vps: sessions 4 at limit 4, "));
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(!refused.busy);
+            assert!(refused.reasons[0].starts_with("vps: free disk"));
         }
 
         #[test]
@@ -2137,11 +2150,11 @@ mod tests {
         }
 
         #[test]
-        fn a_machine_with_no_review_gate_beside_one_at_its_session_limit_is_busy() {
+        fn a_machine_with_no_review_gate_beside_one_at_its_load_limit_is_busy() {
             let (mac, vps, settings) = two();
             let view = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
-                .sample(sample(vps, 4, 0.5))
+                .sample(sample(vps, 4, 1.5))
                 .held(mac, holds(&[LOGIN], true))
                 .held(vps, reviewing())
                 .online(mac)
@@ -2153,7 +2166,7 @@ mod tests {
             assert!(refused.busy);
             assert_eq!(
                 refused.reasons,
-                vec!["mac: no review-gate", "vps: sessions 4 at limit 4"]
+                vec!["mac: no review-gate", "vps: load 1.5 over limit 1.0"]
             );
         }
 
@@ -2162,7 +2175,7 @@ mod tests {
             let (mac, vps, settings) = two();
             let view = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
-                .sample(sample(vps, 4, 0.5))
+                .sample(sample(vps, 4, 1.5))
                 .held(mac, reviewing())
                 .held(vps, reviewing())
                 .online(vps)
@@ -2177,7 +2190,7 @@ mod tests {
             let (mac, vps, settings) = two();
             let view = StoreView::builder()
                 .sample(short_of_disk(mac, 0))
-                .sample(sample(vps, 4, 0.5))
+                .sample(sample(vps, 4, 1.5))
                 .held(mac, reviewing())
                 .held(vps, reviewing())
                 .online(mac)
@@ -2189,7 +2202,7 @@ mod tests {
             assert!(refused.busy);
             assert_eq!(refused.reasons.len(), 2);
             assert!(refused.reasons[0].starts_with("mac: free disk"));
-            assert_eq!(refused.reasons[1], "vps: sessions 4 at limit 4");
+            assert_eq!(refused.reasons[1], "vps: load 1.5 over limit 1.0");
         }
 
         #[test]
@@ -2208,7 +2221,7 @@ mod tests {
             let settings = paused(settings, mac);
             let view = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
-                .sample(sample(vps, 4, 0.5))
+                .sample(sample(vps, 4, 1.5))
                 .held(mac, reviewing())
                 .held(vps, reviewing())
                 .online(mac)
@@ -2326,11 +2339,11 @@ mod tests {
             let refusals = [
                 (
                     view(sample(vps, 1, 1.5), reviewing(), speaking(), true),
-                    "vps: sessions 1 at limit 1, load 1.5 over limit 1.0",
+                    "vps: load 1.5 over limit 1.0",
                 ),
                 (
                     view(short_of_disk, reviewing(), speaking(), true),
-                    "vps: sessions 1 at limit 1, free disk",
+                    "vps: free disk",
                 ),
                 (
                     view(sample(vps, 1, 0.1), holds(&[LOGIN], true), speaking(), true),
