@@ -204,6 +204,29 @@ tester.run("one-rule-owners: fleet-wide machine rules", rule, {
   ],
 });
 
+const card = "/repo/web/src/WorkspaceCard.tsx";
+
+tester.run("one-rule-owners: checks pending and quiet rows", rule, {
+  valid: [
+    { code: "const poll = checksPending(query.state.data); const q = quietGlyph(row.glyph);", filename: card },
+    { code: "if (pr.checks === 'pending') return 'Checks running';", filename: card },
+    { code: "const open = s.pr.state === 'open' && s.pr.checks === 'failing';", filename: card },
+    { code: "const quiet = glyph === 'done' || other === 'away';", filename: card },
+    { code: "const end = glyph === 'done' || glyph === 'failed' ? 'clear' : 'end';", filename: card },
+    { code: "export const checksPending = (s) => s?.pr?.state === 'open' && s.pr.checks === 'pending';", filename: "/repo/web/src/shippingRead.ts" },
+    { code: "export const quietGlyph = (glyph) => glyph === 'done' || glyph === 'away';", filename: "/repo/web/src/labels.ts" },
+  ],
+  invalid: [
+    { code: "const pending = (s) => s?.pr?.state === \"open\" && s.pr.checks === \"pending\";", filename: card, errors: [{ messageId: "checksPending" }] },
+    { code: "const p = query.state.data?.pr?.state === 'open' && query.state.data.pr.checks === 'pending';", filename: card, errors: [{ messageId: "checksPending" }] },
+    { code: "const p = 'pending' === pr.checks && 'open' === pr.state && on;", filename: card, errors: [{ messageId: "checksPending" }] },
+    { code: "const quiet = row.glyph === \"done\" || row.glyph === \"away\";", filename: card, errors: [{ messageId: "quietGlyph" }] },
+    { code: "const c = `${r.glyph === 'away' || r.glyph === 'done' ? 'dim' : ''}`;", filename: card, errors: [{ messageId: "quietGlyph" }] },
+    { code: "const q = ['done', 'away'].includes(glyph);", filename: card, errors: [{ messageId: "quietGlyph" }] },
+    { code: "const quiet = glyph === 'done' || glyph === 'away';", filename: "/repo/web/src/labels.test.ts", errors: [{ messageId: "quietGlyph" }] },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

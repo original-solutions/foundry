@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts" };
 
 const ENDED = ["finished", "failed"];
 const WORKSPACE_NAME = /(^|\W)fac\\?\//;
@@ -65,6 +65,16 @@ const namedStatus = (node) => {
 const isOfflineTest = (node) =>
   node.type === "BinaryExpression" && EQUALITY.has(node.operator) && ((stringOf(node.left) === "offline" && namedStatus(node.right)) || (stringOf(node.right) === "offline" && namedStatus(node.left)));
 
+const QUIET = ["done", "away"];
+
+const holdsQuiet = (values) => QUIET.every((value) => values.includes(value));
+
+const comparesMember = (node, value, name) => {
+  const test = unwrap(node);
+  if (test.type !== "BinaryExpression" || !EQUALITY.has(test.operator)) return false;
+  return (stringOf(test.left) === value && memberNamed(unwrap(test.right), name)) || (stringOf(test.right) === value && memberNamed(unwrap(test.left), name));
+};
+
 const calledWith = (node, method) => node.callee.type === "MemberExpression" && propertyName(node.callee) === method && node.arguments.length > 0;
 
 export default {
@@ -80,6 +90,8 @@ export default {
       offline: `How many machines are offline is counted by offlineCount in ${OWNERS.offline}.`,
       ranked: `The machines in coordinator order are listed by rankedMachines in ${OWNERS.ranked}.`,
       releases: `Which listed machines have a release waiting is listed by waitingReleases in ${OWNERS.releases}.`,
+      checksPending: `Whether an open pull request's checks are pending is decided by checksPending in ${OWNERS.checksPending}.`,
+      quietGlyph: `Whether a session row shows quiet is decided by quietGlyph in ${OWNERS.quietGlyph}.`,
     },
     schema: [],
   },
@@ -144,6 +156,9 @@ export default {
         endedBySubject(node, tests);
         const values = tests.map(comparison).flatMap((found) => (found ? [found.value] : []));
         if (values.includes("unreachable") && values.includes("offline")) relay(node);
+        if (node.operator === "&&" && !owns("checksPending") && tests.some((test) => comparesMember(test, "pending", "checks")) && tests.some((test) => comparesMember(test, "open", "state")))
+          context.report({ node, messageId: "checksPending" });
+        if (node.operator === "||" && !owns("quietGlyph") && bySubject(tests.map(comparison)).some(holdsQuiet)) context.report({ node, messageId: "quietGlyph" });
         if (node.operator === "&&" && !owns("releases")) {
           const mentions = (name) => tests.some((test) => holds(test, (n) => memberNamed(n, name), context.sourceCode.visitorKeys));
           if (mentions("listed") && mentions("update_ready")) context.report({ node, messageId: "releases" });
@@ -162,6 +177,7 @@ export default {
         const texts = node.elements.map((element) => (element ? stringOf(element) : undefined));
         ended(node, texts);
         if (listsSteps(texts)) step(node);
+        if (!owns("quietGlyph") && texts.length === QUIET.length && holdsQuiet(texts)) context.report({ node, messageId: "quietGlyph" });
       },
       SwitchStatement(node) {
         if (isStep(node.discriminant) && node.cases.some((branch) => branch.test && STEPS.has(stringOf(branch.test)))) step(node);
