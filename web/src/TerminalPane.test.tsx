@@ -22,6 +22,7 @@ const screenOps = vi.hoisted(() => ({
   focused: false,
   provider: null as ILinkProvider | null,
   rows: [] as string[],
+  baseY: 0,
   drawnWith: "dom" as "dom" | "webgl",
   webgl: true,
   contextLost: null as (() => void) | null,
@@ -57,6 +58,9 @@ vi.mock("@xterm/xterm", () => ({
       active: {
         get length() {
           return screenOps.rows.length;
+        },
+        get baseY() {
+          return screenOps.baseY;
         },
         getLine: (y: number) => {
           const text = screenOps.rows[y];
@@ -130,6 +134,7 @@ beforeEach(() => {
   screenOps.focused = false;
   screenOps.provider = null;
   screenOps.rows = [];
+  screenOps.baseY = 0;
   screenOps.drawnWith = "dom";
   screenOps.webgl = true;
   screenOps.contextLost = null;
@@ -955,19 +960,21 @@ describe("TerminalPane in the Flow peek's look", () => {
   };
   const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`);
 
-  const tokens = (text: string, term: string) => {
+  const tokens = (text: string, term: string, mono = '"JetBrains Mono", ui-monospace, monospace') => {
     document.documentElement.style.setProperty("--flow-term-text", text);
     document.documentElement.style.setProperty("--flow-term", term);
+    document.documentElement.style.setProperty("--font-flow-mono", mono);
   };
   beforeEach(() => tokens("#C9CDD3", "#08090A"));
   afterEach(() => {
     document.documentElement.style.removeProperty("--flow-term-text");
     document.documentElement.style.removeProperty("--flow-term");
+    document.documentElement.style.removeProperty("--font-flow-mono");
   });
 
   it("draws in the bundled JetBrains Mono at 11 px on the Flow terminal colours, with rows 18 px high", () => {
     peek();
-    expect(screenOps.options?.fontFamily).toBe("JetBrains Mono");
+    expect(screenOps.options?.fontFamily).toBe('"JetBrains Mono", ui-monospace, monospace');
     expect(screenOps.options?.fontSize).toBe(11);
     expect(screenOps.options?.theme).toEqual({ foreground: "#C9CDD3", background: "#08090A" });
     expect(screenOps.options?.lineHeight).toBe(1.385);
@@ -1028,8 +1035,18 @@ describe("TerminalPane in the Flow peek's look", () => {
     const { socket } = peek();
     act(() => socket.open());
     screenOps.rows = lines(20);
+    screenOps.baseY = 8;
     act(() => socket.deliver(bytes("twenty lines")));
     expect(shownRows()).toBe("216px");
+  });
+
+  it("counts the visible lines only, so a screen cleared after scrolling shrinks the box", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = [...lines(14), ...Array.from({ length: 10 }, () => "")];
+    screenOps.baseY = 12;
+    act(() => socket.deliver(bytes("cleared after scrolling")));
+    expect(shownRows()).toBe("36px");
   });
 
   it("shrinks when a rewrite clears lines, and sizes the session to its 12-row view while open, as the board's peek does", () => {
@@ -1048,10 +1065,11 @@ describe("TerminalPane in the Flow peek's look", () => {
     for (const size of sizes) expect(JSON.parse(size)).toEqual({ type: "resize", cols: 72, rows: 12 });
   });
 
-  it("takes its colours from the Flow terminal tokens", () => {
-    tokens("#112233", "#445566");
+  it("takes its colours and its mono font from the Flow tokens", () => {
+    tokens("#112233", "#445566", '"Other Mono", monospace');
     peek();
     expect(screenOps.options?.theme).toEqual({ foreground: "#112233", background: "#445566" });
+    expect(screenOps.options?.fontFamily).toBe('"Other Mono", monospace');
   });
 
   it("keeps xterm's own line height until the character is measured, then makes rows 18 px", () => {

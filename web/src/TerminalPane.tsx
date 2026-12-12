@@ -87,7 +87,7 @@ export const TerminalPane = memo(function TerminalPane({
       hover: (event: MouseEvent, text: string) => setPeek({ x: event.clientX, y: event.clientY, url: text }),
       leave: () => setPeek(null),
     };
-    const face = flow ? { fontSize: 11, fontFamily: "JetBrains Mono", theme: flowTheme(host.current!) } : { fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace" };
+    const face = flow ? { fontSize: 11, ...flowFace(host.current!) } : { fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace" };
     const term = new Terminal({ cursorBlink: true, ...face, ...(reading.current && { disableStdin: true }), scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -367,9 +367,10 @@ function rowHeight(term: Terminal) {
   if (term.options.lineHeight !== lineHeight) term.options.lineHeight = lineHeight;
 }
 
-function flowTheme(box: HTMLElement) {
+function flowFace(box: HTMLElement) {
   const css = getComputedStyle(box);
-  return { foreground: css.getPropertyValue("--flow-term-text").trim(), background: css.getPropertyValue("--flow-term").trim() };
+  const token = (name: string) => css.getPropertyValue(name).trim();
+  return { fontFamily: token("--font-flow-mono"), theme: { foreground: token("--flow-term-text"), background: token("--flow-term") } };
 }
 
 function tail(term: Terminal, fit: FitAddon, box: HTMLElement) {
@@ -381,8 +382,8 @@ function tail(term: Terminal, fit: FitAddon, box: HTMLElement) {
 
 function written(term: Terminal): number {
   const buffer = term.buffer.active;
-  for (let y = buffer.length - 1; y >= 0; y--) {
-    if (buffer.getLine(y)?.translateToString(true).trim()) return Math.min(y + 1, FLOW_MAX_ROWS);
+  for (let y = buffer.length - 1; y >= buffer.baseY; y--) {
+    if (buffer.getLine(y)?.translateToString(true).trim()) return Math.min(y - buffer.baseY + 1, FLOW_MAX_ROWS);
   }
   return 1;
 }
