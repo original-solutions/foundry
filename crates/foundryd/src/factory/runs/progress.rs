@@ -303,6 +303,7 @@ pub struct Seen {
     pub sends: BTreeMap<String, SendTries>,
     /// A `pr_opened` since the run last entered `building` or had a gate sent back: the session's pull request waits for the gate.
     pub pr_reported: bool,
+    pub pr_reported_ms: Option<u64>,
     /// The ordinal in the newest `result-line-reminding` step: a reminder send was started.
     pub reminding: Option<u32>,
     /// A `result-line-reminded` step: the session has had its one reminder.
@@ -405,8 +406,8 @@ pub struct Seen {
     /// How many items the newest `feedback_relaunching` line names.
     pub feedback_last_items: usize,
     /// When the run first reached `pr-open` since its last feedback relaunch (since it began, if
-    /// none), in epoch milliseconds: the gate pass that took it there. Feedback is read from
-    /// here. A feedback relaunch resets it to `None` and the next `pr-open` sets it; a trip
+    /// none), in epoch milliseconds: the earlier of the newest PR report and the gate pass that
+    /// took it there (the pass or the line's time when no report). Feedback is read from here. A feedback relaunch resets it to `None` and the next `pr-open` sets it; a trip
     /// through `building` and back, or a re-gate pass on a moved base, does not move it.
     pub pr_open_since: Option<u64>,
     /// The run on that `resumed_from`: this run's own id for a session that pushes to a pull
@@ -1074,7 +1075,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // The first time here since the last feedback relaunch: the moment of the pass
                 // that took the run here, else of this line.
                 if to == Some(State::PrOpen) && seen.pr_open_since.is_none() {
-                    seen.pr_open_since = Some(seen.pass.as_ref().map_or(ms, |pass| pass.at_ms));
+                    let reached = seen.pass.as_ref().map_or(ms, |pass| pass.at_ms);
+                    seen.pr_open_since =
+                        Some(seen.pr_reported_ms.map_or(reached, |r| r.min(reached)));
                 }
                 seen.state = to;
                 seen.relaunch = None;
@@ -1085,6 +1088,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.questions_posted = false;
                     seen.questions_commenting = None;
                     seen.pr_reported = false;
+                    seen.pr_reported_ms = None;
                     // A run that comes back to `building` has no pass: its gate failed again on
                     // a moved base, and the session has to finish a new run for it to be decided.
                     seen.pass = None;
@@ -1174,6 +1178,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     }
                     seen.last_pr = Some(PullRequest { pr, url });
                     seen.pr_reported = true;
+                    seen.pr_reported_ms = Some(ms);
                     // The clock goes on: unlike the runner, a reported pull request does not
                     // stop it. Only a gate that runs or checks that are waited for do.
                 }
@@ -1316,6 +1321,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // reported until the session reports it again, so it is time-limited, watched
                 // and read.
                 seen.pr_reported = false;
+                seen.pr_reported_ms = None;
                 // The stint the gate paused begins again; a run that is not building waits for
                 // its next state change to decide. A clock already running keeps the time it
                 // counted.

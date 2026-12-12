@@ -19,8 +19,8 @@
 //!    with a re-gate under way (`gate_regate`, or a `regate_relaunching` decision of the runner's) is left alone:
 //!    [`FeedbackStep::None`], with no call to GitHub and nothing written.
 //! 2. **A round under way** is carried on before anything is read: see 5 and 6.
-//! 3. **The read.** Only a run in `pr-open` that has a window (`Seen::pr_open_since`, the pass
-//!    that took it there) is read, and only when a read is due. The window is kept in the
+//! 3. **The read.** Only a run in `pr-open` that has a window (`Seen::pr_open_since`, the
+//!    earlier of the newest pull request report and the pass that took it there) is read, and only when a read is due. The window is kept in the
 //!    ledger, measured on `ctx.clock` as gating's `checks-waiting` is: every read writes one
 //!    step, `feedback-read <generation> <ms>`, with ` clean` after it when the read found
 //!    nothing new and ` found` after it when it found feedback that no round could start on
@@ -28,8 +28,8 @@
 //!    lease generation or above the clock now (a takeover, or a clock that was reset: never
 //!    later), or when `feedback_seconds` have passed since it. A pass that finds nothing due
 //!    writes and reads nothing. A read that fails writes its step too, so it waits for the
-//!    next window. GitHub is asked from one second before the run reached `pr-open` (the gate's
-//!    pass), and the reviews are paged back only to the newest clean read less a minute (the
+//!    next window. GitHub is asked from one second before the window starts (the earlier of the run's
+//!    newest pull request report and the gate's pass), and the reviews are paged back only to the newest clean read less a minute (the
 //!    wall time that step carries as an event), and never before that moment. An item the
 //!    ledger names (`feedback_sent`: relaunched or forwarded as feedback; `comment_forwarded`
 //!    and `comment-dropped` for an issue comment) is never read as new, and an edit keeps its
