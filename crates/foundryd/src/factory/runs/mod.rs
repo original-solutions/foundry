@@ -1628,6 +1628,7 @@ pub(super) fn wind_up_orphaned(
     seen: &Seen,
     step: CauseStep,
     code: &str,
+    detail: &IssueDetail,
 ) -> Result<(), RunError> {
     ctx.held()?;
     stop_session(ctx, &progress_from(run, step, seen, State::Triage))?;
@@ -1636,6 +1637,15 @@ pub(super) fn wind_up_orphaned(
         if !live.gone(ctx) {
             ctx.archive(live.id)?;
         }
+    }
+    let identity = ctx.project.identity();
+    if detail.state == Some(State::Ready)
+        && detail
+            .assignees
+            .iter()
+            .any(|login| identity.is_own_login(login))
+    {
+        ctx.unassign(run.issue())?;
     }
     ctx.ledger.finish(
         run,

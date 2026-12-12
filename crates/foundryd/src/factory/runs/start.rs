@@ -628,9 +628,21 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             }
         };
     }
-    // An issue put back to `ready` is the claim step's, which finishes its older runs: a path
-    // the ledger shows begun is left alone too, as the runner leaves it, and writes nothing.
+    // An issue put back to `ready` that the claim can take is the claim's, and so is a begun
+    // path; one it cannot take, while a person holds it or it is postponed, is wound up here.
     if detail.state == Some(State::Ready) {
+        let claimable = detail.assignees.is_empty()
+            && !detail
+                .labels
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case(POSTPONED));
+        let begun = seen.stuck.is_some() || super::recorded_decision(run, &seen)?.is_some();
+        if !claimable
+            && !begun
+            && let Some(code) = orphaned(ctx, seen.state, &detail)
+        {
+            return released_orphan(ctx, run, &seen, code, &detail);
+        }
         return skipped(format!("issue #{issue} is ready again"));
     }
     // A path the ledger shows begun is finished whatever the issue's label and assignee now
@@ -645,12 +657,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if (seen.state == Some(State::Triage) || claimed_label)
         && let Some(code) = orphaned(ctx, seen.state, &detail)
     {
-        wind_up_orphaned(ctx, run, &seen, CauseStep::Start, code)?;
-        return Ok(StartStep::Released {
-            reason: format!(
-                "issue #{issue} is no longer held by the factory ({code}), so run {run} is wound up"
-            ),
-        });
+        return released_orphan(ctx, run, &seen, code, &detail);
     }
     if !claimed_label {
         if seen.state.is_none() && !holds_claim_label(&detail.labels) {
@@ -748,6 +755,22 @@ fn release_cut_short_claim(
 
 /// Finishes the stuck path or the withdraw the run's ledger shows begun, if it does. `None`
 /// when the run has begun neither. A decision to give up that is in the ledger stands.
+fn released_orphan(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    code: &str,
+    detail: &IssueDetail,
+) -> Result<StartStep, RunError> {
+    wind_up_orphaned(ctx, run, seen, CauseStep::Start, code, detail)?;
+    Ok(StartStep::Released {
+        reason: format!(
+            "issue #{} is no longer held by the factory ({code}), so run {run} is wound up",
+            run.issue()
+        ),
+    })
+}
+
 fn finish_begun_path(
     ctx: &RunContext<'_>,
     run: &RunId,

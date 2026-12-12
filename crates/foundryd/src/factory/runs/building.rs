@@ -1049,15 +1049,12 @@ fn time_limit_at(
     {
         return skipped("was ended by its own merged pull request");
     }
-    if matches!(seen.state, None | Some(State::Triage))
-        && let Some(code) = orphaned(
-            ctx,
-            seen.state,
-            &ctx.tracker()?.issue(ctx.repo(), run.issue())?,
-        )
-    {
-        wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code)?;
-        return Ok(LimitStep::Abandoned);
+    if matches!(seen.state, None | Some(State::Triage)) {
+        let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
+        if let Some(code) = orphaned(ctx, seen.state, &detail) {
+            wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code, &detail)?;
+            return Ok(LimitStep::Abandoned);
+        }
     }
     gating::end_gate_sessions(ctx, &events)?;
     let stop = Stop {
@@ -4653,11 +4650,25 @@ mod tests {
 
         #[test]
         fn a_triage_run_past_the_limit_whose_issue_was_put_back_to_ready_is_wound_up() {
-            for assignees in [&[LOGIN][..], &[][..]] {
-                let (rig, run, cell) = triage_past_the_limit(&["factory:ready"], assignees);
-                wound_up_with_nothing_written(&rig, &run, &cell);
-                assert_eq!(rig.sim.labels(), ["factory:ready"]);
-            }
+            let (rig, run, cell) = triage_past_the_limit(&["factory:ready"], &[]);
+            wound_up_with_nothing_written(&rig, &run, &cell);
+            assert_eq!(rig.sim.labels(), ["factory:ready"]);
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_put_back_to_ready_still_assigned_to_the_factory_is_unassigned()
+         {
+            let (rig, run, cell) = triage_past_the_limit(&["factory:ready"], &[LOGIN]);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Abandoned);
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert!(
+                writes[0].contains(&format!("--remove-assignee {LOGIN}")),
+                "{writes:?}"
+            );
+            assert!(rig.sim.assignees().is_empty());
+            assert_eq!(rig.sim.labels(), ["factory:ready"]);
+            assert!(rig.finished(&run));
         }
 
         #[test]
@@ -4745,14 +4756,62 @@ mod tests {
             let (mut rig, run, cell) = triage_past_the_limit(&[], &[LOGIN]);
             let before = rig.names(&run);
             let seen = rig.ctx().seen(&run).unwrap();
+            let detail = issue_detail(&rig);
             rig.guard = Box::new(Lost);
             assert!(matches!(
-                wind_up_orphaned(&rig.ctx(), &run, &seen, CauseStep::Pass, "label-removed"),
+                wind_up_orphaned(
+                    &rig.ctx(),
+                    &run,
+                    &seen,
+                    CauseStep::Pass,
+                    "label-removed",
+                    &detail
+                ),
                 Err(RunError::LeaseLost(_))
             ));
             assert_eq!(calls(&rig), vec![]);
             assert_eq!(rig.names(&run), before);
             let _ = cell;
+        }
+
+        fn issue_detail(rig: &Rig) -> crate::factory::github::IssueDetail {
+            rig.ctx()
+                .tracker()
+                .unwrap()
+                .issue(rig.ctx().repo(), ISSUE)
+                .unwrap()
+        }
+
+        #[test]
+        fn a_lost_lease_stops_an_orphaned_run_with_no_session_from_being_finished() {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            rig.step(&run, &format!("approved {LABELED_AT}"));
+            rig.write(
+                &run,
+                Event::Claimed {
+                    machine: machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            rig.sim.set_labels(&[]);
+            let before = rig.names(&run);
+            let seen = rig.ctx().seen(&run).unwrap();
+            let detail = issue_detail(&rig);
+            rig.guard = Box::new(Lost);
+            assert!(matches!(
+                wind_up_orphaned(
+                    &rig.ctx(),
+                    &run,
+                    &seen,
+                    CauseStep::Start,
+                    "label-removed",
+                    &detail
+                ),
+                Err(RunError::LeaseLost(_))
+            ));
+            assert!(!rig.finished(&run));
+            assert_eq!(rig.names(&run), before);
         }
 
         #[test]
@@ -4763,12 +4822,12 @@ mod tests {
             say(&rig, WORKING_MESSAGE);
             assert_eq!(pass(&rig, &run), BuildStep::Reminded);
             assert_eq!(sends(&rig).len(), 1);
-            assert!(
-                rig.steps(&run)
-                    .contains(&"send-typed forward-comment 77".to_string()),
-                "{:?}",
-                rig.steps(&run)
-            );
+            let typed = rig
+                .steps(&run)
+                .iter()
+                .filter(|step| *step == "send-typed forward-comment 77")
+                .count();
+            assert_eq!(typed, 1, "{:?}", rig.steps(&run));
         }
     }
 
