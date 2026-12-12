@@ -973,41 +973,29 @@ fn idle(
             "Turn one of the two switches off".to_owned(),
         );
     }
-    match believed {
-        Some((writer, status)) if status.holds => {
-            if let Some(reason) = &status.idle {
-                return item(
-                    writer,
-                    format!("The factory of {name} is idle: {}", redact(reason)),
-                    "Fix what it names; the factory starts again on its next pass".to_owned(),
-                );
-            }
+    if let Some((writer, status)) = believed {
+        if let Some(reason) = status
+            .idle
+            .as_ref()
+            .filter(|_| status.holds || status.not_holding.is_none())
+        {
+            return item(
+                writer,
+                format!("The factory of {name} is idle: {}", redact(reason)),
+                "Fix what it names; the factory starts again on its next pass".to_owned(),
+            );
         }
-        Some((writer, status)) => {
-            if let Some(reason) = status
-                .idle
-                .as_ref()
-                .filter(|_| status.not_holding.is_none())
-            {
-                return item(
-                    writer,
-                    format!("The factory of {name} is idle: {}", redact(reason)),
-                    "Fix what it names; the factory starts again on its next pass".to_owned(),
-                );
-            }
-            if let Some(NotHolding::NoToken { login }) = &status.not_holding {
-                let on = fleet.name(writer);
-                return item(
-                    writer,
-                    format!(
-                        "The factory of {name} is idle: {on}, the acting coordinator, holds no \
+        if let (false, Some(NotHolding::NoToken { login })) = (status.holds, &status.not_holding) {
+            let on = fleet.name(writer);
+            return item(
+                writer,
+                format!(
+                    "The factory of {name} is idle: {on}, the acting coordinator, holds no \
                          token for the GitHub login {login}"
-                    ),
-                    format!("Run `foundryd secret set github:{login}` on {on}"),
-                );
-            }
+                ),
+                format!("Run `foundryd secret set github:{login}` on {on}"),
+            );
         }
-        None => {}
     }
     if !quiet {
         return None;
@@ -5989,7 +5977,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn retrying_a_stuck_vims_run_acts_as_the_host_login_beside_a_switched_off_fleet_entry() {
+        async fn retrying_a_stuck_vims_run_acts_as_the_host_login_beside_a_switched_off_fleet_entry()
+         {
             use crate::factory::github::Answer;
             let tracker = approving(crate::factory::github::FakeTracker::answering([
                 labels(&["factory:stuck"]),
