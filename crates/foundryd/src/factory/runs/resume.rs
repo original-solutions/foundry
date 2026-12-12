@@ -839,17 +839,26 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
     Some(round)
 }
 
-fn created_on(events: &[RunEvent], claimed_on: MachineId, workspace: &str) -> MachineId {
-    let (mut on, mut created) = (claimed_on, claimed_on);
+fn created_on(events: &[RunEvent], claimed_on: MachineId, workspace: &str) -> (MachineId, bool) {
+    let (mut on, mut created, mut moved_since) = (claimed_on, claimed_on, false);
     for step in events.iter().filter_map(step_text) {
         match Step::parse(&step) {
             Step::WorkspaceRequested { .. } => on = claimed_on,
-            Step::ClaimMoved { machine } => on = parse_machine(&machine).unwrap_or(on),
-            Step::WorkspaceCreated { workspace: made } if made == workspace => created = on,
+            Step::ClaimMoved { machine } => {
+                on = parse_machine(&machine).unwrap_or(on);
+                moved_since = true;
+            }
+            Step::ClaimMovedGivenUp { machine } if parse_machine(&machine) == Some(on) => {
+                on = claimed_on;
+            }
+            Step::WorkspaceCreated { workspace: made } if made == workspace => {
+                created = on;
+                moved_since = false;
+            }
             _ => {}
         }
     }
-    created
+    (created, moved_since)
 }
 
 /// The machine a claim moved to since its workspace was last asked for, and the machines it
@@ -2132,8 +2141,6 @@ fn resend_first(
     resume_step(ctx, run, at, round.k, step)
 }
 
-/// A claim whose named machine has been unreachable for 15 minutes with no launched workspace is
-/// launched on another machine and spends no resume. `start` carries on from the workspace by its id.
 fn moved_claim(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -2154,22 +2161,29 @@ fn moved_claim(
     let Some(claimed_on) = seen.machine.as_deref().and_then(parse_machine) else {
         return skipped(run, "names no machine");
     };
-    let (moved, gave_up) = moved_to(events);
-    let rescued = match seen.workspace.as_deref() {
-        None => false,
+    let (mut moved, gave_up) = moved_to(events);
+    let (rescued, archived_on) = match seen.workspace.as_deref() {
+        None => (false, None),
         Some(text) => {
             let workspace = workspace_id(text)?;
-            let lost = ctx.view.archived(workspace)
-                || unreachable_long(ctx, created_on(events, claimed_on, text));
+            let (made_on, moved_since) = created_on(events, claimed_on, text);
+            let owner = ctx
+                .view
+                .workspaces_named(ctx.project.id, &name)
+                .iter()
+                .find(|record| record.body.id == workspace)
+                .map_or(made_on, |record| record.owner);
+            let archived = ctx.view.archived(workspace);
+            let lost = archived || unreachable_long(ctx, owner) || (moved.is_some() && moved_since);
             if seen.thread_id.is_some() || seen.launch_sent || !lost {
                 return skipped(run, "has its build workspace");
             }
-            true
+            if archived && moved == Some(owner) {
+                moved = None;
+            }
+            (true, archived.then_some(owner))
         }
     };
-    // Not yet moved: only a claim whose machine is gone for good and which made nothing is,
-    // after a target was given up as before. A workspace a given-up machine made is not the
-    // claim's: it is an orphan for when that machine is heard from again.
     let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim {
         unreachable: claimed_on,
     });
@@ -2196,6 +2210,14 @@ fn moved_claim(
     {
         return Err(RunError::Invalid(format!(
             "run {run} cannot move to machine {machine}, which it was or is unreachable on"
+        )));
+    }
+    if let Some(machine) = placed
+        && moved.is_none()
+        && archived_on == Some(machine)
+    {
+        return Err(RunError::Invalid(format!(
+            "run {run} cannot move to machine {machine}, which keeps its archived workspace's branch"
         )));
     }
     let (closing, _) = closed_issue(ctx, run, seen)?;
