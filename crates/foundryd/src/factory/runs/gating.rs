@@ -2238,10 +2238,10 @@ impl Gate<'_, '_> {
                 if turn.is_some_and(|turn| turn > u64::from(owed.run_ordinal)) {
                     return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
                 }
-                return self.owed_after_a_send(owed.attempt, owed.run_ordinal);
+                return self.owed_after_a_send(owed.attempt, Some(owed.run_ordinal));
             }
             if self.builder_out_of_reach(&seen, state)? {
-                return self.owed_to_a_gone_machine(owed.attempt);
+                return self.owed_after_a_send(owed.attempt, None);
             }
             if !can_take_a_message(state) || turn.is_none() {
                 return Ok(GateStep::NotReady);
@@ -2286,7 +2286,13 @@ impl Gate<'_, '_> {
                     && !(log.free_moves.contains(&attempt) && Self::session_open(log, attempt))
         };
         match log.gates.reqs.last() {
-            Some(req) if !req.session && !req.cnr && req.ended.is_none() => {
+            Some(req)
+                if !req.session
+                    && !req.cnr
+                    && req.ended.is_none()
+                    && !req.archived
+                    && req.left.is_none() =>
+            {
                 return self.read_gate(req.clone(), slots, false);
             }
             Some(req) if !req.session && req.ended.is_some() && !closed(req.attempt) => {
@@ -2887,7 +2893,11 @@ impl Gate<'_, '_> {
         target: Target,
         gone: Option<String>,
     ) -> Result<GateStep, RunError> {
-        if gone.is_some() || req.created.is_none() || !self.ctx.view.online(target) {
+        let view = &self.ctx.view;
+        let unheard = matches!(target, Target::Host(_))
+            && !view.online(target)
+            && view.unreachable_for(target).is_zero();
+        if gone.is_some() || req.created.is_none() || !view.online(target) && !unheard {
             return self.running_or_gone(req, gone);
         }
         self.write(
@@ -3354,18 +3364,17 @@ impl Gate<'_, '_> {
         let Some(state) = state else {
             return self.stuck("session-gone", Stop::new(SESSION_GONE));
         };
-        let (seen, _) = self.fresh()?;
+        let (seen, held) = self.fresh()?;
         if !state.is_ended()
             && !self.builder_out_of_reach(&seen, state)?
             && (!can_take_a_message(state) || turn.is_none())
         {
             return Ok(GateStep::NotReady);
         }
-        if self.ctx.config.review_gate {
-            let (_, held) = self.fresh()?;
-            if let Some(step) = self.drop_session(attempt, &held)? {
-                return Ok(step);
-            }
+        if self.ctx.config.review_gate
+            && let Some(step) = self.drop_session(attempt, &held)?
+        {
+            return Ok(step);
         }
         if let Some(read) = read {
             self.record(read, "required-checks-failed", attempt)?;

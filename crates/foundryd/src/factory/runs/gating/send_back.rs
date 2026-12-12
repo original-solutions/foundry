@@ -350,27 +350,33 @@ impl Gate<'_, '_> {
     pub(super) fn owed_after_a_send(
         &self,
         attempt: u32,
-        sent_under: u32,
+        sent_under: Option<u32>,
     ) -> Result<GateStep, RunError> {
         let events = self.ctx.ledger.read(self.run)?;
         if interrupted_since_failing(&events, attempt) {
             return Ok(GateStep::NotReady);
         }
         match resume::gate_failure_owed_after_a_send(self.ctx, self.run, attempt)? {
-            None => self.taken_before_the_end(attempt, sent_under),
+            None => match sent_under {
+                Some(sent_under) => self.taken_before_the_end(attempt, sent_under),
+                None => Ok(GateStep::NotReady),
+            },
             Some(step) => resumed(attempt, step),
         }
     }
 
-    pub(super) fn owed_to_a_gone_machine(&self, attempt: u32) -> Result<GateStep, RunError> {
-        let events = self.ctx.ledger.read(self.run)?;
-        if interrupted_since_failing(&events, attempt) {
-            return Ok(GateStep::NotReady);
+    fn mark_failing(&self, log: &Log, attempt: u32, kind: Kind) -> Result<(), RunError> {
+        if log.failing.contains_key(&attempt) {
+            return Ok(());
         }
-        match resume::gate_failure_owed_after_a_send(self.ctx, self.run, attempt)? {
-            None => Ok(GateStep::NotReady),
-            Some(step) => resumed(attempt, step),
-        }
+        self.write(
+            &Step::GateFailing {
+                attempt,
+                kind: kind.name().to_owned(),
+            },
+            "gate-failing",
+            Some(attempt),
+        )
     }
 
     pub(super) fn send_back(
@@ -385,33 +391,15 @@ impl Gate<'_, '_> {
         }
         let state = self.ctx.view.session_state(self.session);
         if let Some(state) = state.filter(|state| state.is_ended()) {
-            if !log.failing.contains_key(&attempt) {
-                self.write(
-                    &Step::GateFailing {
-                        attempt,
-                        kind: kind.name().to_owned(),
-                    },
-                    "gate-failing",
-                    Some(attempt),
-                )?;
-            }
+            self.mark_failing(&log, attempt, kind)?;
             return self.owed_to_ended(attempt, state);
         }
         let Some(state) = state else {
             return self.stuck("session-gone", Stop::new(SESSION_GONE));
         };
         if self.builder_out_of_reach(&seen, state)? {
-            if !log.failing.contains_key(&attempt) {
-                self.write(
-                    &Step::GateFailing {
-                        attempt,
-                        kind: kind.name().to_owned(),
-                    },
-                    "gate-failing",
-                    Some(attempt),
-                )?;
-            }
-            return self.owed_to_a_gone_machine(attempt);
+            self.mark_failing(&log, attempt, kind)?;
+            return self.owed_after_a_send(attempt, None);
         }
         if !can_take_a_message(state) {
             return Ok(GateStep::NotReady);
