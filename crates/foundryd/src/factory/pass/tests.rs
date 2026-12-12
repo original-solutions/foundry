@@ -15411,13 +15411,22 @@ mod a_host_project_s_resume {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let said = said_of(&report, &run);
-        assert!(said.starts_with("resume: "), "{said}");
         assert_eq!(
             create_targets(&rig),
             vec![Target::Host(HostKind::Vims)],
             "{said}"
         );
         assert_eq!(rig.worker.inner.rooms(), vec![false], "{said}");
+        let picked = format!("resume-machine 1 {}", Target::Host(HostKind::Vims));
+        let steps: Vec<String> = rig
+            .ledger
+            .read(&run)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == "step_changed")
+            .filter_map(|e| e.data["step"].as_str().map(str::to_owned))
+            .collect();
+        assert!(steps.contains(&picked), "{said}: {steps:?}");
     }
 
     #[test]
