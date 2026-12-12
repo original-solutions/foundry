@@ -23,7 +23,7 @@ Foundry already reads CI. With `required_checks` set, a run waits for the named 
 
 A repo whose CI covers its gate can say so. The factory then gates a pull request on its CI checks alone, with no gate workspace, whenever CI cannot have been changed by the pull request.
 
-Exit criterion: on foundry, over 10 runs after this ships, every run gated in CI is marked ready and labelled `factory:pr-open` within 2 passes of its required checks all passing, and none of them creates a gate workspace.
+Exit criterion, with `review_gate` off: on foundry, over 10 runs after this ships, every run gated in CI is marked ready and labelled `factory:pr-open` within 2 passes of its required checks all passing, and none of them creates a gate workspace.
 
 ## Scope
 
@@ -101,6 +101,8 @@ On each pass while it waits, the run reads the pull request and the check runs o
 
 A pass whose reads fail decides nothing and is asked again next pass, and the `checks_minutes` deadline keeps running from the start of the wait. A wait that GitHub never answers ends stuck at the deadline, with the stuck comment naming what could not be read.
 
+With `review_gate` on, the check read taken after review-gate's 5/5 post has its own deadline: the rest of `checks_minutes`, counted from the post. The rest is `checks_minutes` less the time the wait spent from its start to the gate pass. The time the review took is not checks time. A pending read, or a read that fails, is asked again next pass until that deadline, then is stuck (`checks-timed-out`) (`docs/specs/gate-session.md`, "Ready").
+
 When every required check passed, the run records the pass and the check results that decided it, then finishes the pass as today. The pull request is marked ready, the build session is ended, the results are posted and the label moves to `factory:pr-open`.
 
 The results comment lists each required check with its result and a link to its run, from the read that decided the pass. A run that resumes after a restart posts the same comment. It does not say the factory ran a fresh checkout, because it did not.
@@ -135,7 +137,7 @@ Unit tests in `factory::config`:
 
 Gating tests, through the fake tracker:
 
-- A pull request on the default branch that changes nothing under `.github/` places no gate workspace and takes no gate slot. With `review_gate` on, it places one and takes a gate slot (`docs/specs/gate-session.md`, G9). With all checks passed, it is marked ready and moved to `pr-open` within 2 passes.
+- A pull request on the default branch that changes nothing under `.github/` places no gate workspace and takes no gate slot. With `review_gate` on, it places one and takes a gate slot (`docs/specs/gate-session.md`, G9). With `review_gate` off and all checks passed, it is marked ready and moved to `pr-open` within 2 passes.
 - A pull request that changes `.github/workflows/check.yml` is gated locally, then waits for checks, as today.
 - A rename out of `.github/` is gated locally.
 - A pull request whose base is not the default branch is gated locally.
@@ -159,7 +161,7 @@ On foundry, after the key is turned on, the canary runs (see "Foundry's own conf
 ## Acceptance criteria
 
 - A project without `gate_in_ci` gates exactly as before. The existing gating tests pass unchanged.
-- With `gate_in_ci`, a pull request on the default branch that changes nothing under `.github/` is gated without a gate workspace, and is marked ready and labelled `factory:pr-open` within 2 passes of its required checks all passing.
+- With `gate_in_ci` and `review_gate` off, a pull request on the default branch that changes nothing under `.github/` is gated without a gate workspace, and is marked ready and labelled `factory:pr-open` within 2 passes of its required checks all passing.
 - Any other pull request is gated locally.
 - On a CI-gated attempt, only a GitHub Actions `success` counts, and nothing is marked ready on a commit whose required checks have not all passed.
 - A pull request merged or closed while it waits for CI records no pass.
