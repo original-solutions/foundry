@@ -14700,6 +14700,115 @@ mod review_session {
     }
 
     #[test]
+    fn a_lost_round_whose_status_cannot_be_read_waits_instead_of_skipping_the_write_check() {
+        for state in [ReviewState::Lost, ReviewState::TimedOut] {
+            let mut flow = Flow::ci();
+            flow.started();
+            flow.show(SessionState::Finished);
+            flow.rig.worker.on_review_state(Ok(state));
+            flow.rig
+                .worker
+                .on_factory_file(Err(WorkerError::Failed("HTTP 502".into())));
+            assert_eq!(flow.go(), GateStep::Running, "{state:?}");
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                0,
+                "{state:?}: {:?}",
+                flow.rig.events(&flow.run)
+            );
+            assert!(has_step(&flow.rig, &flow.run, "gate-unseen 2"), "{state:?}");
+            flow.rig.worker.on_review_state(Ok(state));
+            flow.rig.worker.on_factory_file(Ok(FileRead {
+                text: None,
+                status: vec!["src/lib.rs".into()],
+                ..file("")
+            }));
+            flow.go();
+            assert!(
+                has_step(&flow.rig, &flow.run, "gate-session-stuck"),
+                "{state:?}: {:?}",
+                flow.rig.events(&flow.run)
+            );
+        }
+    }
+
+    #[test]
+    fn a_review_session_no_login_can_post_could_not_run_and_starts_nothing() {
+        let mut flow = Flow::ci();
+        flow.rig.tracker = Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(|| {
+                Err(crate::factory::github::NoPoster::Never(
+                    "the App is not installed on the repo".into(),
+                ))
+            }));
+        flow.accepted();
+        flow.show(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if step_count(&flow.rig, &flow.run, "review-could-not-run ") > 0 {
+                break;
+            }
+        }
+        let steps = flow.rig.steps(&flow.run);
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| step.starts_with("review-could-not-run ")
+                    && step.contains("no login can post the review"))
+                .count(),
+            1,
+            "{steps:?}"
+        );
+        assert!(flow.rig.worker.review_starts().is_empty());
+        assert_eq!(flow.rounds(), 0);
+    }
+
+    #[test]
+    fn a_review_session_whose_token_mint_fails_waits_then_starts_once_it_answers() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let mut flow = Flow::ci();
+        let asked = AtomicU32::new(0);
+        flow.rig.tracker = Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(move || {
+                if asked.fetch_add(1, Ordering::SeqCst) < 1 {
+                    return Err(crate::factory::github::NoPoster::from(
+                        crate::factory::github::app::MintError::Refused {
+                            owner: "o".into(),
+                            call: "POST /app/installations/{id}/access_tokens",
+                            status: 502,
+                        },
+                    ));
+                }
+                Ok(Poster {
+                    login: BOT.into(),
+                    token: TOKEN.into(),
+                })
+            }));
+        flow.accepted();
+        flow.show(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if has_step(&flow.rig, &flow.run, "gate-unseen 2") {
+                break;
+            }
+        }
+        assert!(
+            has_step(&flow.rig, &flow.run, "gate-unseen 2"),
+            "{:?}",
+            flow.rig.events(&flow.run)
+        );
+        assert!(flow.rig.worker.review_starts().is_empty());
+        for _ in 0..4 {
+            flow.go();
+            if !flow.rig.worker.review_starts().is_empty() {
+                break;
+            }
+        }
+        assert_eq!(flow.rig.worker.review_starts().len(), 1);
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
+    }
+
+    #[test]
     fn a_review_session_is_a_review_running_and_not_a_gate_session_running() {
         let mut flow = Flow::ci();
         flow.started();

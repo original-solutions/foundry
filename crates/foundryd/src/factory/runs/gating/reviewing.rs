@@ -194,8 +194,18 @@ impl Gate<'_, '_> {
                 self.session_machine_gone(&req, log)
             }
             Ok(state @ (ReviewState::Lost | ReviewState::TimedOut)) => {
-                if self.review_session_wrote(&req, workspace)? {
-                    return self.session_stuck(gate_req, SessionStuck::Wrote);
+                match self.review_session_wrote(&req, workspace)? {
+                    Ok(true) => return self.session_stuck(gate_req, SessionStuck::Wrote),
+                    Ok(false) => {}
+                    Err(WorkerError::Unreachable(_)) => {
+                        return self.session_machine_gone(&req, log);
+                    }
+                    Err(error) => {
+                        return self.read_waits(
+                            &req,
+                            &format!("the review workspace's status could not be read: {error}"),
+                        );
+                    }
                 }
                 let why = if state == ReviewState::Lost {
                     "the review session ended with no review for this commit".to_owned()
@@ -309,12 +319,16 @@ impl Gate<'_, '_> {
         }
     }
 
-    fn review_session_wrote(&self, req: &Req, workspace: WorkspaceId) -> Result<bool, RunError> {
+    fn review_session_wrote(
+        &self,
+        req: &Req,
+        workspace: WorkspaceId,
+    ) -> Result<Result<bool, WorkerError>, RunError> {
         Ok(self
             .ctx
             .worker()?
             .factory_file(workspace, FactoryFile::ReviewResult, &req.sha)
-            .is_ok_and(|read| super::session_wrote(&read, req)))
+            .map(|read| super::session_wrote(&read, req)))
     }
 
     fn read_review_result(
