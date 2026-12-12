@@ -39,8 +39,8 @@ use super::progress::{
 use super::round::stuck_step;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
-    finish_building, finish_decision, finish_reason, go_stuck, moved_on_by_closing, newest_own,
-    progress_from, session_id, stop_session, workspace_id,
+    finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
+    newest_own, orphaned, progress_from, session_id, stop_session, wind_up_orphaned, workspace_id,
 };
 use crate::factory::github::read::{
     is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
@@ -152,32 +152,8 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
             reason: format!("issue #{issue} is not factory:ready"),
         });
     }
-    // Judged on the live fetch, not the pass's listing, which can be older.
-    if detail
-        .labels
-        .iter()
-        .any(|l| l.eq_ignore_ascii_case(POSTPONED))
-    {
-        return Ok(ClaimOutcome::Skipped {
-            reason: "labelled postponed, so it is not claimed".into(),
-        });
-    }
-    if !detail.assignees.is_empty() {
-        return Ok(ClaimOutcome::Skipped {
-            reason: format!(
-                "issue #{issue} is already assigned to {}",
-                detail.assignees.join(", ")
-            ),
-        });
-    }
-    // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
-    // that added a blocker since is not claimed past. No extra call is made for the body.
-    let blockers = ctx.tracker()?.text_blockers(repo, issue, &detail.body)?;
-    if !blockers.is_empty() {
-        return Ok(ClaimOutcome::Blocked {
-            reason: blocked_by(repo, &blockers, FROM_TEXT),
-            blockers,
-        });
+    if let Some(refusal) = claim_refusal(ctx, &detail)? {
+        return Ok(refusal);
     }
     // Before the claim: nothing is written for an issue that is not approved except the
     // explanation.
@@ -628,9 +604,17 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             }
         };
     }
-    // An issue put back to `ready` is the claim step's, which finishes its older runs: a path
-    // the ledger shows begun is left alone too, as the runner leaves it, and writes nothing.
     if detail.state == Some(State::Ready) {
+        let begun = seen.stuck.is_some()
+            || seen.withdrawn
+            || super::recorded_decision(run, &seen)?.is_some();
+        if !begun
+            && (claims_paused(ctx.settings).is_some()
+                || claim_refusal(ctx, &detail).is_ok_and(|refusal| refusal.is_some()))
+            && let Some(code) = orphaned(ctx, &detail)
+        {
+            return released_orphan(ctx, run, &seen, code, &detail);
+        }
         return skipped(format!("issue #{issue} is ready again"));
     }
     // A path the ledger shows begun is finished whatever the issue's label and assignee now
@@ -639,14 +623,20 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if let Some(step) = finish_begun_path(ctx, run, &seen)? {
         return Ok(step);
     }
-    if !matches!(detail.state, Some(State::Triage | State::Building)) {
+    let claimed_label = matches!(detail.state, Some(State::Triage | State::Building));
+    let ours =
+        detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
+    if (seen.state == Some(State::Triage) || claimed_label)
+        && let Some(code) = orphaned(ctx, &detail)
+    {
+        return released_orphan(ctx, run, &seen, code, &detail);
+    }
+    if !claimed_label {
         if seen.state.is_none() && !holds_claim_label(&detail.labels) {
             return release_cut_short_claim(ctx, run, detail.state);
         }
         return skipped(format!("issue #{issue} is not in triage or building"));
     }
-    let ours =
-        detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
     // A claim cut short after its label and before its assignee: the login is assigned now, the
     // step recorded first.
     let unassigned_claim = seen.claimed
@@ -706,6 +696,42 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     build(ctx, run, &seen, &detail, &events, &mut at)
 }
 
+fn claim_refusal(
+    ctx: &RunContext<'_>,
+    detail: &IssueDetail,
+) -> Result<Option<ClaimOutcome>, RunError> {
+    let repo = ctx.repo();
+    let issue = detail.number;
+    // Judged on the live fetch, not the pass's listing, which can be older.
+    if detail
+        .labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(POSTPONED))
+    {
+        return Ok(Some(ClaimOutcome::Skipped {
+            reason: "labelled postponed, so it is not claimed".into(),
+        }));
+    }
+    if !detail.assignees.is_empty() {
+        return Ok(Some(ClaimOutcome::Skipped {
+            reason: format!(
+                "issue #{issue} is already assigned to {}",
+                detail.assignees.join(", ")
+            ),
+        }));
+    }
+    // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
+    // that added a blocker since is not claimed past. No extra call is made for the body.
+    let blockers = ctx.tracker()?.text_blockers(repo, issue, &detail.body)?;
+    if !blockers.is_empty() {
+        return Ok(Some(ClaimOutcome::Blocked {
+            reason: blocked_by(repo, &blockers, FROM_TEXT),
+            blockers,
+        }));
+    }
+    Ok(None)
+}
+
 fn holds_claim_label(labels: &[String]) -> bool {
     labels.iter().any(|label| {
         matches!(
@@ -730,6 +756,22 @@ fn release_cut_short_claim(
     Ok(StartStep::Released {
         reason: format!(
             "issue #{} holds none of factory:ready, factory:triage or factory:building, and run {run} never completed its claim",
+            run.issue()
+        ),
+    })
+}
+
+fn released_orphan(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    code: &str,
+    detail: &IssueDetail,
+) -> Result<StartStep, RunError> {
+    wind_up_orphaned(ctx, run, seen, CauseStep::Start, code, detail)?;
+    Ok(StartStep::Released {
+        reason: format!(
+            "issue #{} is no longer held by the factory ({code}), so run {run} is wound up",
             run.issue()
         ),
     })
@@ -1633,7 +1675,9 @@ fn withdraw(
     stop_session(ctx, at)?;
     ctx.unassign(issue)?;
     ctx.set_state(issue, State::Proposed)?;
-    ctx.archive(workspace)?;
+    if !machine_gone(ctx, workspace, at.machine.as_deref()) {
+        ctx.archive(workspace)?;
+    }
     ctx.ledger
         .finish(run, Outcome::Stuck, None, None, &cause, None)?;
     Ok(StartStep::Unapproved {
@@ -1667,11 +1711,20 @@ fn start_session(
     // recorded before they are, and only then is it started again.
     let earlier_sent = at.seen.launch_sent;
     if earlier_sent {
-        ctx.write_step(
-            run,
-            &Step::LaunchEndingSessions,
-            &Cause::new(CauseStep::Start, "launch-ending-sessions"),
-        )?;
+        let ending_newest = ctx
+            .ledger
+            .read(run)?
+            .iter()
+            .rev()
+            .find_map(step_text)
+            .is_some_and(|step| matches!(Step::parse(&step), Step::LaunchEndingSessions));
+        if !ending_newest {
+            ctx.write_step(
+                run,
+                &Step::LaunchEndingSessions,
+                &Cause::new(CauseStep::Start, "launch-ending-sessions"),
+            )?;
+        }
         ctx.end_sessions(workspace)?;
     }
     if !at.seen.launch_sent {

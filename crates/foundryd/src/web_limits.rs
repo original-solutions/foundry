@@ -6,6 +6,7 @@ use foundry_proto::settings::{
 };
 
 use crate::api::files::MAX_FILE;
+use crate::factory::pass::NO_SLOT;
 use crate::sessions::STUCK_AFTER;
 use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 
@@ -35,6 +36,10 @@ fn build() -> String {
     text.push_str(&format!(
         "export const SKILL_NAME_PATTERN = {};\n",
         serde_json::to_string(&pattern).unwrap()
+    ));
+    text.push_str(&format!(
+        "export const NO_RUN_SLOT = {};\n",
+        serde_json::to_string(NO_SLOT).unwrap()
     ));
     text
 }
@@ -94,4 +99,19 @@ fn the_skill_caps_name_pattern_and_ustar_lengths_reach_the_web() {
     ] {
         assert!(text.lines().any(|l| l == line), "{line} in {text}");
     }
+}
+
+#[test]
+fn the_run_slot_wait_reason_reaches_the_web_as_the_pass_words_it() {
+    let text = build();
+    let line = format!(
+        "export const NO_RUN_SLOT = {};",
+        serde_json::to_string(NO_SLOT).unwrap()
+    );
+    assert!(text.lines().any(|l| l == line), "{line} in {text}");
+    assert!(
+        text.lines()
+            .any(|l| l == "export const NO_RUN_SLOT = \"no run slot is free\";"),
+        "{text}"
+    );
 }
