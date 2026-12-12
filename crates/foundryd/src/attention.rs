@@ -28,8 +28,8 @@
 //! settings and the factory statuses, so each machine shows the whole fleet's. The one
 //! exception within them is "factory idle" for want of word from a holder: [`Quiet`] counts
 //! what this machine has heard, so one machine can show it while another does not. Records are read as the rest of the UI sees them: an offline
-//! machine's sessions and terminals are unreachable, so they raise nothing while its "machine
-//! offline" item stands. Another module adds rows through a [`Source`].
+//! machine's sessions and terminals are unreachable (an ended session with a `conversation` keeps
+//! its state), so they raise nothing while its "machine offline" item stands. Another module adds rows through a [`Source`].
 //!
 //! The factory's rows are read only for a project whose factory is on, from the status
 //! [`believed`] picks among the online writers' (P2, "Attention items in P2"). The factory
@@ -509,11 +509,15 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     SessionState::Stuck | SessionState::WaitingForYou => {
                         session_item(session.state, &place)
                     }
-                    SessionState::Failed if !closed(session.terminal) => (
-                        Kind::SessionFailed,
-                        format!("{place} failed{}", exit(session.terminal)),
-                        "Read its terminal for why, then close it",
-                    ),
+                    SessionState::Failed
+                        if !closed(session.terminal) && fleet.online.contains(&r.owner) =>
+                    {
+                        (
+                            Kind::SessionFailed,
+                            format!("{place} failed{}", exit(session.terminal)),
+                            "Read its terminal for why, then close it",
+                        )
+                    }
                     _ => continue,
                 };
                 let mut item = fleet.item(kind, session.id, r.owner, what, todo.to_owned());
@@ -1182,7 +1186,7 @@ impl Held {
     }
 
     /// Every record held, with the sessions and terminals of an owner not in `online` shown
-    /// as unreachable.
+    /// as unreachable, but for an ended session with a `conversation`, which keeps its state.
     fn as_seen(&self, online: &BTreeSet<MachineId>) -> Vec<AnyRecord> {
         self.records
             .values()
@@ -1291,8 +1295,8 @@ impl Attention {
     /// Every item that stands now, ordered by kind and then id. Only the records written since
     /// the last read are loaded, and the factory statuses of each project whose factory is on are
     /// read in full only when the store was written since. Records are shown as [`Peers::state`] shows them, so an offline
-    /// machine's sessions and terminals are unreachable and raise nothing but its "machine
-    /// offline" item.
+    /// machine's sessions and terminals are unreachable (an ended session with a `conversation`
+    /// keeps its state) and raise nothing but its "machine offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
         let online = self.peers.online();
         let revision = store_revision(&self.store).await?;
@@ -2027,6 +2031,41 @@ mod tests {
             true,
         );
         assert!(world.of(Kind::SessionFailed).is_empty());
+    }
+
+    mod offline_failed_session {
+        use super::*;
+
+        #[test]
+        fn an_offline_owners_settled_failed_session_raises_no_session_failed() {
+            let mut world = World::new();
+            let peer = world.peer;
+            let mut session = world.session(peer, SessionState::Failed);
+            session.conversation = Some("4a7c1e2f-conversation".into());
+            world.put_session(peer, session.clone(), false);
+            assert_eq!(world.of(Kind::SessionFailed).len(), 1);
+
+            world.online.remove(&peer);
+            let held = world.records.clone();
+            world.records = held
+                .iter()
+                .cloned()
+                .map(|record| as_seen(record, &world.online))
+                .collect();
+            let kept = world.records.iter().any(|record| {
+                matches!(record, AnyRecord::Session(r)
+                    if r.body.id == session.id && r.body.state == SessionState::Failed)
+            });
+            assert!(kept, "{:?}", world.records);
+            let items = world.of(Kind::SessionFailed);
+            assert!(items.is_empty(), "{items:?}");
+
+            world.online.insert(peer);
+            world.records = held;
+            let items = world.of(Kind::SessionFailed);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].id, format!("session_failed:{}", session.id));
+        }
     }
 
     #[test]
