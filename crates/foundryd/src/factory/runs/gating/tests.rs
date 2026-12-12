@@ -13662,7 +13662,7 @@ mod review_session {
         use crate::factory::worker::ReviewRead;
         use foundry_proto::messages::REVIEW_SESSION_SINCE;
 
-        fn fleet(flow: &Flow, gone: Option<Duration>, speaks: u16) -> FleetViewBuilder {
+        pub(super) fn fleet(flow: &Flow, gone: Option<Duration>, speaks: u16) -> FleetViewBuilder {
             let k = flow.gate;
             let view = StoreView::builder()
                 .online(builder())
@@ -14079,7 +14079,7 @@ mod review_session {
             assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
         }
 
-        fn left_gone(flow: &mut Flow) {
+        pub(super) fn left_gone(flow: &mut Flow) {
             flow.started();
             gate_machine_gone(flow);
             flow.rig
@@ -14108,7 +14108,7 @@ mod review_session {
             );
         }
 
-        fn back(flow: &mut Flow) {
+        pub(super) fn back(flow: &mut Flow) {
             flow.rig.view = fleet(flow, None, REVIEW_SESSION_SINCE).build();
         }
 
@@ -14466,6 +14466,135 @@ mod review_session {
             }
         }
     }
+    mod review_left_rounds_later_attempt {
+        use super::super::gate_session_in_ci::gsession;
+        use super::review_session_gaps::{back, gate_machine_gone, left_gone};
+        use super::*;
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_is_ended_while_a_later_attempts_gate_is_in_flight() {
+            let mut flow = Flow::ci();
+            left_gone(&mut flow);
+            flow.hub.set_head(MOVED);
+            flow.hub.set_tip(BRANCH, MOVED);
+            flow.rig.worker.on_create(Ok(gate_ws(2)));
+            flow.rig.worker.on_start_session(Ok(gsession(2)));
+            for _ in 0..3 {
+                gate_machine_gone(&mut flow);
+                flow.go();
+            }
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                has_step(&flow.rig, &flow.run, "gate-session-requested 2 3 "),
+                "{events:?}"
+            );
+            assert!(gate_running(&events), "{events:?}");
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            let before = ends(&flow.rig, 1);
+            back(&mut flow);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+            assert!(gate_running(&events), "{events:?}");
+            back(&mut flow);
+            flow.go();
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_is_ended_after_the_run_reached_pr_open() {
+            let mut flow = Flow::ci();
+            left_gone(&mut flow);
+            flow.rig.moved(&flow.run, State::Building, State::PrOpen);
+            let mut step = GateStep::NotReady;
+            for _ in 0..8 {
+                gate_machine_gone(&mut flow);
+                step = flow.go();
+                if step == (GateStep::Passed { pr: 12 }) {
+                    break;
+                }
+            }
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(step, GateStep::Passed { pr: 12 }, "{events:?}");
+            assert_eq!(read_progress(&events).state, Some(State::PrOpen));
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            let before = ends(&flow.rig, 1);
+            back(&mut flow);
+            assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+            back(&mut flow);
+            assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+        }
+    }
+
+    mod review_start_held_by_a_left_round {
+        use super::review_session_gaps::{back, fleet, left_gone};
+        use super::*;
+        use foundry_proto::messages::REVIEW_SESSION_SINCE;
+
+        fn short_of_gone(flow: &mut Flow) {
+            flow.rig.view = fleet(
+                flow,
+                Some(gate::MACHINE_GONE_AFTER / 5),
+                REVIEW_SESSION_SINCE,
+            )
+            .build();
+        }
+
+        #[test]
+        fn a_new_round_in_the_workspace_of_a_left_round_waits_until_the_left_round_is_archived() {
+            let mut flow = Flow::ci();
+            left_gone(&mut flow);
+            let starts = flow.rig.worker.review_starts().len();
+            for _ in 0..8 {
+                short_of_gone(&mut flow);
+                flow.go();
+            }
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                has_step(&flow.rig, &flow.run, "review-session-requested 1 3 "),
+                "{events:?}"
+            );
+            assert_eq!(flow.rig.worker.review_starts().len(), starts, "{events:?}");
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+            back(&mut flow);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+            assert_eq!(
+                flow.rig.worker.review_starts().len(),
+                starts + 1,
+                "{events:?}"
+            );
+        }
+    }
+
     mod review_interrupted_for_a_gone_machine {
         use super::super::gate_session_retries_writes_and_waits::stuck_code;
         use super::review_session_gaps::{gate_machine_gone, steps_like};
