@@ -251,6 +251,11 @@ describe("flow peek workspace", () => {
     expect((live.parentElement?.querySelector("[data-dot]") as HTMLElement).className).toContain("bg-(--flow-ok)");
   });
 
+  it("leaves the machine out of the workspace line when it is not known", async () => {
+    const { drawer } = await peek(placed({ workspaces: [{ workspace: view(), machine: undefined }] }));
+    expect(within(drawer).getByText("2 sessions · login-fix")).toBeDefined();
+  });
+
   it("drops live while the event stream is not connected", async () => {
     const { drawer } = await peek(placed(), { connected: false });
     expect(within(drawer).queryByText("live")).toBeNull();
@@ -352,6 +357,21 @@ describe("flow peek changes", () => {
     await peek(placed({ workspaces: [{ workspace: view(), machine: elsewhere }] }));
     await new Promise((done) => setTimeout(done, 20));
     expect(screen.queryByText(/files$/)).toBeNull();
+    expect(daemon.reads.some((r) => r.url.endsWith("/changes"))).toBe(false);
+  });
+
+  it("reads no changes for a relay workspace this machine owns, as the terminal page does", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, changes) });
+    const relay = sessionRow("working", { terminal: "t9", session: "s9", workspace: "w1", relay: true });
+    await peek(placed({ terminals: [relay], lead: relay }));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(daemon.reads.some((r) => r.url.endsWith("/changes"))).toBe(false);
+  });
+
+  it("reads no changes for a workspace of no known machine while this machine is not known yet", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, changes) });
+    await peek(placed({ workspaces: [{ workspace: view(), machine: undefined }] }), { here: undefined });
+    await new Promise((done) => setTimeout(done, 20));
     expect(daemon.reads.some((r) => r.url.endsWith("/changes"))).toBe(false);
   });
 });

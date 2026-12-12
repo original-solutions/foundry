@@ -158,8 +158,8 @@ function fleet(state: Partial<FleetState>, over: Partial<FleetViewValue> = {}): 
 }
 
 async function showFlow(over: Partial<FleetViewValue>, answer: () => Response = () => json(200, overview()), shell: Partial<ShellValue> = {}, routes: Parameters<typeof fakeDaemon>[0] = {}) {
-  fakeDaemon({ "GET /api/factory": answer, ...routes });
-  return renderApp(
+  const daemon = fakeDaemon({ "GET /api/factory": answer, ...routes });
+  const shown = await renderApp(
     withFleet(
       <Shell.Provider value={{ ...noShell, ...shell }}>
         <FlowRoute />
@@ -168,6 +168,7 @@ async function showFlow(over: Partial<FleetViewValue>, answer: () => Response = 
     ),
     "/flow",
   );
+  return { ...shown, daemon };
 }
 
 const strip = () => screen.getByRole("region", { name: "Slots" });
@@ -993,6 +994,24 @@ describe("selecting a card and the peek", () => {
     const alert = await within(need).findByRole("article");
     fireEvent.click(alert);
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings/machines/m2"));
+    expect(peeked()).toBeNull();
+  });
+
+  it("runs an alert card's primary button on click, as its Retry does", async () => {
+    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
+    const { daemon } = await showBoard({ "/api/attention": () => json(200, { items: [stuck] }), "POST /api/attention/:id/retry": () => json(200, {}) });
+    const need = screen.getByRole("region", { name: "Need you" });
+    fireEvent.click(await within(need).findByRole("article"));
+    await waitFor(() => expect(daemon.reads.some((r) => r.method === "POST" && r.url === "/api/attention/r1/retry")).toBe(true));
+    expect(peeked()).toBeNull();
+  });
+
+  it("opens an alert card's terminal on click when Open is its primary", async () => {
+    const waiting: AttentionItem = { id: "i2", kind: "session_waiting", machine: "m1", machine_name: "studio", what: "Waiting: t7", todo: "answer it", terminal: "t7", issue_url: null, pr_url: null };
+    const { router } = await showBoard({ "/api/attention": () => json(200, { items: [waiting] }) });
+    const need = screen.getByRole("region", { name: "Need you" });
+    fireEvent.click(await within(need).findByRole("article"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t7"));
     expect(peeked()).toBeNull();
   });
 

@@ -158,6 +158,18 @@ function mount(id = "t1", { running, glyph, here = true }: { running: boolean | 
   return { socket: FakeSocket.last(), view };
 }
 
+describe("TerminalPane taking the session's size back", () => {
+  it("sends its size again when it becomes the shown terminal, so a size another screen sent does not stay", () => {
+    const { socket, view } = mount();
+    act(() => socket.open());
+    view.rerender(<TerminalPane id="t1" running name="opus" here active={false} />);
+    const before = socket.sent.length;
+    view.rerender(<TerminalPane id="t1" running name="opus" here active />);
+    const sent = socket.sent.slice(before).filter((m): m is string => typeof m === "string");
+    expect(sent.map((m) => JSON.parse(m))).toContainEqual({ type: "resize", cols: screenOps.term?.cols, rows: screenOps.term?.rows });
+  });
+});
+
 describe("TerminalPane", () => {
   it("takes the keyboard when it opens, so a picked terminal can be typed into at once", () => {
     mount();

@@ -21,6 +21,16 @@ import {
   LucideX,
 } from "./icons";
 import type { FlowCard as Placed, FlowTerminal } from "./place";
+import type { MachineView } from "../fleet";
+
+const onThis = (machine: MachineView | undefined, here: string | undefined) =>
+  machine !== undefined && machine.id === here;
+
+const relayed = (card: Placed, workspace: string) =>
+  card.terminals.some(
+    (t) =>
+      t.kind === "session" && t.relay === true && t.workspace === workspace,
+  );
 
 const STAGES = ["Claimed", "Built", "Gate", "Merge"] as const;
 
@@ -177,11 +187,7 @@ function TerminalRows({
                   }
                   name={look.name}
                   command={terminal.kind === "shell"}
-                  here={
-                    local &&
-                    terminal.machine !== undefined &&
-                    terminal.machine.id === here
-                  }
+                  here={local && onThis(terminal.machine, here)}
                   workspace={
                     local && terminal.kind === "session"
                       ? terminal.workspace
@@ -335,8 +341,13 @@ export function FlowPeek({
           </h3>
           {first && (
             <span className="min-w-0 truncate text-(--flow-dim)">
-              {card.terminals.length} sessions · {first.machine?.name ?? ""} ·{" "}
-              {branchOf(first.workspace)}
+              {[
+                `${card.terminals.length} sessions`,
+                first.machine?.name,
+                branchOf(first.workspace),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           )}
           {connected && (
@@ -362,11 +373,13 @@ export function FlowPeek({
           </p>
         )}
       </Section>
-      {first && first.machine?.id === here && (
-        <div className="border-b border-(--flow-border) px-5 py-4">
-          <Changes workspace={first.workspace.id} />
-        </div>
-      )}
+      {first &&
+        onThis(first.machine, here) &&
+        !relayed(card, first.workspace.id) && (
+          <div className="border-b border-(--flow-border) px-5 py-4">
+            <Changes workspace={first.workspace.id} />
+          </div>
+        )}
       <div className="mt-auto flex items-center gap-2 px-5 py-4">
         {lead !== undefined && (
           <Link

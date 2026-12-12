@@ -57,7 +57,7 @@ export const TerminalPane = memo(function TerminalPane({
   readOnly?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
-  const shown = useRef<{ term: Terminal; size: () => void } | null>(null);
+  const shown = useRef<{ term: Terminal; size: () => void; send: () => void } | null>(null);
   const flow = look === "flow";
   const reading = useRef(readOnly);
   useEffect(() => {
@@ -101,7 +101,6 @@ export const TerminalPane = memo(function TerminalPane({
     if (flow) rowHeight(term);
     const size = flow ? () => tail(term, fit, host.current!) : () => fit.fit();
     size();
-    shown.current = { term, size };
 
     const links = term.registerLinkProvider({
       provideLinks(y, done) {
@@ -142,6 +141,7 @@ export const TerminalPane = memo(function TerminalPane({
     const sendSize = () => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
+    shown.current = { term, size, send: sendSize };
     const gone = () => {
       if (runningNow.current !== false) return false;
       setStatus({ text: "This terminal is no longer running" });
@@ -258,6 +258,7 @@ export const TerminalPane = memo(function TerminalPane({
   useEffect(() => {
     if (!active || !shown.current) return;
     shown.current.size();
+    shown.current.send();
     takeKeyboard();
   }, [active, id]);
 
