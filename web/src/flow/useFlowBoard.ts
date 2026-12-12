@@ -6,6 +6,7 @@ import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { hostOn } from "../SettingsFactoryStatus";
 import { shippingQuery } from "../shippingRead";
+import { useFlowAttention } from "./attention";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
 
 const seen = new WeakMap<QueryClient, Map<string, number>>();
@@ -41,6 +42,7 @@ function settled(machines: MachineView[], statuses: Record<string, FactoryStatus
 export function useFlowBoard(): FlowBoard {
   const { state, machines } = useFleetView();
   const client = useQueryClient();
+  const attention = useFlowAttention().items;
   const { records, settings, factory: statuses, hostSessions, hostWorkspaces, synced } = state;
   const { ids, byWorkspace } = useMemo(() => recordVersions(records), [records]);
   const known = useMemo(() => settled(machines, statuses, settings), [machines, statuses, settings]);
@@ -71,7 +73,7 @@ export function useFlowBoard(): FlowBoard {
     return flowBoard({
       machines: known,
       statuses,
-      attention: undefined,
+      attention,
       hostSessions,
       hostWorkspaces,
       prs,
@@ -82,5 +84,5 @@ export function useFlowBoard(): FlowBoard {
       synced,
       onHost,
     });
-  }, [known, statuses, hostSessions, hostWorkspaces, prs, settings, ids, records, synced]);
+  }, [known, statuses, attention, hostSessions, hostWorkspaces, prs, settings, ids, records, synced]);
 }
