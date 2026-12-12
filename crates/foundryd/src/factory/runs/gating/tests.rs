@@ -17348,6 +17348,32 @@ mod gating_recovery_gaps {
             "{all:?}"
         );
         assert!(all.contains(&archive_of(gate_ws(1))), "{all:?}");
+        super::gate_session_in_ci::view(&mut rig, &run, SessionState::Idle, None, None);
+        let mut step = try_go(&rig, &run);
+        for _ in 0..4 {
+            if placed_locally(&rig, &run, 2) {
+                break;
+            }
+            step = try_go(&rig, &run);
+        }
+        assert!(
+            placed_locally(&rig, &run, 2),
+            "{step:?} {:?}",
+            rig.steps(&run)
+        );
+        assert!(
+            has_step(&rig, &run, &format!("gate-created 2 {}", gate_ws(2).0)),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(!matches!(step, Ok(GateStep::NotReady)), "{step:?}");
+    }
+
+    fn placed_locally(rig: &Rig, run: &RunId, k: u32) -> bool {
+        rig.steps(run).iter().any(|step| {
+            step.starts_with("gate-requested ")
+                && step.split(' ').nth(2) == Some(k.to_string().as_str())
+        })
     }
 
     #[test]
@@ -17355,9 +17381,26 @@ mod gating_recovery_gaps {
         let (mut rig, run, _hub) = on();
         placed(&mut rig, &run, 1);
         rig.config.review_gate = false;
-        let _ = try_go(&rig, &run);
+        let mut step = try_go(&rig, &run);
         let all = calls(&rig);
         assert!(all.contains(&archive_of(gate_ws(1))), "{all:?}");
+        super::gate_session_in_ci::view(&mut rig, &run, SessionState::Idle, None, None);
+        for _ in 0..4 {
+            if !matches!(step, Ok(GateStep::NotReady)) {
+                break;
+            }
+            step = try_go(&rig, &run);
+        }
+        assert!(
+            has_step(&rig, &run, "gate-archived 1"),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(
+            matches!(step, Ok(GateStep::ChecksPending | GateStep::Passed { .. })),
+            "{step:?} {:?}",
+            rig.steps(&run)
+        );
     }
 
     #[test]
@@ -17747,6 +17790,66 @@ mod gating_recovery_gaps {
         let step = try_go(rig, run);
         assert!(has_step(rig, run, placed), "{step:?} {:?}", rig.steps(run));
         assert_eq!(step_count(rig, run, &format!("{lane}-could-not-run ")), 1);
+    }
+
+    #[test]
+    fn a_head_moved_past_an_unshown_review_waits_out_its_unseen_passes_then_gates_the_new_head() {
+        let (mut rig, run, hub) = super::review_stage::on();
+        rig.config.limits.gate_retries = 1;
+        rig.worker.on_create(Ok(gate_ws(1)));
+        super::review_stage::view(&mut rig, &run, 1, &[], &[], true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        super::review_stage::passed_before_gate_sessions(&rig, &run, 1);
+        rig.step(&run, &format!("review-requested 1 2 {HEAD} {}", machine()));
+        hub.set_head(MOVED);
+        hub.set_file(MOVED, DEFAULT_CONFIG);
+        super::review_stage::view(&mut rig, &run, 1, &[], &[], true);
+        rig.worker.on_create(Ok(gate_ws(3)));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(
+            has_step(&rig, &run, "gate-unseen 2"),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(
+            !has_step(&rig, &run, "gate-head-moved "),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(!placed_locally(&rig, &run, 3), "{:?}", rig.steps(&run));
+        let mut step = go(&rig, &run);
+        for _ in 0..UNSEEN_PASSES + 4 {
+            if step == GateStep::Running {
+                break;
+            }
+            assert!(
+                has_step(&rig, &run, &format!("gate-left 2 - {LEFT_UNSHOWN}"))
+                    || !has_step(&rig, &run, "gate-head-moved "),
+                "{:?}",
+                rig.steps(&run)
+            );
+            step = go(&rig, &run);
+        }
+        assert_eq!(step, GateStep::Running, "{:?}", rig.steps(&run));
+        assert_eq!(
+            step_count(&rig, &run, "gate-unseen 2"),
+            UNSEEN_PASSES as usize - 1
+        );
+        assert!(
+            has_step(&rig, &run, &format!("gate-left 2 - {LEFT_UNSHOWN}")),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(
+            has_step(&rig, &run, "gate-head-moved 1 "),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(
+            has_step(&rig, &run, &format!("gate-requested 2 3 {MOVED}")),
+            "{:?}",
+            rig.steps(&run)
+        );
     }
 
     fn ready_for_a_review() -> (Rig, RunId) {
