@@ -11,7 +11,7 @@ import { shipLanes, useStaged, type ShipLane } from "./staged";
 import { archiveKey, useArchive } from "./Archive";
 import { ended } from "./ends";
 import { shippingQuery } from "./shippingRead";
-import { factoryLetsGo, locate, newestHostSessions, relayState, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
+import { factoryLetsGo, locate, newestHostSessions, relayOwner, relayState, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
 import type { FactoryStatus, HostSession, MachineHeld, ManualWorkspace, Project, SessionState, SharedSettings } from "./api";
 import { BoardPeek, BoardPeeking } from "./BoardPeek";
@@ -232,7 +232,7 @@ export function Board({
                               workspace={r.workspace}
                               project={projects.find((p) => p.id === r.workspace.project)?.name ?? r.workspace.project}
                               state={r.state}
-                              machine={several ? fleetWide.find((m) => m.id === r.session.owner)?.name : undefined}
+                              machine={several ? relayOwner(r.session, fleetWide)?.name : undefined}
                               list={layout === "list"}
                             />
                           )),

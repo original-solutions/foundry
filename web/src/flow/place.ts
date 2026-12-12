@@ -1,7 +1,7 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import { gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
-import { gateUnsaid, type MachineView, newestHostSessions, relayState, type WorkspaceView } from "../fleet";
+import { gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
@@ -109,7 +109,7 @@ function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versio
 }
 
 function relayTerminal(session: HostSession, machines: MachineView[]): FlowTerminal {
-  const machine = machines.find((m) => m.id === session.owner);
+  const machine = relayOwner(session, machines);
   return { kind: "session", terminal: session.session, session: session.session, state: relayState(session, machines), machine, workspace: session.workspace, relay: true };
 }
 
@@ -167,7 +167,7 @@ function manualCards(input: FlowInput, runs: Set<string>, hosts: HostSession[], 
       offBoard.push(made.workspace);
       return [];
     }
-    const machine = machines.find((m) => m.id === session.owner);
+    const machine = relayOwner(session, machines);
     const workspace: WorkspaceView = { id: made.workspace, name: made.name, branch: made.branch, base: "", project: made.project, projectId: session.project, sessions: [], shells: [] };
     const workspaces = [{ workspace, machine }];
     return [{ ...blank(), key: made.workspace, kind: "manual", project: session.project, ...prUrl(made.workspace), title: made.name, workspaces, terminals: terminalsOf(workspaces, [relayTerminal(session, machines)], versions) }];

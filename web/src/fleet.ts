@@ -123,8 +123,10 @@ export function terminalRunning(state: FleetState, id: string): boolean | undefi
   return false;
 }
 
+export const relayOwner = (session: HostSession, machines: MachineView[]): MachineView | undefined => machines.find((m) => m.id === session.owner);
+
 export function relayState(session: HostSession, machines: MachineView[]): SessionState {
-  const offline = machines.find((m) => m.id === session.owner)?.status === "offline";
+  const offline = relayOwner(session, machines)?.status === "offline";
   return session.state === "unreachable" || offline ? "unreachable" : session.state;
 }
 

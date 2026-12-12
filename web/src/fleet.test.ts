@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, applyBatch, branchOf, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, branchOf, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -1001,5 +1001,11 @@ describe("a relay session's shown state", () => {
 
   it("shows the session's own state when its owner is not listed", () => {
     expect(relayState(relay("idle"), [])).toBe("idle");
+  });
+
+  it("finds the owner machine by the session's owner id", () => {
+    const machines = [{ id: ME, status: "online" } as MachineView, ...owner("offline")];
+    expect(relayOwner(relay("working"), machines)).toBe(machines[1]);
+    expect(relayOwner(relay("working"), [machines[0]])).toBeUndefined();
   });
 });
