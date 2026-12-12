@@ -15445,11 +15445,13 @@ mod a_host_project_s_resume {
         assert!(rig.worker.inner.rooms().is_empty(), "{said}");
     }
 
-    #[test]
-    fn a_claim_moved_off_a_fleet_machine_long_gone_is_still_placed_on_the_fleet() {
+    fn a_claim_moved_off_a_fleet_machine_long_gone(host_online: bool, room: Option<&str>) {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
+        rig.host_online = Some(host_online);
+        if let Some(why) = room {
+            rig.worker.inner.on_room(Err(why.into()));
+        }
         let gone = MachineId(uuid::Uuid::from_u128(0x7a2));
         let run = RunId::new(REPO, 5, 1).unwrap();
         let cause = Cause::new(CauseStep::Start, "test");
@@ -15498,5 +15500,16 @@ mod a_host_project_s_resume {
                 .any(|e| e.data["step"].as_str() == Some(moved.as_str())),
             "{said}"
         );
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+    }
+
+    #[test]
+    fn a_claim_moved_off_a_fleet_machine_long_gone_is_still_placed_on_the_fleet() {
+        a_claim_moved_off_a_fleet_machine_long_gone(true, None);
+    }
+
+    #[test]
+    fn a_claim_moved_off_a_fleet_machine_long_gone_does_not_wait_on_a_silent_or_full_host() {
+        a_claim_moved_off_a_fleet_machine_long_gone(false, Some("no room on the host"));
     }
 }
