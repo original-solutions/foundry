@@ -1978,10 +1978,41 @@ async fn restart_with_vims(h: &mut Harness, i: usize) {
     h._machines[i] = machine;
 }
 
+fn vims_resume_workspace(fake: &FakeVims) {
+    let made = |id: &str, done: bool| {
+        Reply::ok(format!(
+            r#"{{"id":"{id}","status":"{}","workspaceId":"wsp_r1"}}"#,
+            if done { "succeeded" } else { "running" }
+        ))
+    };
+    fake.when("new", ":r1:create:", made("op_r1new", false));
+    for _ in 0..60 {
+        fake.when("operation show", "op_r1new", made("op_r1new", true));
+    }
+    for step in ["fetch", "checkout"] {
+        let op = format!("op_r1_{step}");
+        fake.when(
+            "exec",
+            &format!(":r1:{step}:"),
+            Reply::ok(format!(r#"{{"id":"{op}","status":"running"}}"#)),
+        );
+        for _ in 0..60 {
+            fake.when(
+                "operation show",
+                &op,
+                Reply::ok(format!(
+                    r#"{{"id":"{op}","status":"succeeded","exitCode":0}}"#
+                )),
+            );
+        }
+    }
+}
+
 async fn vims_gate_ends_failing_after_the_build_session_was_lost(
     interruption_resumes: u32,
 ) -> Harness {
     let fake = vims_gated_core("fixed.txt is missing\n", None, "gone none\n", true);
+    vims_resume_workspace(&fake);
     let h = Harness::start(Options {
         vims: Some(fake.clone()),
         config: config(&[], &["test -f fixed.txt"], 1).replace(
@@ -2053,6 +2084,10 @@ fn a_vims_gate_failure_owed_to_a_build_session_lost_after_its_report_resumes_it(
             assert!(
                 steps.iter().any(|s| s.starts_with("resume")),
                 "the resume has begun: {steps:?}"
+            );
+            assert!(
+                steps.iter().any(|s| s == "resume-machine 1 vims"),
+                "the resume is placed at the Vims host: {steps:?}"
             );
             assert_eq!(named(&h, 12, "session_interrupted").len(), 1);
             let sent_back = named(&h, 12, "gate_sent_back");
