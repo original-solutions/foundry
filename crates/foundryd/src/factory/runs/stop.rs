@@ -3666,6 +3666,138 @@ mod tests {
                 assert_eq!(rig.fake.calls().len(), 0, "no read of GitHub for it");
             }
         }
+
+        mod a_stuck_run_whose_machine_returns {
+            use super::*;
+            use foundry_proto::ids::SessionId;
+            use foundry_proto::state::SessionState;
+
+            fn session() -> SessionId {
+                SessionId(uuid::Uuid::parse_str(SESSION).unwrap())
+            }
+
+            fn stuck_while_gone() -> (Rig, RunId) {
+                let (mut rig, run) = building_run();
+                rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                assert!(calls(&rig).is_empty());
+                (rig, run)
+            }
+
+            fn back_with(rig: &Rig, state: SessionState) -> StoreView {
+                StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(session_record(rig.machine, session(), ws(), state))
+                    .build()
+            }
+
+            fn still_gone(rig: &Rig, span: Duration) -> StoreView {
+                StoreView::builder()
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(session_record(
+                        rig.machine,
+                        session(),
+                        ws(),
+                        SessionState::Working,
+                    ))
+                    .unreachable(rig.machine, span)
+                    .build()
+            }
+
+            fn ended(rig: &Rig) -> Vec<WorkspaceId> {
+                calls(rig)
+                    .iter()
+                    .filter_map(|call| match call {
+                        Call::EndSessions { workspace } => Some(*workspace),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn archives(rig: &Rig) -> usize {
+                calls(rig)
+                    .iter()
+                    .filter(|call| matches!(call, Call::Archive { .. }))
+                    .count()
+            }
+
+            #[test]
+            fn has_its_session_ended_once_and_its_workspace_kept() {
+                let (mut rig, run) = stuck_while_gone();
+                let events = rig.events(&run).len();
+                rig.view = back_with(&rig, SessionState::Working);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws()]);
+                rig.view = back_with(&rig, SessionState::Finished);
+                for _ in 0..3 {
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                }
+                assert_eq!(ended(&rig), vec![ws()]);
+                assert_eq!(archives(&rig), 0);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
+                assert_eq!(rig.events(&run).len(), events);
+            }
+
+            #[test]
+            fn asks_nothing_of_a_machine_still_unreachable() {
+                let (mut rig, run) = stuck_while_gone();
+                for span in [
+                    crate::factory::runs::progress::UNREACHABLE_FOR,
+                    Duration::from_secs(60),
+                ] {
+                    rig.view = still_gone(&rig, span);
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                }
+                assert!(calls(&rig).is_empty());
+            }
+
+            #[test]
+            fn waits_for_a_machine_that_does_not_answer_and_asks_again() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = back_with(&rig, SessionState::Idle);
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "timed out".into(),
+                    )));
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Waiting {
+                        workspaces: vec![ws()]
+                    }
+                );
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws(), ws()]);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn asks_nothing_when_the_stop_ended_the_session() {
+                let (mut rig, run) = building_run();
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert_eq!(ended(&rig), vec![ws()]);
+                rig.view = back_with(&rig, SessionState::Finished);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws()]);
+            }
+
+            #[test]
+            fn is_archived_with_no_session_call_once_the_issue_leaves_stuck() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = back_with(&rig, SessionState::Working);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Archived {
+                        workspaces: vec![ws()]
+                    }
+                );
+                assert!(ended(&rig).is_empty());
+            }
+        }
     }
 
     // ----- a run of another repo -----
