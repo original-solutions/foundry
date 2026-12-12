@@ -118,7 +118,7 @@ Rules run in order and the first match wins. `run` is the card's run, if it has 
 
 A merged or closed pull request ends the run, so the card leaves. A manual card leaves when `/api/workspaces/{id}/pr` stops reporting an open pull request.
 
-The web reads `/api/workspaces/{id}/pr` only for manual cards. It reads once when the card first appears and again when one of that workspace's records changes version. It never reads on a timer or on render.
+The web reads `/api/workspaces/{id}/pr` only for manual cards. It reads once when the card first appears and again when one of that workspace's records changes version. A read that fails with any error except 404 or 400 is read again every 60 s while it keeps failing, and the card says `PR read failed`. A 404 or 400 is not retried, under the shared poll rule (`pollEvery` in `web/src/poll.ts`). Otherwise it never reads on a timer or on render.
 
 The unit tests cover every `SessionState`, both `HeldUpKind`s, every `step`, `gating` on and off, a gating run with and without `holds_gate`, a feedback round in building with `pr_url` set (Building), a gate send-back (Building), the `gateUnsaid` case and the same run with its gate machine offline (Building), a run with zero, one and two workspaces, a Vims run, a ready entry that duplicates a live run, a manual card in each column, a tended run whose session failed (Building, `dead`), a manual card whose only session finished with unpushed work (Need you), a manual card whose session is `unreachable` (Need you), a manual card whose PR read has not answered (Need you), and a Vims relay item joining its relay card once.
 
