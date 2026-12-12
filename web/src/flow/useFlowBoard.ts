@@ -9,6 +9,8 @@ import { shippingQuery } from "../shippingRead";
 import { useFlowAttention } from "./attention";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
 
+const PR_RETRY = 60_000;
+
 const seen = new WeakMap<QueryClient, Map<string, number>>();
 
 function recordVersions(records: AnyRecord[]): { ids: Map<string, number>; byWorkspace: Map<string, number> } {
@@ -52,7 +54,7 @@ export function useFlowBoard(): FlowBoard {
     [manual],
   );
   const prs = useQueries({
-    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false })),
+    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false, refetchInterval: (query: { state: { status: string } }) => (query.state.status === "error" ? PR_RETRY : false) })),
     combine,
   });
   const versions = useMemo(() => manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0] as const), [manual, byWorkspace]);

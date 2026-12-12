@@ -60,7 +60,15 @@ function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Pl
 const blockerText = (b: IssueRef) => (b.repo ? `${b.repo}#${b.number}` : `#${b.number}`);
 
 function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
-  if (card.column === "need") return null;
+  const failed = card.prReadFailed === true && <span className="shrink-0 text-(--flow-warn)">PR read failed</span>;
+  if (card.column === "need")
+    return (
+      failed && (
+        <div data-meta className="flex items-center gap-2 text-[11px]">
+          {failed}
+        </div>
+      )
+    );
   const dim = "text-(--flow-dim)";
   let left: ReactNode;
   let right: ReactNode = null;
@@ -86,6 +94,7 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
   return (
     <div data-meta className="flex items-center gap-2 text-[11px]">
       {left !== null && left !== "" && <span className={`min-w-0 truncate ${dim}`}>{left}</span>}
+      {failed}
       {(right !== null || card.dead) && (
         <span className="ml-auto flex items-center gap-1.5">
           {card.dead && <span className="text-(--flow-err)">dead</span>}
