@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
@@ -8,9 +8,9 @@ import { stepStage } from "../factory";
 import { branchOf } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
-import { typing } from "../shortcut";
 import { useNow } from "../StepsPanel";
 import { TerminalPane } from "../TerminalPane";
+import { usePeekEscape } from "../usePeekEscape";
 import { StopDialog } from "./CardMenu";
 import { Head, leadOf, liveOf, rowLook, titleOf } from "./FlowCard";
 import { LucideLoader, LucideMaximize2, LucideSquare, LucideSquareTerminal, LucideTerminal, LucideX } from "./icons";
@@ -166,25 +166,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
   const lead = leadOf(card);
   const stoppable = card.kind === "run" && live !== undefined && card.issue !== undefined;
 
-  useEffect(() => {
-    const inDialog = (target: EventTarget | null) => target instanceof Element && target.closest("[role=dialog]") !== null;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || typing(event.target) || inDialog(event.target) || document.querySelector("[role=dialog]")) return;
-      onClose();
-    };
-    const onKeyInside = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !(event.target instanceof Node) || !panel.current?.contains(event.target)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("keydown", onKeyInside, true);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keydown", onKeyInside, true);
-    };
-  }, [onClose]);
+  usePeekEscape(panel, onClose);
 
   const title = titleOf(card);
   return (
