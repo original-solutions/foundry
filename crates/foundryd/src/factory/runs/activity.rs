@@ -67,7 +67,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::GateCouldNotRun { .. }
         | Step::GateHeadMoved { .. }
         | Step::GateMovedWhilePending { .. } => Some(RunActivity::GateRunning),
-        Step::GateWaiting { .. } => Some(RunActivity::GateSlot),
+        Step::GateWaiting { .. } | Step::GateQueued { .. } => Some(RunActivity::GateSlot),
         Step::GateSessionRequested { .. }
         | Step::GateSessionStarted { .. }
         | Step::GateSessionRetried { .. } => Some(RunActivity::GateSession),
@@ -185,6 +185,11 @@ mod tests {
                 Some(RunActivity::GateRunning),
             ),
             ("gate-waiting 2", Some(RunActivity::GateSlot)),
+            (
+                "gate-queued 1 gate 1700000000000",
+                Some(RunActivity::GateSlot),
+            ),
+            ("gate-queued 2 review 0", Some(RunActivity::GateSlot)),
             (
                 &format!("gate-session-started 1 {SESSION}"),
                 Some(RunActivity::GateSession),
