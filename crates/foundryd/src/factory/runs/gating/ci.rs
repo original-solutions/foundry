@@ -532,24 +532,29 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if slots.gates_free == 0 {
+            self.queue(log, attempt, placing::Need::GateSession, false)?;
             return Ok(GateStep::Queued);
         }
         let (_, now) = self.fresh()?;
         let k = now.max_k + 1;
-        let target =
-            match placing::place_gate(self.ctx.view, self.shared, &self.ctx.project.login, true) {
-                Ok(target) => target,
-                Err(refused) => {
-                    let reason = format!(
-                        "no machine can take the gate: {}",
-                        refused.reasons.join("; ")
+        let target = match self.place_on(placing::Need::GateSession, &gate::name(self.run, k)) {
+            Ok(target) => target,
+            Err(refused) => {
+                if refused.busy {
+                    return self.waiting_for_room(
+                        &now,
+                        attempt,
+                        placing::Need::GateSession,
+                        &refused,
                     );
-                    if refused.busy {
-                        return Ok(GateStep::Waiting { reason });
-                    }
-                    return self.could_not_run(&now, attempt, k, &reason);
                 }
-            };
+                let reason = format!(
+                    "no machine can take the gate: {}",
+                    refused.reasons.join("; ")
+                );
+                return self.could_not_run(&now, attempt, k, &reason);
+            }
+        };
         let criteria = self.attempt_criteria()?;
         slots.gates_free -= 1;
         self.write(

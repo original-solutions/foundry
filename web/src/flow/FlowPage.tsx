@@ -11,6 +11,7 @@ import { FlowColumn } from "./FlowColumn";
 import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place";
 import { useNow } from "../StepsPanel";
 import { SlotsStrip } from "./SlotsStrip";
+import { useFlowAttention } from "./attention";
 import { useFlowBoard } from "./useFlowBoard";
 
 const LOOK: Record<Column, { name: string; label: string; dot: string; shown?: number }> = {
@@ -55,6 +56,7 @@ export function FlowPage({
   const launchpad = showsLaunchpad({ workspaces, hostWorkspaces, factory }, firstLaunch, (s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
   const mine = here ? held[here] : undefined;
   const board = useFlowBoard();
+  const attentionError = useFlowAttention().error;
   const now = useNow(30_000);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const column = (id: Column) => {
@@ -70,7 +72,7 @@ export function FlowPage({
         header={header[id]}
         shown={look.shown}
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
-        notice={id === "next" && overview.isError && <p className="px-0.5 pt-3 text-xs text-(--flow-err)">Could not read the factory</p>}
+        notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
         {cards.map((card) => (
           <FlowCard key={card.key} card={card} now={now} projects={settings.projects} machines={machines} typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes} />
@@ -126,4 +128,8 @@ export function FlowRoute() {
       onMenu={openJump}
     />
   );
+}
+
+function Notice({ text }: { text: string | undefined }) {
+  return text === undefined ? null : <p className="px-0.5 pt-3 text-xs text-(--flow-err)">{text}</p>;
 }

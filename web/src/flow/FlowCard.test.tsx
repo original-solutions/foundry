@@ -10,7 +10,8 @@ import type { RunActivity } from "../generated/wire";
 import type { MachineView, SessionView, WorkspaceView } from "../fleet";
 import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
-import { fakeDaemon } from "../test-utils";
+import { Shell, type ShellValue } from "../pages";
+import { fakeDaemon, renderApp } from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
@@ -60,6 +61,21 @@ function client() {
 function show(card: Placed, opts: { typical?: number; machines?: MachineView[]; projects?: Project[]; wrap?: (ui: ReactNode) => ReactNode } = {}) {
   const ui = <FlowCard card={card} now={NOW} projects={opts.projects ?? projects} machines={opts.machines ?? [studio]} typical={opts.typical} />;
   render(<QueryClientProvider client={client()}>{opts.wrap ? opts.wrap(ui) : ui}</QueryClientProvider>);
+  return screen.getByRole("article");
+}
+
+const noShell: ShellValue = {
+  openJump: () => {},
+  openCreate: () => {},
+  openChanges: () => {},
+  openSteps: () => {},
+  started: () => {},
+  notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
+};
+
+async function showNeed(card: Placed, opts: { machines?: MachineView[]; wrap?: (ui: ReactNode) => ReactNode } = {}) {
+  const ui = <FlowCard card={card} now={NOW} projects={projects} machines={opts.machines ?? [studio]} typical={undefined} />;
+  await renderApp(<Shell.Provider value={noShell}>{opts.wrap ? opts.wrap(ui) : ui}</Shell.Provider>, "/flow");
   return screen.getByRole("article");
 }
 
@@ -221,12 +237,12 @@ describe("flow card title", () => {
     expect(title.className).toContain("leading-[18px]");
   });
 
-  it("shows a held run's title, else its issue", () => {
-    expect(within(show(held(heldUp({ title: "Held work" })))).getByRole("heading", { name: "Held work" })).toBeDefined();
+  it("shows a held run's title, else its issue", async () => {
+    expect(within(await showNeed(held(heldUp({ title: "Held work" })))).getByRole("heading", { name: "Held work" })).toBeDefined();
   });
 
-  it("falls back to the issue number when a held run has no title", () => {
-    expect(within(show(held(heldUp()))).getByRole("heading", { name: "#42" })).toBeDefined();
+  it("falls back to the issue number when a held run has no title", async () => {
+    expect(within(await showNeed(held(heldUp()))).getByRole("heading", { name: "#42" })).toBeDefined();
   });
 
   it("shows a manual card's lead session title, else its workspace name", () => {
@@ -315,8 +331,8 @@ describe("flow card meta", () => {
     expect(within(meta(show(readyCard(entry, true)))).getByText("after #3, acme/tools#9 land")).toBeDefined();
   });
 
-  it("leaves the meta out of a Need you card", () => {
-    expect(meta(show(runCard(liveRun({ minutes_used: 5 }), "need")))).toBeNull();
+  it("leaves the meta out of a Need you card", async () => {
+    expect(meta(await showNeed(runCard(liveRun({ minutes_used: 5 }), "need")))).toBeNull();
   });
 });
 
@@ -396,14 +412,14 @@ describe("flow card menu", () => {
   it.each([
     ["a ready card", placed({ key: "p0#7", kind: "ready", column: "next", issue: 7 })],
     ["an alert card", placed({ key: "a1", kind: "alert", column: "need" })],
-  ])("opens no menu on %s, even with a fleet workspace", (_, base) => {
-    const card = show({ ...base, workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }, { machines: [onFleet], wrap: actions });
+  ])("opens no menu on %s, even with a fleet workspace", async (_, base) => {
+    const card = await (base.column === "need" ? showNeed : show)({ ...base, workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }, { machines: [onFleet], wrap: actions });
     fireEvent.contextMenu(card);
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("offers no Stop on a held run", () => {
-    const card = show(held(heldUp({ run: "o__r__42__1" }), { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+  it("offers no Stop on a held run", async () => {
+    const card = await showNeed(held(heldUp({ run: "o__r__42__1" }), { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
     fireEvent.contextMenu(card);
     expect(entries()).not.toContain("Stop");
   });
@@ -527,8 +543,9 @@ describe("flow card activity row", () => {
     ["a held run in Need you", held(heldUp({ kind: "stuck" }))],
     ["a manual card in Gate", placed({ column: "gate", terminals: [sessionRow("idle")] })],
     ["an alert card", placed({ key: "a1", kind: "alert", column: "need" })],
-  ] as [string, Placed][])("shows no row on %s", (_name, card) => {
-    expect(within(show(card)).queryByRole("status")).toBeNull();
+  ] as [string, Placed][])("shows no row on %s", async (_name, card) => {
+    const box = card.column === "need" ? await showNeed(card) : show(card);
+    expect(within(box).queryByRole("status")).toBeNull();
   });
 
   it("turns the loader once a second and stops it under reduced motion, in flow.css", () => {
