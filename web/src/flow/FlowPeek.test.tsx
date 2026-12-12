@@ -429,8 +429,23 @@ describe("flow peek footer", () => {
     expect(within(dialog).getByRole("button", { name: "Stop #42" })).toBeDefined();
   });
 
+  it("shows Stop for a gating run, which is still at its building step", async () => {
+    await peek(runCard({ step: "building", gating: true }, "gate"));
+    expect(screen.getByRole("button", { name: "Stop" })).toBeDefined();
+  });
+
   it("has no Stop for a manual workspace", async () => {
     await peek(placed());
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("has no Stop for a live run past its building step, as the factory slots list has none", async () => {
+    await peek(runCard({ step: "pr-open" }, "merge"));
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("has no Stop for a live run before its building step", async () => {
+    await peek(runCard({ step: "claimed" }, "building"));
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 

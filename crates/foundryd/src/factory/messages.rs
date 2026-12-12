@@ -442,7 +442,7 @@ const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: n
 
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 
-const REVIEW_LINE: &str = "The factory reviews this pull request with review-gate after its gate passes. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+const REVIEW_LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and review-gate run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
 
 pub fn reviewed(message: Message, review_gate: bool) -> Message {
     let Some(body) = message.body.as_deref().filter(|_| review_gate) else {
@@ -598,6 +598,15 @@ pub fn review_session_first(report: &str) -> Message {
     Message {
         line: format!(
             "Foundry is running a review round in this workspace and ends this session when it is done. Read its live report, {report}, and reply with the report's last line. Edit no file and make no commit."
+        ),
+        body: None,
+    }
+}
+
+pub fn review_session_again(report: &str) -> Message {
+    Message {
+        line: format!(
+            "The review round has moved on. Read its live report, {report}, again and reply with the report's last line. Edit no file and make no commit."
         ),
         body: None,
     }
@@ -1293,7 +1302,7 @@ mod tests {
     mod review_line {
         use super::*;
 
-        const LINE: &str = "The factory reviews this pull request with review-gate after its gate passes. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+        const LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and review-gate run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
 
         fn firsts() -> Vec<Message> {
             vec![
@@ -1328,7 +1337,8 @@ mod tests {
                     body.contains(&format!("after your draft PR. {LINE} Stay on the branch")),
                     "{body}"
                 );
-                assert!(!body.contains("persona"), "{body}");
+                assert_eq!(body.matches("persona").count(), 1, "{body}");
+                assert!(!body.contains("reviews this pull request"), "{body}");
                 assert_eq!(
                     body.replacen(&format!(" {LINE}"), "", 1),
                     first.body.unwrap()
@@ -3778,6 +3788,38 @@ mod review_session_first {
             message.line
         );
         let lower = message.line.to_lowercase();
+        for word in ["token", "github", "title", "review-round", "post"] {
+            assert!(!lower.contains(word), "{word} in {}", message.line);
+        }
+        assert!(lower.contains("edit no file"), "{}", message.line);
+        assert!(lower.contains("make no commit"), "{}", message.line);
+    }
+}
+
+#[cfg(test)]
+mod review_session_again {
+    use super::*;
+
+    #[test]
+    fn it_asks_for_the_live_report_again_and_names_nothing_secret() {
+        let message = review_session_again(".factory/review-out/report.md");
+        assert!(message.body.is_none());
+        assert!(
+            message.line.chars().count() <= LINE_LIMIT,
+            "{}",
+            message.line
+        );
+        assert!(
+            message.line.contains(".factory/review-out/report.md"),
+            "{}",
+            message.line
+        );
+        assert_ne!(
+            message.line,
+            review_session_first(".factory/review-out/report.md").line
+        );
+        let lower = message.line.to_lowercase();
+        assert!(lower.contains("again"), "{}", message.line);
         for word in ["token", "github", "title", "review-round", "post"] {
             assert!(!lower.contains(word), "{word} in {}", message.line);
         }

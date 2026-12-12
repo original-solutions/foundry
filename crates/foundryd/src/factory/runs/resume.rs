@@ -4,11 +4,11 @@
 //! `src/runner/building.ts` (`interrupted`, `resumesUsed`, `relaunchBranchOf`,
 //! `carryOutRelaunch`, `branchRefused`), with `interruption.test.ts`.
 //!
-//! A session whose process ended before a result line (it is gone from the fleet, or it
-//! finished or failed and its newest turn is not a `FACTORY-DONE`), or whose machine has been
-//! unreachable for 15 minutes ([`UNREACHABLE_FOR`]), is an interruption, unless it never got
-//! going (no prompt and no turn: see "Where it differs" below). [`advance`] is one pass
-//! over a run and never waits on a worker:
+//! A session whose process ended before a result line (it is gone from the fleet, it finished
+//! or failed and its newest shown turn is not a `FACTORY-DONE`, or a turn it wrote has not shown
+//! for [`TURN_FAILING_FOR`], whatever it says), or whose machine has been unreachable for 15
+//! minutes ([`UNREACHABLE_FOR`]), is an interruption, unless it never got going (no prompt and
+//! no turn, see "Where it differs"). [`advance`] is one pass, which never waits on a worker:
 //!
 //! 1. The first pass decides. With the cap used (`limits.interruption_resumes`) the run goes
 //!    stuck. Otherwise the branch the resume continues on is decided now, before anything is
@@ -36,12 +36,6 @@
 //!    interruption sent. The status comment names the machine and the session. The first
 //!    message is asked for again by count when the session is idle with no prompt a pass
 //!    later, under `resume-resending <k> <count>`.
-//!
-//! A claim whose named machine has been unreachable for 15 minutes with no workspace is carried
-//! on the same way ([`Placing::MovedClaim`]): [`placed`] records `claim-moved <machine>`, updates
-//! the status comment, asks for `fac/<N>-<attempt>` on the new machine with the checkout
-//! `start` decided, and records `workspace-created <id>`, which `start` then finds by id. No
-//! resume is spent.
 //!
 //! [`orphans`] lists the workspaces of a run that has moved on, on machines that are heard from
 //! again, for the pass to archive by force.
@@ -93,9 +87,9 @@
 //!   an interruption (the 15-minute rule still applies through its machine). A turn record
 //!   syncs apart from its session's too, and its machine can write it after the session ended:
 //!   a session that finished or failed with no unread turn shown is first asked of the worker
-//!   for the turn after the newest read. A turn the worker answers is written and not shown yet,
-//!   so nothing is decided until it shows (`building` reads it then); one the worker says was
-//!   never written (`NotWritten`) is the interruption. An unread turn that is shown is read the
+//!   for the turn after the newest read. A turn the worker answers is written and not shown yet:
+//!   it is waited for up to [`TURN_FAILING_FOR`] (`resume-turn-waiting`), then is an interruption
+//!   with that text, one never written (`NotWritten`) at once. An unread turn shown is read the
 //!   same way, with the same answers: one whose text went with its archived workspace is
 //!   `NotWritten`, an interruption with no text. Any other error of the call decides
 //!   nothing, and the next pass asks again. A call that answers `Failed` without a break for
@@ -159,9 +153,9 @@
 //! - A machine recorded for a resume or a moved claim that is unreachable for 15 minutes before
 //!   the session started is given up (`resume-machine-given-up`, `claim-moved-given-up`) and
 //!   placement picks another, spending no resume. [`placed`] refuses a machine given up only
-//!   while it is not heard from: placement cannot be told to leave it out, so once it is online
-//!   again it is accepted, and the workspace it made of that name is found by its owner. A claim
-//!   whose own machine is heard from again after a target was given up is left to `start`.
+//!   while it is not heard from, and takes it once online again unless it keeps an archived
+//!   workspace of the claim, whose branch blocks the create. A claim whose workspace was archived
+//!   is placed again; one whose workspace stands on its own machine, heard from, is `start`'s.
 //! - A stuck path this step began and that was cut short is finished here, from the ledger, as
 //!   building finishes its own, at any cut point after its decision (`stuck-stop`), up to a
 //!   `state_changed` to stuck with no `finished`; a lone `stuck-detail` decided nothing and is
@@ -431,10 +425,8 @@ pub enum Wait {
 /// What the pass places a run for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placing {
-    /// The k-th resume workspace.
     Resume { resumes: u32 },
-    /// The build workspace of a claim whose machine is unreachable.
-    MovedClaim { unreachable: MachineId },
+    MovedClaim,
 }
 
 /// One pass over `run`, which builds or is claimed. See the module's words.
@@ -442,10 +434,6 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<ResumeStep, RunError
     pass(ctx, run, None)
 }
 
-/// [`advance`] after placement picked `target` for what [`ResumeStep::NeedsMachine`] asked.
-/// The target is recorded as a step before anything is asked of it, and a target already
-/// recorded for the resume stands. A call when nothing needs a machine is skipped, and a claim
-/// is never moved to the machine it is unreachable on.
 pub fn placed(ctx: &RunContext<'_>, run: &RunId, target: Target) -> Result<ResumeStep, RunError> {
     pass(ctx, run, Some(target))
 }
@@ -486,10 +474,13 @@ pub fn orphans(
             match seen
                 .workspace
                 .as_deref()
-                .and_then(|id| workspace_id(id).ok())
+                .and_then(|text| Some((text, workspace_id(text).ok()?)))
             {
-                Some(id) => {
+                Some((text, id)) => {
                     active.insert(id);
+                    if moved_to(events).0.is_some() && created_on(events, text).1 {
+                        being_asked.extend(seen.workspace_requested.clone());
+                    }
                 }
                 None => {
                     being_asked.extend(seen.workspace_requested.clone());
@@ -839,6 +830,50 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
     Some(round)
 }
 
+fn created_on(events: &[RunEvent], workspace: &str) -> (Option<MachineId>, bool) {
+    let (mut on, mut created, mut moved_since) = (None, None, false);
+    for step in events.iter().filter_map(step_text) {
+        match Step::parse(&step) {
+            Step::WorkspaceRequested { .. } => {
+                on = None;
+                moved_since = false;
+            }
+            Step::ClaimMoved { machine } => {
+                on = parse_machine(&machine).or(on);
+                moved_since = true;
+            }
+            Step::ClaimMovedGivenUp { machine } if parse_machine(&machine) == on => {
+                on = None;
+            }
+            Step::WorkspaceCreated { workspace: made } if made == workspace => {
+                created = on;
+                moved_since = false;
+            }
+            _ => {}
+        }
+    }
+    (created, moved_since)
+}
+
+fn kept_branches(
+    view: &dyn FleetView,
+    events: &[RunEvent],
+    claimed_on: MachineId,
+) -> Vec<MachineId> {
+    let mut kept = Vec::new();
+    for step in events.iter().filter_map(step_text) {
+        if let Step::WorkspaceCreated { workspace } = Step::parse(&step)
+            && workspace_id(&workspace).is_ok_and(|id| view.archived(id))
+        {
+            let machine = created_on(events, &workspace).0.unwrap_or(claimed_on);
+            if !kept.contains(&machine) {
+                kept.push(machine);
+            }
+        }
+    }
+    kept
+}
+
 /// The machine a claim moved to since its workspace was last asked for, and the machines it
 /// was moved to and given up.
 pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
@@ -878,7 +913,7 @@ fn skipped(run: &RunId, why: &str) -> Result<ResumeStep, RunError> {
 
 /// Why a run is not this step's, or `None` for one that is.
 fn not_this_steps(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<String> {
-    let reason = if run.repo() != ctx.repo() {
+    let reason = if !run.repo().eq_ignore_ascii_case(ctx.repo()) {
         "is of another repo"
     } else if seen.finished {
         "is finished"
@@ -1118,7 +1153,7 @@ pub fn takes_from_the_gate(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
 /// `result-line-reminding <n>` written first) reports nothing. From any other turn read the run
 /// is the gate's again, as any run whose session reported its pull request: one that put the
 /// run in `needs-info` or `stuck` is `building`'s own.
-fn resumed_unread(events: &[RunEvent]) -> bool {
+pub(super) fn resumed_unread(events: &[RunEvent]) -> bool {
     let newest = |found: &dyn Fn(&RunEvent) -> bool| events.iter().rposition(found);
     let Some(interrupted) = newest(&resume_interrupted) else {
         return false;
@@ -1424,22 +1459,11 @@ fn ended(
                     Err(_) => Some(Ended::AtLaunch { session, what }),
                 });
             }
-            // Its turn has shown since the first one was waited for: the wait is cleared, and the
-            // turn is read as any other.
-            if waiting.is_some() {
-                note_step(
-                    ctx,
-                    run,
-                    RoundKind::Resume,
-                    &Step::ResumeTurnShown { session, turn: 1 },
-                    "resume-turn-shown",
-                )?;
-            }
             // The newest unread turn shown is read; with none shown, the turn after the newest
             // read is asked for, since a turn record syncs apart from its session's and can be
             // written after the session ended. A turn not shown that the worker answers is
-            // written and not shown yet, so nothing is decided until it shows. One it says was
-            // never written means the process ended before a result line, and so does a shown
+            // written: it is waited for up to `TURN_FAILING_FOR`, then is an interruption. Never
+            // written means the process ended before a result line, and so does a shown
             // one whose text went with its workspace (the owner keeps it only while the session's
             // folder is there). Any other error decides nothing: the next pass asks again, unless
             // the call has failed without a break for `TURN_FAILING_FOR` (`probe_failed`), which
@@ -1449,18 +1473,50 @@ fn ended(
                 || seen.turn_read.map_or(1, |read| read + 1),
                 |turn| turn.turn,
             );
+            let waited = waiting_since(events, session, next);
+            // Its turn has shown since the first one was waited for: the wait is cleared, and the
+            // turn is read as any other.
+            if waiting.is_some() && next != 1 {
+                note_step(
+                    ctx,
+                    run,
+                    RoundKind::Resume,
+                    &Step::ResumeTurnShown { session, turn: 1 },
+                    "resume-turn-shown",
+                )?;
+            }
+            if waited.is_some() && shown.is_some() {
+                note_step(
+                    ctx,
+                    run,
+                    RoundKind::Resume,
+                    &Step::ResumeTurnShown {
+                        session,
+                        turn: next,
+                    },
+                    "resume-turn-shown",
+                )?;
+            }
             let generation = ctx.held()?;
             let since = failing_since(events, session, next);
             let text = match ctx.worker()?.turn(session, next) {
                 Ok(said) => {
                     probe_answered(ctx, run, since, session, next)?;
-                    // A done message wins over the way the session ended.
-                    if shown.is_none()
-                        || matches!(
-                            result_line::read(Some(&said.message), ctx.repo()),
-                            SessionResult::Done { .. }
-                        )
-                    {
+                    if shown.is_none() {
+                        return Ok(
+                            turn_waited_out(ctx, run, waited, generation, session, next)?.then(
+                                || Ended::Process {
+                                    what,
+                                    text: prepared(&said.message),
+                                },
+                            ),
+                        );
+                    }
+                    // A done message in a shown turn wins over the way the session ended.
+                    if matches!(
+                        result_line::read(Some(&said.message), ctx.repo()),
+                        SessionResult::Done { .. }
+                    ) {
                         return Ok(None);
                     }
                     prepared(&said.message)
@@ -1498,7 +1554,7 @@ fn failing_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(
 }
 
 /// The lease generation and clock reading of the first answer to the probe of turn `turn` of
-/// `session`, a session that never got going, that is still on record: the newest
+/// `session`, a turn its record did not show, that is still on record: the newest
 /// `resume-turn-waiting` line of that turn with no `resume-turn-shown` line of it after.
 fn waiting_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(u64, u64)> {
     first_since(events, Probe::Waiting, session, turn)
@@ -1611,8 +1667,8 @@ fn probe_failed(
     counted_out(ctx, run, since, generation, Probe::Failing, session, turn)
 }
 
-/// An answer to the probe of turn `turn` of `session`, a session that never got going, whose
-/// turn has not shown: whether it has not shown for [`TURN_FAILING_FOR`], counted on the
+/// An answer to the probe of turn `turn` of `session`, a turn whose record the view does not
+/// show: whether it has not shown for [`TURN_FAILING_FOR`], counted on the
 /// sleep-counting clock from the first answer on record (`since`), with the same rules as
 /// [`probe_failed`]: with none, or one of another lease generation or above the clock now, the
 /// first answer is recorded now (#614).
@@ -2006,10 +2062,10 @@ fn owed_resume(
     let target = match (round.target, placed) {
         (Some(target), _) => target,
         (None, Some(target)) => {
-            // Placement puts a resume on the fleet: a host is refused as the fleet worker
-            // refuses one.
-            let machine = worker::fleet_machine(target)?;
-            if round.gave_up.contains(&machine) && !ctx.view.online(Target::Machine(machine)) {
+            if let Target::Machine(machine) = target
+                && round.gave_up.contains(&machine)
+                && !ctx.view.online(target)
+            {
                 return Err(RunError::Invalid(format!(
                     "run {run} gave up on machine {machine} for resume {k}"
                 )));
@@ -2098,8 +2154,6 @@ fn resend_first(
     resume_step(ctx, run, at, round.k, step)
 }
 
-/// A claim whose named machine has been unreachable for 15 minutes with no workspace is launched
-/// on another machine and spends no resume. `start` carries on from the workspace by its id.
 fn moved_claim(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -2117,20 +2171,35 @@ fn moved_claim(
     let Some(name) = seen.workspace_requested.clone() else {
         return skipped(run, "has no decision of start's to carry out");
     };
-    if seen.workspace.is_some() {
-        return skipped(run, "has its build workspace");
-    }
     let Some(claimed_on) = seen.machine.as_deref().and_then(parse_machine) else {
         return skipped(run, "names no machine");
     };
-    let (moved, gave_up) = moved_to(events);
-    // Not yet moved: only a claim whose machine is gone for good and which made nothing is,
-    // after a target was given up as before. A workspace a given-up machine made is not the
-    // claim's: it is an orphan for when that machine is heard from again.
-    let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim {
-        unreachable: claimed_on,
-    });
-    if moved.is_none() {
+    let (mut moved, gave_up) = moved_to(events);
+    let (rescued, kept) = match seen.workspace.as_deref() {
+        None => (false, Vec::new()),
+        Some(text) => {
+            let workspace = workspace_id(text)?;
+            let (made_on, moved_since) = created_on(events, text);
+            let made_on = made_on.unwrap_or(claimed_on);
+            let owner = ctx
+                .view
+                .workspaces_named(ctx.project.id, &name)
+                .iter()
+                .find(|record| record.body.id == workspace)
+                .map_or(made_on, |record| record.owner);
+            let archived = ctx.view.archived(workspace);
+            let lost = archived || unreachable_long(ctx, owner) || (moved.is_some() && moved_since);
+            if seen.thread_id.is_some() || seen.launch_sent || !lost {
+                return skipped(run, "has its build workspace");
+            }
+            if archived && moved == Some(owner) {
+                moved = None;
+            }
+            (true, kept_branches(ctx.view, events, claimed_on))
+        }
+    };
+    let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim);
+    if moved.is_none() && !rescued {
         if ctx
             .view
             .workspaces_named(ctx.project.id, &name)
@@ -2154,6 +2223,18 @@ fn moved_claim(
         return Err(RunError::Invalid(format!(
             "run {run} cannot move to machine {machine}, which it was or is unreachable on"
         )));
+    }
+    if let Some(machine) = placed
+        && moved.is_none()
+        && kept.contains(&machine)
+    {
+        return skipped(
+            run,
+            &format!(
+                "waits for a machine other than {machine}, which keeps its archived workspace's \
+                 branch"
+            ),
+        );
     }
     let (closing, _) = closed_issue(ctx, run, seen)?;
     if let Some(step) = closing_step(ctx, run, events, seen, closing)? {
