@@ -3518,6 +3518,18 @@ mod a_comment_made_while_the_gate_waits {
             .collect()
     }
 
+    fn assert_not_forwarded(rig: &Rig, run: &RunId) {
+        assert!(events_named(rig, run, "comment_forwarded").is_empty());
+        let steps: Vec<String> = events_named(rig, run, "step_changed")
+            .iter()
+            .filter_map(|data| data["step"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            steps.contains(&"send-refused forward-comment 9001".to_string()),
+            "{steps:?}"
+        );
+    }
+
     #[test]
     fn is_read_by_the_first_pr_open_read_once_the_gate_has_passed() {
         let t0 = system_ms();
@@ -3567,15 +3579,45 @@ mod a_comment_made_while_the_gate_waits {
             created_at: github_time(comment_at),
             body: "please use a better name".into(),
         });
+        rig.hub
+            .edit(5, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+        rig.clock.advance(crate::factory::pass::SNAPSHOT_EVERY);
+        for _ in 0..2 {
+            rig.worker
+                .inner
+                .on_send(Err(crate::sessions::factory::SendRefused::NotIdle));
+        }
         now.store(t0 + 50_000, Ordering::SeqCst);
         let report = pass_with(&mut rig, &tracker);
         assert_eq!(report.failed, None, "{report:?}");
         assert!(
-            events_named(&rig, &run, "comment_forwarded").is_empty(),
+            said_of(&report, &run)
+                .iter()
+                .any(|s| s.contains("gate: Queued")),
             "{report:?}"
         );
+        assert_not_forwarded(&rig, &run);
 
+        rig.book.seed(
+            other_project(),
+            Held {
+                runs: 0,
+                gates: 0,
+                ..Held::default()
+            },
+        );
         now.store(t0 + 90_000, Ordering::SeqCst);
+        let report = pass_with(&mut rig, &tracker);
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(
+            said.iter()
+                .any(|s| s.contains("gate: ") && !s.contains("gate: Queued")),
+            "{report:?}"
+        );
+        assert_not_forwarded(&rig, &run);
+
+        now.store(t0 + 95_000, Ordering::SeqCst);
         write_at(
             &rig,
             &run,
