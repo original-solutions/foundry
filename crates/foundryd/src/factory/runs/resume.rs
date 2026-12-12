@@ -4,11 +4,11 @@
 //! `src/runner/building.ts` (`interrupted`, `resumesUsed`, `relaunchBranchOf`,
 //! `carryOutRelaunch`, `branchRefused`), with `interruption.test.ts`.
 //!
-//! A session whose process ended before a result line (it is gone from the fleet, or it
-//! finished or failed and its newest turn is not a `FACTORY-DONE`), or whose machine has been
-//! unreachable for 15 minutes ([`UNREACHABLE_FOR`]), is an interruption, unless it never got
-//! going (no prompt and no turn: see "Where it differs" below). [`advance`] is one pass
-//! over a run and never waits on a worker:
+//! A session whose process ended before a result line (it is gone from the fleet, it finished
+//! or failed and its newest shown turn is not a `FACTORY-DONE`, or a turn it wrote has not shown
+//! for [`TURN_FAILING_FOR`], whatever it says), or whose machine has been unreachable for 15
+//! minutes ([`UNREACHABLE_FOR`]), is an interruption, unless it never got going (no prompt and
+//! no turn, see "Where it differs"). [`advance`] is one pass, which never waits on a worker:
 //!
 //! 1. The first pass decides. With the cap used (`limits.interruption_resumes`) the run goes
 //!    stuck. Otherwise the branch the resume continues on is decided now, before anything is
@@ -1512,7 +1512,7 @@ fn ended(
                             ),
                         );
                     }
-                    // A done message wins over the way the session ended.
+                    // A done message in a shown turn wins over the way the session ended.
                     if matches!(
                         result_line::read(Some(&said.message), ctx.repo()),
                         SessionResult::Done { .. }
