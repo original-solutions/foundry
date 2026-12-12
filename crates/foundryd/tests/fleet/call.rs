@@ -2667,3 +2667,93 @@ fn a_run_call_for_a_deleted_session_is_refused_as_not_here_yet_and_answered_by_n
         },
     );
 }
+
+mod unsettle {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_resumes_an_ended_cleared_session_of_b_and_the_new_session_runs_on_b() {
+        let fleet = Fleet::start(3);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let remotes = tempfile::tempdir().unwrap();
+        let project = project(&fleet, remotes.path());
+        let on_a = Served::of(a).await;
+        let on_b = Served::scripted(b, "- wait_input\n").await;
+        b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+        hears(&a.peers, b.id).await;
+
+        let transcript = on_b.data.path().join("conv-far.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let transcript = transcript.to_string_lossy().into_owned();
+        std::fs::write(
+            on_b.data.path().join("script.yaml"),
+            format!(
+                "
+- hook: {{event: SessionStart}}
+- hook: {{event: UserPromptSubmit, session_id: conv-far, transcript_path: '{transcript}'}}
+- sleep_ms: 500
+- exit: 0
+"
+            ),
+        )
+        .unwrap();
+
+        let made = json!({"project": project, "base": "main", "name": "far work", "machine": b.id});
+        let (status, answer) = on_a.post("/api/workspaces", Some(made)).await;
+        assert_eq!(status, 201, "{answer}");
+        let workspace = WorkspaceId(id_of(&answer).parse().unwrap());
+        let path = format!("/api/workspaces/{workspace}/sessions");
+        let (status, answer) = on_a.post(&path, Some(json!({"model": "test-model"}))).await;
+        assert_eq!(status, 201, "{answer}");
+        let session = SessionId(id_of(&answer).parse().unwrap());
+
+        let ended = |r: &AnyRecord| {
+            matches!(r, AnyRecord::Session(s) if s.body.id == session
+                && s.body.state.is_ended()
+                && s.body.conversation.as_deref() == Some("conv-far"))
+        };
+        until(WAIT, "the session ends with its conversation", || {
+            b.held(ended).is_some()
+        })
+        .await;
+        let Some(AnyRecord::Session(record)) = b.held(ended) else {
+            unreachable!()
+        };
+        let old_terminal = record.body.terminal;
+        let (status, answer) = on_a
+            .post(&format!("/api/terminals/{old_terminal}/close"), None)
+            .await;
+        assert_eq!(status, 204, "{answer}");
+        std::fs::write(on_b.data.path().join("script.yaml"), "- wait_input\n").unwrap();
+
+        let path = format!("/api/sessions/{session}/unsettle");
+        let (status, answer) = on_a.post(&path, None).await;
+        assert_eq!(status, 200, "{answer}");
+        let terminal = TerminalId(answer["terminal"].as_str().unwrap().parse().unwrap());
+
+        let resumed = |r: &AnyRecord| matches!(r, AnyRecord::Session(s) if s.body.resumed_from == Some(session) && !s.deleted);
+        let Some(AnyRecord::Session(new)) = b.held(resumed) else {
+            panic!("B holds the new session")
+        };
+        assert_eq!(new.owner, b.id);
+        assert_eq!(new.body.terminal, terminal);
+        assert_eq!(new.body.workspace, workspace);
+        assert_eq!(new.body.conversation.as_deref(), Some("conv-far"));
+        assert_eq!(new.body.transcript.as_deref(), Some(transcript.as_str()));
+        assert!(
+            a.held(|r| r.owner() == a.id && matches!(r, AnyRecord::Session(_)))
+                .is_none(),
+            "A wrote no session record"
+        );
+        until(WAIT, "A holds the new session's terminal on B", || {
+            a.held(
+                |r| matches!(r, AnyRecord::Terminal(t) if t.body.id == terminal && t.owner == b.id),
+            )
+            .is_some()
+        })
+        .await;
+
+        let (status, answer) = on_a.post(&path, None).await;
+        assert_eq!(status, 404, "{answer}");
+    }
+}

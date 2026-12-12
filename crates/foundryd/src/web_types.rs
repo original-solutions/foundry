@@ -10,7 +10,7 @@ use crate::api::machine_link::Link;
 use crate::api::projects::{ConfigProblem, ConfigProposed, FactoryConfig};
 use crate::api::shares::Share;
 use crate::api::skills::SkillUploaded;
-use crate::api::{Blockers, Chosen, MachineList, Made, Waiting};
+use crate::api::{Blockers, Chosen, MachineList, Made, Resumed, Waiting};
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
 use crate::usage::Usage;
@@ -75,6 +75,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<MachineList>();
     collect.visit::<Made>();
     collect.visit::<Chosen<Made>>();
+    collect.visit::<Resumed>();
     collect.visit::<Waiting>();
     collect.visit::<Blockers>();
     collect.visit::<Changes>();
