@@ -3388,7 +3388,7 @@ impl Worker for VimsWorker<'_> {
         &self,
         _: WorkspaceId,
         _: &str,
-    ) -> Result<crate::factory::worker::ReviewState, WorkerError> {
+    ) -> Result<crate::factory::worker::ReviewRead, WorkerError> {
         Err(WorkerError::Failed(
             "a Vims host runs no review session".into(),
         ))

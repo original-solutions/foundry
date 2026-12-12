@@ -114,7 +114,7 @@ impl Worker for Watched {
         &self,
         w: WorkspaceId,
         c: &str,
-    ) -> Result<crate::factory::worker::ReviewState, WorkerError> {
+    ) -> Result<crate::factory::worker::ReviewRead, WorkerError> {
         self.inner.review_state(w, c)
     }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
@@ -13562,45 +13562,6 @@ mod which_step_acts {
         assert_eq!(gate_session_ends(&rig), 1);
     }
 
-    fn review_session_open(rig: &mut Rig) -> RunId {
-        let run = gate_session_open(rig);
-        let sha = "1111111111111111111111111111111111111111";
-        step(rig, &run, "gate-receipt-passed 1");
-        step(
-            rig,
-            &run,
-            &format!(
-                "review-session-requested 1 2 {sha} {} {}",
-                me(),
-                WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
-            ),
-        );
-        step(rig, &run, "review-session-started 2");
-        gate_session_shown(rig, Some(SessionState::Finished));
-        run
-    }
-
-    #[test]
-    fn a_review_session_open_past_the_time_limit_is_not_stuck_for_the_time_limit() {
-        let mut rig = Rig::new();
-        let run = two_hours_ago(&mut rig, review_session_open);
-        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
-        let report = rig.pass();
-        let events = rig.ledger.read(&run).unwrap();
-        assert!(
-            events.iter().all(|event| event.event != "finished"),
-            "{report:?}"
-        );
-        assert!(
-            report
-                .runs
-                .iter()
-                .all(|(_, said)| !said.contains(TIME_LIMIT)),
-            "{report:?}"
-        );
-        assert_eq!(gate_session_ends(&rig), 0);
-    }
-
     #[test]
     fn a_gate_session_the_time_limit_stops_gives_back_its_gate_slot() {
         let mut rig = Rig::new();
@@ -13926,6 +13887,49 @@ mod which_step_acts {
             },
         );
         acts(&mut rig, &run, "left in factory:ready", &[]);
+    }
+
+    mod review_session {
+        use super::*;
+
+        fn review_session_open(rig: &mut Rig) -> RunId {
+            let run = gate_session_open(rig);
+            let sha = "1111111111111111111111111111111111111111";
+            step(rig, &run, "gate-receipt-passed 1");
+            step(
+                rig,
+                &run,
+                &format!(
+                    "review-session-requested 1 2 {sha} {} {}",
+                    me(),
+                    WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
+                ),
+            );
+            step(rig, &run, "review-session-started 2");
+            gate_session_shown(rig, Some(SessionState::Finished));
+            run
+        }
+
+        #[test]
+        fn a_review_session_open_past_the_time_limit_is_not_stuck_for_the_time_limit() {
+            let mut rig = Rig::new();
+            let run = two_hours_ago(&mut rig, review_session_open);
+            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+            let report = rig.pass();
+            let events = rig.ledger.read(&run).unwrap();
+            assert!(
+                events.iter().all(|event| event.event != "finished"),
+                "{report:?}"
+            );
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .all(|(_, said)| !said.contains(TIME_LIMIT)),
+                "{report:?}"
+            );
+            assert_eq!(gate_session_ends(&rig), 0);
+        }
     }
 }
 
@@ -14761,7 +14765,7 @@ mod gate_queue {
     }
 
     #[test]
-    fn a_gate_that_is_not_queued_is_refused_a_machine_a_claim_took_the_last_session_of() {
+    fn a_gate_session_takes_a_machine_a_claim_took_the_last_session_of() {
         let book = Book::default();
         let a = begun(&book, project_id());
         let b = begun(&book, other_project());
@@ -14770,13 +14774,31 @@ mod gate_queue {
             claim(&book, b, &view),
             Ok(Target::Machine(builder_machine()))
         );
-        let refused = place(&book, a, &view, &gate(5), Need::GateSession).unwrap_err();
+        assert_eq!(
+            place(&book, a, &view, &gate(5), Need::GateSession),
+            Ok(builder_machine())
+        );
+        assert_eq!(on_builder(&book, &view), Some(2));
+    }
+
+    #[test]
+    fn a_claim_is_refused_a_machine_a_gate_session_took_the_last_session_of() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let b = begun(&book, other_project());
+        let view = one_machine(0);
+        assert_eq!(
+            place(&book, a, &view, &gate(5), Need::GateSession),
+            Ok(builder_machine())
+        );
+        let refused = claim(&book, b, &view).unwrap_err();
         assert!(refused.busy, "{refused:?}");
         assert_eq!(on_builder(&book, &view), Some(1));
     }
 
     #[test]
-    fn a_gate_and_a_claim_that_was_not_queued_first_race_for_the_last_session_and_book_one() {
+    fn a_gate_session_racing_a_claim_for_the_last_session_is_placed_and_the_claim_books_it_only_first()
+     {
         for _ in 0..20 {
             let book = Book::default();
             let a = begun(&book, project_id());
@@ -14794,12 +14816,12 @@ mod gate_queue {
                 });
                 (placing.join().unwrap(), claiming.join().unwrap())
             });
+            assert_eq!(placed, Ok(builder_machine()), "{claimed:?}");
             assert_eq!(
-                usize::from(placed.is_ok()) + usize::from(claimed.is_ok()),
-                1,
-                "{placed:?} {claimed:?}"
+                on_builder(&book, &view),
+                Some(1 + u32::from(claimed.is_ok())),
+                "{claimed:?}"
             );
-            assert_eq!(on_builder(&book, &view), Some(1));
         }
     }
 }
@@ -15167,6 +15189,122 @@ mod gate_queue_across_projects {
         assert!(
             said_ours.contains("waiting for room, 1 of 2 in the gate queue"),
             "{said_ours}"
+        );
+    }
+}
+
+mod hold_lifecycle {
+    use super::*;
+
+    fn run() -> RunId {
+        RunId::new(REPO, 5, 1).unwrap()
+    }
+
+    fn second_machine() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x3))
+    }
+
+    fn build_workspace() -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xb1))
+    }
+
+    fn resume_workspace() -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xb2))
+    }
+
+    fn session(n: u128) -> SessionId {
+        SessionId(uuid::Uuid::from_u128(0x5e00 + n))
+    }
+
+    fn placing(
+        launches: usize,
+        session: Option<(WorkspaceId, SessionId)>,
+        placements: usize,
+        placed: Option<MachineId>,
+    ) -> Held {
+        Held {
+            placing: vec![Placing {
+                run: run(),
+                launches,
+                session,
+                record: None,
+                state: Some(State::Building),
+                placements,
+                given_up: false,
+                placed,
+                gate: None,
+            }],
+            ..Held::default()
+        }
+    }
+
+    fn launched_once() -> (Book, Ticket) {
+        let book = Book::default();
+        let ticket = book.ticket(project_id());
+        assert!(book.begin(ticket, placing(0, None, 1, Some(builder_machine()))));
+        book.update(
+            ticket,
+            placing(1, Some((build_workspace(), session(1))), 1, None),
+        );
+        assert_eq!(
+            book.lock().counted(&fleet()).get(&builder_machine()),
+            Some(&1),
+            "a launched session the fleet has not shown is held"
+        );
+        (book, ticket)
+    }
+
+    #[test]
+    fn a_launch_archived_before_its_session_shows_releases_its_machine() {
+        let (book, _) = launched_once();
+        let archived = StoreView::builder()
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 0))
+            .workspace(workspace_record(builder_machine(), build_workspace(), "run").gone())
+            .build();
+        assert!(book.lock().counted(&archived).is_empty());
+        assert!(
+            book.lock()
+                .holds
+                .get(&project_id())
+                .is_none_or(Vec::is_empty),
+            "a hold that no longer counts is dropped"
+        );
+    }
+
+    #[test]
+    fn a_launch_superseded_by_a_newer_one_drops_its_hold() {
+        let (book, ticket) = launched_once();
+        book.update(
+            ticket,
+            placing(2, Some((resume_workspace(), session(2))), 1, None),
+        );
+        assert!(
+            !book
+                .lock()
+                .counted(&fleet())
+                .contains_key(&builder_machine())
+        );
+    }
+
+    #[test]
+    fn a_placement_after_a_launch_is_held_on_its_new_machine() {
+        let (book, ticket) = launched_once();
+        book.update(
+            ticket,
+            placing(
+                1,
+                Some((build_workspace(), session(1))),
+                2,
+                Some(second_machine()),
+            ),
+        );
+        let on = book.lock().counted(&fleet());
+        assert_eq!(on.get(&second_machine()), Some(&1), "{on:?}");
+        assert_eq!(
+            on.get(&builder_machine()),
+            Some(&1),
+            "the launched session is still held"
         );
     }
 }

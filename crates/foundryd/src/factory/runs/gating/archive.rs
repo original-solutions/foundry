@@ -4,7 +4,7 @@ use foundry_proto::ids::{MachineId, WorkspaceId};
 
 use super::{
     ARCHIVE_TRIES, Archive, Gate, GateStep, LEFT_GONE, LEFT_REFUSED, LEFT_UNREACHABLE,
-    LEFT_UNSHOWN, Mode, Req, ReqKind, UNSEEN_PASSES, archive_call,
+    LEFT_UNSHOWN, Mode, Req, ReqKind, UNSEEN_PASSES, archive_call, end_call,
 };
 use crate::factory::gate;
 use crate::factory::ledger::steps::Step;
@@ -107,7 +107,7 @@ impl Gate<'_, '_> {
             return Ok(Archive::Done);
         }
         let session = kind == ReqKind::Review && req.session;
-        if session && !(req.review_started && req.ended.is_none() && req.created.is_some()) {
+        if session && !(req.ended.is_none() && req.created.is_some()) {
             self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
             return Ok(Archive::Done);
         }
@@ -166,12 +166,7 @@ impl Gate<'_, '_> {
         }
         for id in ids.clone() {
             let called = if session {
-                match ctx.end_sessions(id) {
-                    Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {
-                        Ok(())
-                    }
-                    done => done,
-                }
+                end_call(ctx, id)
             } else {
                 archive_call(ctx, id)
             };

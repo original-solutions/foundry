@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{
-    CreateWorkspace, FactoryFile, FileRead, ReviewStart, ReviewState, Target, Worker, WorkerError,
+    CreateWorkspace, FactoryFile, FileRead, ReviewRead, ReviewStart, Target, Worker, WorkerError,
     fleet_machine,
 };
 use crate::api::factory::{NotSent, NotSentReason};
@@ -296,19 +296,24 @@ fn review_started(answer: &Answer) -> Result<(), WorkerError> {
     }
 }
 
-fn review_state_read(answer: &Answer) -> Result<ReviewState, WorkerError> {
+const REVIEW_WHY_CHARS: usize = 200;
+
+fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
     if !success(answer) {
         return Err(WorkerError::Failed(reason(answer)));
     }
-    #[derive(serde::Deserialize)]
-    struct Read {
-        state: ReviewState,
-    }
-    serde_json::from_slice::<Read>(&answer.body)
-        .map(|read| read.state)
-        .map_err(|e| {
-            WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
-        })
+    let read = serde_json::from_slice::<ReviewRead>(&answer.body).map_err(|e| {
+        WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
+    })?;
+    Ok(ReviewRead {
+        why: read.why.map(|why| {
+            crate::secrets::redact(&why)
+                .chars()
+                .take(REVIEW_WHY_CHARS)
+                .collect()
+        }),
+        ..read
+    })
 }
 
 fn file_read(answer: &Answer) -> Result<FileRead, WorkerError> {
@@ -405,7 +410,7 @@ impl Worker for FleetWorker {
         &self,
         workspace: WorkspaceId,
         commit: &str,
-    ) -> Result<ReviewState, WorkerError> {
+    ) -> Result<ReviewRead, WorkerError> {
         let answer = self.answered(review_state_request(workspace, commit))?;
         review_state_read(&answer)
     }
@@ -964,7 +969,7 @@ mod tests {
 
     mod review_session {
         use super::*;
-        use crate::factory::worker::{ReviewStart, ReviewState};
+        use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
         use crate::workspaces::ReviewSetup;
 
         const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1027,20 +1032,63 @@ mod tests {
                 ("timed_out", ReviewState::TimedOut),
             ] {
                 let body = format!(r#"{{"state":"{text}"}}"#);
-                assert_eq!(review_state_read(&answer(200, &body)), Ok(state), "{text}");
+                assert_eq!(
+                    review_state_read(&answer(200, &body)),
+                    Ok(ReviewRead::from(state)),
+                    "{text}"
+                );
             }
             assert_eq!(
                 review_state_read(&answer(404, r#"{"error":"no workspace"}"#)),
                 Err(WorkerError::Failed("no workspace".into()))
             );
             assert!(matches!(
-                review_state_read(&answer(200, r#"{"state":"odd"}"#)),
+                review_state_read(&answer(200, r#"{"why":"x"}"#)),
                 Err(WorkerError::Failed(_))
             ));
             assert!(matches!(
                 review_state_read(&answer(200, "not json")),
                 Err(WorkerError::Failed(_))
             ));
+        }
+
+        #[test]
+        fn a_state_a_later_worker_adds_reads_as_unknown() {
+            assert_eq!(
+                review_state_read(&answer(200, r#"{"state":"paused"}"#)),
+                Ok(ReviewRead::from(ReviewState::Unknown))
+            );
+        }
+
+        #[test]
+        fn a_read_carries_the_workers_sentence_when_it_says_one() {
+            assert_eq!(
+                review_state_read(&answer(
+                    200,
+                    r#"{"state":"lost","why":"the machine has no gateway key"}"#
+                )),
+                Ok(ReviewRead {
+                    state: ReviewState::Lost,
+                    why: Some("the machine has no gateway key".into()),
+                })
+            );
+        }
+
+        #[test]
+        fn a_workers_sentence_is_read_with_its_secrets_hidden_and_cut_short() {
+            let said = format!(
+                "fetch https://bot:ghs_secret0123@github.com/a/b failed {}",
+                "é".repeat(400)
+            );
+            let body = serde_json::json!({ "state": "lost", "why": said }).to_string();
+            let read = review_state_read(&answer(200, &body)).unwrap();
+            let why = read.why.unwrap();
+            assert!(!why.contains("ghs_secret0123"), "{why}");
+            assert!(
+                why.starts_with("fetch https://***@github.com/a/b failed"),
+                "{why}"
+            );
+            assert!(why.chars().count() <= 200, "{}", why.chars().count());
         }
     }
 
