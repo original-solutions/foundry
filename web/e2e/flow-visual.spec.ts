@@ -412,6 +412,14 @@ test("the comparator marks a one-pixel anti-aliased edge yellow in its diff and 
   expect(await pixel(page, smoothed.png, 32, 32), "the anti-aliased pixel in the diff").toEqual([255, 255, 0]);
 });
 
+test("the comparator counts a one-pixel line red, since its pixels have only brighter neighbours", async ({ page }) => {
+  await page.setContent(`<body style="margin:0;background:#FFFFFF"><div style="position:absolute;left:32px;top:0;width:1px;height:64px;background:#000000"></div></body>`);
+  const line = await page.screenshot({ ...SHOT, clip: { x: 0, y: 0, width: 64, height: 64 } });
+  const drawn = await diff(page, line, await square(page));
+  expect(drawn.count, "pixels in a 1 × 64 black line on white").toBe(64);
+  expect(await pixel(page, drawn.png, 32, 32), "a line pixel in the diff").toEqual([255, 0, 0]);
+});
+
 test("the two reference frames draw the same board left of the drawer", async ({ page, guard }) => {
   const pipeline = await referenceShot(page, guard, "pipeline", true);
   const peek = await referenceShot(page, guard, "peek", true);
