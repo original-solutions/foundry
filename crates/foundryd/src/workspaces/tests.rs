@@ -1239,6 +1239,48 @@ mod restore {
     }
 
     #[tokio::test]
+    async fn a_folder_a_live_workspaces_worktree_holds_on_the_branch_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "legacy-held").await;
+        let legacy = setup.legacy(remote.project, &gone.branch);
+        git(
+            &gone.clone,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--",
+                legacy.to_str().unwrap(),
+                &gone.branch,
+            ],
+        );
+        let holder = Workspace {
+            id: WorkspaceId::random(),
+            project: remote.project,
+            name: "holder".into(),
+            branch: gone.branch.clone(),
+            base: "main".into(),
+            setup: None,
+        };
+        let holder_id = holder.id;
+        setup.workspaces.inner.write_new(holder).await.unwrap();
+        let held = setup.record(holder_id).unwrap();
+        std::fs::write(legacy.join("mine.txt"), "m").unwrap();
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&legacy)).await,
+            Refusal::BranchCheckedOut(gone.branch.clone())
+        );
+        assert_eq!(setup.record(holder_id).unwrap(), held);
+        assert!(legacy.join("mine.txt").exists());
+        assert!(
+            git(&gone.clone, &["worktree", "list", "--porcelain"])
+                .contains(legacy.to_str().unwrap())
+        );
+    }
+
+    #[tokio::test]
     async fn a_folder_that_is_taken_is_refused() {
         let setup = Setup::new();
         let remote = setup.project(&[("README.md", "hello\n")]);
