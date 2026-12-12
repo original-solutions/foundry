@@ -830,7 +830,11 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 if let Step::TurnRead { n } = typed {
                     seen.turn_read = Some(seen.turn_read.map_or(n, |read| read.max(n)));
-                    worked.turn_read(ms);
+                    let reminder_sent_for_it =
+                        !seen.reminded && seen.reminding.is_some_and(|k| u64::from(k) == n);
+                    if !reminder_sent_for_it {
+                        worked.turn_read(ms);
+                    }
                 }
                 match placement_step(&typed) {
                     Some(PlacementStep::Round {
