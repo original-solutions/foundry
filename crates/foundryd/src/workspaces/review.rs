@@ -1391,7 +1391,6 @@ exit 0
 "#;
 
     const URL: &str = "https://github.com/o/r/pull/7#issuecomment-1";
-    const REREAD: Duration = Duration::from_secs(60);
     const CHILD_RUN: &str = "FOUNDRY_REVIEW_ROUND_CHILD";
     const CHILD_LIMIT: &str = "FOUNDRY_REVIEW_ROUND_CHILD_LIMIT_MS";
     const CHILD_TEST: &str = "review::tests::review_round::a_round_in_a_child_process";
@@ -1788,7 +1787,7 @@ exit 0
             f.done();
             f.canned("review.sleep", "30");
             let mut tools = f.tools();
-            tools.limit = POST_TIME + REREAD + Duration::from_secs(2);
+            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(2);
             let started = std::time::Instant::now();
             let (code, printed) = f.run_with(f.request(), &tools);
             assert!(started.elapsed() < Duration::from_secs(20));
@@ -2497,7 +2496,7 @@ exit 0
             f.done();
             f.canned("review.sleep", "60");
             f.canned("review.orphan", "");
-            let mut child = f.child(None, Some(POST_TIME + REREAD + Duration::from_secs(2)));
+            let mut child = f.child(None, Some(POST_TIME + REREAD_TIME + Duration::from_secs(2)));
             let pid = review_pid(&f);
             let orphan_file = f.stub.join("calls").join("1.orphan");
             wait_for("the orphan to start", || {
@@ -2536,7 +2535,7 @@ exit 0
             f.canned("pr-state.sleep", "4");
             f.canned("review.sleep", "5");
             let mut tools = f.tools();
-            tools.limit = POST_TIME + REREAD + Duration::from_secs(8);
+            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(8);
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, TIMED_OUT);
             assert_eq!(
@@ -2912,7 +2911,7 @@ exit 0
             f.canned("review.sleep", "6");
             f.canned("post.sleep", "5");
             let mut tools = f.tools();
-            tools.limit = POST_TIME + REREAD + Duration::from_secs(10);
+            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(10);
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, 0);
             assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
@@ -3039,6 +3038,29 @@ exit 0
             }
 
             #[test]
+            fn a_round_numbered_as_the_one_it_read_on_another_head_but_saved_on_this_head_posts_nothing()
+             {
+                let f = fixture();
+                f.done();
+                let other = "0".repeat(40);
+                f.canned("pr-state.out", &saved_round(&other, "done", 5, json!([])));
+                f.canned(
+                    "next.pr-state.out",
+                    &saved_round(&f.head, "done", 5, json!([])),
+                );
+                let (code, printed) = f.run();
+                assert_eq!(code, 0, "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert!(
+                    printed.ends_with(&format!(
+                        "last: review-gate: done round 1 score 5/5 head {} open 0/0 settled 0 comment {URL}\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
+            }
+
+            #[test]
             fn a_newer_round_saved_on_the_head_while_it_reviewed_after_a_settled_one_posts_nothing()
             {
                 let f = fixture();
@@ -3110,8 +3132,8 @@ exit 0
                 let tools = f.jumping(
                     LIMIT,
                     &[
-                        (1, LIMIT - POST_TIME - REREAD - Duration::from_secs(5)),
-                        (2, REREAD - Duration::from_secs(5)),
+                        (1, LIMIT - POST_TIME - REREAD_TIME - Duration::from_secs(5)),
+                        (2, REREAD_TIME - Duration::from_secs(5)),
                         (3, POST_TIME - Duration::from_secs(5)),
                     ],
                 );
@@ -3129,8 +3151,8 @@ exit 0
                 let tools = f.jumping(
                     LIMIT,
                     &[
-                        (1, LIMIT - POST_TIME - REREAD - Duration::from_secs(5)),
-                        (2, REREAD + Duration::from_secs(10)),
+                        (1, LIMIT - POST_TIME - REREAD_TIME - Duration::from_secs(5)),
+                        (2, REREAD_TIME + Duration::from_secs(10)),
                     ],
                 );
                 let (code, _) = f.run_with(f.request(), &tools);
@@ -3453,7 +3475,7 @@ exit 0
             let (code, _) = go(&f, Mode::Prepare);
             assert_eq!(code, 0);
             let tools = Tools {
-                limit: POST_TIME + REREAD + Duration::from_secs(2),
+                limit: POST_TIME + REREAD_TIME + Duration::from_secs(2),
                 ..f.tools()
             };
             let started = std::time::Instant::now();
@@ -3488,7 +3510,8 @@ exit 0
         fn mode_tools_never_hold_a_token_for_review() {
             assert!(Tools::tokenless().token.is_none());
             assert_eq!(Mode::Review.tools().limit, LIMIT);
-            assert_eq!(Mode::Post.tools().limit, POST_TIME + REREAD);
+            assert_eq!(Mode::Post.tools().limit, POST_TIME + REREAD_TIME);
+            assert_eq!(REREAD_TIME, Duration::from_secs(60));
         }
 
         #[test]
@@ -3955,54 +3978,66 @@ exit 0
                 }
             }
 
-            fn posts(f: &Fixture) {
+            fn lost(f: &Fixture) {
                 let (code, printed) = go(f, Mode::Post);
-                assert_eq!(code, 0, "{printed}");
-                assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
-                assert!(
-                    printed.ends_with(&format!(
-                        "last: review-gate: done round 1 score 5/5 head {} open 0/0 settled 0 comment {URL}\n",
+                assert_eq!(code, POST_FAILED, "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {}\nexit: {POST_FAILED}\nreview-gate-state: none\n",
                         f.head
-                    )),
-                    "{printed}"
+                    )
                 );
+                assert_eq!(f.result_file(), printed);
+                assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+            }
+
+            fn saved_with(f: &Fixture, key: &str, value: Option<Value>) -> String {
+                let mut state: Value =
+                    serde_json::from_str(&saved_round(&f.head, "done", 5, json!([]))).unwrap();
+                match value {
+                    Some(value) => state[key] = value,
+                    None => {
+                        state.as_object_mut().unwrap().remove(key);
+                    }
+                }
+                state.to_string()
             }
 
             #[test]
-            fn a_saved_round_on_the_head_with_no_comment_still_posts() {
+            fn a_saved_round_on_the_head_with_no_comment_posts_nothing_and_is_seven() {
                 for comment in [None, Some(json!("")), Some(json!("not a url"))] {
                     let f = fixture();
                     f.done();
                     reviewed(&f);
-                    let mut state: Value =
-                        serde_json::from_str(&saved_round(&f.head, "done", 5, json!([]))).unwrap();
-                    match comment {
-                        Some(comment) => state["comment"] = comment,
-                        None => {
-                            state.as_object_mut().unwrap().remove("comment");
-                        }
-                    }
-                    f.canned("pr-state.out", &state.to_string());
-                    posts(&f);
+                    f.canned("pr-state.out", &saved_with(&f, "comment", comment));
+                    lost(&f);
                 }
             }
 
             #[test]
-            fn a_saved_round_on_the_head_with_no_status_or_no_score_still_posts() {
-                for missing in ["status", "score"] {
+            fn a_saved_round_on_the_head_with_no_status_or_score_word_posts_nothing_and_is_seven() {
+                for (key, value) in [
+                    ("status", None),
+                    ("status", Some(json!(""))),
+                    ("status", Some(json!("done now"))),
+                    ("status", Some(json!(null))),
+                    ("score", None),
+                    ("score", Some(json!(""))),
+                    ("score", Some(json!("5 x"))),
+                    ("score", Some(json!(null))),
+                ] {
                     let f = fixture();
                     f.done();
                     reviewed(&f);
-                    let mut state: Value =
-                        serde_json::from_str(&saved_round(&f.head, "done", 5, json!([]))).unwrap();
-                    state.as_object_mut().unwrap().remove(missing);
-                    f.canned("pr-state.out", &state.to_string());
-                    posts(&f);
+                    f.canned("pr-state.out", &saved_with(&f, key, value));
+                    lost(&f);
                 }
             }
 
             #[test]
-            fn an_open_round_saved_on_the_head_with_nothing_left_open_still_posts() {
+            fn an_open_round_saved_on_the_head_with_nothing_left_open_posts_nothing_and_is_seven() {
                 let f = fixture();
                 f.done();
                 reviewed(&f);
@@ -4018,7 +4053,7 @@ exit 0
                         ]),
                     ),
                 );
-                posts(&f);
+                lost(&f);
             }
 
             #[test]
@@ -4047,7 +4082,7 @@ exit 0
                 f.canned("pr-state.sleep", "0.3");
                 let tools = f.jumping(
                     Mode::Post.tools().limit,
-                    &[(2, REREAD + Duration::from_secs(5))],
+                    &[(2, REREAD_TIME + Duration::from_secs(5))],
                 );
                 let (code, printed) = go_with(&f, Mode::Post, &tools);
                 assert_eq!(code, TIMED_OUT);
