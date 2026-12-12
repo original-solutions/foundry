@@ -505,7 +505,11 @@ impl Gate<'_, '_> {
         }
     }
 
-    fn session_stuck(&self, req: &Req, verdict: SessionStuck) -> Result<GateStep, RunError> {
+    pub(super) fn session_stuck(
+        &self,
+        req: &Req,
+        verdict: SessionStuck,
+    ) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
         if !log.session_stuck.contains_key(&req.k) {
             self.write(
@@ -755,16 +759,7 @@ impl Gate<'_, '_> {
                     .map(Some);
             }
         };
-        let committed = !read.head.eq_ignore_ascii_case(&req.sha);
-        let status: Vec<receipt::StatusPath> = read
-            .status
-            .iter()
-            .map(|path| receipt::StatusPath {
-                path: path.clone(),
-                gitignored: false,
-            })
-            .collect();
-        if receipt::gate_session_wrote(committed, &status) {
+        if super::session_wrote(&read, req) {
             return self.session_stuck(req, SessionStuck::Wrote).map(Some);
         }
         if !read.too_large.is_empty() {

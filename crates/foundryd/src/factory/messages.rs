@@ -594,6 +594,15 @@ pub fn regate(
     Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
 }
 
+pub fn review_session_first(report: &str) -> Message {
+    Message {
+        line: format!(
+            "Foundry is running a review round in this workspace and ends this session when it is done. Read its live report, {report}, and reply with the report's last line. Edit no file and make no commit."
+        ),
+        body: None,
+    }
+}
+
 /// The one message the factory sends into a session whose run ended with no result line. Its
 /// own fixed words, with no session or issue text in it.
 pub const RESULT_LINE_REMINDER: &str = "Your last reply had no result line. If your work is still in progress, finish it. End your reply with one of these lines as the last line: FACTORY-DONE: <PR URL>, FACTORY-STOP: needs-info (after your numbered questions) or FACTORY-STOP: stuck.";
@@ -3747,5 +3756,32 @@ mod tests {
                 )
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod review_session_first {
+    use super::*;
+
+    #[test]
+    fn it_points_at_the_live_report_and_runs_no_review_step_and_names_nothing_secret() {
+        let message = review_session_first(".factory/review-out/report.md");
+        assert!(message.body.is_none());
+        assert!(
+            message.line.chars().count() <= LINE_LIMIT,
+            "{}",
+            message.line
+        );
+        assert!(
+            message.line.contains(".factory/review-out/report.md"),
+            "{}",
+            message.line
+        );
+        let lower = message.line.to_lowercase();
+        for word in ["token", "github", "title", "review-round", "post"] {
+            assert!(!lower.contains(word), "{word} in {}", message.line);
+        }
+        assert!(lower.contains("edit no file"), "{}", message.line);
+        assert!(lower.contains("make no commit"), "{}", message.line);
     }
 }

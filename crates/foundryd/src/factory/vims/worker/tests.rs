@@ -8019,3 +8019,31 @@ mod gate_session {
         assert!(rig.fake.calls().is_empty());
     }
 }
+
+mod review_session {
+    use super::*;
+    use crate::factory::worker::ReviewStart;
+    use crate::workspaces::ReviewSetup;
+
+    #[test]
+    fn a_vims_host_refuses_a_review_start_and_a_state_read_with_no_vims_call() {
+        let rig = Rig::new();
+        let worker = rig.worker();
+        let start = ReviewStart {
+            project: project(),
+            model: "m".into(),
+            effort: "high".into(),
+            review: ReviewSetup::default(),
+        };
+
+        let started = worker.start_review(build_id(), start);
+        let state = worker.review_state(build_id(), &"a".repeat(40));
+
+        assert!(
+            matches!(&started, Err(WorkerError::Failed(why)) if why.contains("review session")),
+            "{started:?}"
+        );
+        assert!(matches!(state, Err(WorkerError::Failed(_))), "{state:?}");
+        assert!(rig.fake.calls().is_empty());
+    }
+}

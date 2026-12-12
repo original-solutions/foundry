@@ -165,7 +165,7 @@ use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
-use crate::factory::worker::{FactoryFile, Guard};
+use crate::factory::worker::{FactoryFile, Guard, ReviewStart};
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
@@ -175,7 +175,7 @@ use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError};
-use crate::workspaces::{Checkout, FactoryTag, Setup, WorkspaceError};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, is_commit_id};
 
 /// The most bytes of a terminal's tail answered.
 pub const TAIL_LIMIT: usize = 64 * 1024;
@@ -211,6 +211,8 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Start(id) => start(api, id, &body).await,
         Worker::End(id) => end(api, id).await,
         Worker::File(id) => file(api, id, &body).await,
+        Worker::Review(id) => review(api, id, &body).await,
+        Worker::ReviewState(id) => review_state(api, id, &body).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
@@ -584,8 +586,112 @@ async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     if !owned {
         return Err(ApiError::NotFound(format!("no workspace {id} here")));
     }
+    api.rounds.stop(id);
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewAsk {
+    project: ProjectId,
+    model: String,
+    effort: String,
+    review: ReviewSetup,
+}
+
+async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: ReviewAsk = read_fields(body, "project, model, effort and review")?;
+    one_word("a model", &ask.model)?;
+    one_word("an effort", &ask.effort)?;
+    if ask.review.token.is_empty() {
+        return Err(unprocessable(
+            "the review came with no GitHub token".to_owned(),
+        ));
+    }
+    if !is_commit_id(&ask.review.head) {
+        return Err(unprocessable("review.head is not a commit sha".to_owned()));
+    }
+    let me = api.peers.me();
+    let owned = on_store(&api.store, move |store| store.workspace(id))
+        .await?
+        .is_some_and(|record| record.owner == me);
+    if !owned {
+        return Err(ApiError::NotFound(format!("no workspace {id} here")));
+    }
+    if api.rounds.has(id, &ask.review.head, ask.review.k) {
+        return Ok(StatusCode::ACCEPTED.into_response());
+    }
+    api.rounds.stop(id);
+    api.sessions.end_factory(id).await?;
+    api.workspaces
+        .start_in(id, move |worktree| async move {
+            for stale in [
+                crate::workspaces::REVIEW_RESULT,
+                crate::workspaces::REVIEW_REVIEWED,
+            ] {
+                match tokio::fs::remove_file(worktree.join(stale)).await {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(ApiError::Rejected(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("{stale} cannot be removed: {error}"),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })
+        .await?;
+    api.rounds.begin(
+        id,
+        ReviewStart {
+            project: ask.project,
+            model: ask.model,
+            effort: ask.effort,
+            review: ask.review,
+        },
+    );
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewStateAsk {
+    commit: String,
+}
+
+async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: ReviewStateAsk = read_fields(body, "commit")?;
+    if !is_commit_id(&ask.commit) {
+        return Err(unprocessable("commit is not a commit sha".to_owned()));
+    }
+    let mut state = api.rounds.state(id, &ask.commit);
+    if !api.rounds.holds(id, &ask.commit) && posted(api, id, ask.commit).await? {
+        state = crate::factory::worker::ReviewState::Done;
+    }
+    Ok(Json(serde_json::json!({ "state": state })).into_response())
+}
+
+async fn posted(api: &Api, id: WorkspaceId, commit: String) -> Result<bool, ApiError> {
+    api.workspaces
+        .start_in(id, move |worktree| async move {
+            let path = crate::workspaces::REVIEW_RESULT;
+            match tokio::fs::read(worktree.join(path)).await {
+                Ok(bytes) => Ok(crate::factory::review::parse(&bytes)
+                    .is_some_and(|file| file.commit.eq_ignore_ascii_case(&commit))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(ApiError::Rejected(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{path} cannot be read: {error}"),
+                )),
+            }
+        })
+        .await
+        .or_else(|error| match error {
+            ApiError::Workspace(WorkspaceError::Unknown(_)) => Ok(false),
+            error => Err(error),
+        })
 }
 
 #[derive(Deserialize)]
@@ -601,10 +707,6 @@ fn factory_file_named(path: &str) -> Option<FactoryFile> {
         .find(|file| file.path() == path)
 }
 
-fn is_commit(commit: &str) -> bool {
-    commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let ask: FileAsk = read(body)?;
     let Some(file) = factory_file_named(&ask.path) else {
@@ -613,7 +715,7 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
             "path is not a factory file this route reads".to_owned(),
         ));
     };
-    if !is_commit(&ask.commit) {
+    if !is_commit_id(&ask.commit) {
         return Err(ApiError::Rejected(
             StatusCode::UNPROCESSABLE_ENTITY,
             "commit is not a commit sha".to_owned(),
@@ -2225,16 +2327,411 @@ mod tests {
             );
             assert_eq!(factory_file_named(".factory/other.txt"), None);
             assert_eq!(factory_file_named("../.factory/ac-receipt.txt"), None);
-            assert!(is_commit("0123456789abcdef0123456789abcdef01234567"));
-            assert!(!is_commit("abc123"));
-            assert!(is_commit("0123456789ABCDEF0123456789abcdef01234567"));
-            assert!(!is_commit("0123456789abcdef0123456789abcdef0123456"));
-            assert!(!is_commit("0123456789abcdef0123456789abcdef0123456g"));
-            assert!(!is_commit(""));
-            assert!(!is_commit("--all"));
-            assert!(!is_commit("HEAD"));
-            assert!(!is_commit(&"a".repeat(41)));
+            assert!(is_commit_id("0123456789abcdef0123456789abcdef01234567"));
+            assert!(!is_commit_id("abc123"));
+            assert!(!is_commit_id("0123456789ABCDEF0123456789abcdef01234567"));
+            assert!(is_commit_id(&"a".repeat(64)));
+            assert!(!is_commit_id("0123456789abcdef0123456789abcdef0123456"));
+            assert!(!is_commit_id("0123456789abcdef0123456789abcdef0123456g"));
+            assert!(!is_commit_id(""));
+            assert!(!is_commit_id("--all"));
+            assert!(!is_commit_id("HEAD"));
+            assert!(!is_commit_id(&"a".repeat(41)));
         }
+    }
+}
+
+#[cfg(test)]
+mod review_session {
+    use axum::http::StatusCode;
+    use futures::future::BoxFuture;
+
+    use super::*;
+    use crate::sessions::{self, Sessions};
+    use crate::sync::Conn;
+    use crate::terminals::Terminals;
+    use crate::workspaces::Workspaces;
+
+    const TOKEN: &str = "ghs_routeTokenValue0123456789abcdefXYZ";
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    struct NoDial;
+
+    impl crate::sync::Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> BoxFuture<'static, std::io::Result<Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    fn api(dir: &std::path::Path) -> Api {
+        let me = MachineId::random();
+        let store = Arc::new(Mutex::new(
+            Store::open(dir.join("foundry.db")).expect("a store opens"),
+        ));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        let terminals = Arc::new(Terminals::new(
+            me,
+            store.clone(),
+            dir,
+            dir.join("no-holder"),
+        ));
+        let workspaces = Arc::new(Workspaces::new(me, store.clone(), dir, terminals.clone()));
+        let sessions = Arc::new(Sessions::new(
+            me,
+            store.clone(),
+            terminals.clone(),
+            dir,
+            sessions::Config {
+                claude: vec!["claude".into()],
+                claude_json: dir.join(".claude.json"),
+                hook_port: 9,
+                gateway_url: None,
+            },
+        ));
+        Api::new(store, peers, terminals, workspaces, sessions, Vec::new())
+    }
+
+    fn start_body(head: &str, token: &str, model: &str) -> Bytes {
+        Bytes::from(
+            serde_json::json!({
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "model": model,
+                "effort": "high",
+                "review": {
+                    "repo": "rawphp/softfac", "pr": 12, "issue": 9, "attempt": 1, "k": 1,
+                    "base": "main", "head": head, "title": "t", "body": "b",
+                    "poster": "bot", "token": token,
+                },
+            })
+            .to_string(),
+        )
+    }
+
+    async fn answer(api: &Api, worker: Worker, body: Bytes) -> (StatusCode, String) {
+        let response = here(api, worker, body).await;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn a_malformed_body_is_refused_with_a_fixed_sentence_that_quotes_nothing_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path());
+        let id = WorkspaceId::random();
+        for body in [
+            serde_json::json!({"project": 1, "model": TOKEN, "effort": "high", "review": {}}),
+            serde_json::json!({TOKEN: "x"}),
+            serde_json::json!({"project": uuid::Uuid::from_u128(5).to_string(), "model": "m", "effort": "e", "review": {"token": [TOKEN]}}),
+        ] {
+            let (status, said) =
+                answer(&api, Worker::Review(id), Bytes::from(body.to_string())).await;
+            assert!(status.is_client_error(), "{status}");
+            assert!(!said.contains(TOKEN), "{said}");
+            let (status, said) =
+                answer(&api, Worker::ReviewState(id), Bytes::from(body.to_string())).await;
+            assert!(status.is_client_error(), "{status}");
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workspace_this_machine_does_not_own_is_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path());
+        let (status, said) = answer(
+            &api,
+            Worker::Review(WorkspaceId::random()),
+            start_body(HEAD, TOKEN, "opus"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        assert!(!said.contains(TOKEN), "{said}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_token_a_bad_head_and_a_model_of_two_words_are_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path());
+        let id = WorkspaceId::random();
+        for body in [
+            start_body(HEAD, "", "opus"),
+            start_body("abc123", TOKEN, "opus"),
+            start_body(HEAD, TOKEN, "two words"),
+            start_body(HEAD, TOKEN, "-opus"),
+        ] {
+            let (status, said) = answer(&api, Worker::Review(id), body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+    }
+
+    struct Held {
+        prepares: std::sync::atomic::AtomicUsize,
+        sessions: Arc<crate::sessions::Sessions>,
+        ends_at_prepare: std::sync::Mutex<Vec<u64>>,
+    }
+
+    impl crate::api::review_round::RoundHost for Held {
+        fn prepare(
+            &self,
+            workspace: WorkspaceId,
+            _: crate::workspaces::ReviewSetup,
+        ) -> BoxFuture<'static, Result<Option<std::path::PathBuf>, String>> {
+            crate::sync::lock(&self.ends_at_prepare).push(self.sessions.factory_ends(workspace));
+            self.prepares
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(futures::future::pending())
+        }
+
+        fn env(&self, _: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn program(&self) -> std::path::PathBuf {
+            "foundryd".into()
+        }
+
+        fn start(
+            &self,
+            _: WorkspaceId,
+            _: crate::sessions::factory::GateStart,
+            _: crate::factory::messages::Message,
+        ) -> BoxFuture<'static, Result<SessionId, String>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn end(&self, _: WorkspaceId) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn owned(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
+        let mut api = api(dir);
+        let held = Arc::new(Held {
+            prepares: std::sync::atomic::AtomicUsize::new(0),
+            sessions: api.sessions.clone(),
+            ends_at_prepare: std::sync::Mutex::default(),
+        });
+        api.rounds = crate::api::review_round::Rounds::new(held.clone());
+        let id = WorkspaceId::random();
+        let me = api.peers.me();
+        let record = foundry_proto::record::AnyRecord::Workspace(foundry_proto::record::Record {
+            owner: me,
+            version: 1,
+            deleted: false,
+            body: foundry_proto::record::Workspace {
+                id,
+                project: ProjectId(uuid::Uuid::from_u128(5)),
+                name: "fac/9-1-g1".into(),
+                branch: String::new(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        crate::sync::lock(&api.store).apply(&record, me).unwrap();
+        (api, held, id)
+    }
+
+    fn prepares(held: &Held) -> usize {
+        held.prepares.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_owned_workspace_is_202_and_begins_one_round_per_head_and_k() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, held, id) = owned(dir.path());
+        let (status, said) =
+            answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.rounds.has(id, HEAD, 1));
+        let (status, _) = answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        tokio::task::yield_now().await;
+        assert_eq!(prepares(&held), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_for_a_new_head_stops_the_old_round_and_begins_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, held, id) = owned(dir.path());
+        answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        let other = "89abcdef0123456789abcdef0123456789abcdef";
+        let (status, said) =
+            answer(&api, Worker::Review(id), start_body(other, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.rounds.has(id, other, 1));
+        assert!(!api.rounds.has(id, HEAD, 1));
+        tokio::task::yield_now().await;
+        assert_eq!(prepares(&held), 2);
+    }
+
+    #[tokio::test]
+    async fn ending_a_workspaces_factory_sessions_stops_its_review_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert!(api.rounds.has(id, HEAD, 1));
+        let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.rounds.has(id, HEAD, 1));
+        assert_eq!(
+            api.rounds.state(id, HEAD),
+            crate::factory::worker::ReviewState::Lost
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_start_ends_the_workspaces_factory_sessions_before_prepare_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, held, id) = owned(dir.path());
+        assert_eq!(api.sessions.factory_ends(id), 0);
+        let (status, said) =
+            answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        for _ in 0..100 {
+            if prepares(&held) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(*crate::sync::lock(&held.ends_at_prepare), [1]);
+    }
+
+    #[tokio::test]
+    async fn archiving_a_workspace_stops_its_review_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert!(api.rounds.has(id, HEAD, 1));
+        let archived = crate::api::actions::archive_workspace(
+            axum::extract::State(api.clone()),
+            axum::extract::Path(id.to_string()),
+            Bytes::from(serde_json::json!({"force": true}).to_string()),
+        )
+        .await;
+        let status = match archived {
+            Ok(reply) => reply.status(),
+            Err(error) => axum::response::IntoResponse::into_response(error).status(),
+        };
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!api.rounds.has(id, HEAD, 1));
+        assert_eq!(
+            api.rounds.state(id, HEAD),
+            crate::factory::worker::ReviewState::Lost
+        );
+    }
+
+    #[tokio::test]
+    async fn a_round_no_longer_held_is_done_when_the_result_file_names_its_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let state = |commit: &str| {
+            let api = api.clone();
+            let body = Bytes::from(serde_json::json!({"commit": commit}).to_string());
+            async move {
+                let (status, said) = answer(&api, Worker::ReviewState(id), body).await;
+                assert_eq!(status, StatusCode::OK, "{said}");
+                serde_json::from_str::<Value>(&said).unwrap()["state"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+        assert_eq!(state(HEAD).await, "lost");
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        let result = worktree.join(crate::workspaces::REVIEW_RESULT);
+        std::fs::create_dir_all(result.parent().unwrap()).unwrap();
+        std::fs::write(&result, format!("commit: {HEAD}\nexit: 0\n")).unwrap();
+        assert_eq!(state(HEAD).await, "done");
+        let other = "89abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(state(other).await, "lost");
+        std::fs::write(&result, "not a result file\n").unwrap();
+        assert_eq!(state(HEAD).await, "lost");
+        std::fs::write(&result, format!("commit: {HEAD}\nexit: 0\n")).unwrap();
+        answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert!(api.rounds.has(id, HEAD, 1));
+        assert_ne!(state(HEAD).await, "done");
+    }
+
+    #[tokio::test]
+    async fn a_result_file_that_cannot_be_read_is_an_error_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        std::fs::create_dir_all(worktree.join(crate::workspaces::REVIEW_RESULT)).unwrap();
+        let body = Bytes::from(serde_json::json!({"commit": HEAD}).to_string());
+        let (status, said) = answer(&api, Worker::ReviewState(id), body).await;
+        assert!(status.is_server_error(), "{status} {said}");
+    }
+
+    #[tokio::test]
+    async fn a_review_start_removes_stale_result_files_before_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        let files = [
+            worktree.join(crate::workspaces::REVIEW_RESULT),
+            worktree.join(crate::workspaces::REVIEW_REVIEWED),
+        ];
+        std::fs::create_dir_all(files[0].parent().unwrap()).unwrap();
+        for file in &files {
+            std::fs::write(file, format!("commit: {HEAD}\nexit: 0\n")).unwrap();
+        }
+        let (status, said) =
+            answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        for file in &files {
+            assert!(!file.exists(), "{}", file.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_review_routes_take_a_commit_by_the_one_commit_id_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let upper = HEAD.to_ascii_uppercase();
+        let long = "a".repeat(64);
+        for (commit, ok) in [(upper.as_str(), false), (long.as_str(), true)] {
+            assert_eq!(crate::workspaces::is_commit_id(commit), ok, "{commit}");
+            let (status, said) =
+                answer(&api, Worker::Review(id), start_body(commit, TOKEN, "opus")).await;
+            let accepted = status == StatusCode::ACCEPTED;
+            assert_eq!(accepted, ok, "{commit}: {status} {said}");
+            let body = Bytes::from(serde_json::json!({"commit": commit}).to_string());
+            let (status, said) = answer(&api, Worker::ReviewState(id), body).await;
+            assert_eq!(status == StatusCode::OK, ok, "{commit}: {status} {said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_state_of_a_commit_with_no_round_is_lost_and_a_bad_commit_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path());
+        let id = WorkspaceId::random();
+        let (status, said) = answer(
+            &api,
+            Worker::ReviewState(id),
+            Bytes::from(serde_json::json!({"commit": HEAD}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&said).unwrap(),
+            serde_json::json!({"state": "lost"})
+        );
+        let (status, _) = answer(
+            &api,
+            Worker::ReviewState(id),
+            Bytes::from(serde_json::json!({"commit": "HEAD"}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 }
 

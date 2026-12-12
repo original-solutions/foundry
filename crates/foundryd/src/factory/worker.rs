@@ -24,7 +24,7 @@ use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::as_seen;
-use crate::workspaces::{Checkout, FactoryTag, Setup};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup};
 
 /// What a new workspace is made from. Where it is made is a separate argument of
 /// [`Worker::create`].
@@ -82,7 +82,7 @@ impl FactoryFile {
     pub fn path(self) -> &'static str {
         match self {
             Self::AcReceipt => ".factory/ac-receipt.txt",
-            Self::ReviewResult => ".factory/review-result.txt",
+            Self::ReviewResult => crate::workspaces::REVIEW_RESULT,
         }
     }
 }
@@ -97,6 +97,23 @@ pub struct FileRead {
     pub texts: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub too_large: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReviewStart {
+    pub project: ProjectId,
+    pub model: String,
+    pub effort: String,
+    pub review: ReviewSetup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Running,
+    Done,
+    Lost,
+    TimedOut,
 }
 
 pub use foundry_proto::factory::Target;
@@ -189,6 +206,14 @@ pub trait Worker: Send + Sync {
         file: FactoryFile,
         commit: &str,
     ) -> Result<FileRead, WorkerError>;
+
+    fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError>;
+
+    fn review_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReviewState, WorkerError>;
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -299,6 +324,12 @@ pub struct StoreView {
 pub struct KeptView(Option<((u64, i64), MachineId, StoreView)>);
 
 impl StoreView {
+    #[cfg(test)]
+    pub fn speaking(mut self, machine: MachineId, protocol: u16) -> Self {
+        self.protocols.insert(machine, protocol);
+        self
+    }
+
     /// Reads the snapshot from `store`. `online` is the machines heard from, as P1's
     /// `Peers::online` gives them, and `unreachable` how long each offline machine has been
     /// unreachable, measured by the caller on the sleep-counting clock of [`crate::clock`].
@@ -764,6 +795,18 @@ impl Worker for Routed<'_> {
             .factory_file(workspace, file, commit)
     }
 
+    fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).start_review(workspace, start)
+    }
+
+    fn review_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReviewState, WorkerError> {
+        self.of_workspace(workspace).review_state(workspace, commit)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -982,6 +1025,14 @@ pub enum Call {
         file: FactoryFile,
         commit: String,
     },
+    StartReview {
+        workspace: WorkspaceId,
+        head: String,
+    },
+    ReviewState {
+        workspace: WorkspaceId,
+        commit: String,
+    },
     /// [`Worker::send`].
     Send {
         session: SessionId,
@@ -1031,6 +1082,9 @@ struct FakeState {
     create: VecDeque<Result<WorkspaceId, WorkerError>>,
     start_session: VecDeque<Result<SessionId, WorkerError>>,
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
+    start_review: VecDeque<Result<(), WorkerError>>,
+    review_starts: Vec<ReviewStart>,
+    review_state: VecDeque<Result<ReviewState, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
@@ -1119,6 +1173,20 @@ impl FakeWorker {
 
     pub fn on_factory_file(&self, answer: Result<FileRead, WorkerError>) -> &Self {
         self.lock().factory_file.push_back(answer);
+        self
+    }
+
+    pub fn on_start_review(&self, answer: Result<(), WorkerError>) -> &Self {
+        self.lock().start_review.push_back(answer);
+        self
+    }
+
+    pub fn review_starts(&self) -> Vec<ReviewStart> {
+        self.lock().review_starts.clone()
+    }
+
+    pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
+        self.lock().review_state.push_back(answer);
         self
     }
 
@@ -1350,6 +1418,32 @@ impl Worker for FakeWorker {
             .factory_file
             .pop_front()
             .unwrap_or_else(|| Ok(FileRead::default()))
+    }
+
+    fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::StartReview {
+            workspace,
+            head: start.review.head.clone(),
+        });
+        state.review_starts.push(start);
+        state.start_review.pop_front().unwrap_or(Ok(()))
+    }
+
+    fn review_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReviewState, WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::ReviewState {
+            workspace,
+            commit: commit.to_owned(),
+        });
+        state
+            .review_state
+            .pop_front()
+            .unwrap_or(Ok(ReviewState::Running))
     }
 
     fn send(
@@ -3137,6 +3231,12 @@ mod tests {
         ) -> Result<crate::factory::worker::FileRead, WorkerError> {
             self.worker.factory_file(w, f, c)
         }
+        fn start_review(&self, w: WorkspaceId, s: ReviewStart) -> Result<(), WorkerError> {
+            self.worker.start_review(w, s)
+        }
+        fn review_state(&self, w: WorkspaceId, c: &str) -> Result<ReviewState, WorkerError> {
+            self.worker.review_state(w, c)
+        }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
@@ -3723,6 +3823,12 @@ mod tests {
             ) -> Result<crate::factory::worker::FileRead, WorkerError> {
                 Err(bare())
             }
+            fn start_review(&self, _: WorkspaceId, _: ReviewStart) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn review_state(&self, _: WorkspaceId, _: &str) -> Result<ReviewState, WorkerError> {
+                Err(bare())
+            }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
                 Err(SendRefused::NoSuchSession)
             }
@@ -3809,6 +3915,107 @@ mod tests {
                 }]
             );
             assert_eq!(fake.send(session, msg("hi"), None), Ok(1));
+        }
+    }
+
+    mod review_session {
+        use super::*;
+        use crate::workspaces::ReviewSetup;
+
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+        fn start(token: &str) -> ReviewStart {
+            ReviewStart {
+                project: project(1),
+                model: "m".into(),
+                effort: "high".into(),
+                review: ReviewSetup {
+                    head: HEAD.into(),
+                    token: token.into(),
+                    ..ReviewSetup::default()
+                },
+            }
+        }
+
+        #[test]
+        fn a_review_start_never_prints_its_token() {
+            let shown = format!("{:?}", start("ghs_secret_token_value"));
+
+            assert!(!shown.contains("ghs_secret_token_value"), "{shown}");
+            assert!(shown.contains(HEAD), "{shown}");
+        }
+
+        #[test]
+        fn a_review_state_is_a_snake_case_string() {
+            for (state, text) in [
+                (ReviewState::Running, "running"),
+                (ReviewState::Done, "done"),
+                (ReviewState::Lost, "lost"),
+                (ReviewState::TimedOut, "timed_out"),
+            ] {
+                assert_eq!(serde_json::to_value(state).unwrap(), text);
+                assert_eq!(
+                    serde_json::from_value::<ReviewState>(serde_json::json!(text)).unwrap(),
+                    state
+                );
+            }
+        }
+
+        #[test]
+        fn the_fake_records_a_start_without_its_token_and_answers_from_its_script() {
+            let fake = FakeWorker::new();
+            let ws = WorkspaceId(id(5));
+            fake.on_start_review(Err(WorkerError::Failed("no".into())));
+            fake.on_review_state(Ok(ReviewState::Done));
+
+            let first = fake.start_review(ws, start("ghs_secret_token_value"));
+            let second = fake.start_review(ws, start("ghs_secret_token_value"));
+            let state = fake.review_state(ws, HEAD);
+            let after = fake.review_state(ws, HEAD);
+
+            assert_eq!(first, Err(WorkerError::Failed("no".into())));
+            assert_eq!(second, Ok(()));
+            assert_eq!(state, Ok(ReviewState::Done));
+            assert_eq!(after, Ok(ReviewState::Running));
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    Call::StartReview {
+                        workspace: ws,
+                        head: HEAD.into()
+                    },
+                    Call::StartReview {
+                        workspace: ws,
+                        head: HEAD.into()
+                    },
+                    Call::ReviewState {
+                        workspace: ws,
+                        commit: HEAD.into()
+                    },
+                    Call::ReviewState {
+                        workspace: ws,
+                        commit: HEAD.into()
+                    },
+                ]
+            );
+            assert!(!format!("{:?}", fake.calls()).contains("ghs_secret_token_value"));
+        }
+
+        #[test]
+        fn routed_asks_the_fleet_for_a_workspace_no_host_owns() {
+            let fleet = FakeWorker::new();
+            fleet.on_review_state(Ok(ReviewState::Lost));
+            let routed = Routed {
+                fleet: &fleet,
+                host: None,
+            };
+
+            let started = routed.start_review(WorkspaceId(id(5)), start("t"));
+            let state = routed.review_state(WorkspaceId(id(5)), HEAD);
+
+            assert_eq!(started, Ok(()));
+            assert_eq!(state, Ok(ReviewState::Lost));
+            assert_eq!(fleet.calls().len(), 2);
         }
     }
 

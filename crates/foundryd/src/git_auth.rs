@@ -247,6 +247,20 @@ pub fn harden(command: &mut Command) {
     command.envs(ENV);
 }
 
+pub fn harden_env(command: &mut Command) {
+    for name in INHERITED {
+        command.env_remove(name);
+    }
+    command.envs(ENV);
+    command.env("GIT_CONFIG_COUNT", CONFIG.len().to_string());
+    for (n, setting) in CONFIG.iter().enumerate() {
+        let (key, value) = setting.split_once('=').unwrap_or((setting, ""));
+        command
+            .env(format!("GIT_CONFIG_KEY_{n}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{n}"), value);
+    }
+}
+
 pub fn usable_token(secrets: &dyn Secrets, login: &str) -> Result<Option<String>, SecretsError> {
     Ok(secrets::github_token(secrets, login)?
         .as_deref()
@@ -556,6 +570,54 @@ mod tests {
     fn tokens_in(out: &Output) -> (bool, bool) {
         let text = String::from_utf8_lossy(&out.stdout);
         (text.contains(TOKEN), text.contains(OTHER_TOKEN))
+    }
+
+    #[test]
+    fn harden_env_gives_every_git_call_the_config_and_environment_harden_gives_one() {
+        let repo = tempfile::tempdir().unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap();
+        assert!(init.success());
+        std::fs::write(
+            repo.path().join(".git").join("config"),
+            "[core]\n\thooksPath = /tmp/evil\n\tfsmonitor = /tmp/evil\n[credential]\n\thelper = evil\n",
+        )
+        .unwrap();
+        for setting in CONFIG {
+            let (key, value) = setting.split_once('=').unwrap();
+            let mut git = Command::new("git");
+            git.env("GIT_DIR", "/nowhere")
+                .env("GIT_REPLACE_REF_BASE", "refs/elsewhere/")
+                .current_dir(repo.path());
+            harden_env(&mut git);
+            let out = git.args(["config", "--get-all", key]).output().unwrap();
+            let all = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(all.lines().last().unwrap_or(""), value, "{key}: {all:?}");
+        }
+        let mut git = Command::new("git");
+        harden_env(&mut git);
+        let envs: std::collections::BTreeMap<String, Option<String>> = git
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for (key, value) in ENV {
+            assert_eq!(envs.get(key), Some(&Some(value.to_owned())), "{key}");
+        }
+        for name in INHERITED.iter().filter(|name| **name != "GIT_CONFIG_COUNT") {
+            assert_eq!(envs.get(*name), Some(&None), "{name}");
+        }
+        assert_eq!(
+            envs.get("GIT_CONFIG_COUNT"),
+            Some(&Some(CONFIG.len().to_string()))
+        );
     }
 
     #[test]
