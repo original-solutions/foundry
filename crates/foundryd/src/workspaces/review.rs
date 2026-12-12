@@ -2283,7 +2283,10 @@ exit 0
                 .lines()
                 .filter(|line| !line.ends_with("|remote get-url origin"))
             {
-                assert!(line.starts_with("unset|unset|1|/dev/null|"), "{line}");
+                assert!(
+                    line.starts_with("unset|unset|1|/dev/null/grafts|"),
+                    "{line}"
+                );
                 assert!(line.contains("-c core.hooksPath=/dev/null"), "{line}");
                 assert!(line.contains("-c core.fsmonitor=false"), "{line}");
             }
@@ -2295,7 +2298,7 @@ exit 0
                     .collect();
                 for (key, value) in [
                     ("GIT_NO_REPLACE_OBJECTS", "1"),
-                    ("GIT_GRAFT_FILE", "/dev/null"),
+                    ("GIT_GRAFT_FILE", "/dev/null/grafts"),
                     ("GIT_CONFIG_NOSYSTEM", "1"),
                     ("GIT_CONFIG_GLOBAL", "/dev/null"),
                 ] {
