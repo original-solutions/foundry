@@ -862,6 +862,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 {
                     sent.typed = true;
                 }
+                if matches!(typed, Step::GateSending { .. } | Step::SendTyped { .. })
+                    && working(seen.state)
+                    && worked.since.is_none()
+                {
+                    worked.since = Some(ms);
+                }
                 if typed == Step::GateResultsPosted {
                     seen.gate_commenting = None;
                     seen.results_posted = true;
@@ -1141,6 +1147,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.reminding = None;
                 seen.reminded = false;
                 seen.paused = None;
+                if working(seen.state) && worked.since.is_none() {
+                    worked.since = Some(ms);
+                }
             }
             names::WORKTREE_REMOVED | names::WORKTREE_REMOVE_FAILED => seen.worktree_done = true,
             names::STUCK => {
@@ -1215,6 +1224,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // run that ended has ended. Like a forward's, only a newer run drops the wait.
                 if let (false, Some(ordinal)) = (relaunch, ordinal) {
                     waits.await_run(ordinal, true);
+                }
+                if !relaunch && working(seen.state) && worked.since.is_none() {
+                    worked.since = Some(ms);
                 }
             }
             names::SESSION_RATE_LIMITED => {
