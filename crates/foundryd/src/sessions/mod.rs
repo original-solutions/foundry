@@ -32,7 +32,7 @@ use axum::Router;
 use axum::routing::post;
 use bytes::Bytes;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
+use foundry_proto::record::{AnyRecord, Record, Session, Terminal};
 use foundry_proto::state::{SessionState, TerminalState};
 use futures::StreamExt as _;
 use tokio::sync::watch;
@@ -278,7 +278,6 @@ struct Inner {
     git_home: OnceLock<PathBuf>,
     #[cfg(test)]
     inherited: OnceLock<Vec<(String, String)>>,
-    folders: OnceLock<FolderOf>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
@@ -348,7 +347,6 @@ impl Sessions {
                 git_home: OnceLock::new(),
                 #[cfg(test)]
                 inherited: OnceLock::new(),
-                folders: OnceLock::new(),
                 factory: Mutex::default(),
                 login: Arc::new(claude::Login::new(
                     config.claude.clone(),
@@ -381,11 +379,6 @@ impl Sessions {
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
         let _ = self.inner.lessons.set(sender);
-        self
-    }
-
-    pub fn with_folders(self, folder_of: FolderOf) -> Self {
-        let _ = self.inner.folders.set(folder_of);
         self
     }
 
@@ -1205,15 +1198,15 @@ impl Inner {
     }
 
     async fn workspace_folder(&self, workspace: WorkspaceId) -> Option<String> {
-        let folder_of = *self.folders.get()?;
         let data = std::path::absolute(&self.data).unwrap_or_else(|_| self.data.clone());
         let record = self
             .on_store(move |store| store.workspace(workspace))
             .await
             .ok()??;
-        let folder = tokio::task::spawn_blocking(move || folder_of(&data, &record.body))
-            .await
-            .ok()?;
+        let folder =
+            tokio::task::spawn_blocking(move || crate::workspaces::folder_in(&data, &record.body))
+                .await
+                .ok()?;
         Some(folder.to_string_lossy().into_owned())
     }
 
@@ -1433,8 +1426,6 @@ async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) 
     })
     .await;
 }
-
-pub type FolderOf = fn(&Path, &Workspace) -> PathBuf;
 
 /// This machine's sessions to adopt, each with its terminal's exit code when the terminal is
 /// gone, and this machine's newest version.
