@@ -2476,6 +2476,7 @@ mod review_session {
         sessions: Arc<crate::sessions::Sessions>,
         ends_at_prepare: std::sync::Mutex<Vec<u64>>,
         not_ready: std::sync::atomic::AtomicBool,
+        reviews: std::path::PathBuf,
     }
 
     impl crate::api::review_round::RoundHost for Held {
@@ -2511,7 +2512,7 @@ mod review_session {
         }
 
         fn reviews(&self) -> std::path::PathBuf {
-            "reviews".into()
+            self.reviews.clone()
         }
 
         fn start(
@@ -2544,6 +2545,7 @@ mod review_session {
             sessions: api.sessions.clone(),
             ends_at_prepare: std::sync::Mutex::default(),
             not_ready: std::sync::atomic::AtomicBool::new(false),
+            reviews: dir.join("reviews"),
         });
         api.rounds = crate::api::review_round::Rounds::new(held.clone());
         let id = WorkspaceId::random();

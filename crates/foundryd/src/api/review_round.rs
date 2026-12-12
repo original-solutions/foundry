@@ -1312,7 +1312,7 @@ mod tests {
             &tokenless,
         );
         let envs: Vec<_> = command.as_std().get_envs().collect();
-        for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        for name in ["GITHUB_TOKEN", "GH_TOKEN", crate::git_auth::TOKEN_VAR] {
             assert!(
                 envs.contains(&(std::ffi::OsStr::new(name), None)),
                 "{name}: {envs:?}"
@@ -1912,6 +1912,20 @@ mod tests {
             assert_eq!(second.len(), 1, "{second:?}");
             assert_ne!(first, second);
             rig.release();
+        }
+
+        #[test]
+        fn a_daemon_start_sweeps_every_folder_a_crash_left_in_reviews() {
+            let rig = Rig::new(0);
+            let stale = rig
+                .host
+                .reviews
+                .join(WorkspaceId::random().to_string())
+                .join("round");
+            std::fs::create_dir_all(stale.join("tree")).unwrap();
+            std::fs::write(stale.join("tree").join("kept"), "x").unwrap();
+            let _rounds = Rounds::new(rig.host.clone());
+            assert!(!rig.host.reviews.exists());
         }
 
         #[tokio::test]

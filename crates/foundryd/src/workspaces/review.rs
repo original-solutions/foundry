@@ -1284,6 +1284,7 @@ for a in "$@"; do
   prev=$a
 done
 [ "$4" = review ] && [ -f "$d/review.diff" ] && git diff "$base...$head" > "$d/calls/$n.diff" 2>&1
+[ "$4" = review ] && git remote get-url origin > "$d/calls/$n.origin" 2>/dev/null
 [ -n "$state" ] && [ -f "$state" ] && touch "$d/calls/$n.state-exists"
 [ -n "$state" ] && cat "$state" > "$d/calls/$n.state"
 [ -f "$d/$4.orphan" ] && { sleep 60 & echo $! > "$d/calls/$n.orphan"; }
@@ -2221,6 +2222,38 @@ exit 0
                     assert!(config.contains(&want), "{want:?}: {text}");
                 }
             }
+        }
+
+        #[test]
+        fn a_replace_ref_or_a_graft_in_the_clone_refuses_the_round_before_any_cli_call() {
+            let f = fixture();
+            let base = git(&f.ws, &["rev-parse", "refs/remotes/origin/main"]);
+            let tree = format!("{}^{{tree}}", f.head);
+            let same = git(&f.ws, &["commit-tree", &tree, "-m", "base"]);
+            git(&f.ws, &["replace", &base, &same]);
+            f.done();
+            let (code, _) = f.run();
+            assert_eq!(code, DIFF_FAILED);
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+
+            let g = fixture();
+            let common = PathBuf::from(git(&g.ws, &["rev-parse", "--git-common-dir"]));
+            let common = if common.is_absolute() {
+                common
+            } else {
+                g.ws.join(common)
+            };
+            fs::create_dir_all(common.join("info")).unwrap();
+            let base = git(&g.ws, &["rev-parse", "refs/remotes/origin/main"]);
+            fs::write(
+                common.join("info").join("grafts"),
+                format!("{} {base}\n", g.head),
+            )
+            .unwrap();
+            g.done();
+            let (code, _) = g.run();
+            assert_eq!(code, DIFF_FAILED);
+            assert!(g.calls().is_empty(), "{:?}", g.calls());
         }
 
         #[test]
@@ -3453,7 +3486,69 @@ exit 0
         }
 
         fn whole(f: &Fixture, base: &str) -> (u8, String) {
-            go(f, Mode::Whole, &with_base(f, base), Some(&tree(f)))
+            let request = with_base(f, base);
+            let tree = tree(f);
+            let (code, printed) = go(f, Mode::Prepare, &request, Some(&tree));
+            if code != 0 {
+                return (code, printed);
+            }
+            go(f, Mode::Review, &request, Some(&tree));
+            go(f, Mode::Post, &request, Some(&tree))
+        }
+
+        fn children(
+            f: &Fixture,
+            request: &serde_json::Value,
+            tree: &Path,
+        ) -> (Option<i32>, String) {
+            let mut said = String::new();
+            let mut code = None;
+            for mode in ["prepare", "review", "post"] {
+                let output = child(f, mode, request, tree);
+                said.push_str(&String::from_utf8_lossy(&output.stderr));
+                code = output.status.code();
+                if mode == "prepare" && code != Some(0) {
+                    break;
+                }
+            }
+            (code, said)
+        }
+
+        fn wrap_git(f: &Fixture) -> PathBuf {
+            let real_git = String::from_utf8(
+                Command::new("sh")
+                    .args(["-c", "command -v git"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_string();
+            let log = f.stub.join("git.log");
+            let wrapper = f.stub.join("bin").join("git");
+            fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s|%s\\n' \"$(pwd -P)\" \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{FOUNDRY_GIT_TOKEN-unset}}\" \"${{GIT_ALLOW_PROTOCOL-unset}}\" \"${{GIT_NO_LAZY_FETCH-unset}}\" \"$*\" >> '{}'\nexec '{real_git}' \"$@\"\n",
+                    log.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            log
+        }
+
+        fn logged(log: &Path) -> Vec<Vec<String>> {
+            fs::read_to_string(log)
+                .unwrap()
+                .lines()
+                .map(|l| l.splitn(7, '|').map(str::to_string).collect())
+                .collect()
+        }
+
+        fn fetches(lines: &[Vec<String>]) -> Vec<&Vec<String>> {
+            lines.iter().filter(|l| l[6].contains(" fetch ")).collect()
         }
 
         fn common(f: &Fixture) -> PathBuf {
@@ -3578,6 +3673,10 @@ exit 0
                 f.ws.join(".factory/review-out").to_str().unwrap()
             );
             assert_eq!(arg(&calls[2], "--out"), ".factory/review-out");
+            assert_eq!(
+                f.call_file(1, "origin").as_deref().map(str::trim),
+                Some("https://github.com/o/r.git")
+            );
             for name in [
                 ".factory/review-result.txt",
                 ".factory/review-state.json",
@@ -3622,23 +3721,33 @@ exit 0
             assert!(!tree.join(".factory").exists());
         }
 
-        fn sees_the_true_diff(f: &Fixture, tamper: impl FnOnce(&Fixture)) {
-            let base = base(f);
+        fn sees_the_true_diff(tamper: impl Fn(&Fixture)) {
+            let f = fixture();
+            let base = base(&f);
             let truth = git(&f.ws, &["diff", &format!("{base}...{}", f.head)]);
             assert!(truth.contains("+b"), "{truth}");
-            tamper(f);
+            tamper(&f);
             f.done();
             f.canned("review.diff", "");
-            let (code, _) = whole(f, &base);
+            let (code, _) = whole(&f, &base);
             assert_eq!(code, 0);
             let at = f.subs().iter().position(|s| s == "review").unwrap();
             assert_eq!(f.call_file(at, "diff").unwrap().trim(), truth);
-            assert!(!ran(f));
+            assert!(!ran(&f));
+
+            let g = fixture_with(&[], |ws| fs::write(ws.join(REVIEW_FILE), "x\n").unwrap());
+            let twin = git(&g.ws, &["rev-parse", &format!("{}^", g.head)]);
+            tamper(&g);
+            g.done();
+            let (code, _) = whole(&g, &twin);
+            assert_eq!(code, FILE_CHANGED);
+            assert!(g.calls().is_empty(), "{:?}", g.calls());
+            assert!(!ran(&g));
         }
 
         #[test]
         fn a_replace_ref_for_the_head_in_the_clone_leaves_the_true_diff() {
-            sees_the_true_diff(&fixture(), |f| {
+            sees_the_true_diff(|f| {
                 let base = base(f);
                 git(&f.ws, &["replace", &f.head, &base]);
             });
@@ -3646,7 +3755,7 @@ exit 0
 
         #[test]
         fn a_grafts_file_in_the_clone_leaves_the_true_diff() {
-            sees_the_true_diff(&fixture(), |f| {
+            sees_the_true_diff(|f| {
                 let info = common(f).join("info");
                 fs::create_dir_all(&info).unwrap();
                 fs::write(info.join("grafts"), format!("{}\n", f.head)).unwrap();
@@ -3655,14 +3764,14 @@ exit 0
 
         #[test]
         fn origin_base_moved_to_the_head_leaves_the_true_diff() {
-            sees_the_true_diff(&fixture(), |f| {
+            sees_the_true_diff(|f| {
                 git(&f.ws, &["update-ref", "refs/remotes/origin/main", &f.head]);
             });
         }
 
         #[test]
         fn an_external_diff_and_a_textconv_in_the_clone_never_run() {
-            sees_the_true_diff(&fixture(), |f| {
+            sees_the_true_diff(|f| {
                 let script = marker(f, "differ");
                 let script = script.to_str().unwrap();
                 git(&f.ws, &["config", "diff.external", script]);
@@ -3675,7 +3784,7 @@ exit 0
 
         #[test]
         fn hooks_in_the_clone_never_run() {
-            sees_the_true_diff(&fixture(), |f| {
+            sees_the_true_diff(|f| {
                 let script = marker(f, "hook");
                 for dir in [common(f).join("hooks"), f.stub.join("hooks")] {
                     fs::create_dir_all(&dir).unwrap();
@@ -3703,17 +3812,6 @@ exit 0
         }
 
         #[test]
-        fn a_review_file_change_the_clone_hides_still_exits_thirteen() {
-            let f = fixture_with(&[], |ws| fs::write(ws.join(".review.md"), "x\n").unwrap());
-            let base = base(&f);
-            git(&f.ws, &["replace", &f.head, &base]);
-            f.done();
-            let (code, _) = whole(&f, &base);
-            assert_eq!(code, FILE_CHANGED);
-            assert!(f.calls().is_empty(), "{:?}", f.calls());
-        }
-
-        #[test]
         fn a_head_tree_overwritten_with_the_base_tree_exits_three_and_posts_nothing() {
             let f = fixture();
             let objects = common(&f).join("objects");
@@ -3735,7 +3833,7 @@ exit 0
             let f = fixture();
             f.done();
             let missing = "0123456789abcdef0123456789abcdef01234567";
-            let output = child(&f, "whole", &with_base(&f, missing), &tree(&f));
+            let output = child(&f, "prepare", &with_base(&f, missing), &tree(&f));
             assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
             let said = String::from_utf8_lossy(&output.stderr);
             assert!(
@@ -3758,8 +3856,15 @@ exit 0
             let base = base(&f);
             fs::write(common(&f).join("shallow"), format!("{base}\n")).unwrap();
             f.done();
-            let (code, _) = whole(&f, &base);
-            assert_eq!(code, DIFF_FAILED);
+            let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                said.contains("the clean repo is shallow")
+                    || said.contains("git merge-base exited"),
+                "{said}"
+            );
+            assert!(!said.contains("from the shared clone failed"), "{said}");
             assert!(f.calls().is_empty(), "{:?}", f.calls());
         }
 
@@ -3776,8 +3881,11 @@ exit 0
                 ],
             );
             f.done();
-            let (code, _) = whole(&f, &lone);
-            assert_eq!(code, DIFF_FAILED);
+            let output = child(&f, "prepare", &with_base(&f, &lone), &tree(&f));
+            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(said.contains("git merge-base exited"), "{said}");
+            assert!(!said.contains("from the shared clone failed"), "{said}");
             assert!(f.calls().is_empty(), "{:?}", f.calls());
         }
 
@@ -3785,50 +3893,32 @@ exit 0
         fn every_git_call_runs_in_the_round_folder_with_no_token_and_one_fetch_reads_the_clone() {
             let f = fixture();
             f.done();
-            let real_git = String::from_utf8(
-                Command::new("sh")
-                    .args(["-c", "command -v git"])
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .to_string();
-            let log = f.stub.join("git.log");
-            let wrapper = f.stub.join("bin").join("git");
-            fs::write(
-                &wrapper,
-                format!(
-                    "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s|%s\\n' \"$(pwd -P)\" \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{FOUNDRY_GIT_TOKEN-unset}}\" \"${{GIT_ALLOW_PROTOCOL-unset}}\" \"${{GIT_NO_LAZY_FETCH-unset}}\" \"$*\" >> '{}'\nexec '{real_git}' \"$@\"\n",
-                    log.display()
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            f.canned("review.diff", "");
+            let log = wrap_git(&f);
             let base = base(&f);
             let folder = folder(&f);
-            let output = child(&f, "whole", &with_base(&f, &base), &folder.join("tree"));
-            assert_eq!(
-                output.status.code(),
-                Some(0),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let (code, said) = children(&f, &with_base(&f, &base), &folder.join("tree"));
+            assert_eq!(code, Some(0), "{said}");
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            let lines = logged(&log);
             let text = fs::read_to_string(&log).unwrap();
-            let lines: Vec<Vec<&str>> = text.lines().map(|l| l.splitn(7, '|').collect()).collect();
             let folder = real(&folder);
             let repo = format!("{folder}/repo");
             for line in &lines {
                 assert!(line[0].starts_with(&folder), "{line:?}");
                 assert_eq!(line[1..4], ["unset", "unset", "unset"], "{line:?}");
             }
-            let fetches: Vec<&Vec<&str>> =
-                lines.iter().filter(|l| l[6].contains(" fetch ")).collect();
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l[6].starts_with("diff ") && l[0] == format!("{folder}/tree")),
+                "{text}"
+            );
+            let fetches = fetches(&lines);
             assert_eq!(fetches.len(), 1, "{text}");
             let fetch = fetches[0];
             assert_eq!(fetch[0], repo);
-            assert_eq!((fetch[4], fetch[5]), ("file", "1"));
+            assert_eq!((fetch[4].as_str(), fetch[5].as_str()), ("file", "1"));
             assert!(
                 fetch[6].ends_with(&format!(
                     " fetch --no-tags {} {base} {}",
@@ -3839,7 +3929,11 @@ exit 0
                 fetch[6]
             );
             for line in lines.iter().filter(|l| !l[6].contains(" fetch ")) {
-                assert_eq!((line[4], line[5]), ("https", "1"), "{line:?}");
+                assert_eq!(
+                    (line[4].as_str(), line[5].as_str()),
+                    ("https", "1"),
+                    "{line:?}"
+                );
             }
             let init = lines
                 .iter()
@@ -3853,6 +3947,69 @@ exit 0
                     .any(|l| l[6].contains(" worktree add --detach ")),
                 "{text}"
             );
+        }
+
+        #[test]
+        fn a_stored_head_the_clean_repo_lacks_is_fetched_from_the_clone_by_a_second_fetch() {
+            let missing = "0123456789abcdef0123456789abcdef01234567";
+            for case in ["rebased away", "the base", "the head", "missing"] {
+                let f = fixture();
+                let base = base(&f);
+                let stored = match case {
+                    "rebased away" => git(
+                        &f.ws,
+                        &[
+                            "commit-tree",
+                            &format!("{base}^{{tree}}"),
+                            "-p",
+                            &base,
+                            "-m",
+                            "the head before a rebase",
+                        ],
+                    ),
+                    "the base" => base.clone(),
+                    "the head" => f.head.clone(),
+                    _ => missing.to_string(),
+                };
+                let stored = stored.as_str();
+                let fetched = matches!(case, "rebased away" | "missing");
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &json!({"round": 1, "head": stored, "findings": []}).to_string(),
+                );
+                let log = wrap_git(&f);
+                let folder = folder(&f);
+                let output = child(&f, "prepare", &with_base(&f, &base), &folder.join("tree"));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(0), "{stored}: {said}");
+                let lines = logged(&log);
+                let fetches = fetches(&lines);
+                let repo = format!("{}/repo", real(&folder));
+                if !fetched {
+                    assert_eq!(fetches.len(), 1, "{stored}: {lines:?}");
+                    continue;
+                }
+                assert_eq!(fetches.len(), 2, "{stored}: {lines:?}");
+                let second = fetches[1];
+                assert_eq!(second[0], repo);
+                assert_eq!(second[1..4], ["unset", "unset", "unset"]);
+                assert_eq!((second[4].as_str(), second[5].as_str()), ("file", "1"));
+                assert!(
+                    second[6].ends_with(&format!(" fetch --no-tags {} {stored}", real(&f.ws))),
+                    "{}",
+                    second[6]
+                );
+                if stored == missing {
+                    assert!(
+                        said.lines()
+                            .any(|l| l.contains("fetch") && l.contains(missing)),
+                        "{said}"
+                    );
+                } else {
+                    assert!(has(&folder.join("tree"), stored), "{stored}");
+                }
+            }
         }
 
         #[test]
@@ -3882,11 +4039,15 @@ exit 0
                 let base = base(&f);
                 let tree = tree(&f);
                 let relative = PathBuf::from("round/tree");
-                for (request, tree) in [
+                let mut cases = vec![
                     (with_base(&f, &base), None),
                     (f.request(), Some(tree.as_path())),
                     (with_base(&f, &base), Some(relative.as_path())),
-                ] {
+                ];
+                if mode == Mode::Whole {
+                    cases.push((with_base(&f, &base), Some(tree.as_path())));
+                }
+                for (request, tree) in cases {
                     let (code, printed) = go(&f, mode, &request, tree);
                     assert_eq!(code, NOT_STARTED, "{mode:?} {tree:?}");
                     assert_eq!(printed, "");
