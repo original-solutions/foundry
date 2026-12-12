@@ -155,13 +155,14 @@ impl Gate<'_, '_> {
             else {
                 continue;
             };
-            if self.ctx.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER {
+            if !self.ctx.view.online(Target::Machine(machine)) {
                 continue;
             }
             match self.ctx.end_sessions(workspace_id(created)?) {
                 Ok(()) => {}
                 Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
+                Err(RunError::Worker(WorkerError::Unreachable(_))) => continue,
                 Err(error) => {
                     tracing::warn!(run = %self.run, k = req.k, %error, "a review round left on a gone machine did not end");
                     self.write(

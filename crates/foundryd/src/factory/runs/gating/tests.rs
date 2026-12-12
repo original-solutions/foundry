@@ -15677,16 +15677,57 @@ mod review_session {
                 .build();
             };
             let before = ends(&flow.rig, 1);
-            back(&mut flow);
-            flow.rig
-                .worker
-                .on_end_sessions(Err(WorkerError::Unreachable("no route".into())));
-            assert_eq!(flow.go(), GateStep::Running);
-            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
+            for _ in 0..ARCHIVE_TRIES {
+                back(&mut flow);
+                flow.rig
+                    .worker
+                    .on_end_sessions(Err(WorkerError::Unreachable("no route".into())));
+                assert_eq!(flow.go(), GateStep::Running);
+            }
+            let tries = ARCHIVE_TRIES as usize;
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + tries, "{:?}", calls(&flow.rig));
             assert!(!has_step(&flow.rig, &flow.run, "gate-archived 2"));
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                "{events:?}"
+            );
             back(&mut flow);
             flow.go();
-            assert_eq!(ends(&flow.rig, 1), before + 2, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                ends(&flow.rig, 1),
+                before + tries + 1,
+                "{:?}",
+                calls(&flow.rig)
+            );
+            assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        #[test]
+        fn a_round_left_on_a_gate_machine_that_is_not_online_gets_no_end_call() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let before = ends(&flow.rig, 1);
+            for span in [Duration::ZERO, Duration::from_secs(60), Duration::ZERO] {
+                flow.rig.view = with_review(
+                    fleet(&flow, Some(span), REVIEW_SESSION_SINCE),
+                    &flow,
+                    builder(),
+                    k,
+                    None,
+                )
+                .build();
+                flow.go();
+            }
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before, "{:?}", calls(&flow.rig));
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                "{events:?}"
+            );
+            back(&mut flow, k, None);
+            flow.go();
+            assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
             assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
         }
 
