@@ -16504,6 +16504,7 @@ mod gating_recovery_gaps {
         let step = go(&rig, &run);
         assert_eq!(step, GateStep::Resuming { attempt: 1 });
         assert!(sends(&rig).is_empty());
+        assert!(has_step(&rig, &run, "gate-failing 1 command"));
     }
 
     #[test]
@@ -16534,6 +16535,7 @@ mod gating_recovery_gaps {
         let step = go(&rig, &run);
         assert_eq!(step, GateStep::Resuming { attempt: 1 });
         assert!(sends(&rig).is_empty());
+        assert!(has_step(&rig, &run, "gate-failing 1 checks"));
     }
 
     #[test]
@@ -16637,9 +16639,15 @@ mod gating_recovery_gaps {
         let (mut rig, run, _hub) = on();
         placed(&mut rig, &run, 1);
         rig.step(&run, &format!("gate-moved-while-pending 1 {MOVED}"));
-        let _ = try_go(&rig, &run);
+        let step = try_go(&rig, &run);
         let all = calls(&rig);
         assert!(all.contains(&archive_of(gate_ws(1))), "{all:?}");
+        assert!(!matches!(step, Ok(GateStep::Passed { .. })), "{step:?}");
+        assert!(
+            !has_step(&rig, &run, "gate-passed"),
+            "{:?}",
+            rig.steps(&run)
+        );
     }
 
     #[test]
@@ -16683,9 +16691,11 @@ mod gating_recovery_gaps {
         }
         let answer = try_go(&rig, &run);
         assert!(
-            !matches!(answer, Ok(GateStep::NotReady)),
+            matches!(answer, Err(RunError::Worker(WorkerError::Failed(_)))),
             "a refused end is not a wait: {answer:?}"
         );
+        assert!(!has_step(&rig, &run, "review-session-requested"));
+        assert!(!has_step(&rig, &run, "review-requested"));
     }
 
     #[test]
@@ -16763,5 +16773,176 @@ mod gating_recovery_gaps {
         rig.step(&run, "build-archiving");
         rig.step(&run, "build-archived");
         assert!(!pr_open_unfinished(&rig.events(&run)));
+    }
+
+    fn at_pr_open(rig: &Rig, run: &RunId) {
+        rig.step(run, &format!("gate-passed {HEAD} 1"));
+        rig.moved(run, State::Building, State::PrOpen);
+        rig.step(run, "build-session-ended");
+    }
+
+    #[test]
+    fn a_pr_open_run_whose_build_workspace_was_left_reads_finished_with_its_cleanup() {
+        let (rig, run, _hub) = built();
+        at_pr_open(&rig, &run);
+        rig.step(&run, "build-left gone");
+        assert!(!pr_open_unfinished(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_pr_open_run_with_a_gate_not_yet_archived_reads_unfinished() {
+        let (mut rig, run, _hub) = built();
+        place(&mut rig, &run, 1, 1);
+        at_pr_open(&rig, &run);
+        rig.step(&run, "build-archiving");
+        rig.step(&run, "build-archived");
+        assert!(pr_open_unfinished(&rig.events(&run)));
+        rig.step(&run, "gate-archived 1");
+        assert!(!pr_open_unfinished(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_finished_pr_open_run_reads_finished_whatever_its_cleanup() {
+        let (rig, run, _hub) = built();
+        at_pr_open(&rig, &run);
+        rig.write(
+            &run,
+            Event::Finished {
+                outcome: crate::factory::ledger::events::Outcome::Stuck,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        );
+        assert!(!pr_open_unfinished(&rig.events(&run)));
+    }
+
+    #[test]
+    fn an_interrupted_review_already_archived_is_clear_and_spends_no_retry() {
+        let (rig, run, _hub) = built();
+        rig.step(&run, &format!("review-requested 1 1 {HEAD} {}", machine()));
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
+        rig.step(&run, "gate-archived 1");
+        let events = rig.events(&run);
+        let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+        assert_eq!(answer, Interrupted::Clear);
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+    }
+
+    #[test]
+    fn an_interrupted_review_already_left_is_clear_and_spends_no_retry() {
+        let (rig, run, _hub) = built();
+        rig.step(&run, &format!("review-requested 1 1 {HEAD} {}", machine()));
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
+        rig.step(&run, &format!("gate-left 1 {} gone", gate_ws(1).0));
+        let events = rig.events(&run);
+        let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+        assert_eq!(answer, Interrupted::Clear);
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+    }
+
+    #[test]
+    fn a_gate_archived_by_a_pass_cut_short_is_not_read_again_and_a_new_gate_is_placed() {
+        let (mut rig, run, _hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.step(&run, "gate-archiving 1");
+        rig.step(&run, "gate-archived 1");
+        show(&mut rig, &run, SessionState::Idle, 1, &[]);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        let step = try_go(&rig, &run);
+        assert!(
+            !has_step(&rig, &run, "gate-unseen 1"),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(
+            !has_step(&rig, &run, "gate-could-not-run "),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(
+            has_step(&rig, &run, "gate-requested 1 2 "),
+            "{step:?} {:?}",
+            rig.steps(&run)
+        );
+    }
+
+    #[test]
+    fn a_host_gate_the_view_has_no_source_for_is_unseen_then_could_not_run() {
+        let (rig, run, _hub) = built();
+        rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
+        for _ in 0..=UNSEEN_PASSES {
+            if has_step(&rig, &run, "gate-could-not-run 1 ") {
+                break;
+            }
+            let _ = try_go(&rig, &run);
+        }
+        assert!(
+            has_step(&rig, &run, "gate-could-not-run 1 "),
+            "{:?}",
+            rig.steps(&run)
+        );
+    }
+
+    #[test]
+    fn a_closed_issue_whose_build_machine_is_gone_is_abandoned_leaving_the_build_session() {
+        let (mut rig, run, _hub) = built();
+        builder_gone(&mut rig, &run, &[]);
+        rig.sim.set_closed(true);
+        assert_eq!(go(&rig, &run), GateStep::Abandoned);
+        assert!(
+            has_step(&rig, &run, "build-session-left "),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(!calls(&rig).contains(&end_of_build()), "{:?}", calls(&rig));
+    }
+
+    #[test]
+    fn an_issue_closed_by_its_own_merge_whose_build_machine_is_gone_ends_leaving_the_build_session()
+    {
+        let (mut rig, run, hub) = built();
+        builder_gone(&mut rig, &run, &[]);
+        rig.sim.set_closed(true);
+        hub.set_state("MERGED");
+        assert_eq!(go(&rig, &run), GateStep::Ended);
+        assert!(
+            has_step(&rig, &run, "build-session-left "),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(!calls(&rig).contains(&end_of_build()), "{:?}", calls(&rig));
+    }
+
+    #[test]
+    fn an_issue_closed_by_its_own_merge_whose_build_machine_cannot_be_reached_still_ends() {
+        let (rig, run, hub) = built();
+        rig.sim.set_closed(true);
+        hub.set_state("MERGED");
+        rig.worker
+            .on_end_sessions(Err(WorkerError::Unreachable("no route".into())));
+        let step = try_go(&rig, &run);
+        assert_eq!(step.unwrap(), GateStep::Ended);
+        assert!(rig.finished(&run));
+        assert!(
+            has_step(&rig, &run, "build-session-left "),
+            "{:?}",
+            rig.steps(&run)
+        );
+    }
+
+    #[test]
+    fn a_pass_with_a_stuck_gate_session_is_stuck_before_its_closed_pull_request_is_read() {
+        let (mut rig, run, hub) = on();
+        accepted_in_ci(&mut rig, &run, &hub);
+        rig.step(&run, "gate-session-stuck 1 1 gate-session-wrote");
+        hub.set_state("CLOSED");
+        let step = go(&rig, &run);
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
     }
 }
