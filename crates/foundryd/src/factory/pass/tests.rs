@@ -15444,4 +15444,59 @@ mod a_host_project_s_resume {
         );
         assert!(rig.worker.inner.rooms().is_empty(), "{said}");
     }
+
+    #[test]
+    fn a_claim_moved_off_a_fleet_machine_long_gone_is_still_placed_on_the_fleet() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let gone = MachineId(uuid::Uuid::from_u128(0x7a2));
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let cause = Cause::new(CauseStep::Start, "test");
+        let step = |step: &str| Event::StepChanged { step: step.into() };
+        for event in [
+            step(&format!("approved {LABELED_AT}")),
+            Event::Claimed {
+                machine: gone.to_string(),
+                github_user: LOGIN.into(),
+            },
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+            step("launch-model opus"),
+            step("workspace-requested fac/5-1"),
+        ] {
+            rig.ledger.write(&run, &event, &cause).unwrap();
+        }
+        rig.hub.issue(5, &["factory:triage"]);
+        rig.hub
+            .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 0))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .unreachable(gone, Duration::from_secs(15 * 60))
+            .build();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        let moved = format!("claim-moved {}", builder_machine());
+        assert!(
+            rig.ledger
+                .read(&run)
+                .unwrap()
+                .iter()
+                .any(|e| e.data["step"].as_str() == Some(moved.as_str())),
+            "{said}"
+        );
+    }
 }
