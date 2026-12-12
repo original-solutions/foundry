@@ -14765,7 +14765,7 @@ mod gate_queue {
     }
 
     #[test]
-    fn a_gate_that_is_not_queued_is_refused_a_machine_a_claim_took_the_last_session_of() {
+    fn a_gate_session_takes_a_machine_a_claim_took_the_last_session_of() {
         let book = Book::default();
         let a = begun(&book, project_id());
         let b = begun(&book, other_project());
@@ -14774,13 +14774,31 @@ mod gate_queue {
             claim(&book, b, &view),
             Ok(Target::Machine(builder_machine()))
         );
-        let refused = place(&book, a, &view, &gate(5), Need::GateSession).unwrap_err();
+        assert_eq!(
+            place(&book, a, &view, &gate(5), Need::GateSession),
+            Ok(builder_machine())
+        );
+        assert_eq!(on_builder(&book, &view), Some(2));
+    }
+
+    #[test]
+    fn a_claim_is_refused_a_machine_a_gate_session_took_the_last_session_of() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let b = begun(&book, other_project());
+        let view = one_machine(0);
+        assert_eq!(
+            place(&book, a, &view, &gate(5), Need::GateSession),
+            Ok(builder_machine())
+        );
+        let refused = claim(&book, b, &view).unwrap_err();
         assert!(refused.busy, "{refused:?}");
         assert_eq!(on_builder(&book, &view), Some(1));
     }
 
     #[test]
-    fn a_gate_and_a_claim_that_was_not_queued_first_race_for_the_last_session_and_book_one() {
+    fn a_gate_session_racing_a_claim_for_the_last_session_is_placed_and_the_claim_books_it_only_first()
+     {
         for _ in 0..20 {
             let book = Book::default();
             let a = begun(&book, project_id());
@@ -14798,12 +14816,12 @@ mod gate_queue {
                 });
                 (placing.join().unwrap(), claiming.join().unwrap())
             });
+            assert_eq!(placed, Ok(builder_machine()), "{claimed:?}");
             assert_eq!(
-                usize::from(placed.is_ok()) + usize::from(claimed.is_ok()),
-                1,
-                "{placed:?} {claimed:?}"
+                on_builder(&book, &view),
+                Some(1 + u32::from(claimed.is_ok())),
+                "{claimed:?}"
             );
-            assert_eq!(on_builder(&book, &view), Some(1));
         }
     }
 }
