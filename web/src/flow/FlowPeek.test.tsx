@@ -1,0 +1,339 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Changes, LiveRun, Project, SessionState, TerminalState } from "../api";
+import type { MachineView, WorkspaceView } from "../fleet";
+import { Shell, type ShellValue } from "../pages";
+import { heldUp, liveRun, ME } from "../test-fixtures";
+import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import { FlowPeek } from "./FlowPeek";
+import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
+
+const panes = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
+
+vi.mock("../TerminalPane", () => ({
+  TerminalPane: (props: Record<string, unknown>) => {
+    panes.seen.push(props);
+    return <div data-testid="pane" data-terminal={String(props.id)} data-look={String(props.look)} />;
+  },
+}));
+
+const MIN = 60_000;
+const CLAIMED = new Date(2026, 11, 12, 9, 5).getTime();
+const BUILT = CLAIMED + 47 * MIN;
+const GATED = BUILT + 13 * MIN;
+
+const projects: Project[] = [{ id: "p0", name: "alpha", repo: "https://github.com/o/r" }];
+
+const studio: MachineView = { id: ME, name: "foundry-studio", listed: true, status: "online", sample: null, workspaces: [] };
+const elsewhere: MachineView = { id: "m2", name: "foundry-mini", listed: true, status: "online", sample: null, workspaces: [] };
+
+function view(extra: Partial<WorkspaceView> = {}): WorkspaceView {
+  return { id: "w1", name: "login-fix", branch: "login-fix", base: "main", project: "alpha", projectId: "p0", sessions: [], shells: [], ...extra };
+}
+
+const sessionRow = (state: SessionState, extra: Partial<Extract<FlowTerminal, { kind: "session" }>> = {}): FlowTerminal => ({
+  kind: "session",
+  terminal: "t1",
+  session: "s1",
+  state,
+  model: "opus",
+  machine: studio,
+  workspace: "w1",
+  ...extra,
+});
+
+const shellRow = (state: TerminalState): FlowTerminal => ({ kind: "shell", terminal: "t2", state, exitCode: null, machine: studio, workspace: "w1" });
+
+function placed(extra: Partial<Placed> = {}): Placed {
+  const lead = sessionRow("working");
+  return {
+    key: "k",
+    kind: "manual",
+    column: "building",
+    project: "p0",
+    title: "login-fix",
+    workspaces: [{ workspace: view(), machine: studio }],
+    terminals: [lead, shellRow("running")],
+    lead,
+    items: [],
+    feedbackWaiting: false,
+    dead: false,
+    waitsForGateSlot: false,
+    blocked: false,
+    ...extra,
+  };
+}
+
+function runCard(item: Partial<LiveRun>, column: Column, extra: Partial<Placed> = {}): Placed {
+  const run = liveRun({ run: "o__r__42__1", title: "Fix the login", claimed_at: CLAIMED, built_at: BUILT, gate_at: GATED, ...item });
+  return placed({ key: run.run, kind: "run", column, issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: run.title, run: { item: run }, ...extra });
+}
+
+const noShell: ShellValue = {
+  openJump: () => {},
+  openCreate: () => {},
+  openChanges: () => {},
+  openSteps: () => {},
+  started: () => {},
+  notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
+};
+
+async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: () => void } = {}) {
+  const onClose = opts.onClose ?? vi.fn();
+  const shown = await renderApp(
+    withFleet(
+      <Shell.Provider value={noShell}>
+        <FlowPeek card={card} projects={projects} machines={[studio, elsewhere]} here={opts.here ?? ME} onClose={onClose} />
+      </Shell.Provider>,
+      { connected: opts.connected ?? true },
+    ),
+    "/flow",
+  );
+  return { ...shown, drawer: screen.getByRole("complementary"), onClose };
+}
+
+const clock = (ms: number) => {
+  const at = new Date(ms);
+  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+};
+
+const stage = (name: string) => document.querySelector(`[data-stage="${name}"]`) as HTMLElement;
+const stageDot = (name: string) => stage(name).querySelector("[data-dot]") as HTMLElement;
+const stageTime = (name: string) => stage(name).querySelector("[data-time]")?.textContent ?? null;
+const stageLine = (name: string) => stage(name).querySelector("[data-line]") as HTMLElement | null;
+const rows = () => within(screen.getByRole("list", { name: "Terminals" })).queryAllByRole("listitem");
+
+beforeEach(() => {
+  panes.seen = [];
+  fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("flow peek drawer", () => {
+  it("is a 540 px drawer on the right over the page with a flow-border left edge and the flow-shadow shadow", async () => {
+    const { drawer } = await peek(placed());
+    for (const c of ["absolute", "right-0", "w-[540px]", "border-l", "border-(--flow-border)", "shadow-(--flow-shadow)"]) expect(drawer.className).toContain(c);
+  });
+});
+
+describe("flow peek header", () => {
+  it("shows the chip, the issue and PR links, esc, a close button and the title in Inter 20 semibold", async () => {
+    const onClose = vi.fn();
+    const { drawer } = await peek(runCard({ step: "pr-open", pr_url: "https://github.com/o/r/pull/7" }, "merge", { prUrl: "https://github.com/o/r/pull/7" }), { onClose });
+    expect(within(drawer).getByText("AL")).toBeDefined();
+    expect(within(drawer).getByRole("link", { name: "#42" }).getAttribute("href")).toBe("https://github.com/o/r/issues/42");
+    expect(within(drawer).getByRole("link", { name: "PR #7" }).getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+    expect(within(drawer).getByText("esc")).toBeDefined();
+    const title = within(drawer).getByRole("heading", { name: "Fix the login" });
+    for (const c of ["font-flow", "text-[20px]", "font-semibold"]) expect(title.className).toContain(c);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close peek" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes on Esc pressed inside it and keeps the key from the terminal", async () => {
+    const onClose = vi.fn();
+    await peek(placed(), { onClose });
+    const reached = vi.fn();
+    const pane = screen.getByTestId("pane");
+    pane.addEventListener("keydown", reached);
+    const pressed = fireEvent.keyDown(pane, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(pressed).toBe(false);
+    expect(reached).not.toHaveBeenCalled();
+  });
+
+  it("closes on Esc pressed on the board", async () => {
+    const onClose = vi.fn();
+    await peek(placed(), { onClose });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("flow peek stage track", () => {
+  const cases: [string, string, Column, string][] = [
+    ["claimed", "Claimed", "building", "Claimed"],
+    ["triage", "Claimed", "building", "Claimed"],
+    ["building", "Built", "building", "Built"],
+    ["building", "Gate", "gate", "Gate"],
+    ["pr-open", "Gate", "gate", "Gate"],
+    ["pr-open", "Merge", "merge", "Merge"],
+  ];
+
+  it.each(cases)("for step %s current is %s in the %s column", async (step, current, column) => {
+    await peek(runCard({ step }, column));
+    const order = ["Claimed", "Built", "Gate", "Merge"];
+    const at = order.indexOf(current);
+    order.forEach((name, i) => {
+      const dot = stageDot(name);
+      if (i < at) {
+        expect(dot.className).toContain("bg-(--flow-ok)");
+        expect(stage(name).dataset.state).toBe("done");
+      } else if (i === at) {
+        expect(dot.className).toContain("bg-(--flow-warn)");
+        expect(stage(name).dataset.state).toBe("current");
+      } else {
+        expect(dot.className).not.toMatch(/bg-\(--flow-(ok|warn)\)/);
+        expect(dot.className).toContain("border-(--flow-dim)");
+        expect(stage(name).dataset.state).toBe("todo");
+        expect(stageTime(name)).toBeNull();
+      }
+    });
+    const line = stageLine(current);
+    if (at > 0) {
+      expect(line?.className).toContain("border-dashed");
+      expect(line?.className).toContain("border-(--flow-warn)");
+    }
+    for (const name of order.slice(1, at)) expect(stageLine(name)?.className).not.toContain("border-dashed");
+  });
+
+  it("reads Claimed → Built → Gate → Merge with HH:MM times in the browser's zone", async () => {
+    await peek(runCard({ step: "pr-open" }, "merge"));
+    expect(["Claimed", "Built", "Gate", "Merge"].map((name) => within(stage(name)).getByText(name))).toHaveLength(4);
+    expect(stageTime("Claimed")).toBe(clock(CLAIMED));
+    expect(stageTime("Built")).toBe(clock(BUILT));
+    expect(stageTime("Gate")).toBe(clock(GATED));
+    expect(stageTime("Merge")).toBeNull();
+    expect(stageTime("Claimed")).toMatch(/^\d\d:\d\d$/);
+  });
+
+  it("reads now for the current Gate stage", async () => {
+    await peek(runCard({ step: "pr-open", gating: true }, "gate"));
+    expect(stageTime("Gate")).toBe("now");
+    expect(stageTime("Built")).toBe(clock(BUILT));
+  });
+
+  it("shows a reached stage's dot with no time when its time is missing", async () => {
+    await peek(runCard({ step: "pr-open", claimed_at: undefined, built_at: undefined }, "gate"));
+    expect(stageDot("Claimed").className).toContain("bg-(--flow-ok)");
+    expect(stageTime("Claimed")).toBeNull();
+    expect(stageDot("Built").className).toContain("bg-(--flow-ok)");
+    expect(stageTime("Built")).toBeNull();
+    expect(stageTime("Gate")).toBe("now");
+  });
+
+  it("has no stage track for a manual workspace", async () => {
+    await peek(placed());
+    expect(screen.queryByRole("list", { name: "Stages" })).toBeNull();
+  });
+});
+
+describe("flow peek workspace", () => {
+  it("counts every terminal row, shells included, with the machine and the branch, and shows live while connected", async () => {
+    const { drawer } = await peek(placed());
+    expect(within(drawer).getByText("Workspace")).toBeDefined();
+    expect(within(drawer).getByText("2 sessions · foundry-studio · login-fix")).toBeDefined();
+    const live = within(drawer).getByText("live");
+    expect((live.parentElement?.querySelector("[data-dot]") as HTMLElement).className).toContain("bg-(--flow-ok)");
+  });
+
+  it("drops live while the event stream is not connected", async () => {
+    const { drawer } = await peek(placed(), { connected: false });
+    expect(within(drawer).queryByText("live")).toBeNull();
+  });
+
+  it("shows a session row with claude, its model and its state, and a shell row with shell and its state and no model", async () => {
+    await peek(placed());
+    const [session, shell] = rows();
+    expect(within(session).getByText("claude")).toBeDefined();
+    expect(within(session).getByText("opus")).toBeDefined();
+    expect(within(session).getByText("Working")).toBeDefined();
+    expect(session.querySelector("[data-icon=loader]")).not.toBeNull();
+    expect(within(shell).getByText("shell")).toBeDefined();
+    expect(within(shell).getByText("Open")).toBeDefined();
+    expect(within(shell).queryByText("opus")).toBeNull();
+    expect(shell.querySelector("[data-icon=square-terminal]")).not.toBeNull();
+  });
+
+  it("starts with the most urgent row expanded on the live terminal in Flow type, with Attach", async () => {
+    const waiting = sessionRow("waiting_for_you", { terminal: "t3", session: "s3" });
+    await peek(placed({ terminals: [sessionRow("working"), shellRow("running"), waiting], lead: waiting }));
+    const panesShown = screen.getAllByTestId("pane");
+    expect(panesShown).toHaveLength(1);
+    expect(panesShown[0].dataset.terminal).toBe("t3");
+    expect(panesShown[0].dataset.look).toBe("flow");
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t3", here: true, workspace: "w1", changesOf: "w1" });
+    expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/t3");
+  });
+
+  it("expands another row when it is clicked", async () => {
+    await peek(placed());
+    expect(screen.getByTestId("pane").dataset.terminal).toBe("t1");
+    fireEvent.click(within(rows()[1]).getByRole("button"));
+    const shown = screen.getAllByTestId("pane");
+    expect(shown).toHaveLength(1);
+    expect(shown[0].dataset.terminal).toBe("t2");
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t2", command: true });
+    expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/t2");
+  });
+
+  it("says read-only while the gate runs", async () => {
+    await peek(runCard({ step: "pr-open", gating: true, holds_gate: true }, "gate"));
+    expect(screen.getByText("read-only while the gate runs")).toBeDefined();
+  });
+
+  it("does not say read-only before the run gates", async () => {
+    await peek(runCard({ step: "building" }, "building"));
+    expect(screen.queryByText("read-only while the gate runs")).toBeNull();
+  });
+
+  it("says No workspace on this fleet with no rows for a run with no workspace here", async () => {
+    await peek(runCard({ step: "building" }, "building", { workspaces: [], terminals: [], lead: undefined }));
+    expect(screen.getByText("No workspace on this fleet")).toBeDefined();
+    expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
+    expect(screen.queryByTestId("pane")).toBeNull();
+  });
+});
+
+describe("flow peek changes", () => {
+  const changes: Changes = {
+    base: "main",
+    commits: [],
+    files: [
+      { path: "a.ts", from: null, status: "modified", added: 10, removed: 3, uncommitted: false, patch: null },
+      { path: "b.ts", from: null, status: "added", added: 2, removed: null, uncommitted: true, patch: null },
+    ],
+  };
+
+  it("reads the first workspace's changes on this machine", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, changes) });
+    await peek(placed());
+    await waitFor(() => expect(screen.getByText("+12 −3 · 2 files")).toBeDefined());
+    expect(daemon.reads.some((r) => r.url === "/api/workspaces/w1/changes")).toBe(true);
+  });
+
+  it("reads nothing and shows nothing for a workspace on another machine", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, changes) });
+    await peek(placed({ workspaces: [{ workspace: view(), machine: elsewhere }] }));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.queryByText(/files$/)).toBeNull();
+    expect(daemon.reads.some((r) => r.url.endsWith("/changes"))).toBe(false);
+  });
+});
+
+describe("flow peek footer", () => {
+  it("opens the lead terminal from Open workspace and shows the key hint", async () => {
+    const { drawer } = await peek(placed());
+    expect(within(drawer).getByRole("link", { name: "Open workspace" }).getAttribute("href")).toBe("/terminals/t1");
+    expect(within(drawer).getByText("space peek · ↵ open · J/K next card")).toBeDefined();
+  });
+
+  it("shows Stop with today's confirm for a live run", async () => {
+    await peek(runCard({ step: "building" }, "building"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Stop #42" })).toBeDefined();
+  });
+
+  it("has no Stop for a manual workspace", async () => {
+    await peek(placed());
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("has no Stop for a held run", async () => {
+    const item = heldUp({ run: "o__r__42__1", kind: "stuck" });
+    await peek(placed({ key: item.run, kind: "run", column: "need", issue: 42, run: { item, held: item.kind } }));
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+});

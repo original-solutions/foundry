@@ -24,15 +24,25 @@ const screenOps = vi.hoisted(() => ({
   drawnWith: "dom" as "dom" | "webgl",
   webgl: true,
   contextLost: null as (() => void) | null,
+  charHeight: 13,
+  sized: [] as string[],
 }));
 
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    options: Record<string, unknown>;
+    _core = { _charSizeService: { get height() { return screenOps.charHeight; } } };
     constructor(options: Record<string, unknown>) {
       screenOps.term = this;
       screenOps.options = options;
+      this.options = options;
+    }
+    resize(cols: number, rows: number) {
+      this.cols = cols;
+      this.rows = rows;
+      screenOps.sized.push(`${cols}x${rows}`);
     }
     loadAddon(addon: { activate?: () => void }) {
       addon.activate?.();
@@ -44,9 +54,14 @@ vi.mock("@xterm/xterm", () => ({
     }
     buffer = {
       active: {
+        get length() {
+          return screenOps.rows.length;
+        },
         getLine: (y: number) => {
           const text = screenOps.rows[y];
-          return text === undefined ? undefined : { isWrapped: false, length: text.length, getCell: (x: number) => ({ getChars: () => text[x], getWidth: () => 1 }) };
+          return text === undefined
+            ? undefined
+            : { isWrapped: false, length: text.length, getCell: (x: number) => ({ getChars: () => text[x], getWidth: () => 1 }), translateToString: (trim?: boolean) => (trim ? text.trimEnd() : text) };
         },
       },
     };
@@ -56,8 +71,9 @@ vi.mock("@xterm/xterm", () => ({
     reset() {
       screenOps.ops.push("reset");
     }
-    write(data: Uint8Array) {
+    write(data: Uint8Array, done?: () => void) {
       screenOps.ops.push(`write:${new TextDecoder().decode(data)}`);
+      done?.();
     }
     onData(callback: (data: string) => void) {
       screenOps.typed = callback;
@@ -77,7 +93,16 @@ vi.mock("@xterm/xterm", () => ({
     dispose() {}
   },
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {
+      screenOps.sized.push("fit");
+    }
+    proposeDimensions() {
+      return { cols: 72, rows: 40 };
+    }
+  },
+}));
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
     activate() {
@@ -107,6 +132,8 @@ beforeEach(() => {
   screenOps.drawnWith = "dom";
   screenOps.webgl = true;
   screenOps.contextLost = null;
+  screenOps.charHeight = 13;
+  screenOps.sized = [];
   FakeSocket.install();
   vi.stubGlobal(
     "ResizeObserver",
@@ -879,5 +906,90 @@ describe("relay session terminal", () => {
       expect(within(bar).queryByRole("button", { name: /Changes/ })).toBeNull();
       expect(within(bar).queryByRole("button", { name: "Steps" })).toBeNull();
     });
+  });
+});
+
+describe("TerminalPane in the Flow peek's look", () => {
+  const peek = () => {
+    const client = new QueryClient();
+    const view = render(<TerminalPane id="t1" running={true} name="claude" here look="flow" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    return { socket: FakeSocket.last(), view };
+  };
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`);
+
+  it("draws in the bundled JetBrains Mono at 11 px on the Flow terminal colours, with rows 18 px high", () => {
+    peek();
+    expect(screenOps.options?.fontFamily).toBe("JetBrains Mono");
+    expect(screenOps.options?.fontSize).toBe(11);
+    expect(screenOps.options?.theme).toEqual({ foreground: "#C9CDD3", background: "#08090A" });
+    expect(screenOps.options?.lineHeight).toBe(1.385);
+  });
+
+  it("keeps today's font, size and colours without the look", () => {
+    mount();
+    expect(screenOps.options?.fontFamily).toBe("ui-monospace, Menlo, monospace");
+    expect(screenOps.options?.fontSize).toBe(13);
+    expect(screenOps.options?.theme).toBeUndefined();
+    expect(screenOps.options?.lineHeight).toBeUndefined();
+    expect(screenOps.sized).toContain("fit");
+  });
+
+  it("pads the tail 10 px by 12 px, draws on the Flow terminal colour, and shows no key bar", () => {
+    const { view } = peek();
+    const pane = screen.getByTestId("terminal-pane");
+    expect(pane.className).toContain("bg-(--flow-term)");
+    expect(pane.className).not.toContain("bg-black");
+    expect(view.container.querySelector(".px-3.py-2\\.5")).not.toBeNull();
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+
+  it("leaves the keyboard on the page, so Esc and the board's keys stay the peek's", () => {
+    peek();
+    expect(screenOps.focused).toBe(false);
+  });
+
+  it("takes one row for an empty screen", () => {
+    peek();
+    expect(screenOps.term?.rows).toBe(1);
+    expect(screenOps.term?.cols).toBe(72);
+  });
+
+  it("takes as many rows as the written lines", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = lines(4);
+    act(() => socket.deliver(bytes("four lines")));
+    expect(screenOps.term?.rows).toBe(4);
+  });
+
+  it("does not count a blank line after the last written one", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = [...lines(4), "   "];
+    act(() => socket.deliver(bytes("four lines and a blank")));
+    expect(screenOps.term?.rows).toBe(4);
+  });
+
+  it("stops at 12 rows", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = lines(20);
+    act(() => socket.deliver(bytes("twenty lines")));
+    expect(screenOps.term?.rows).toBe(12);
+  });
+
+  it("shrinks when a rewrite clears lines, and tells the terminal its new size", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = lines(6);
+    act(() => socket.deliver(bytes("six lines")));
+    expect(screenOps.term?.rows).toBe(6);
+    screenOps.rows = [...lines(2), "", "", "", ""];
+    act(() => socket.deliver(bytes("cleared")));
+    expect(screenOps.term?.rows).toBe(2);
+    act(() => screenOps.resized?.());
+    expect(socket.sent.at(-1)).toBe(JSON.stringify({ type: "resize", cols: 72, rows: 2 }));
   });
 });
