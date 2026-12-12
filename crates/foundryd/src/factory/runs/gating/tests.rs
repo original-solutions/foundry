@@ -15471,42 +15471,89 @@ mod review_session {
             .build();
         }
 
-        fn pr_open_while_gone(flow: &mut Flow, k: u32) {
-            passed_on(
+        fn next_attempt(flow: &Flow, gone: Option<Duration>, k: u32) -> FleetViewBuilder {
+            let g = k + 1;
+            with_review(
+                fleet(flow, gone, REVIEW_SESSION_SINCE),
                 flow,
-                Some(gate::MACHINE_GONE_AFTER),
-                REVIEW_SESSION_SINCE,
                 builder(),
-            );
+                k,
+                Some(10),
+            )
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 2,
+                prompts: 2,
+                question: false,
+            })
+            .session(session_record(
+                builder(),
+                gsession(g),
+                gate_ws(g),
+                SessionState::Working,
+            ))
+            .workspace(workspace_record(
+                builder(),
+                gate_ws(g),
+                &gate::name(&flow.run, g),
+            ))
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_is_ended_while_a_later_attempts_gate_is_in_flight() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let gone = Some(gate::MACHINE_GONE_AFTER);
             let mut step = GateStep::NotReady;
-            for _ in 0..6 {
+            for _ in 0..4 {
                 flow.rig.view = with_review(
-                    fleet(flow, Some(gate::MACHINE_GONE_AFTER), REVIEW_SESSION_SINCE),
-                    flow,
+                    fleet(&flow, gone, REVIEW_SESSION_SINCE),
+                    &flow,
                     builder(),
                     k,
-                    Some(0),
+                    Some(10),
                 )
                 .build();
+                flow.rig.worker.on_tail(Ok(result(10, "open", 1, (1, 0))));
                 step = flow.go();
+                if step == (GateStep::SentBack { attempt: 1 }) {
+                    break;
+                }
             }
             let events = flow.rig.events(&flow.run);
-            assert_eq!(step, GateStep::Passed { pr: 12 }, "{events:?}");
-            assert_eq!(flow.rig.sim.labels(), ["factory:pr-open"], "{events:?}");
+            assert_eq!(step, GateStep::SentBack { attempt: 1 }, "{events:?}");
+            let g = k + 1;
+            flow.rig.worker.on_create(Ok(gate_ws(g)));
+            flow.rig.worker.on_start_session(Ok(gsession(g)));
+            flow.rig.write(
+                &flow.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            flow.rig.step(&flow.run, "turn-read 2");
+            flow.rig.view = next_attempt(&flow, gone, k).build();
+            assert_eq!(flow.go(), GateStep::Running);
+            let events = flow.rig.events(&flow.run);
+            assert!(
+                has_step(
+                    &flow.rig,
+                    &flow.run,
+                    &format!("gate-session-requested 2 {g} ")
+                ),
+                "{events:?}"
+            );
+            assert!(gate_running(&events), "{events:?}");
             assert!(
                 !has_step(&flow.rig, &flow.run, "gate-archived 2"),
                 "{events:?}"
             );
-        }
-
-        #[test]
-        fn a_round_left_on_a_gone_gate_machine_is_ended_when_the_machine_answers_after_pr_open() {
-            let mut flow = Flow::ci();
-            let k = left_gone(&mut flow);
-            pr_open_while_gone(&mut flow, k);
             let before = ends(&flow.rig, 1);
-            back(&mut flow, k, Some(0));
-            assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+            flow.rig.view = next_attempt(&flow, None, k).build();
+            flow.go();
             let events = flow.rig.events(&flow.run);
             assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
             assert_eq!(
@@ -15514,7 +15561,8 @@ mod review_session {
                 1,
                 "{events:?}"
             );
-            back(&mut flow, k, Some(0));
+            assert!(gate_running(&events), "{events:?}");
+            flow.rig.view = next_attempt(&flow, None, k).build();
             flow.go();
             assert_eq!(ends(&flow.rig, 1), before + 1, "{:?}", calls(&flow.rig));
             assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
