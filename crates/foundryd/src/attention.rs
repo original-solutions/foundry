@@ -288,7 +288,7 @@ pub struct Quiet {
 
 /// Each project's factory setting as [`Quiet`] last read it: its stamp, and the clock's reading
 /// its count starts from.
-type Counts = BTreeMap<ProjectId, (Option<Stamp>, Duration)>;
+type Counts = BTreeMap<ProjectId, ((Option<Stamp>, Option<Stamp>), Duration)>;
 
 impl Quiet {
     /// Reads `freshness`, which must count on `clock`.
@@ -314,10 +314,24 @@ impl Quiet {
         // later, from the read that first finds it.
         let first_seen = if seen.is_some() { now } else { self.made };
         let seen = seen.get_or_insert_with(Counts::new);
-        seen.retain(|project, _| settings.project_factory.contains_key(project));
-        for project in settings.project_factory.keys() {
-            let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
-            let stamp = settings.stamps.get(&key).copied();
+        let tracked: BTreeSet<ProjectId> = settings
+            .project_factory
+            .keys()
+            .chain(settings.project_host.keys())
+            .copied()
+            .collect();
+        seen.retain(|project, _| tracked.contains(project));
+        for project in &tracked {
+            let stamp = (
+                settings
+                    .stamps
+                    .get(&StampKey::Setting(SettingKey::ProjectFactory(*project)))
+                    .copied(),
+                settings
+                    .stamps
+                    .get(&StampKey::Setting(SettingKey::ProjectHost(*project)))
+                    .copied(),
+            );
             let held = seen.entry(*project).or_insert((stamp, first_seen));
             if held.0 != stamp {
                 *held = (stamp, now);
@@ -358,6 +372,7 @@ fn factory_on(settings: &SharedSettings) -> impl Iterator<Item = &Project> {
             .project_factory
             .get(&project.id)
             .is_some_and(|f| f.on)
+            || settings.project_host.get(&project.id).is_some_and(|h| h.on)
     })
 }
 
@@ -872,10 +887,11 @@ fn factory_items(
                     .to_owned(),
             );
             item.issue_url = Some(issue_url(run));
+            item.project = Some(project.id);
             items.push(item);
         }
         for claim in &status.foreign {
-            items.push(fleet.item(
+            let mut item = fleet.item(
                 Kind::ForeignClaim,
                 format!("{}__{}", project.id, claim.issue),
                 writer,
@@ -891,7 +907,11 @@ fn factory_items(
                      out of factory:{}",
                     claim.state
                 ),
-            ));
+            );
+            item.project = Some(project.id);
+            item.issue_url = crate::factory::github_repo(&project.repo)
+                .map(|repo| format!("https://github.com/{repo}/issues/{}", claim.issue));
+            items.push(item);
         }
     }
     items
@@ -964,6 +984,17 @@ fn idle(
             }
         }
         Some((writer, status)) => {
+            if let Some(reason) = status
+                .idle
+                .as_ref()
+                .filter(|_| status.not_holding.is_none())
+            {
+                return item(
+                    writer,
+                    format!("The factory of {name} is idle: {}", redact(reason)),
+                    "Fix what it names; the factory starts again on its next pass".to_owned(),
+                );
+            }
             if let Some(NotHolding::NoToken { login }) = &status.not_holding {
                 let on = fleet.name(writer);
                 return item(
@@ -985,6 +1016,10 @@ fn idle(
     let todo = "Check that the acting coordinator is on, speaks protocol 5 and can reach \
                 GitHub"
         .to_owned();
+    let says = believed
+        .and_then(|(_, status)| status.idle.as_deref())
+        .map(|reason| format!("; its status says: {}", redact(reason)))
+        .unwrap_or_default();
     match believed.and_then(|(_, status)| status.not_holding.as_ref()) {
         Some(NotHolding::HeldBy {
             machine,
@@ -993,7 +1028,7 @@ fn idle(
             *machine,
             format!(
                 "The factory of {name} has had no word for {minutes} minutes from {}, which \
-                 holds its lease at generation {generation}",
+                 holds its lease at generation {generation}{says}",
                 fleet.name(*machine)
             ),
             todo,
@@ -1002,7 +1037,7 @@ fn idle(
             acting,
             format!(
                 "The factory of {name} has had no word from a holder of its lease for \
-                 {minutes} minutes"
+                 {minutes} minutes{says}"
             ),
             todo,
         ),
@@ -1543,8 +1578,16 @@ impl Attention {
                 crate::factory::github_repo(&project.repo)
                     .is_some_and(|repo| repo.eq_ignore_ascii_case(run.repo()))
             })
-            .and_then(|project| settings.project_factory.get(&project.id))
-            .map(|factory| factory.logins.clone());
+            .and_then(|project| {
+                match (
+                    settings.project_factory.get(&project.id),
+                    settings.project_host.get(&project.id),
+                ) {
+                    (Some(factory), _) if factory.on => Some(factory.logins.clone()),
+                    (_, Some(host)) if host.on => Some(vec![host.login.clone()]),
+                    _ => None,
+                }
+            });
         let Some(logins) = logins else {
             return Err(Refusal::Conflict(format!(
                 "no project whose factory is on works {}, so nothing was changed",
