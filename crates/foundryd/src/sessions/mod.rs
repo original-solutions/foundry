@@ -1044,16 +1044,7 @@ impl Inner {
     async fn record_resumed(&self, from: SessionId, body: Session) -> Result<bool, SessionError> {
         let me = self.me;
         self.on_store(move |store| {
-            if store.session(body.id)?.is_none() {
-                store.write_own(|version| {
-                    AnyRecord::Session(Record {
-                        owner: me,
-                        version,
-                        deleted: false,
-                        body,
-                    })
-                })?;
-            }
+            record_marker(store, me, body)?;
             Ok(!store
                 .session(from)?
                 .is_some_and(|record| record.owner == me && !record.deleted))
@@ -2109,6 +2100,20 @@ fn resume_marker_files(dir: &Path) -> io::Result<Vec<(PathBuf, SessionId, bool)>
         found.push((path, SessionId(id), partial));
     }
     Ok(found)
+}
+
+fn record_marker(store: &mut Store, me: MachineId, body: Session) -> Result<(), StoreError> {
+    if store.session(body.id)?.is_none() {
+        store.write_own(|version| {
+            AnyRecord::Session(Record {
+                owner: me,
+                version,
+                deleted: false,
+                body,
+            })
+        })?;
+    }
+    Ok(())
 }
 
 fn read_resume_marker(path: &Path, from: SessionId) -> io::Result<Option<Session>> {

@@ -4874,6 +4874,7 @@ mod unsettle {
 
         fn write_marker(f: &Fixture, body: &Session) {
             let path = marker_of(f, body.resumed_from.unwrap());
+            std::fs::create_dir_all(sessions_dir(f)).unwrap();
             std::fs::write(path, serde_json::to_vec(body).unwrap()).unwrap();
         }
 
@@ -4916,6 +4917,7 @@ mod unsettle {
                 ..ended(&f)
             };
             let gone_terminal = gone.terminal;
+            write_marker(&f, &gone);
             put(&f, f.me, true, gone);
 
             let terminal = started(unsettle(&f, old).await);
@@ -4925,6 +4927,7 @@ mod unsettle {
             assert_eq!(live.len(), 1);
             assert_eq!(live[0].body.terminal, terminal);
             assert_cleared_and_deleted(&f, old);
+            assert_eq!(markers(&f), 0);
         }
 
         #[tokio::test]
@@ -4940,6 +4943,7 @@ mod unsettle {
             };
             let (their_id, their_terminal) = (theirs.id, theirs.terminal);
             let other = MachineId::random();
+            write_marker(&f, &theirs);
             put(&f, other, false, theirs);
 
             let terminal = started(unsettle(&f, old).await);
@@ -4949,8 +4953,46 @@ mod unsettle {
             assert_eq!(live.len(), 1);
             assert_eq!(live[0].body.terminal, terminal);
             assert_cleared_and_deleted(&f, old);
+            assert_eq!(markers(&f), 0);
             let kept = stored(&f, their_id);
             assert_eq!(kept.owner, other);
+            assert!(!kept.deleted);
+        }
+
+        #[tokio::test]
+        async fn a_marked_session_whose_record_resumes_another_session_is_not_handed_over() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let marked = Session {
+                id: SessionId::random(),
+                terminal: TerminalId::random(),
+                state: SessionState::Starting,
+                resumed_from: Some(old),
+                ..ended(&f)
+            };
+            let (marked_id, marked_terminal) = (marked.id, marked.terminal);
+            write_marker(&f, &marked);
+            let elsewhere = SessionId::random();
+            put(
+                &f,
+                f.me,
+                false,
+                Session {
+                    resumed_from: Some(elsewhere),
+                    ..marked
+                },
+            );
+
+            let terminal = started(unsettle(&f, old).await);
+
+            assert_ne!(terminal, marked_terminal);
+            let live = live_replacements(&f, old);
+            assert_eq!(live.len(), 1);
+            assert_eq!(live[0].body.terminal, terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(markers(&f), 0);
+            let kept = stored(&f, marked_id);
+            assert_eq!(kept.body.resumed_from, Some(elsewhere));
             assert!(!kept.deleted);
         }
 

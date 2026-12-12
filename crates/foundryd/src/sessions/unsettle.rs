@@ -9,7 +9,8 @@ use foundry_proto::record::{AnyRecord, Record, Session};
 
 use super::expiry::{cleared, past_window, settled};
 use super::{
-    Inner, SessionError, Sessions, blocking, lock, read_resume_marker, resumed_file, terminal_exit,
+    Inner, SessionError, Sessions, blocking, lock, read_resume_marker, record_marker, resumed_file,
+    terminal_exit,
 };
 use crate::store::{Store, StoreError};
 use crate::terminals::TerminalError;
@@ -203,19 +204,8 @@ impl Sessions {
                 if old.owner != me || old.deleted {
                     return Ok(None);
                 }
+                record_marker(store, me, marked.clone())?;
                 let replacement = match store.session(marked.id)? {
-                    None => {
-                        let body = marked.clone();
-                        store.write_own(|version| {
-                            AnyRecord::Session(Record {
-                                owner: me,
-                                version,
-                                deleted: false,
-                                body,
-                            })
-                        })?;
-                        marked
-                    }
                     Some(record)
                         if record.owner == me
                             && !record.deleted
@@ -223,7 +213,7 @@ impl Sessions {
                     {
                         record.body
                     }
-                    Some(_) => return Ok(None),
+                    _ => return Ok(None),
                 };
                 let there = terminal_there(store, old.body.terminal)?;
                 Ok(Some((old.body, replacement, there)))
