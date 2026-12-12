@@ -4680,6 +4680,80 @@ mod tests {
         }
 
         #[test]
+        fn a_pass_that_lost_the_lease_forgets_none_of_the_runs_it_said() {
+            let logged = Logged::default();
+            let mut said = BTreeMap::new();
+            {
+                let _capture = logged.capture();
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "it waits for CI")]),
+                    &mut said,
+                    &hiding(),
+                );
+                let lost = pass::PassReport {
+                    lease_lost: true,
+                    ..report(&[])
+                };
+                log_run_notes(project(1), &lost, &mut said, &hiding());
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "it waits for CI")]),
+                    &mut said,
+                    &hiding(),
+                );
+            }
+            let text = logged.text();
+            assert_eq!(text.matches("it waits for CI").count(), 1, "{text}");
+        }
+
+        #[test]
+        fn a_claim_that_failed_is_warned_with_its_secrets_hidden() {
+            let logged = Logged::default();
+            let mut said = BTreeMap::new();
+            {
+                let _capture = logged.capture();
+                let failing = report(&[(
+                    5,
+                    "claimed on a-host; error: the worker refused: ghp_secret123",
+                )]);
+                log_run_notes(project(1), &failing, &mut said, &hiding());
+            }
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("claimed on a-host; error: the worker refused: [hidden]"),
+                "{warnings:?}"
+            );
+            assert!(
+                !logged.text().contains("ghp_secret123"),
+                "{}",
+                logged.text()
+            );
+        }
+
+        #[test]
+        fn a_run_with_an_error_among_its_notes_is_warned_once_with_all_of_them() {
+            let logged = Logged::default();
+            let mut said = BTreeMap::new();
+            {
+                let _capture = logged.capture();
+                let notes = report(&[
+                    (5, "it waits for CI"),
+                    (5, "error: the push was refused: ghp_secret123"),
+                ]);
+                log_run_notes(project(1), &notes, &mut said, &hiding());
+            }
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("it waits for CI; error: the push was refused: [hidden]"),
+                "{warnings:?}"
+            );
+            assert_eq!(logged.text().matches("it waits for CI").count(), 1);
+        }
+
+        #[test]
         fn a_project_whose_fleet_switch_is_on_with_no_valid_login_is_told_so() {
             for logins in [vec![], vec!["not a login!".to_owned()]] {
                 let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
