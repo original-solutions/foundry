@@ -538,6 +538,11 @@ impl Round<'_> {
     }
 
     fn gate(&self) -> Result<Option<State>, Ended> {
+        match self.history_rewritten() {
+            Ok(false) => {}
+            Ok(true) => return Err(Ended::before_state(DIFF_FAILED)),
+            Err(code) => return Err(Ended::before_state(code)),
+        }
         match self.review_file_changed() {
             Ok(false) => {}
             Ok(true) => return Err(Ended::before_state(FILE_CHANGED)),
@@ -673,6 +678,46 @@ impl Round<'_> {
         }
     }
 
+    fn git(&self) -> Command {
+        let mut git = Command::new(&self.tools.git);
+        foundryd::git_auth::harden(&mut git);
+        git.env_remove(REVIEW_TOKEN_VAR).env_remove("GH_TOKEN");
+        git
+    }
+
+    fn history_rewritten(&self) -> Result<bool, u8> {
+        let mut git = self.git();
+        git.args([
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/replace/",
+        ]);
+        let Exited { code, stdout, .. } =
+            self.execute(git, "git for-each-ref", DIFF_FAILED, false)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: git for-each-ref exited {code:?}");
+            return Err(DIFF_FAILED);
+        }
+        if !stdout.iter().all(u8::is_ascii_whitespace) {
+            eprintln!("foundryd review-round: the clone has replace refs");
+            return Ok(true);
+        }
+        let mut git = self.git();
+        git.args(["rev-parse", "--git-path", "info/grafts"]);
+        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", DIFF_FAILED, false)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: git rev-parse --git-path exited {code:?}");
+            return Err(DIFF_FAILED);
+        }
+        let grafts = self.dir.join(String::from_utf8_lossy(&stdout).trim());
+        if fs::symlink_metadata(&grafts).is_ok() {
+            eprintln!("foundryd review-round: the clone has a grafts file");
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn review_file_changed(&self) -> Result<bool, u8> {
         if self.request.base_sha.is_empty() {
             let short = format!("origin/{}", self.request.base);
@@ -686,7 +731,7 @@ impl Round<'_> {
             return Err(DIFF_FAILED);
         }
         let range = format!("{}...{}", self.base_ref(), self.request.head);
-        let mut git = Command::new(&self.tools.git);
+        let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
         let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED, false)?;
         if code != Some(0) {
@@ -732,7 +777,7 @@ impl Round<'_> {
     }
 
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
-        let mut git = Command::new(&self.tools.git);
+        let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
         let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, false)?;
         if code != Some(0) {
@@ -747,7 +792,7 @@ impl Round<'_> {
     }
 
     fn resolve(&self, name: &str, failed: u8) -> Result<String, u8> {
-        let mut git = Command::new(&self.tools.git);
+        let mut git = self.git();
         git.args([
             "rev-parse",
             "--verify",
@@ -860,7 +905,13 @@ impl Round<'_> {
         command
             .args(["-P", "-m", "review_gate"])
             .args(args)
-            .env("PYTHONPATH", &self.request.checkout);
+            .env("PYTHONPATH", &self.request.checkout)
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", "/dev/null")
+            .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
+            .env("GIT_CONFIG_VALUE_1", "false");
         command
     }
 
@@ -1166,6 +1217,7 @@ n=$(ls "$d/calls" | grep -c argv)
 printf '%s\0' "$@" > "$d/calls/$n.argv"
 printf '%s' "$PYTHONPATH" > "$d/calls/$n.pythonpath"
 printf '%s' "${GITHUB_TOKEN-unset}" > "$d/calls/$n.token"
+printf '%s' "${GIT_NO_REPLACE_OBJECTS-unset} ${GIT_CONFIG_COUNT-unset} ${GIT_CONFIG_KEY_0-} ${GIT_CONFIG_VALUE_0-} ${GIT_CONFIG_KEY_1-} ${GIT_CONFIG_VALUE_1-}" > "$d/calls/$n.gitenv"
 echo $$ > "$d/calls/$n.pid"
 [ -e .factory/review-result.txt ] && touch "$d/calls/$n.result-present"
 prev=
@@ -2023,6 +2075,103 @@ exit 0
                 Path::new("request.json"),
                 &tools,
             )));
+        }
+
+        #[test]
+        fn git_runs_with_no_token_no_hook_and_the_hardened_config_and_the_cli_with_hooks_off() {
+            let f = fixture();
+            f.done();
+            let real = String::from_utf8(
+                Command::new("sh")
+                    .args(["-c", "command -v git"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_string();
+            let log = f.stub.join("git.log");
+            let wrapper = f.stub.join("bin").join("git");
+            fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
+                    log.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            let ran = f.stub.join("hook.ran");
+            let hooks = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
+            let hooks = if hooks.is_absolute() {
+                hooks
+            } else {
+                f.ws.join(hooks)
+            }
+            .join("hooks");
+            fs::create_dir_all(&hooks).unwrap();
+            let hook = hooks.join("reference-transaction");
+            fs::write(
+                &hook,
+                format!(
+                    "#!/bin/sh\nprintf '%s' \"$GITHUB_TOKEN\" >> '{}'\n",
+                    ran.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            let status = f.child(Some("token-from-the-caller"), None).wait().unwrap();
+            assert_eq!(status.code(), Some(0));
+            assert!(!ran.exists(), "{:?}", fs::read_to_string(&ran));
+            let calls = fs::read_to_string(&log).unwrap();
+            assert!(
+                calls.lines().any(|line| line.contains(" branch --force ")),
+                "{calls}"
+            );
+            for line in calls.lines() {
+                assert!(line.starts_with("unset|unset|1|"), "{line}");
+                assert!(line.contains("-c core.hooksPath=/dev/null"), "{line}");
+                assert!(line.contains("-c core.fsmonitor=false"), "{line}");
+            }
+            for n in 0..3 {
+                assert_eq!(
+                    f.call_file(n, "gitenv").as_deref(),
+                    Some("1 2 core.hooksPath /dev/null core.fsmonitor false")
+                );
+            }
+        }
+
+        #[test]
+        fn a_replace_ref_or_a_graft_in_the_clone_refuses_the_round_before_any_cli_call() {
+            let f = fixture();
+            let base = git(&f.ws, &["rev-parse", "refs/remotes/origin/main"]);
+            let tree = format!("{}^{{tree}}", f.head);
+            let same = git(&f.ws, &["commit-tree", &tree, "-m", "base"]);
+            git(&f.ws, &["replace", &base, &same]);
+            f.done();
+            let (code, _) = f.run();
+            assert_eq!(code, DIFF_FAILED);
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+
+            let g = fixture();
+            let common = PathBuf::from(git(&g.ws, &["rev-parse", "--git-common-dir"]));
+            let common = if common.is_absolute() {
+                common
+            } else {
+                g.ws.join(common)
+            };
+            fs::create_dir_all(common.join("info")).unwrap();
+            let base = git(&g.ws, &["rev-parse", "refs/remotes/origin/main"]);
+            fs::write(
+                common.join("info").join("grafts"),
+                format!("{} {base}\n", g.head),
+            )
+            .unwrap();
+            g.done();
+            let (code, _) = g.run();
+            assert_eq!(code, DIFF_FAILED);
+            assert!(g.calls().is_empty(), "{:?}", g.calls());
         }
 
         #[test]
