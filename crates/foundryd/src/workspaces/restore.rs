@@ -111,7 +111,7 @@ impl Inner {
                 .iter()
                 .filter_map(|entry| entry.branch.as_deref())
                 .any(|b| fold(b) == fold(&branch))
-                || self.live_branch_of_another(id, project, &branch).await?;
+                || self.live_branch_of_another(project, &branch).await?;
             if checked_out {
                 return Ok(Restored::Refused(Refusal::BranchCheckedOut(branch)));
             }
@@ -174,7 +174,6 @@ impl Inner {
 
     async fn live_branch_of_another(
         &self,
-        id: WorkspaceId,
         project: foundry_proto::ids::ProjectId,
         branch: &str,
     ) -> Result<bool, WorkspaceError> {
@@ -182,10 +181,7 @@ impl Inner {
         let wanted = fold(branch);
         self.with_store(move |store| {
             Ok(store.live_workspaces()?.into_iter().any(|r| {
-                r.owner == me
-                    && r.body.project == project
-                    && r.body.id != id
-                    && fold(&r.body.branch) == wanted
+                r.owner == me && r.body.project == project && fold(&r.body.branch) == wanted
             }))
         })
         .await
