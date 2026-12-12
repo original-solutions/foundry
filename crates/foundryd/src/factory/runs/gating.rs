@@ -623,7 +623,7 @@ fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
     }
 }
 
-fn end_reachable_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
+fn end_surfacing_refusal_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
     let Some(created) = req.created.as_deref() else {
         return Ok(());
     };

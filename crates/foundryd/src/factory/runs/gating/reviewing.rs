@@ -1,6 +1,6 @@
 use super::{
     ARCHIVE_TRIES, Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req,
-    ReqKind, end_call, end_reachable_in, end_session_in, live, session_shown,
+    ReqKind, end_call, end_session_in, end_surfacing_refusal_in, live, session_shown,
 };
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
@@ -82,7 +82,7 @@ impl Gate<'_, '_> {
         }
         if let Some(gate_req) = log.session_req(pass.attempt) {
             if live(session_shown(self.ctx, gate_req)?) {
-                end_reachable_in(self.ctx, gate_req)?;
+                end_surfacing_refusal_in(self.ctx, gate_req)?;
                 return Ok(GateStep::NotReady);
             }
             if !self.reviews_apart(gate_req, &log, pass.attempt) {
