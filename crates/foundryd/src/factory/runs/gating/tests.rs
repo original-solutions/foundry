@@ -15298,11 +15298,14 @@ mod gate_session_review {
         assert!(has_step(
             &flow.rig,
             &flow.run,
-            &format!("gate-passed {HEAD} ")
+            &format!("gate-passed {HEAD} 2 {}", 10 * 60 * 1000)
         ));
+        assert_eq!(step_count(&flow.rig, &flow.run, "checks-waiting"), 0);
         flow.rig.clock.advance(20 * MINUTE);
         pending(&flow.hub);
         assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        assert_eq!(step_count(&flow.rig, &flow.run, "checks-rereading 1 "), 1);
+        assert_eq!(step_count(&flow.rig, &flow.run, "checks-waiting"), 0);
         flow.rig.clock.advance(15 * MINUTE);
         assert_eq!(flow.go(), GateStep::ChecksPending);
         assert!(!ready(&flow));
@@ -15388,7 +15391,111 @@ mod gate_session_review {
         assert!(!ready(&flow));
         assert!(!has_step(&flow.rig, &flow.run, "gate-ready-marked"));
         let events = flow.rig.events(&flow.run);
-        assert_eq!(Log::read(&events).tally(2).gate_retries, 1);
+        let log = Log::read(&events);
+        assert_eq!(log.tally(2).gate_retries, 1);
+        assert_eq!(log.tally(2).review_rounds, 0);
+        let reviews: Vec<&Req> = log.reviews.reqs.iter().filter(|r| r.attempt == 1).collect();
+        assert!(!reviews.is_empty());
+        assert!(reviews.iter().all(|req| req.archived), "{:?}", flow.rig.steps(&flow.run));
+        flow.rig.worker.on_create(Ok(gate_ws(2)));
+        flow.rig.worker.on_start_session(Ok(gsession(2)));
+        flow.go();
+        let requested: Vec<String> = flow
+            .rig
+            .steps(&flow.run)
+            .into_iter()
+            .filter(|step| step.starts_with("gate-session-requested 2 "))
+            .collect();
+        assert_eq!(requested.len(), 1, "{:?}", flow.rig.steps(&flow.run));
+        assert!(requested[0].contains(&format!(" {MOVED} ")), "{requested:?}");
+    }
+
+    #[test]
+    fn a_pr_closed_while_the_check_read_after_5_of_5_is_pending_ends_without_a_ready_mark() {
+        let mut flow = Flow::ci();
+        flow.started();
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        flow.hub.set_state("CLOSED");
+        green(&flow.hub);
+        let step = flow.go();
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert!(!has_step(&flow.rig, &flow.run, "gate-ready-marked"));
+        assert!(!ready(&flow));
+        assert!(
+            !flow
+                .rig
+                .sim
+                .comments()
+                .iter()
+                .any(|c| c.contains("**Factory gate: passed**")),
+            "{:?}",
+            flow.rig.sim.comments()
+        );
+        assert_eq!(flow.rig.sim.labels(), ["factory:pr-open"]);
+    }
+
+    #[test]
+    fn a_ready_mark_that_fails_after_a_green_read_after_5_of_5_is_made_next_pass_without_a_new_read()
+    {
+        let mut flow = Flow::ci();
+        flow.started();
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        green(&flow.hub);
+        flow.rig.sim.fail("pr ready", 1);
+        assert!(matches!(
+            try_go(&flow.rig, &flow.run),
+            Err(RunError::Tracker(_))
+        ));
+        assert!(!ready(&flow));
+        assert_eq!(
+            Log::read(&flow.rig.events(&flow.run)).reread,
+            BTreeSet::from([1])
+        );
+        let before = check_reads(&flow.hub);
+        assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+        assert!(ready(&flow));
+        assert_eq!(check_reads(&flow.hub), before);
+    }
+
+    #[test]
+    fn a_gate_passed_line_without_the_checks_time_gives_the_read_after_5_of_5_all_of_checks_minutes()
+    {
+        let mut flow = Flow::ci();
+        pending(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        idle(&mut flow.rig, &flow.run, 1);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        flow.rig.clock.advance(10 * MINUTE);
+        green(&flow.hub);
+        review_starts(&mut flow);
+        flow.rig.clock.advance(20 * MINUTE);
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        let events = flow.rig.events(&flow.run);
+        let log = Log::read(&events);
+        assert_eq!(log.checks_spent, 10 * MINUTE);
+        let old: Vec<RunEvent> = events
+            .into_iter()
+            .map(|mut event| {
+                let text = event.data["step"].as_str().unwrap_or_default().to_owned();
+                if event.event == "step_changed" && text.starts_with("gate-passed ") {
+                    let cut: Vec<&str> = text.split(' ').take(3).collect();
+                    event.data["step"] = Value::String(cut.join(" "));
+                }
+                event
+            })
+            .collect();
+        assert!(
+            old.iter()
+                .any(|event| event.data["step"] == format!("gate-passed {HEAD} 2"))
+        );
+        let before = Log::read(&old);
+        assert_eq!(before.checks_spent, Duration::ZERO);
+        assert_ne!(log.reread_since, Default::default());
+        assert_eq!(before.reread_since, log.reread_since);
     }
 
     #[test]
