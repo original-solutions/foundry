@@ -2029,6 +2029,33 @@ mod tests {
         assert!(world.of(Kind::SessionFailed).is_empty());
     }
 
+    mod offline_failed_session {
+        use super::*;
+
+        #[test]
+        fn an_offline_owners_settled_failed_session_raises_no_session_failed() {
+            let mut world = World::new();
+            let peer = world.peer;
+            let mut session = world.session(peer, SessionState::Failed);
+            session.conversation = Some("4a7c1e2f-conversation".into());
+            world.put_session(peer, session.clone(), false);
+            assert_eq!(world.of(Kind::SessionFailed).len(), 1);
+
+            world.online.remove(&peer);
+            world.records = std::mem::take(&mut world.records)
+                .into_iter()
+                .map(|record| as_seen(record, &world.online))
+                .collect();
+            let kept = world.records.iter().any(|record| {
+                matches!(record, AnyRecord::Session(r)
+                    if r.body.id == session.id && r.body.state == SessionState::Failed)
+            });
+            assert!(kept, "{:?}", world.records);
+            let items = world.of(Kind::SessionFailed);
+            assert!(items.is_empty(), "{items:?}");
+        }
+    }
+
     #[test]
     fn a_session_in_any_other_state_raises_nothing() {
         let mut world = World::new();
