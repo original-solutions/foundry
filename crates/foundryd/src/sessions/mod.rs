@@ -972,16 +972,10 @@ impl Inner {
         session: Session,
         exit: Option<Option<i32>>,
         cursor: u64,
-    ) -> bool {
+    ) {
         match exit {
-            Some(code) => {
-                self.end(session, code).await;
-                true
-            }
-            None => {
-                self.take_up(session, cursor).await;
-                false
-            }
+            Some(code) => self.end(session, code).await,
+            None => self.take_up(session, cursor).await,
         }
     }
 

@@ -83,11 +83,8 @@ impl Sessions {
             half_done = self.half_done(id).await?;
         }
         if let Some((old, replacement, terminal_there)) = half_done {
-            let ended = replacement.state.is_ended()
-                || (self.inner.live(replacement.id).is_none()
-                    && self.inner.pick_up(replacement.clone()).await?);
-            if ended {
-                return Box::pin(self.unsettle(replacement.id, start)).await;
+            if !replacement.state.is_ended() && self.inner.live(replacement.id).is_none() {
+                self.inner.pick_up(replacement.clone()).await?;
             }
             self.hand_over(old, terminal_there).await?;
             return Ok(Unsettled::Started(replacement.terminal));
@@ -280,7 +277,7 @@ impl Inner {
         }
     }
 
-    async fn pick_up(self: &Arc<Self>, session: Session) -> Result<bool, SessionError> {
+    async fn pick_up(self: &Arc<Self>, session: Session) -> Result<(), SessionError> {
         let (me, terminal) = (self.me, session.terminal);
         let (cursor, exit) = self
             .on_store(move |store| {
@@ -288,7 +285,8 @@ impl Inner {
                 Ok((cursor, terminal_exit(store.terminal(terminal)?)))
             })
             .await?;
-        Ok(self.take_up_or_end(session, exit, cursor).await)
+        self.take_up_or_end(session, exit, cursor).await;
+        Ok(())
     }
 }
 
