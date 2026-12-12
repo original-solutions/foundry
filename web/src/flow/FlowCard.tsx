@@ -1,11 +1,12 @@
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project, SessionState, TerminalState } from "../api";
-import type { IssueRef } from "../generated/wire";
+import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
 import { branchIssue, issueUrl, prNumber } from "../factory";
 import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { CardMenu, StopDialog, useCardActs } from "./CardMenu";
+import { GithubMark, LucideLoader } from "./icons";
 import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
 import { ageText, type FlowCard as Placed, type FlowTerminal } from "./place";
 
@@ -62,6 +63,47 @@ export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowL
 
 function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
   return <Row {...rowLook(terminal, card, now)} />;
+}
+
+const ACTIVITY: Record<RunActivity, string | null> = {
+  setting_up: "Setting up the build",
+  building: null,
+  gate_running: "Running the gate",
+  gate_slot: "Waiting for a gate machine",
+  gate_session: "Gate session checking the receipt",
+  checks: "Waiting for GitHub checks",
+  reviewing: "Reviewing the pull request",
+  sending_back: "Sending findings back to the build",
+  finishing: "Marking the pull request ready",
+  unknown: null,
+};
+
+function Activity({ card, now }: { card: Placed; now: number }) {
+  const live = liveOf(card);
+  if (!live || (card.column !== "building" && card.column !== "gate")) return null;
+  const text = live.activity && ACTIVITY[live.activity];
+  if (!text) return null;
+  const age = live.activity_since === undefined ? undefined : ageText(now - live.activity_since);
+  const checks = live.activity === "checks";
+  const parts = (
+    <>
+      {checks && <GithubMark className="size-3 shrink-0" />}
+      <LucideLoader className="flow-activity-spin size-3 shrink-0" />
+      <span className="min-w-0 truncate text-(--flow-muted)">{text}</span>
+    </>
+  );
+  return (
+    <div role="status" aria-label={age === undefined ? text : `${text}, ${age}`} className="flex min-w-0 items-center gap-1.5 text-xs">
+      {checks && live.pr_url ? (
+        <a href={`${live.pr_url}/checks`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1.5 text-(--flow-muted) hover:underline">
+          {parts}
+        </a>
+      ) : (
+        parts
+      )}
+      {age !== undefined && <span className="ml-auto shrink-0 text-(--flow-dim)">{age}</span>}
+    </div>
+  );
 }
 
 const blockerText = (b: IssueRef) => (b.repo ? `${b.repo}#${b.number}` : `#${b.number}`);
@@ -228,6 +270,7 @@ export function FlowCard({
             ))}
           </ul>
         )}
+        <Activity card={card} now={now} />
         <Meta card={card} machines={machines} />
         <Progress card={card} typical={typical} />
         {card.column === "need" && <NeedActions card={card} />}

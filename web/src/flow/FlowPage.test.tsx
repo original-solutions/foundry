@@ -316,6 +316,12 @@ describe("slots strip", () => {
     expect(within(strip()).queryByText(/claims paused/)).toBeNull();
   });
 
+  it("counts a ready entry whose blockers were not read as free, as the Flow card does, and one whose blockers were read as waiting", async () => {
+    const unread = { p1: status("p1", { runs: [holding(1)], ready: [{ ...ready(10, [3]), blockers_read: false }, { ...ready(11, [3]), blockers_read: true }] }) };
+    await showFlow(fleet({ factory: unread }));
+    expect(await within(strip()).findByText("1 start as slots free · 1 wait on other issues")).toBeDefined();
+  });
+
   it("shows only claims paused when nothing is ready", async () => {
     const blocked = { p1: status("p1", { runs: [holding(1)], ready: [ready(10, [1])] }) };
     await showFlow(fleet({ factory: blocked }), () => json(200, overview({ paused: true })));

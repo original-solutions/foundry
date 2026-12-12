@@ -70,3 +70,24 @@
   --flow-chip-5: #5B8DEF;
   --flow-chip-5-fill: #5B8DEF26;
 }
+
+@keyframes flow-activity-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.flow-activity-spin {
+  animation: flow-activity-turn 1s linear infinite;
+  transform-origin: center;
+}
+
+.flow-activity-spin path {
+  fill: var(--flow-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-activity-spin {
+    animation: none;
+  }
+}
