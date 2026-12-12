@@ -181,7 +181,7 @@ A run's workspaces are named from the run, and the name alone says what each is 
 | Resume after an interruption, the k-th | `fac/<N>-<attempt>-r<k>` | the pull request's branch when pushed, else a new branch of this name from the base |
 | Feedback round, the k-th | `fac/<N>-<attempt>-f<k>` | the pull request's branch |
 | Gate, the k-th | `fac/<N>-<attempt>-g<k>` | none: the pull request's head commit |
-| Review, the k-th, counted with the gates (unused: the round now runs in the gate workspace, `gate-session.md`) | `fac/<N>-<attempt>-v<k>` | none: the gated commit |
+| Review, the k-th, counted with the gates (the round normally runs in the gate workspace, `gate-session.md`; the factory builds this workspace only for an attempt with no gate session, as `gate-session.md` G1 lists: one from a ledger before #1293, or one that passed while `review_gate` was off and is finished after it was turned on) | `fac/<N>-<attempt>-v<k>` | none: the gated commit |
 
 The newest build, resume or feedback workspace is the run's active one. A run never has two workspaces on one branch on one machine. Before a resume or a feedback workspace is made, the earlier workspace is archived: one pass records the archive, and a later pass makes the new workspace once the earlier one shows as archived, or once its machine has been unreachable for 15 minutes. No pass waits on a worker.
 
