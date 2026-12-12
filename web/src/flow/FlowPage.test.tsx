@@ -1235,6 +1235,20 @@ describe("selecting a card and the peek", () => {
     expect(selected()).toEqual(["one"]);
   });
 
+  it("leaves Space and Enter to a link or button on the board", async () => {
+    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
+    const { router } = await showBoard({ "/api/attention": () => json(200, { items: [stuck] }) });
+    const retry = await within(screen.getByRole("region", { name: "Need you" })).findByRole("button", { name: "Retry" });
+    fireEvent.click(card("one"));
+    for (const control of [within(card("one")).getByRole("link", { name: /#\s?1/ }), retry]) {
+      expect(press(" ", control)).toBe(true);
+      expect(press("Enter", control)).toBe(true);
+    }
+    expect(peeked()).toBe("o__r__1__1");
+    expect(selected()).toEqual(["one"]);
+    expect(router.state.location.pathname).toBe("/flow");
+  });
+
   it("keeps the selection when the peek closes", async () => {
     await showBoard();
     fireEvent.click(card("one"));

@@ -23,7 +23,6 @@ const FILES_FRESH = 5_000;
 const NAMES_FILE = /[\w-]\.[A-Za-z0-9]{1,10}\b/;
 const FLOW_ROW_PX = 18;
 const FLOW_MAX_ROWS = 12;
-const FLOW_THEME = { foreground: "#C9CDD3", background: "#08090A" };
 const sizedByPeek = new Set<string>();
 
 export const TerminalPane = memo(function TerminalPane({
@@ -88,7 +87,7 @@ export const TerminalPane = memo(function TerminalPane({
       hover: (event: MouseEvent, text: string) => setPeek({ x: event.clientX, y: event.clientY, url: text }),
       leave: () => setPeek(null),
     };
-    const face = flow ? { fontSize: 11, fontFamily: "JetBrains Mono", theme: FLOW_THEME } : { fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace" };
+    const face = flow ? { fontSize: 11, fontFamily: "JetBrains Mono", theme: flowTheme(host.current!) } : { fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace" };
     const term = new Terminal({ cursorBlink: true, ...face, ...(reading.current && { disableStdin: true }), scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -99,7 +98,6 @@ export const TerminalPane = memo(function TerminalPane({
       term.loadAddon(webgl);
     } catch {
     }
-    if (flow) rowHeight(term);
     const size = flow ? () => tail(term, fit, host.current!) : () => fit.fit();
     size();
 
@@ -364,10 +362,18 @@ function touch(): boolean {
 
 function rowHeight(term: Terminal) {
   const char = (term as unknown as { _core?: { _charSizeService?: { height?: number } } })._core?._charSizeService?.height ?? 0;
-  if (char > 0) term.options.lineHeight = Math.ceil(((FLOW_ROW_PX + 0.001) / char) * 1000) / 1000;
+  if (char <= 0) return;
+  const lineHeight = Math.ceil(((FLOW_ROW_PX + 0.001) / char) * 1000) / 1000;
+  if (term.options.lineHeight !== lineHeight) term.options.lineHeight = lineHeight;
+}
+
+function flowTheme(box: HTMLElement) {
+  const css = getComputedStyle(box);
+  return { foreground: css.getPropertyValue("--flow-term-text").trim(), background: css.getPropertyValue("--flow-term").trim() };
 }
 
 function tail(term: Terminal, fit: FitAddon, box: HTMLElement) {
+  rowHeight(term);
   const cols = fit.proposeDimensions()?.cols ?? term.cols;
   if (cols !== term.cols || term.rows !== FLOW_MAX_ROWS) term.resize(cols, FLOW_MAX_ROWS);
   box.style.height = `${written(term) * FLOW_ROW_PX}px`;

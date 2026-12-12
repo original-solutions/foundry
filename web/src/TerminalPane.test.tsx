@@ -955,6 +955,16 @@ describe("TerminalPane in the Flow peek's look", () => {
   };
   const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`);
 
+  const tokens = (text: string, term: string) => {
+    document.documentElement.style.setProperty("--flow-term-text", text);
+    document.documentElement.style.setProperty("--flow-term", term);
+  };
+  beforeEach(() => tokens("#C9CDD3", "#08090A"));
+  afterEach(() => {
+    document.documentElement.style.removeProperty("--flow-term-text");
+    document.documentElement.style.removeProperty("--flow-term");
+  });
+
   it("draws in the bundled JetBrains Mono at 11 px on the Flow terminal colours, with rows 18 px high", () => {
     peek();
     expect(screenOps.options?.fontFamily).toBe("JetBrains Mono");
@@ -1036,6 +1046,22 @@ describe("TerminalPane in the Flow peek's look", () => {
     const sizes = socket.sent.filter((m): m is string => typeof m === "string");
     expect(sizes.length).toBeGreaterThan(0);
     for (const size of sizes) expect(JSON.parse(size)).toEqual({ type: "resize", cols: 72, rows: 12 });
+  });
+
+  it("takes its colours from the Flow terminal tokens", () => {
+    tokens("#112233", "#445566");
+    peek();
+    expect(screenOps.options?.theme).toEqual({ foreground: "#112233", background: "#445566" });
+  });
+
+  it("keeps xterm's own line height until the character is measured, then makes rows 18 px", () => {
+    screenOps.charHeight = 0;
+    const { socket } = peek();
+    expect(screenOps.options?.lineHeight).toBeUndefined();
+    screenOps.charHeight = 13;
+    act(() => socket.open());
+    act(() => socket.deliver(bytes("first output")));
+    expect(screenOps.options?.lineHeight).toBe(1.385);
   });
 
   it("rounds lineHeight up so a row is at least 18 px", () => {

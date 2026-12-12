@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Changes, LiveRun, Project, SessionState, TerminalState } from "../api";
 import type { MachineView, WorkspaceView } from "../fleet";
@@ -323,6 +324,34 @@ describe("flow peek workspace", () => {
     expect(shown[0].dataset.terminal).toBe("t2");
     expect(panes.seen.at(-1)).toMatchObject({ id: "t2", command: true });
     expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/t2");
+  });
+
+  it("spins a busy row's loader as the card's activity does, so reduced motion stills it", async () => {
+    const idle = sessionRow("idle", { terminal: "t3", session: "s3" });
+    await peek(placed({ terminals: [sessionRow("working"), idle], lead: idle }));
+    const spin = (row: HTMLElement) => row.querySelector("[data-icon=loader] svg")?.getAttribute("class") ?? "";
+    expect(spin(rows()[0])).toContain("flow-activity-spin");
+    expect(spin(rows()[0])).not.toContain("animate-spin");
+    expect(spin(rows()[1])).not.toContain("flow-activity-spin");
+  });
+
+  it("follows the card's terminals: a row that appears expands, and a row that leaves gives way to the most urgent", async () => {
+    let swap: (card: Placed) => void = () => {};
+    function Moving({ first }: { first: Placed }) {
+      const [card, setCard] = useState(first);
+      swap = setCard;
+      return <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />;
+    }
+    const claimed = runCard({ step: "building" }, "building", { terminals: [], lead: undefined });
+    await renderApp(withFleet(<Shell.Provider value={noShell}><Moving first={claimed} /></Shell.Provider>), "/flow");
+    expect(screen.queryByTestId("pane")).toBeNull();
+    const lead = sessionRow("working");
+    act(() => swap({ ...claimed, terminals: [lead, shellRow("running")], lead }));
+    expect(screen.getByTestId("pane").dataset.terminal).toBe("t1");
+    fireEvent.click(within(rows()[1]).getByRole("button"));
+    expect(screen.getByTestId("pane").dataset.terminal).toBe("t2");
+    act(() => swap({ ...claimed, terminals: [lead], lead }));
+    expect(screen.getByTestId("pane").dataset.terminal).toBe("t1");
   });
 
   it("says read-only while the gate runs", async () => {
