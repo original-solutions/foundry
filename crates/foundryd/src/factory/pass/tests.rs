@@ -3617,7 +3617,6 @@ mod a_comment_made_while_the_gate_waits {
             "{report:?}"
         );
         let decisions = events_named(&rig, &run, "feedback_relaunching");
-        let decisions = events_named(&rig, &run, "feedback_relaunching");
         assert!(!decisions.is_empty(), "{report:?}");
         for decision in &decisions {
             assert_eq!(decision["items"], serde_json::json!(["issue-comment:9001"]));
