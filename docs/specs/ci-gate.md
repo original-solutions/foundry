@@ -4,9 +4,11 @@ Product: Foundry. A change to P2's gate.
 
 Status: approved 2026-11-28. Drafted from a chat about slow `factory:pr-open` labels and revised over four council rounds (Claude, Gemini, Grok, Sol). Three seats said ready. Sol's last points are in: a base change restarts the wait, and the deadline holds when GitHub cannot be read. Tom accepted the one hole C6 names. The change is built: the macos-check job (#430, split over two runners in #494), `gate_in_ci` and the Actions-only check reads (#437), and the gate (#469). See [docs/specs/README.md](README.md) for build status.
 
+With `review_gate` on, `docs/specs/gate-session.md` changes some rules below, and each place says so. With the key off, the rules here stand.
+
 ## Why
 
-A factory pull request is gated three times today. The build session runs `factory.gate` in its worktree before it reports. The factory then runs `provision` and `gate` again in a gate workspace on a gate machine. CI runs on every push to the draft as well.
+A factory pull request is gated three times today. The build session runs `factory.gate` in its worktree before it reports. The factory then runs `provision` and `gate` again in a gate workspace on a gate machine. CI runs on every push to the draft as well. With `review_gate` on, the build session does not run `factory.gate` (`docs/specs/gate-session.md`, G2).
 
 The factory's gate is the slow one, and the one most likely to fail for reasons that have nothing to do with the change:
 
@@ -15,7 +17,7 @@ The factory's gate is the slow one, and the one most likely to fail for reasons 
 - Of the last five gates on record on 2026-11-28, one passed. Three of the four failures were the gate machine's own setup: `make provision`, its MySQL, and one timeout. A failure goes back to a session that cannot fix the machine, so the run ends stuck and the draft stays a draft.
 - Each gate holds a gate slot (`max_gates`, 2 by default), so one slow gate holds up the next run.
 
-Foundry already reads CI. With `required_checks` set, a run waits for the named checks on the commit it gated after the local gate passes. Foundry does not set it, so CI never gates a foundry run, and on a repo that does set it the two run one after the other.
+Foundry already reads CI. With `required_checks` set, a run waits for the named checks on the commit it gated after the local gate passes. Foundry does not set it, so CI never gates a foundry run, and on a repo that does set it the two run one after the other. With `review_gate` on, a local attempt does not also wait for `required_checks`.
 
 ## Goal
 
@@ -34,9 +36,9 @@ In:
 Out:
 
 - Any change to the build session or the `factory-build` skill. The session reports after it pushes, as today, and the factory alone waits for CI. A session that waits for CI itself may come later, once runs show red CI checks spending retries. It would need the same REST read the factory uses, one time budget shared with the factory's, and the skill's source back under `~/EA/skills/factory-build`.
-- Trimming the build session's own local gate run.
+- Trimming the build session's own local gate run. With `review_gate` on, the build session does not run `factory.gate` (`docs/specs/gate-session.md`).
 - Turning the key on for people-hub or any other repo. Each repo does that in its own config change.
-- Judging the issue's acceptance criteria in the factory. The session's Check step owns that, as today.
+- Judging the issue's acceptance criteria in the factory. The session's Check step owns that, as today. With `review_gate` on, the factory does judge them, through the gate session's receipt (`docs/specs/gate-session.md`).
 - What happens when someone merges a pull request by hand before the gate has passed. A run already ends when its pull request is merged.
 - The send-back stall seen on PR #400 on 2026-11-28. A red check goes back through the same path, so that stall needs its own fix.
 
@@ -51,7 +53,7 @@ Out:
 | C5 | Which check runs count on a CI-gated attempt | Only runs from the GitHub Actions app (`app.slug` is `github-actions`) with the conclusion `success`. A build session can hold a GitHub App token (`factory-build`, "GitHub account"), and a check run that token creates carries that App's name. On the CI path such a run would be the whole gate. The local-gate path, and every repo without `gate_in_ci`, read checks exactly as today |
 | C6 | Binding to one workflow, event or merge commit | Not needed. Required check names must be unique across the workflows on the default branch. With C2 and C5, a run that matches can then only come from the default branch's own workflow. Foundry meets this: `release.yml` runs on tags only, and none of its job names is a `check.yml` job name. One hole is accepted, on Tom's decision of 2026-11-28. A session that pushes the same commit, opens a second pull request into a branch with a gutted `check.yml`, and gets green runs there, has those runs land on the same commit. That takes a deliberately dishonest session, which could as easily delete tests under the local gate. The guard stops a session taking a shortcut, not a hostile one |
 | C7 | Who waits for CI | The factory alone, with its existing REST read of the head commit's check runs. A wait in the session as well would stack two `checks_minutes` budgets, count against `limits.minutes`, hold a `max_runs` slot, and add GitHub calls to an account that ran out of GraphQL quota on 2026-11-28 |
-| C8 | Acceptance criteria | Not a factory check. The factory cannot judge them, and the skill already makes the session check them before it ships |
+| C8 | Acceptance criteria | Not a factory check. The factory cannot judge them, and the skill already makes the session check them before it ships. With `review_gate` on, the factory does judge them: a gate session writes a receipt and the factory checks it (`docs/specs/gate-session.md`, G1) |
 | C9 | macOS on foundry | A macOS job in `check.yml`, as a required check, before foundry sets the key. The repo is public and `release.yml` already runs on `macos-15`. Building the key does not wait on the job. Turning it on for foundry does |
 
 ## How it works
@@ -82,16 +84,16 @@ When a run reaches the gate, a project with `gate_in_ci` decides for each attemp
 5. Any path under `.github/`, or a list of 3,000 files or more (where GitHub stops listing): gated locally.
 6. Otherwise: gated in CI, on the head commit read in step 1.
 
-A read that fails records nothing and is asked again next pass. An attempt gated locally runs exactly as today, required checks included.
+A read that fails records nothing and is asked again next pass. An attempt gated locally runs exactly as today, required checks included. With `review_gate` on, a local attempt does not also wait for `required_checks`.
 
 ### An attempt gated in CI
 
-The run records that the attempt is waiting for CI on that commit, and when the wait began. It places no gate workspace and takes no gate slot. Waiting is not a pass: nothing records a gate pass until the checks have all passed. The time spent waiting stays out of `limits.minutes`, as the time a gate runs does today.
+The run records that the attempt is waiting for CI on that commit, and when the wait began. It places no gate workspace and takes no gate slot. With `review_gate` on, it does place a gate workspace and take a gate slot, for the gate session and then the review session (`docs/specs/gate-session.md`, G9). Waiting is not a pass: nothing records a gate pass until the checks have all passed. The time spent waiting stays out of `limits.minutes`, as the time a gate runs does today.
 
 On each pass while it waits, the run reads the pull request and the check runs on the recorded commit. It asks GitHub for the Actions app's runs only (the check-runs read's `app_id` filter), so another app's later run of the same name cannot hide an Actions run. It then takes the first of these that holds, in this order:
 
 - The pull request was merged or closed: the run ends, as a run does when its pull request ends today. Nothing is recorded as a pass.
-- The head or the base moved: the next attempt is chosen again from step 1 of "Choosing the gate". A pull request moved off the run's base goes through the existing check that it is still the run's pull request. This comes before a failed check, because `check.yml` cancels an old head's runs on every push, and a cancelled run must not spend a retry.
+- The head or the base moved: the next attempt is chosen again from step 1 of "Choosing the gate". A pull request moved off the run's base goes through the existing check that it is still the run's pull request. This comes before a failed check, because `check.yml` cancels an old head's runs on every push, and a cancelled run must not spend a retry. With `review_gate` on, a cancelled check on a commit whose head has moved still spends nothing. What the move itself spends is the table under "Send-back" in `docs/specs/gate-session.md`.
 - GitHub says the pull request conflicts with its base: a failed attempt at once, sent back with the conflict message, as the local gate's conflict check does today. An unknown `mergeable` state is not a conflict and holds nothing back.
 - A required check completed as anything but `success` (`failure`, `cancelled`, `timed_out`, `neutral`, any other): the failure goes back to the session as a check failure, as it does today after a local gate, and spends one of `gate_retries`. With none left, the run is stuck.
 - A required check is pending or missing: the run keeps waiting, up to `limits.checks_minutes` from the start of the wait, then is stuck (`checks-timed-out`), as today. A skipped run counts as missing. So a check that never runs, and an Actions outage, end the run stuck, never ready.
@@ -109,7 +111,7 @@ Feedback rounds after `pr-open` gate their new head the same way.
 
 ### Renaming a required check
 
-A pull request that renames or removes a required check changes `.github/`, so it is gated locally. After the local gate it still waits for the names in the default branch's `required_checks`, which it no longer produces, so it ends `checks-timed-out`. A change like that is merged by hand, with the workflow and the config change together, or keeps the old name until the config has moved.
+A pull request that renames or removes a required check changes `.github/`, so it is gated locally. After the local gate it still waits for the names in the default branch's `required_checks`, which it no longer produces, so it ends `checks-timed-out`. A change like that is merged by hand, with the workflow and the config change together, or keeps the old name until the config has moved. While `review_gate` is on, a local attempt does not wait for `required_checks`, so renaming a required check does not end `checks-timed-out`.
 
 ### Foundry's own config
 
@@ -133,7 +135,7 @@ Unit tests in `factory::config`:
 
 Gating tests, through the fake tracker:
 
-- A pull request on the default branch that changes nothing under `.github/` places no gate workspace and takes no gate slot. With all checks passed, it is marked ready and moved to `pr-open` within 2 passes.
+- A pull request on the default branch that changes nothing under `.github/` places no gate workspace and takes no gate slot. With `review_gate` on, it places one and takes a gate slot (`docs/specs/gate-session.md`, G9). With all checks passed, it is marked ready and moved to `pr-open` within 2 passes.
 - A pull request that changes `.github/workflows/check.yml` is gated locally, then waits for checks, as today.
 - A rename out of `.github/` is gated locally.
 - A pull request whose base is not the default branch is gated locally.
