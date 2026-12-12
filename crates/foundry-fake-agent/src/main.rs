@@ -77,6 +77,9 @@ struct Cli {
     #[arg(long)]
     #[allow(dead_code)]
     tools: Option<String>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    resume: Option<String>,
 }
 
 #[derive(Deserialize)]

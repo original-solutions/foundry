@@ -867,6 +867,10 @@ pub fn claude_json(config_dir: Option<OsString>, home: Option<OsString>) -> Opti
         .map(|dir| dir.join(".claude.json"))
 }
 
+pub fn resume_args(conversation: &str) -> Vec<String> {
+    vec!["--resume".into(), conversation.into()]
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
@@ -2245,13 +2249,14 @@ mod claude_logged_out {
             Value::Bool(true)
         );
     }
+}
 
-    mod unsettle {
-        use super::super::*;
+#[cfg(test)]
+mod unsettle {
+    use super::*;
 
-        #[test]
-        fn resume_args_name_the_conversation_right_after_the_resume_flag() {
-            assert_eq!(resume_args("conv-a"), ["--resume", "conv-a"]);
-        }
+    #[test]
+    fn resume_args_name_the_conversation_right_after_the_resume_flag() {
+        assert_eq!(resume_args("conv-a"), ["--resume", "conv-a"]);
     }
 }

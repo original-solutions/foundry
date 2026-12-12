@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::factory::vims::relay::ending;
 use crate::placement::Want;
 use crate::secrets::redact;
+use crate::sessions::Unsettled;
 use crate::sync::call::CallError;
 use crate::workspaces::WorkspaceError;
 
@@ -553,6 +554,48 @@ pub(super) async fn rename_session(
         )));
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Resumed {
+    terminal: TerminalId,
+}
+
+pub(super) async fn unsettle_session(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    let (sessions, workspaces) = (Arc::clone(&api.sessions), api.workspaces.clone());
+    let unsettled = tokio::spawn(async move {
+        let starting = Arc::clone(&sessions);
+        sessions
+            .unsettle(id, move |resume| async move {
+                workspaces
+                    .start_in(resume.workspace, move |worktree| async move {
+                        Ok::<_, ApiError>(starting.start_resumed(&worktree, &resume).await?)
+                    })
+                    .await
+            })
+            .await
+    })
+    .await
+    .map_err(crate::sessions::SessionError::from)??;
+    match unsettled {
+        Unsettled::Started(terminal) => Ok(Json(Resumed { terminal }).into_response()),
+        Unsettled::Unknown => Err(ApiError::NotFound(format!(
+            "no resumable session {id} on this machine"
+        ))),
+        Unsettled::Gone => Err(ApiError::Rejected(
+            StatusCode::GONE,
+            "The conversation is gone".into(),
+        )),
+        Unsettled::Archived => Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            "The workspace was archived".into(),
+        )),
+    }
 }
 
 pub(super) async fn close_terminal(

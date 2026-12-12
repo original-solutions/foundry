@@ -213,7 +213,7 @@ fn target(path: &str) -> Option<Target> {
         [
             "sessions",
             id,
-            "rename" | "trail" | "stop" | "resume" | "take-over" | "hand-back",
+            "rename" | "trail" | "stop" | "resume" | "take-over" | "hand-back" | "unsettle",
         ] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]

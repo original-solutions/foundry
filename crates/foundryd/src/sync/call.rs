@@ -42,7 +42,7 @@ use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL,
-    PeerMessage, SKILLS_SINCE, UPDATES_SINCE,
+    PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -117,6 +117,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "projects", _, "factory-config"]
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
+        ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         _ => CALLS_SINCE,
     }
 }
