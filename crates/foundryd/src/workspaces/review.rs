@@ -1324,6 +1324,7 @@ done
 [ -f "$d/$4.err" ] && cat "$d/$4.err" >&2
 [ "$4" = review ] && [ -f "$d/verdict.json" ] && cp "$d/verdict.json" "$out/verdict.json"
 [ "$4" = review ] && [ -f "$d/review.write" ] && echo written > "$out/$(cat "$d/review.write")"
+[ "$4" = review ] && for next in "$d"/next.*; do [ -f "$next" ] && mv "$next" "$d/${next##*/next.}"; done
 [ -f "$d/$4.touch" ] && touch "$(cat "$d/$4.touch")"
 if [ -f "$d/$4.code" ]; then exit "$(cat "$d/$4.code")"; fi
 [ "$4" = review ] && exit 1
@@ -1546,6 +1547,20 @@ exit 0
         call.get(3).map(String::as_str).unwrap_or("")
     }
 
+    fn saved_round(head: &str, status: &str, score: u64, findings: Value) -> String {
+        json!({
+            "round": 1,
+            "head": head,
+            "tool_version": "1",
+            "findings": findings,
+            "reopened": [],
+            "score": score,
+            "status": status,
+            "comment": URL,
+        })
+        .to_string()
+    }
+
     fn gone(pid: &str) -> bool {
         let output = Command::new("ps")
             .args(["-o", "stat=", "-p", pid])
@@ -1620,6 +1635,21 @@ exit 0
                     &out,
                     "--title=feat: a change",
                     "--body=the body",
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+                vec![
+                    "-P",
+                    "-m",
+                    "review_gate",
+                    "pr-state",
+                    "--repo",
+                    "o/r",
+                    "--pr",
+                    "7",
+                    "--poster",
+                    "factory-bot",
                 ]
                 .into_iter()
                 .map(str::to_string)
@@ -1953,7 +1983,7 @@ exit 0
             let (code, printed) = f.run();
             assert_eq!(code, 0);
             let subs: Vec<String> = f.calls().iter().map(|c| sub(c).to_string()).collect();
-            assert_eq!(subs, ["pr-state", "review", "post"]);
+            assert_eq!(subs, ["pr-state", "review", "pr-state", "post"]);
             assert!(
                 printed.contains(&format!(
                     "\nreview-gate-state: round 2 head {} settled 2\n",
@@ -2306,8 +2336,8 @@ exit 0
             f.done();
             let status = f.child(Some("token-from-the-caller"), None).wait().unwrap();
             assert_eq!(status.code(), Some(0));
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
-            for n in 0..3 {
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+            for n in 0..4 {
                 assert_eq!(
                     f.call_file(n, "token").as_deref(),
                     Some("token-from-the-caller")
@@ -2317,7 +2347,7 @@ exit 0
             g.done();
             let status = g.child(None, None).wait().unwrap();
             assert_eq!(status.code(), Some(0));
-            for n in 0..3 {
+            for n in 0..4 {
                 assert_eq!(g.call_file(n, "token").as_deref(), Some("unset"));
             }
         }
@@ -2447,7 +2477,7 @@ exit 0
             );
             let (code, printed) = f.run();
             assert_eq!(code, 0);
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             assert!(printed.contains(&format!(
                 "\nreview-gate-state: round 4 head {other} settled 0\n"
             )));
@@ -2797,7 +2827,7 @@ exit 0
             tools.limit = POST_TIME + Duration::from_secs(10);
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, 0);
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             assert!(printed.contains("\nlast: review-gate: done "));
         }
 
@@ -2828,6 +2858,128 @@ exit 0
                 .find(|c| c.get_name() == "review-round")
                 .unwrap();
             assert!(sub.is_hide_set());
+        }
+
+        mod whole_round_reads_state_again {
+            use super::*;
+
+            #[test]
+            fn a_round_another_review_saved_on_the_head_while_this_one_reviewed_posts_nothing() {
+                let f = fixture();
+                f.done();
+                f.canned(
+                    "next.pr-state.out",
+                    &saved_round(&f.head, "done", 5, json!([])),
+                );
+                let (code, printed) = f.run();
+                assert_eq!(code, 0);
+                let expected = format!(
+                    "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                    head = f.head
+                );
+                assert_eq!(printed, expected);
+                assert_eq!(f.result_file(), expected);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                let calls = f.calls();
+                assert_eq!(calls[2], calls[0]);
+                assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+            }
+
+            #[test]
+            fn a_round_saved_on_another_head_while_this_one_reviewed_still_posts() {
+                let f = fixture();
+                f.done();
+                let other = "0".repeat(40);
+                f.canned(
+                    "next.pr-state.out",
+                    &saved_round(&other, "done", 5, json!([])),
+                );
+                let (code, printed) = f.run();
+                assert_eq!(code, 0);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+                assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+                assert!(printed.contains("\nreview-gate-state: none\n"), "{printed}");
+            }
+
+            #[test]
+            fn a_failed_read_before_post_posts_nothing_and_is_a_lost_round() {
+                for (name, text, expected) in [
+                    ("next.pr-state.code", "1", STATE_FAILED),
+                    ("next.pr-state.code", "3", HANDED_OFF),
+                    ("next.pr-state.out", "not json", STATE_FAILED),
+                ] {
+                    let f = fixture();
+                    f.done();
+                    f.canned(name, text);
+                    let (code, printed) = f.run();
+                    assert_eq!(code, expected);
+                    assert_eq!(
+                        printed,
+                        format!(
+                            "commit: {}\nexit: {expected}\nreview-gate-state: none\n",
+                            f.head
+                        )
+                    );
+                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                }
+            }
+
+            #[test]
+            fn a_round_saved_on_the_head_before_it_with_every_finding_settled_still_posts() {
+                let f = fixture();
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(
+                        &f.head,
+                        "open",
+                        3,
+                        json!([{"id": "f1", "severity": "blocker", "status": "settled"}]),
+                    ),
+                );
+                let (code, printed) = f.run();
+                assert_eq!(code, 0);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+                assert!(
+                    printed.contains(&format!(
+                        "\nreview-gate-state: round 1 head {} settled 1\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
+                assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+            }
+
+            #[test]
+            fn a_newer_round_saved_on_the_head_while_it_reviewed_after_a_settled_one_posts_nothing()
+            {
+                let f = fixture();
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(
+                        &f.head,
+                        "open",
+                        3,
+                        json!([{"id": "f1", "severity": "blocker", "status": "settled"}]),
+                    ),
+                );
+                f.canned(
+                    "next.pr-state.out",
+                    &saved_round(&f.head, "done", 5, json!([]))
+                        .replace("\"round\":1", "\"round\":2"),
+                );
+                let (code, printed) = f.run();
+                assert_eq!(code, 0);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert!(
+                    printed.ends_with(&format!(
+                        "last: review-gate: done round 2 score 5/5 head {} open 0/0 settled 0 comment {URL}\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
+            }
         }
     }
 
@@ -3464,20 +3616,6 @@ exit 0
                 }
             }
 
-            fn saved_round(head: &str, status: &str, score: u64, findings: Value) -> String {
-                json!({
-                    "round": 1,
-                    "head": head,
-                    "tool_version": "1",
-                    "findings": findings,
-                    "reopened": [],
-                    "score": score,
-                    "status": status,
-                    "comment": URL,
-                })
-                .to_string()
-            }
-
             #[test]
             fn two_rounds_of_one_head_post_once_and_the_second_names_the_first() {
                 let first = fixture();
@@ -3555,6 +3693,64 @@ exit 0
                     )
                 );
                 assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+            }
+
+            #[test]
+            fn a_round_saved_on_the_head_before_prepare_with_every_finding_settled_still_posts() {
+                let f = fixture();
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(
+                        &f.head,
+                        "open",
+                        3,
+                        json!([{"id": "f1", "severity": "blocker", "status": "settled"}]),
+                    ),
+                );
+                reviewed(&f);
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, 0);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+                assert!(
+                    printed.contains(&format!(
+                        "\nreview-gate-state: round 1 head {} settled 1\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
+                assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+            }
+
+            #[test]
+            fn a_newer_round_saved_on_the_head_after_a_settled_one_posts_nothing() {
+                let f = fixture();
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(
+                        &f.head,
+                        "open",
+                        3,
+                        json!([{"id": "f1", "severity": "blocker", "status": "settled"}]),
+                    ),
+                );
+                reviewed(&f);
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(&f.head, "done", 5, json!([]))
+                        .replace("\"round\":1", "\"round\":2"),
+                );
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, 0);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert!(
+                    printed.ends_with(&format!(
+                        "last: review-gate: done round 2 score 5/5 head {} open 0/0 settled 0 comment {URL}\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
             }
 
             #[test]
