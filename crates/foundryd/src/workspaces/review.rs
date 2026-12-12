@@ -667,13 +667,15 @@ impl Round<'_> {
         }) else {
             return Ok(None);
         };
-        let saved = saved_summary(&state);
-        if saved.is_none() {
-            eprintln!(
-                "foundryd review-round: pr-state names a round on the head that cannot be read as a result, so the round posts"
-            );
+        match saved_summary(&state) {
+            Some(saved) => Ok(Some(saved)),
+            None => {
+                eprintln!(
+                    "foundryd review-round: pr-state names another round on the head that cannot be written as a result, so the round does not post"
+                );
+                Err(POST_FAILED)
+            }
         }
-        Ok(saved)
     }
 
     fn saved_state(&self) -> Result<Option<State>, u8> {
@@ -1261,7 +1263,6 @@ fn saved_summary(state: &State) -> Option<Posted> {
     let score = state
         .score
         .as_ref()
-        .filter(|score| !score.is_null())
         .map(scalar)
         .filter(|score| is_word(score))?;
     let tally = Tally::of(state.findings.iter().map(StateFinding::view));
