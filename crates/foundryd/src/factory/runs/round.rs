@@ -690,6 +690,35 @@ mod tests {
             }
         }
     }
+
+    mod round_recovery_gaps {
+        use foundry_proto::ids::WorkspaceId;
+
+        use super::super::{Records, archive_old};
+        use crate::factory::ledger::steps::RoundKind;
+        use crate::factory::runs::testing::{Rig, run_id};
+        use crate::factory::worker::{Call, WorkerError};
+
+        #[test]
+        fn a_workspace_the_machine_no_longer_holds_counts_as_archived() {
+            let old = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+            for kind in [RoundKind::Resume, RoundKind::Feedback] {
+                for records in [Records::Both, Records::Asked, Records::Nothing] {
+                    let rig = Rig::new();
+                    let run = run_id(1);
+                    rig.worker.on_archive(Err(WorkerError::Failed(format!(
+                        "workspace {old} is not a live workspace of this machine"
+                    ))));
+                    archive_old(&rig.ctx(), &run, kind, Some(old), 1, records).unwrap();
+                    assert!(
+                        rig.worker
+                            .calls()
+                            .contains(&Call::Archive { workspace: old })
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
