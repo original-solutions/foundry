@@ -116,6 +116,7 @@ pub(super) struct FactoryLaunch {
     pub generation: u64,
     /// The body of the first message, written to a file in the session's folder.
     pub first_body: Option<String>,
+    pub watch_only: bool,
 }
 
 /// Session `id`'s own folder, in the sessions folder `dir`.
@@ -762,6 +763,7 @@ impl Sessions {
                 env,
                 generation,
                 first_body,
+                watch_only: false,
             };
             inner
                 .start(
@@ -783,6 +785,29 @@ impl Sessions {
         start: GateStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
+        self.start_gate_kind(workspace, worktree, start, first, false)
+            .await
+    }
+
+    pub async fn start_review_session(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        self.start_gate_kind(workspace, worktree, start, first, true)
+            .await
+    }
+
+    async fn start_gate_kind(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: GateStart,
+        first: Message,
+        watch_only: bool,
+    ) -> Result<SessionId, SessionError> {
         check_body(&first)?;
         let generation = lock(&self.inner.factory)
             .ended
@@ -802,6 +827,7 @@ impl Sessions {
                 env: git_auth::helpers_off_env(),
                 generation,
                 first_body,
+                watch_only,
             };
             inner
                 .start_kind(
@@ -887,6 +913,15 @@ impl Sessions {
     /// as ended. Every close is tried; the first other failure is given.
     pub async fn end_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
         self.end_factory_sessions(workspace, true).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn factory_ends(&self, workspace: WorkspaceId) -> u64 {
+        lock(&self.inner.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub async fn cut_off_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
@@ -6326,6 +6361,53 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn a_review_session_has_only_the_read_tool_and_no_project_settings_and_a_gate_session_keeps_them()
+         {
+            let f = Fx::new(GATE_SCRIPT).await;
+            let project = ProjectId::random();
+            let review = f
+                .sessions
+                .start_review_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            for (id, sources, tools) in [(review, "", Some("Read")), (gated, "project,local", None)]
+            {
+                let seen = f
+                    .shown(id, |t| value(t, "ANTHROPIC_BASE_URL=").is_some())
+                    .await;
+                let args = args(&seen);
+                let at = |flag: &str| args.iter().position(|a| a == flag);
+                assert_eq!(
+                    at("--setting-sources").map(|i| args[i + 1].as_str()),
+                    Some(sources),
+                    "{args:?}"
+                );
+                assert_eq!(
+                    at("--tools").map(|i| args[i + 1].as_str()),
+                    tools,
+                    "{args:?}"
+                );
+                assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+                assert!(f.sessions.is_gate_session(id));
+            }
+        }
+
+        #[tokio::test]
         async fn the_gate_mark_is_written_with_the_other_session_files_before_any_launch() {
             let f = Fx::new("- wait_input\n").await;
             let dir = tempfile::tempdir().unwrap();
@@ -6405,6 +6487,48 @@ exec "$agent" "$@""#;
             state.forget(id);
 
             assert!(!state.gate.contains(&id));
+        }
+    }
+
+    mod settled_sessions {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_factory_session_records_no_folder_and_no_conversation() {
+            let f = Fx::new(
+                "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- exit: 0
+",
+            )
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+
+            let store = f.store.lock().unwrap();
+            let bodies: Vec<Session> = store
+                .since(f.me, 0)
+                .unwrap()
+                .into_iter()
+                .filter_map(|record| match record {
+                    AnyRecord::Session(r) if r.body.id == id => Some(r.body),
+                    _ => None,
+                })
+                .collect();
+            assert!(!bodies.is_empty());
+            for body in bodies {
+                assert_eq!(
+                    (body.folder, body.conversation, body.transcript),
+                    (None, None, None)
+                );
+            }
         }
     }
 }

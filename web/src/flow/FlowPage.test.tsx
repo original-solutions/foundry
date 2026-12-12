@@ -741,6 +741,7 @@ describe("flow cards", () => {
     await showFlow(fleet({ factory: busy, records }, { machines }), undefined, {}, { "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     expect(await within(column("Ready for merge")).findByRole("article", { name: "first" })).toBeDefined();
     expect(cards("Need you")).toHaveLength(0);
+    expect(screen.queryByText("PR read failed")).toBeNull();
   });
 });
 
@@ -899,7 +900,50 @@ describe("flow PR reads", () => {
     screen.getByText("fac/12-1");
   });
 
-  it("reads a failed PR once, with no retry", async () => {
+  it("says a failed PR read on the card and reads it again after a minute, then moves the card to Ready for merge", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answers = 0;
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => (answers++ === 0 ? json(503, { error: "offline" }) : json(200, shipping())) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    const column = (name: string) => screen.getByRole("region", { name });
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    const failing = await within(column("Need you")).findByRole("article", { name: "first" });
+    await waitFor(() => expect(within(failing).getByText("PR read failed").className).toContain("text-(--flow-warn)"));
+    await act(async () => {
+      vi.advanceTimersByTime(59_000);
+    });
+    expect(reads("w1")).toBe(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    const moved = await within(column("Ready for merge")).findByRole("article", { name: "first" });
+    expect(within(moved).queryByText("PR read failed")).toBeNull();
+    expect(screen.queryByText("PR read failed")).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    expect(reads("w1")).toBe(2);
+  });
+
+  it("keeps saying the PR read failed while the read is tried again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answers = 0;
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => (answers++ === 0 ? json(503, { error: "offline" }) : new Promise<Response>(() => {})) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    const failing = await within(screen.getByRole("region", { name: "Need you" })).findByRole("article", { name: "first" });
+    await waitFor(() => expect(within(failing).getByText("PR read failed")).toBeDefined());
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    await act(async () => {});
+    expect(within(screen.getByRole("region", { name: "Need you" })).getByText("PR read failed")).toBeDefined();
+  });
+
+  it("reads a PR again every minute while each read fails", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(503, { error: "offline" }) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
@@ -908,7 +952,69 @@ describe("flow PR reads", () => {
     await act(async () => {
       vi.advanceTimersByTime(60_000);
     });
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await waitFor(() => expect(reads("w1")).toBe(3));
+    expect(screen.getByText("PR read failed")).toBeDefined();
+  });
+
+  it.each([404, 400])("does not read a PR again when its read answers %i, the workspace being gone, and says the read failed", async (status) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(status, { error: "no such workspace" }) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await waitFor(() => expect(screen.getByText("PR read failed")).toBeDefined());
+    await act(async () => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
     expect(reads("w1")).toBe(1);
+  });
+
+  it("reads a PR again after a minute when a version-change read fails after a success, and keeps the card on its last known PR meanwhile", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answers = 0;
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => (answers++ === 1 ? json(503, { error: "offline" }) : json(200, shipping())) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    const column = (name: string) => screen.getByRole("region", { name });
+    await renderApp(<Harness />, "/flow");
+    expect(await within(column("Ready for merge")).findByRole("article", { name: "first" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Bump" }));
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    await act(async () => {});
+    expect(within(column("Ready for merge")).getByRole("article", { name: "first" })).toBeDefined();
+    expect(screen.queryByText("PR read failed")).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await waitFor(() => expect(reads("w1")).toBe(3));
+    await act(async () => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    expect(reads("w1")).toBe(3);
+    expect(within(column("Ready for merge")).getByRole("article", { name: "first" })).toBeDefined();
+  });
+
+  it("does not read a successful PR again when a minute passes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(reads("w1")).toBe(1);
+    expect(screen.queryByText("PR read failed")).toBeNull();
+  });
+
+  it("shows no PR read failed while the read is pending", async () => {
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => new Promise<Response>(() => {}) });
+    await renderApp(<Harness />, "/flow");
+    expect(await within(screen.getByRole("region", { name: "Need you" })).findByRole("article", { name: "first" })).toBeDefined();
+    expect(screen.queryByText("PR read failed")).toBeNull();
   });
 
   it("reads the PR of a manual task relayed from a host, and not of one being removed", async () => {

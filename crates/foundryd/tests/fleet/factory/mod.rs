@@ -432,6 +432,22 @@ impl Worker for Recording {
         self.inner.factory_file(w, f, c)
     }
 
+    fn start_review(
+        &self,
+        w: WorkspaceId,
+        s: foundryd::factory::worker::ReviewStart,
+    ) -> Result<(), WorkerError> {
+        self.inner.start_review(w, s)
+    }
+
+    fn review_state(
+        &self,
+        w: WorkspaceId,
+        c: &str,
+    ) -> Result<foundryd::factory::worker::ReviewState, WorkerError> {
+        self.inner.review_state(w, c)
+    }
+
     fn send(
         &self,
         session: SessionId,

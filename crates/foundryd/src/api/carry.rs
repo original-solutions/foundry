@@ -151,6 +151,8 @@ pub(super) enum Worker {
     /// The end of a workspace's factory sessions.
     End(WorkspaceId),
     File(WorkspaceId),
+    Review(WorkspaceId),
+    ReviewState(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),
     /// A read of a factory session's turn.
@@ -161,11 +163,13 @@ pub(super) enum Worker {
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 7] = [
+pub(super) const WORKER_ROUTES: [&str; 9] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
     "/api/workspaces/{id}/factory/file",
+    "/api/workspaces/{id}/factory/review",
+    "/api/workspaces/{id}/factory/review/state",
     "/api/sessions/{id}/factory/message",
     "/api/sessions/{id}/factory/turn",
     "/api/terminals/{id}/tail",
@@ -227,6 +231,12 @@ fn target(path: &str) -> Option<Target> {
         ["workspaces", id, "factory", "file"] => {
             Some(Target::Worker(Worker::File(WorkspaceId(id.parse().ok()?))))
         }
+        ["workspaces", id, "factory", "review"] => Some(Target::Worker(Worker::Review(
+            WorkspaceId(id.parse().ok()?),
+        ))),
+        ["workspaces", id, "factory", "review", "state"] => Some(Target::Worker(
+            Worker::ReviewState(WorkspaceId(id.parse().ok()?)),
+        )),
         ["sessions", id, "factory", "message"] => {
             Some(Target::Worker(Worker::Message(SessionId(id.parse().ok()?))))
         }
@@ -362,11 +372,13 @@ pub(super) async fn worker_owner(
     let me = api.peers.me();
     let found = match worker {
         Worker::Create => return Ok(named(body, me).map_or(Owner::Here, Owner::There)),
-        Worker::Start(id) | Worker::End(id) | Worker::File(id) => {
-            on_store(&api.store, move |store| store.workspace(id))
-                .await?
-                .map(|record| (record.owner, record.deleted))
-        }
+        Worker::Start(id)
+        | Worker::End(id)
+        | Worker::File(id)
+        | Worker::Review(id)
+        | Worker::ReviewState(id) => on_store(&api.store, move |store| store.workspace(id))
+            .await?
+            .map(|record| (record.owner, record.deleted)),
         // A deleted session record names no owner, as it never did: the call is refused until
         // a live record names one, and is sent nowhere.
         Worker::Message(id) | Worker::Turn(id) => {
@@ -574,6 +586,10 @@ mod tests {
             at(format!("/api/terminals/{id}/tail")),
             Some(Worker::Tail(t))
         );
+        let review = at(format!("/api/workspaces/{id}/factory/review"));
+        assert_eq!(review, Some(Worker::Review(w)));
+        let state = at(format!("/api/workspaces/{id}/factory/review/state"));
+        assert_eq!(state, Some(Worker::ReviewState(w)));
         for other in [
             "/api/state".to_owned(),
             format!("/api/workspaces/{id}"),
@@ -594,6 +610,10 @@ mod tests {
             "/api/sessions/not-an-id/rename".to_owned(),
             format!("/api/sessions/{id}/rename/more"),
             format!("/api/terminals/{id}/tail/more"),
+            "/api/workspaces/not-an-id/factory/review".to_owned(),
+            "/api/workspaces/not-an-id/factory/review/state".to_owned(),
+            format!("/api/workspaces/{id}/factory/review/more"),
+            format!("/api/workspaces/{id}/factory/review/state/more"),
         ] {
             assert!(target(&other).is_none(), "{other}");
         }
@@ -663,6 +683,13 @@ mod tests {
         ] {
             assert!(!carries(&other), "{other}");
         }
+    }
+
+    #[test]
+    fn the_review_routes_are_mounted_and_read_as_their_workers() {
+        assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
+        assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
+        assert_eq!(WORKER_ROUTES.len(), 9);
     }
 
     #[test]

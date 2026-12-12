@@ -1351,6 +1351,20 @@ impl Worker for NoWorker {
     ) -> Result<worker::FileRead, worker::WorkerError> {
         Err(Self::refused())
     }
+    fn start_review(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+        _: worker::ReviewStart,
+    ) -> Result<(), worker::WorkerError> {
+        Err(Self::refused())
+    }
+    fn review_state(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+        _: &str,
+    ) -> Result<worker::ReviewState, worker::WorkerError> {
+        Err(Self::refused())
+    }
     fn send(
         &self,
         _: foundry_proto::ids::SessionId,

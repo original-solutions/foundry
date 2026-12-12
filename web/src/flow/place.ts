@@ -44,6 +44,7 @@ export interface FlowCard {
   issue?: number;
   issueUrl?: string;
   prUrl?: string;
+  prReadFailed?: true;
   title: string;
   run?: FlowRun;
   workspaces: FlowWorkspace[];
@@ -150,6 +151,7 @@ function manualCards(input: FlowInput, runs: Set<string>, hosts: HostSession[], 
   const { machines, versions, prs } = input;
   const prUrl = (id: string) => {
     const read = prs[id];
+    if (read === "failed") return { prReadFailed: true as const };
     return typeof read === "object" && read.pr ? { prUrl: read.pr.url } : {};
   };
   const fleet = machines.flatMap((machine) =>

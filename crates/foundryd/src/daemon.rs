@@ -401,7 +401,8 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             },
         )
         .with_secrets(secrets.clone())
-        .with_lessons(lessons.sender()),
+        .with_lessons(lessons.sender())
+        .with_folders(crate::workspaces::folder_in),
     );
     sessions.adopt().await;
 

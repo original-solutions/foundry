@@ -136,6 +136,14 @@ pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
 
 pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
 
+pub const REVIEW_SCRATCH: &str = ".factory";
+pub const REVIEW_REQUEST: &str = ".factory/review-request.json";
+pub const REVIEW_STATE: &str = ".factory/review-state.json";
+pub const REVIEW_REVIEWED: &str = ".factory/review-reviewed.txt";
+pub const REVIEW_RESULT: &str = ".factory/review-result.txt";
+pub const REVIEW_OUT: &str = ".factory/review-out";
+pub const REVIEW_LIMIT: Duration = Duration::from_secs(50 * 60);
+
 /// The longest branch [`safe_branch`] makes, in bytes.
 const BRANCH_AT_MOST: usize = 100;
 
@@ -478,6 +486,8 @@ pub struct ReviewSetup {
     pub attempt: u32,
     pub k: u32,
     pub base: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub base_sha: String,
     pub head: String,
     pub title: String,
     pub body: String,
@@ -494,6 +504,7 @@ impl fmt::Debug for ReviewSetup {
             .field("attempt", &self.attempt)
             .field("k", &self.k)
             .field("base", &self.base)
+            .field("base_sha", &self.base_sha)
             .field("head", &self.head)
             .field("poster", &self.poster)
             .finish_non_exhaustive()
@@ -613,11 +624,25 @@ pub fn branch_refused(branch: &str) -> bool {
 }
 
 /// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
-fn is_commit_id(sha: &str) -> bool {
+pub fn is_commit_id(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64)
         && sha
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) fn folder_in(data: &Path, body: &Workspace) -> PathBuf {
+    let project = data.join("worktrees").join(body.project.to_string());
+    let by_id = project.join(body.id.to_string());
+    if !matches!(by_id.try_exists(), Ok(false)) || !legacy_able(&body.branch) {
+        return by_id;
+    }
+    let legacy = project.join(&body.branch);
+    if matches!(legacy.try_exists(), Ok(true)) {
+        legacy
+    } else {
+        by_id
+    }
 }
 
 /// Whether a folder `worktrees/<project>/<branch>` is one a P1 create could have made for a
@@ -774,6 +799,25 @@ impl Workspaces {
             .expect("set before the workspaces are shared")
             .review_link = link;
         self
+    }
+
+    pub(crate) async fn review_env(
+        &self,
+        token: &str,
+    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+        self.inner.review_env(token).await
+    }
+
+    pub(crate) async fn write_review_request(
+        &self,
+        folder: &Path,
+        review: ReviewSetup,
+    ) -> Result<(), WorkspaceError> {
+        self.inner.write_review_request(folder, review).await
+    }
+
+    pub(crate) fn review_program(&self) -> PathBuf {
+        self.inner.review_program.clone()
     }
 
     #[cfg(test)]
@@ -1146,16 +1190,10 @@ impl Inner {
     /// and the one P1 named by its branch is. P1's folders were always [`safe_branch`] names,
     /// so a branch that is not one never names a folder, and cannot lead out of the project's.
     async fn folder(&self, body: &Workspace) -> PathBuf {
-        let by_id = self.id_folder(body.project, body.id);
-        if !matches!(tokio::fs::try_exists(&by_id).await, Ok(false)) || !legacy_able(&body.branch) {
-            return by_id;
-        }
-        let legacy = self.legacy_folder(body.project, &body.branch);
-        if matches!(tokio::fs::try_exists(&legacy).await, Ok(true)) {
-            legacy
-        } else {
-            by_id
-        }
+        let (data, owned) = (self.data.clone(), body.clone());
+        tokio::task::spawn_blocking(move || folder_in(&data, &owned))
+            .await
+            .unwrap_or_else(|_| self.id_folder(body.project, body.id))
     }
 
     fn lock(&self, project: ProjectId) -> Arc<tokio::sync::Mutex<()>> {

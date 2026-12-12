@@ -550,6 +550,21 @@ describe("placement", () => {
   });
 });
 
+describe("PR read failed", () => {
+  it.each([
+    ["failed", "failed" as const, true],
+    ["pending", "pending" as const, undefined],
+    ["open", shipping("open"), undefined],
+  ])("marks a manual card whose PR read is %s", (_name, read, failed) => {
+    expect(card(build({ records: manualWith("idle"), prs: { w1: read } }), "w1").prReadFailed).toBe(failed);
+  });
+
+  it("marks a relayed manual card whose PR read failed", () => {
+    const board = build({ hostSessions: [hostSession("vs1", "vw1", { state: "idle" })], hostWorkspaces: [manual("vw1")], prs: { vw1: "failed" } });
+    expect(card(board, "vw1").prReadFailed).toBe(true);
+  });
+});
+
 describe("runDead", () => {
   const records = (state: SessionState) => [session(ME, "s1", "w1", "t1", state)];
   const run = (extra: Partial<LiveRun> = {}) => liveRun({ sessions: ["s0", "s1"], holds_slot: true, ...extra });
