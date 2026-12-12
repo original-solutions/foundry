@@ -4779,6 +4779,50 @@ mod tests {
                 assert_eq!(seen.pr_reported_ms, Some(10));
                 assert_eq!(seen.pr_open_since, Some(10));
             }
+
+            #[test]
+            fn starts_at_the_report_on_a_pr_open_reached_again_after_a_feedback_relaunch() {
+                let relaunched = plus(
+                    &pass(),
+                    vec![
+                        line(
+                            8,
+                            "feedback_relaunching",
+                            json!({"n": 1, "branch": "t3code/abc", "items": ["review:11"], "message": "Feedback 1 of 1"}),
+                        ),
+                        launched(9),
+                        moved(10, "pr-open", "building"),
+                    ],
+                );
+                let again = plus(
+                    &relaunched,
+                    vec![
+                        reported(20),
+                        checkout(21, BASE),
+                        command(22),
+                        passed(25),
+                        step(26, "gate-results-posted"),
+                        moved(27, "building", "pr-open"),
+                    ],
+                );
+                let seen = seen_of(&again);
+                assert_eq!(seen.pr_open_since, Some(20));
+                assert_eq!(seen.pr_open_reached_ms, Some(25));
+                let report_after_the_pass = plus(
+                    &relaunched,
+                    vec![
+                        checkout(21, BASE),
+                        command(22),
+                        passed(25),
+                        reported(26),
+                        step(27, "gate-results-posted"),
+                        moved(28, "building", "pr-open"),
+                    ],
+                );
+                let seen = seen_of(&report_after_the_pass);
+                assert_eq!(seen.pr_open_since, Some(25));
+                assert_eq!(seen.pr_open_reached_ms, Some(25));
+            }
         }
 
         mod instructor_feedback {
