@@ -550,11 +550,7 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         let state = self.ctx.view.session_state(self.session);
-        let mut slots = Slots {
-            runs_free: 0,
-            gates_free: 0,
-        };
-        self.after_pass(&seen, &log, pass, state, turn, &mut slots)
+        self.reread_after_review(&seen, &log, pass, state, turn)
     }
 
     pub(super) fn settle_review(&self, req: Req, turn: Option<u64>) -> Result<GateStep, RunError> {

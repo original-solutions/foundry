@@ -604,6 +604,10 @@ pub fn regate_branch<'a>(seen: &'a Seen, run: &RunId) -> Option<&'a str> {
 /// resume step sends it; the Factory view's slots read a run that owes one as waiting for a newer
 /// session, not as dead. `stop.rs`'s `building` skips on a wider rule (`relaunch || !sent`) of
 /// its own, which this is not.
+pub(crate) fn read_is_green(checks: &[CheckRead]) -> bool {
+    !checks.is_empty() && checks.iter().all(|check| check.state == "passed")
+}
+
 pub(crate) fn resume_owed(seen: &Seen) -> bool {
     seen.interruption
         .as_ref()
@@ -1358,9 +1362,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     continue;
                 };
                 let is = |check: &CheckRead, state: &str| check.state == state;
-                seen.checks_passed = (!checks.is_empty()
-                    && checks.iter().all(|check| is(check, "passed")))
-                .then(|| sha.to_lowercase());
+                seen.checks_passed = read_is_green(&checks).then(|| sha.to_lowercase());
                 seen.checks_passed_read = if seen.checks_passed.is_some() {
                     checks
                         .iter()

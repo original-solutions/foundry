@@ -343,8 +343,8 @@ use foundry_proto::state::{SessionState, TerminalState};
 use super::binding::{self, NOT_BOUND_CODE};
 use super::building::finish_posted_questions;
 use super::progress::{
-    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, ci_waiting_of, read_progress,
-    resume_interrupted, step_text,
+    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, ci_waiting_of, read_is_green,
+    read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
 use super::{
@@ -931,6 +931,10 @@ struct Log {
     review_passed: BTreeSet<u32>,
     posted: Option<(u32, String)>,
     reread: BTreeSet<u32>,
+    prior_wait: Option<(u64, u64)>,
+    checks_spent: Duration,
+    rereading: bool,
+    reread_since: Option<(u64, u64)>,
 }
 
 /// The state a `checks_read` line writes for `state`.
@@ -1002,9 +1006,10 @@ fn failed_names(checks: &[CheckStatus]) -> Vec<String> {
         .collect()
 }
 
+const DONE_AGAIN: &str = "the session reported the same commit again after the gate sent it back";
+
 /// What an attempt gated in CI could not read, in the stuck comment of a wait GitHub never
 /// answered.
-const DONE_AGAIN: &str = "the session reported the same commit again after the gate sent it back";
 const CI_UNREAD_PULL: &str = "the pull request";
 const CI_UNREAD_CHECKS: &str = "the required checks";
 
@@ -1196,28 +1201,11 @@ impl Log {
         }
     }
 
-    fn gated_head(&self, attempt: u32) -> Option<&str> {
-        let reqs = self
-            .all_reqs()
-            .filter(|(_, req)| req.attempt == attempt)
-            .map(|(_, req)| req.sha.as_str());
-        let ci = self
-            .ci
-            .iter()
-            .filter(|(wait, _)| wait.attempt == attempt)
-            .map(|(wait, _)| wait.sha.as_str());
-        reqs.chain(ci).last()
-    }
-
     fn checks_read(&mut self, sha: &str, checks: &[CheckRead]) {
         let Some((attempt, posted)) = &self.posted else {
             return;
         };
-        let green = !checks.is_empty()
-            && checks
-                .iter()
-                .all(|check| check.state == state_name(CheckState::Passed));
-        if green && posted.eq_ignore_ascii_case(sha) {
+        if read_is_green(checks) && posted.eq_ignore_ascii_case(sha) {
             self.reread.insert(*attempt);
         }
     }
@@ -1366,13 +1354,31 @@ impl Log {
                     // The wait for the checks begins with the attempt: a takeover restarts it with a
                     // `checks-waiting` step, as the wait after a local gate's pass does.
                     self.checks_wait = Some(wait.since);
+                    self.prior_wait = None;
+                    self.checks_spent = Duration::ZERO;
+                    self.rereading = false;
+                    self.reread_since = None;
                     self.ci.push((wait, self.gates.reqs.len()));
                 }
             }
             Step::ChecksWaiting { generation, ms } => {
-                self.checks_wait = Some((generation, ms));
+                self.prior_wait = self.checks_wait.replace((generation, ms));
+                if self.rereading {
+                    self.reread_since = Some((generation, ms));
+                }
             }
-            Step::GatePassed { .. } => self.checks_wait = None,
+            Step::GatePassed { .. } => {
+                self.checks_spent = self
+                    .checks_wait
+                    .and_then(|(generation, ms)| {
+                        super::time_waited(self.prior_wait, generation, ms)
+                    })
+                    .unwrap_or_default();
+                self.checks_wait = None;
+                self.prior_wait = None;
+                self.rereading = false;
+                self.reread_since = None;
+            }
             Step::GateHeadMoved { attempt, .. } => {
                 self.queued_now = None;
                 self.moved.insert(attempt);
@@ -1593,6 +1599,7 @@ impl Log {
                     .find(|(_, req)| req.k == k)
                     .map(|(_, req)| (req.attempt, req.sha.clone()));
                 self.posted = posted;
+                self.rereading = true;
             }
         }
     }
@@ -1620,6 +1627,14 @@ impl Log {
             .iter()
             .rev()
             .find(|req| req.session && req.attempt == attempt)
+    }
+
+    fn setup_req(&self, attempt: u32) -> Option<&Req> {
+        self.gates
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| !req.session && req.attempt == attempt)
     }
 
     /// The attempt gated in CI that no gate but a gate session has been requested since: the one
@@ -2257,6 +2272,9 @@ impl Gate<'_, '_> {
             return self.send_back(owed.attempt, kind, turn);
         }
         match pass {
+            Some(pass) if self.rereads(&log, &pass) => {
+                self.reread_after_review(&seen, &log, &pass, state, turn)
+            }
             Some(pass) => self.after_pass(&seen, &log, &pass, state, turn, slots),
             None => {
                 let Some(state) = state else {
@@ -2345,7 +2363,11 @@ impl Gate<'_, '_> {
                 "the project config names no gate command".into(),
             ));
         }
-        if latest > 0 && attempt == latest + 1 && self.done_again(seen, log, latest, &head) {
+        if latest > 0
+            && attempt == latest + 1
+            && self.done_again(seen, log, latest, &head)
+            && self.tip_is(&pull, &head)?
+        {
             let spend = log
                 .tally(attempt)
                 .spend(gate_spend::Event::DoneAgain, &self.ctx.config.limits);
@@ -3281,17 +3303,10 @@ impl Gate<'_, '_> {
         };
         let local_session =
             self.ctx.config.review_gate && !ci && log.session_req(pass.attempt).is_some();
-        let reread = self.rereads(log, pass);
         let wanted = !required.is_empty()
             && !local_session
-            && (reread || seen.checks_passed.as_deref() != Some(&pass.sha));
-        let pull = match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
-            Ok(pull) => pull,
-            Err(error) if reread => {
-                return self.ci_unread(log, pass.attempt, CI_UNREAD_PULL, error);
-            }
-            Err(error) => return Err(error.into()),
-        };
+            && seen.checks_passed.as_deref() != Some(&pass.sha);
+        let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
         // The binding is not looked at again after a recorded pass, as in the runner (gating.ts,
         // `gate`); only a moved head is gated again (the spec's one departure here).
         let Some(pull) = pull.filter(|pull| pull.open) else {
@@ -3310,9 +3325,6 @@ impl Gate<'_, '_> {
             return self.reviewed_or_finished(pass, turn, slots);
         }
         let attempt = pass.attempt;
-        if reread && pull.mergeable == Mergeable::Conflicting {
-            return self.conflicted(seen, attempt, pull, turn);
-        }
         // A failed check of a pass gated in CI is also its failing line, as in its wait.
         let lines_of = |failed: Vec<String>| if ci { failed } else { Vec::new() };
         // A decision on record stands.
@@ -3335,22 +3347,14 @@ impl Gate<'_, '_> {
         {
             return self.checks_ran_out(timed.missing);
         }
-        let checks = if reread {
-            let tracker = self.ctx.tracker()?;
-            match tracker.actions_checks(self.ctx.repo(), &pass.sha, required) {
-                Ok(checks) => checks,
-                Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
-            }
-        } else {
-            self.read_checks(ci, &pass.sha, required)?
-        };
+        let checks = self.read_checks(ci, &pass.sha, required)?;
         let read = checks_read(&pass.sha, &checks, ci);
         match checks_say(&checks) {
             ChecksSay::Failed => {
                 // On a pass gated in CI, as in its wait, a push that landed after the pull
                 // request was read wins over the old head's cancelled runs.
                 if let Some(wait) = log.ci_of(attempt)
-                    && let Some(step) = self.ci_reread(seen, log, wait)?
+                    && let Some(step) = self.ci_reread(seen, log, &self.checks_budget(log), wait)?
                 {
                     return Ok(step);
                 }
@@ -3361,28 +3365,36 @@ impl Gate<'_, '_> {
                 self.record(read, "required-checks-read", attempt)?;
                 self.reviewed_or_finished(pass, turn, slots)
             }
-            ChecksSay::Waiting => self.checks_pending(log, attempt, &checks, read),
+            ChecksSay::Waiting => {
+                self.checks_pending(&self.checks_budget(log), attempt, &checks, read)
+            }
         }
     }
 
     fn done_again(&self, seen: &Seen, log: &Log, prev: u32, head: &str) -> bool {
-        let sent_back = |kind: Kind| {
-            matches!(
-                kind,
-                Kind::Receipt | Kind::Checks | Kind::Command | Kind::Review
-            )
+        if !self.ctx.config.review_gate || !seen.sent_back_attempts.contains(&prev) {
+            return false;
+        }
+        let Some(kind) = log.failing.get(&prev).and_then(|kind| Kind::of(kind)) else {
+            return false;
         };
-        self.ctx.config.review_gate
-            && seen.sent_back_attempts.contains(&prev)
-            && log.session_req(prev).is_some()
-            && log
-                .failing
-                .get(&prev)
-                .and_then(|kind| Kind::of(kind))
-                .is_some_and(sent_back)
-            && log
-                .gated_head(prev)
-                .is_some_and(|gated| gated.eq_ignore_ascii_case(head))
+        let session = log.session_req(prev);
+        let setup = log.setup_req(prev).filter(|_| !log.is_ci(prev));
+        let evidence = match kind {
+            Kind::Receipt | Kind::Review => session,
+            Kind::Checks => session.or(setup),
+            Kind::Command => setup,
+            Kind::Conflict => None,
+        };
+        evidence.is_some_and(|req| req.sha.eq_ignore_ascii_case(head))
+    }
+
+    fn tip_is(&self, pull: &PullRequest, head: &str) -> Result<bool, RunError> {
+        let tip = self
+            .ctx
+            .tracker()?
+            .branch_tip(self.ctx.repo(), &pull.head_ref)?;
+        Ok(tip.eq_ignore_ascii_case(head))
     }
 
     fn rereads(&self, log: &Log, pass: &PassRecord) -> bool {

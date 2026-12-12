@@ -16,7 +16,7 @@ use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::messages;
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt::{self, Verdict};
-use crate::factory::runs::progress::{CiWaiting, Seen};
+use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen};
 use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_id};
 use crate::factory::worker::{CreateWorkspace, FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
@@ -27,6 +27,11 @@ pub(super) struct Gated {
     pub(super) sha: String,
     pub(super) base: String,
     pub(super) setup_output: Option<String>,
+}
+
+pub(super) struct Budget {
+    since: Option<(u64, u64)>,
+    limit: Duration,
 }
 
 impl From<&CiWaiting> for Gated {
@@ -83,11 +88,12 @@ impl Gate<'_, '_> {
         if let Some(step) = self.resume_session_stuck(log, attempt)? {
             return Ok(step);
         }
+        let budget = self.checks_budget(log);
         let pull = match pull {
             Some(pull) => Some(pull),
-            None => match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
+            None => match self.read_pull(&budget, attempt)? {
                 Ok(pull) => pull,
-                Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_PULL, error),
+                Err(step) => return Ok(step),
             },
         };
         let Some(pull) = pull else {
@@ -102,13 +108,116 @@ impl Gate<'_, '_> {
         if let Some(step) = self.finish_exhausted_session_could_not_run(log, attempt)? {
             return Ok(step);
         }
-        if let Some(step) = self.ci_moved(seen, log, wait, &pull)? {
+        if let Some(step) = self.ci_moved(seen, log, &budget, wait, &pull)? {
             return Ok(step);
         }
         if let Some(step) = self.gate_session(log, &wait.into(), &pull, turn, slots)? {
             return Ok(step);
         }
         let state = self.ctx.view.session_state(self.session);
+        let required = &self.ctx.config.required_checks;
+        let (checks, read) =
+            match self.read_ci(seen, log, &budget, wait, required, &pull, state, turn)? {
+                Err(step) => return Ok(step),
+                Ok(passed) => passed,
+            };
+        if !pull.is_draft && !seen.ready_outside {
+            self.record(
+                Event::PrReadyOutside {
+                    pr: self.pr,
+                    by: None,
+                },
+                "pr-ready-outside",
+                attempt,
+            )?;
+        }
+        let lines: Vec<(String, i32)> =
+            checks.iter().map(|check| (check.name.clone(), 0)).collect();
+        self.ci_lines(attempt, &lines)?;
+        if !seen.passed_attempts.contains(&attempt) {
+            if self.ctx.config.review_gate {
+                let generation = self.ctx.held()?;
+                let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
+                self.write(
+                    &Step::ChecksWaiting {
+                        generation,
+                        ms: now,
+                    },
+                    "checks-waiting",
+                    Some(attempt),
+                )?;
+            }
+            self.write(
+                &Step::GatePassed {
+                    sha: wait.sha.clone(),
+                    n: u32::try_from(lines.len()).unwrap_or(u32::MAX),
+                },
+                "gate-passed",
+                Some(attempt),
+            )?;
+        }
+        self.record(read, "required-checks-read", attempt)?;
+        let (seen, log) = self.fresh()?;
+        let pass = seen
+            .pass
+            .clone()
+            .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
+        self.after_pass(&seen, &log, &pass, state, turn, slots)
+    }
+
+    pub(super) fn reread_after_review(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        pass: &PassRecord,
+        state: Option<SessionState>,
+        turn: Option<u64>,
+    ) -> Result<GateStep, RunError> {
+        let attempt = pass.attempt;
+        let wait = log
+            .ci_of(attempt)
+            .ok_or_else(|| RunError::Invalid("the CI wait is not on record".into()))?;
+        let budget = self.reread_budget(log);
+        let pull = match self.read_pull(&budget, attempt)? {
+            Ok(pull) => pull,
+            Err(step) => return Ok(step),
+        };
+        let Some(pull) = pull.filter(|pull| pull.open) else {
+            return self.finish_pass(pass, false);
+        };
+        let head = pull.head_sha.to_lowercase();
+        if head != pass.sha {
+            if let Some(step) = self.drop_reviews(pass, &head, log)? {
+                return Ok(step);
+            }
+            return self.head_moved(attempt, &pull, log, Move::Spent);
+        }
+        let required = match &self.ctx.config.required_checks {
+            names if names.is_empty() => &log.ci_passed_checks(attempt),
+            names => names,
+        };
+        match self.read_ci(seen, log, &budget, wait, required, &pull, state, turn)? {
+            Err(step) => Ok(step),
+            Ok((_, read)) => {
+                self.record(read, "required-checks-read", attempt)?;
+                self.finish_pass(pass, true)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_ci(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        budget: &Budget,
+        wait: &CiWaiting,
+        required: &[String],
+        pull: &PullRequest,
+        state: Option<SessionState>,
+        turn: Option<u64>,
+    ) -> Result<Result<(Vec<CheckStatus>, Event), GateStep>, RunError> {
+        let attempt = wait.attempt;
         if let Some(failed) = seen
             .checks_failed
             .as_ref()
@@ -119,76 +228,83 @@ impl Gate<'_, '_> {
                 .iter()
                 .map(|check| check.name.clone())
                 .collect();
-            return self.checks_failed(attempt, pull, state, turn, None, &names);
+            let step = self.checks_failed(attempt, pull.clone(), state, turn, None, &names)?;
+            return Ok(Err(step));
         }
         if let Some(timed) = seen
             .checks_timed_out
             .as_ref()
             .filter(|timed| timed.attempt == Some(attempt))
         {
-            return self.checks_ran_out(timed.missing);
+            return self.checks_ran_out(timed.missing).map(Err);
         }
         if pull.mergeable == Mergeable::Conflicting {
-            return self.conflicted(seen, attempt, pull, turn);
+            return self.conflicted(seen, attempt, pull.clone(), turn).map(Err);
         }
-        let required = &self.ctx.config.required_checks;
         let checks = match self
             .ctx
             .tracker()?
             .actions_checks(self.ctx.repo(), &wait.sha, required)
         {
             Ok(checks) => checks,
-            Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
+            Err(error) => {
+                return self
+                    .ci_unread(budget, attempt, CI_UNREAD_CHECKS, error)
+                    .map(Err);
+            }
         };
         let read = checks_read(&wait.sha, &checks, true);
-        match checks_say(&checks) {
+        let step = match checks_say(&checks) {
+            ChecksSay::Passed => return Ok(Ok((checks, read))),
             ChecksSay::Failed => {
-                if let Some(step) = self.ci_reread(seen, log, wait)? {
-                    return Ok(step);
+                if let Some(step) = self.ci_reread(seen, log, budget, wait)? {
+                    return Ok(Err(step));
                 }
                 let names = failed_names(&checks);
-                self.checks_failed(attempt, pull, state, turn, Some(read), &names)
+                self.checks_failed(attempt, pull.clone(), state, turn, Some(read), &names)?
             }
-            ChecksSay::Passed => {
-                if !pull.is_draft && !seen.ready_outside {
-                    self.record(
-                        Event::PrReadyOutside {
-                            pr: self.pr,
-                            by: None,
-                        },
-                        "pr-ready-outside",
-                        attempt,
-                    )?;
-                }
-                let lines: Vec<(String, i32)> =
-                    checks.iter().map(|check| (check.name.clone(), 0)).collect();
-                self.ci_lines(attempt, &lines)?;
-                if !seen.passed_attempts.contains(&attempt) {
-                    self.write(
-                        &Step::GatePassed {
-                            sha: wait.sha.clone(),
-                            n: u32::try_from(lines.len()).unwrap_or(u32::MAX),
-                        },
-                        "gate-passed",
-                        Some(attempt),
-                    )?;
-                }
-                self.record(read, "required-checks-read", attempt)?;
-                let (seen, log) = self.fresh()?;
-                let pass = seen
-                    .pass
-                    .clone()
-                    .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
-                self.after_pass(&seen, &log, &pass, state, turn, slots)
-            }
-            ChecksSay::Waiting => self.checks_pending(log, attempt, &checks, read),
+            ChecksSay::Waiting => self.checks_pending(budget, attempt, &checks, read)?,
+        };
+        Ok(Err(step))
+    }
+
+    fn read_pull(
+        &self,
+        budget: &Budget,
+        attempt: u32,
+    ) -> Result<Result<Option<PullRequest>, GateStep>, RunError> {
+        match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
+            Ok(pull) => Ok(Ok(pull)),
+            Err(error) => self
+                .ci_unread(budget, attempt, CI_UNREAD_PULL, error)
+                .map(Err),
         }
+    }
+
+    pub(super) fn checks_budget(&self, log: &Log) -> Budget {
+        Budget {
+            since: log.checks_wait,
+            limit: self.checks_limit(),
+        }
+    }
+
+    fn reread_budget(&self, log: &Log) -> Budget {
+        Budget {
+            since: log.reread_since,
+            limit: self.checks_limit().saturating_sub(log.checks_spent),
+        }
+    }
+
+    fn checks_limit(&self) -> Duration {
+        let minutes = self.ctx.config.limits.checks_minutes;
+        Duration::from_secs(minutes.saturating_mul(60))
     }
 
     fn ci_moved(
         &self,
         seen: &Seen,
         log: &Log,
+        budget: &Budget,
         wait: &CiWaiting,
         pull: &PullRequest,
     ) -> Result<Option<GateStep>, RunError> {
@@ -202,7 +318,7 @@ impl Gate<'_, '_> {
             return Ok(Some(step));
         }
         if self.ctx.config.review_gate {
-            return self.ci_head_moved(seen, log, wait, pull).map(Some);
+            return self.ci_head_moved(seen, log, budget, wait, pull).map(Some);
         }
         Ok(Some(self.head_moved(
             wait.attempt,
@@ -216,6 +332,7 @@ impl Gate<'_, '_> {
         &self,
         seen: &Seen,
         log: &Log,
+        budget: &Budget,
         wait: &CiWaiting,
         pull: &PullRequest,
     ) -> Result<GateStep, RunError> {
@@ -238,7 +355,7 @@ impl Gate<'_, '_> {
             .actions_checks(self.ctx.repo(), &wait.sha, required)
         {
             Ok(checks) => checks,
-            Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
+            Err(error) => return self.ci_unread(budget, attempt, CI_UNREAD_CHECKS, error),
         };
         let kind = if checks_pending_after_move(&checks) {
             Move::Free
@@ -283,28 +400,25 @@ impl Gate<'_, '_> {
         &self,
         seen: &Seen,
         log: &Log,
+        budget: &Budget,
         wait: &CiWaiting,
     ) -> Result<Option<GateStep>, RunError> {
-        let now = match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
+        let now = match self.read_pull(budget, wait.attempt)? {
             Ok(Some(now)) => now,
             Ok(None) => return Err(gone()),
-            Err(error) => {
-                return self
-                    .ci_unread(log, wait.attempt, CI_UNREAD_PULL, error)
-                    .map(Some);
-            }
+            Err(step) => return Ok(Some(step)),
         };
-        self.ci_moved(seen, log, wait, &now)
+        self.ci_moved(seen, log, budget, wait, &now)
     }
 
-    pub(super) fn ci_unread(
+    fn ci_unread(
         &self,
-        log: &Log,
+        budget: &Budget,
         attempt: u32,
         what: &str,
         error: TrackerError,
     ) -> Result<GateStep, RunError> {
-        if !self.wait_ran_out(log, attempt)? {
+        if !self.wait_ran_out(budget, attempt)? {
             return Err(error.into());
         }
         let minutes = self.ctx.config.limits.checks_minutes;
@@ -314,12 +428,8 @@ impl Gate<'_, '_> {
         )
     }
 
-    fn wait_ran_out(&self, log: &Log, attempt: u32) -> Result<bool, RunError> {
-        let minutes = self.ctx.config.limits.checks_minutes;
-        let since = log
-            .checks_wait
-            .or_else(|| log.ci_of(attempt).map(|wait| wait.since));
-        let waited = match self.wait_reading(since)? {
+    fn wait_ran_out(&self, budget: &Budget, attempt: u32) -> Result<bool, RunError> {
+        let waited = match self.wait_reading(budget.since)? {
             Ok(waited) => waited,
             Err((generation, now)) => {
                 self.write(
@@ -333,17 +443,17 @@ impl Gate<'_, '_> {
                 Duration::ZERO
             }
         };
-        Ok(waited >= Duration::from_secs(minutes.saturating_mul(60)))
+        Ok(waited >= budget.limit)
     }
 
     pub(super) fn checks_pending(
         &self,
-        log: &Log,
+        budget: &Budget,
         attempt: u32,
         checks: &[CheckStatus],
         read: Event,
     ) -> Result<GateStep, RunError> {
-        if !self.wait_ran_out(log, attempt)? {
+        if !self.wait_ran_out(budget, attempt)? {
             return Ok(GateStep::ChecksPending);
         }
         let missing = checks
