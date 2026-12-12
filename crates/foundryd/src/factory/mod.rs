@@ -4564,6 +4564,47 @@ mod tests {
             assert!(!generations.read_once);
         }
 
+        fn stored_by(store: &Arc<Mutex<Store>>, writer: MachineId) -> u64 {
+            store
+                .lock()
+                .unwrap()
+                .highest_factory_version(writer)
+                .unwrap()
+                .unwrap()
+        }
+
+        #[test]
+        fn each_writer_is_read_again_only_above_what_it_had_stored_when_a_read_began() {
+            let (_dir, store) = open_store();
+            a_run_event_at(&store, 3, 7);
+            let mut generations = EventGenerations::default();
+            generations.read(&store, "rawphp/softfac").unwrap();
+            generations.read(&store, "rawphp/softfac").unwrap();
+            let first = stored_by(&store, me());
+            assert_eq!(generations.marks, BTreeMap::from([(me(), first)]));
+            a_run_event_at(&store, 5, 11);
+            let later = stored_by(&store, me());
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 11);
+            assert_eq!(generations.marks, BTreeMap::from([(me(), later)]));
+            a_run_event_at(&store, 6, 13);
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 13);
+        }
+
+        #[test]
+        fn a_writer_whose_events_could_not_be_read_keeps_its_mark_and_is_read_again() {
+            let (dir, store) = open_store();
+            a_run_event_at(&store, 3, 7);
+            let other = MachineId(uuid::Uuid::from_u128(0x2));
+            let mut generations = EventGenerations::default();
+            generations.read(&store, "rawphp/softfac").unwrap();
+            unreadable_run_event(&dir.path().join("foundry.db"), 4);
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert!(!generations.marks.contains_key(&other));
+            assert_eq!(generations.marks.get(&me()), Some(&stored_by(&store, me())));
+        }
+
         struct Masked(Arc<FakeHost>);
 
         impl Host for Masked {
