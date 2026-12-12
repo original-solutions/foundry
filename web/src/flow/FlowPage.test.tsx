@@ -960,6 +960,30 @@ describe("flow PR reads", () => {
     expect(reads("w1")).toBe(1);
   });
 
+  it("reads a PR again after a minute when a version-change read fails after a success, and keeps the card on its last known PR meanwhile", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answers = 0;
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => (answers++ === 1 ? json(503, { error: "offline" }) : json(200, shipping())) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    const column = (name: string) => screen.getByRole("region", { name });
+    await renderApp(<Harness />, "/flow");
+    expect(await within(column("Ready for merge")).findByRole("article", { name: "first" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Bump" }));
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    await act(async () => {});
+    expect(within(column("Ready for merge")).getByRole("article", { name: "first" })).toBeDefined();
+    expect(screen.queryByText("PR read failed")).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await waitFor(() => expect(reads("w1")).toBe(3));
+    await act(async () => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    expect(reads("w1")).toBe(3);
+    expect(within(column("Ready for merge")).getByRole("article", { name: "first" })).toBeDefined();
+  });
+
   it("does not read a successful PR again when a minute passes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
