@@ -1556,10 +1556,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // host not yet made holds none, so the pass takes one for it to be made with.
             return self.gate(&ctx, run, unmade);
         }
-        if k.seen.stop_requested
-            && matches!(state, Some(State::Building | State::Stuck))
-            && let Some(said) = self.stop_by_hand(&ctx, run)?
-        {
+        if let Some(said) = self.stop_by_hand(&ctx, k)? {
             return Ok(said);
         }
         if let Some(said) = self.time_limit(&ctx, k)? {
@@ -1616,12 +1613,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 if gated {
                     said = format!("{said}; {}", self.gate(&ctx, run, true)?);
                 }
-                let under_way = if gated {
-                    gating::gate_running(&self.ledger.read(run)?)
-                } else {
-                    gating::gate_running(&k.events)
-                };
-                if !under_way {
+                if !gated && !gating::gate_running(&k.events) {
                     let forwarded = feedback::forward(&ctx, run)?;
                     if forwarded.comments > 0 || forwarded.body_edit {
                         said = format!("{said}; forwarded {forwarded:?}");
@@ -1639,11 +1631,14 @@ impl<'a, 'w> Pass<'a, 'w> {
     fn stop_by_hand(
         &mut self,
         ctx: &RunContext<'_>,
-        run: &RunId,
+        k: &Known,
     ) -> Result<Option<String>, RunError> {
-        Ok(match stop::advance(ctx, run)? {
+        if !k.seen.stop_requested || !matches!(k.info.state, Some(State::Building | State::Stuck)) {
+            return Ok(None);
+        }
+        Ok(match stop::advance(ctx, &k.info.id)? {
             StopStep::Skipped { .. } => None,
-            StopStep::GateHolds => Some(self.gate(ctx, run, true)?),
+            StopStep::GateHolds => Some(self.gate(ctx, &k.info.id, true)?),
             StopStep::Stuck { .. } => Some("stuck: stopped by hand".into()),
             other => Some(format!("stop: {other:?}")),
         })
@@ -1711,10 +1706,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             gates_free: 0,
         };
         if feedback::round_pending(&k.events) {
-            if k.seen.stop_requested
-                && matches!(k.info.state, Some(State::Building | State::Stuck))
-                && let Some(said) = self.stop_by_hand(&ctx, run)?
-            {
+            if let Some(said) = self.stop_by_hand(&ctx, k)? {
                 return Ok(said);
             }
             if k.info.state == Some(State::Building)
