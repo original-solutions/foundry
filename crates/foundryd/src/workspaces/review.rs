@@ -3129,11 +3129,12 @@ exit 0
             assert_eq!(child_mode(&f, "prepare", "tok-from-env"), Some(0));
             assert_eq!(child_mode(&f, "review", "tok-from-env"), Some(0));
             assert_eq!(child_mode(&f, "post", "tok-from-env"), Some(0));
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             assert_eq!(f.call_file(0, "token").as_deref(), Some("tok-from-env"));
             assert_eq!(f.call_file(1, "token").as_deref(), Some("unset"));
             assert_eq!(f.call_file(1, "ghtoken").as_deref(), Some("unset"));
             assert_eq!(f.call_file(2, "token").as_deref(), Some("tok-from-env"));
+            assert_eq!(f.call_file(3, "token").as_deref(), Some("tok-from-env"));
         }
 
         #[test]
@@ -3149,7 +3150,7 @@ exit 0
             );
             assert_eq!(printed, expected);
             assert_eq!(f.result_file(), expected);
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             let out = ".factory/review-out".to_string();
             let expected_call: Vec<String> = [
                 "-P",
@@ -3168,7 +3169,7 @@ exit 0
             .into_iter()
             .map(str::to_string)
             .collect();
-            assert_eq!(f.calls()[2], expected_call);
+            assert_eq!(f.calls()[3], expected_call);
         }
 
         #[test]
@@ -3326,6 +3327,234 @@ exit 0
                 assert!(
                     printed.contains("last: review-gate: open round 3"),
                     "{printed}"
+                );
+            }
+        }
+
+        mod post_reads_state_again {
+            use super::*;
+
+            fn second_workspace(f: &Fixture) -> Fixture {
+                let root = tempfile::tempdir().unwrap();
+                let ws = root.path().join("ws");
+                git(
+                    &f.ws,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "--detach",
+                        ws.to_str().unwrap(),
+                        &f.head,
+                    ],
+                );
+                Fixture {
+                    _root: root,
+                    ws,
+                    stub: f.stub.clone(),
+                    python: f.python.clone(),
+                    checkout: f.checkout.clone(),
+                    head: f.head.clone(),
+                }
+            }
+
+            fn saved_round(head: &str, status: &str, score: u64, findings: Value) -> String {
+                json!({
+                    "round": 1,
+                    "head": head,
+                    "tool_version": "1",
+                    "findings": findings,
+                    "reopened": [],
+                    "score": score,
+                    "status": status,
+                    "comment": URL,
+                })
+                .to_string()
+            }
+
+            #[test]
+            fn two_rounds_of_one_head_post_once_and_the_second_names_the_first() {
+                let first = fixture();
+                first.done();
+                let second = second_workspace(&first);
+                assert_eq!(go(&first, Mode::Prepare).0, 0);
+                assert_eq!(go(&second, Mode::Prepare).0, 0);
+                assert_eq!(go(&first, Mode::Review).0, 0);
+                let (code, posted) = go(&first, Mode::Post);
+                assert_eq!(code, 0);
+                first.canned(
+                    "pr-state.out",
+                    &saved_round(&first.head, "done", 5, json!([])),
+                );
+                assert_eq!(go(&second, Mode::Review).0, 0);
+                let (code, printed) = go(&second, Mode::Post);
+                assert_eq!(code, 0);
+                assert_eq!(
+                    first.subs(),
+                    [
+                        "pr-state", "pr-state", "review", "pr-state", "post", "review", "pr-state"
+                    ]
+                );
+                assert_eq!(printed, posted);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                        head = first.head
+                    )
+                );
+                assert_eq!(second.result_file(), printed);
+                let calls = first.calls();
+                assert_eq!(calls[6], calls[0]);
+                assert_eq!(
+                    calls[6][3..],
+                    [
+                        "pr-state",
+                        "--repo",
+                        "o/r",
+                        "--pr",
+                        "7",
+                        "--poster",
+                        "factory-bot"
+                    ]
+                );
+                assert_eq!(fs::read(second.state_file()).unwrap(), b"");
+            }
+
+            #[test]
+            fn an_open_round_already_saved_on_the_head_is_ten_with_its_findings() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(
+                        &f.head,
+                        "open",
+                        3,
+                        json!([
+                            {"id": "f1", "title": "bad", "class": "c", "domain": "d", "severity": "blocker", "status": "open", "sites": [{"file": "src/a.rs", "line": 4}], "scenario": "s", "settled_reason": null, "fix": "fix it"},
+                            {"id": "f2", "title": "meh", "class": "c", "domain": "d", "severity": "nit", "status": "open", "sites": [], "scenario": "s", "settled_reason": null, "fix": "later"},
+                            {"id": "f3", "title": "old", "class": "c", "domain": "d", "severity": "action", "status": "settled", "sites": [], "scenario": "s", "settled_reason": "done"},
+                        ]),
+                    ),
+                );
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, OPEN);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {head}\nexit: 10\nreview-gate-state: none\nfinding: f1 | blocker | src/a.rs:4 | bad | fix: fix it\nlast: review-gate: open round 1 score 3/5 head {head} open 1/0 settled 1 comment {URL}\n",
+                        head = f.head
+                    )
+                );
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+            }
+
+            #[test]
+            fn a_round_saved_on_another_head_still_posts() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                let other = "0".repeat(40);
+                f.canned("pr-state.out", &saved_round(&other, "done", 5, json!([])));
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, 0);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+                assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+                assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+            }
+
+            #[test]
+            fn a_failed_read_posts_nothing_and_is_a_lost_round() {
+                for (pr_state_code, out, expected) in [
+                    (Some("1"), None, STATE_FAILED),
+                    (Some("3"), None, HANDED_OFF),
+                    (None, Some("not json"), STATE_FAILED),
+                ] {
+                    let f = fixture();
+                    f.done();
+                    reviewed(&f);
+                    if let Some(code) = pr_state_code {
+                        f.canned("pr-state.code", code);
+                    }
+                    if let Some(out) = out {
+                        f.canned("pr-state.out", out);
+                    }
+                    let (code, printed) = go(&f, Mode::Post);
+                    assert_eq!(code, expected);
+                    assert_eq!(
+                        printed,
+                        format!(
+                            "commit: {}\nexit: {expected}\nreview-gate-state: none\n",
+                            f.head
+                        )
+                    );
+                    assert_eq!(f.result_file(), printed);
+                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                    assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+                }
+            }
+
+            #[test]
+            fn a_saved_round_on_the_head_with_no_comment_posts_nothing() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                f.canned(
+                    "pr-state.out",
+                    &json!({"round": 1, "head": f.head, "findings": []}).to_string(),
+                );
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, POST_FAILED);
+                assert_eq!(
+                    printed,
+                    format!("commit: {}\nexit: 7\nreview-gate-state: none\n", f.head)
+                );
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+            }
+
+            #[test]
+            fn a_saved_round_that_is_neither_a_pass_nor_open_is_seven_with_its_last_line() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                f.canned("pr-state.out", &saved_round(&f.head, "done", 4, json!([])));
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, POST_FAILED);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {head}\nexit: 7\nreview-gate-state: none\nlast: review-gate: done round 1 score 4/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                        head = f.head
+                    )
+                );
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+            }
+
+            #[test]
+            fn the_read_carries_the_token_and_the_result_hides_it() {
+                let token = "ghs_PLANTEDREREADTOKEN0001";
+                let f = fixture();
+                f.done();
+                let path = f.ws.join(".factory/review-request.json");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, f.request().to_string()).unwrap();
+                assert_eq!(child_mode(&f, "prepare", token), Some(0));
+                assert_eq!(child_mode(&f, "review", token), Some(0));
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(&f.head, "done", 5, json!([]))
+                        .replace(URL, &format!("{URL}{token}")),
+                );
+                assert_eq!(child_mode(&f, "post", token), Some(0));
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert_eq!(f.call_file(2, "token").as_deref(), Some(token));
+                let result = f.result_file();
+                assert!(!result.contains(token), "{result}");
+                assert!(
+                    result.contains(&format!("comment {URL}[hidden]")),
+                    "{result}"
                 );
             }
         }
