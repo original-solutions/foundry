@@ -8,10 +8,10 @@
 //! store's rule), so a record relayed by anyone else is refused.
 //!
 //! A machine not heard from for [`OFFLINE_AFTER`] is offline, and [`Peers::state`] shows its
-//! sessions and terminals as unreachable. A machine is heard from when this machine takes a
-//! message from it, so one whose records this machine refuses also shows offline. An empty
-//! records message, the heartbeat, is heard without touching the store; any other is heard
-//! once it is stored.
+//! sessions and terminals as unreachable, except an ended session with a `conversation`, which
+//! keeps its state and `since`. A machine is heard from when this machine takes a message from it,
+//! so one whose records this machine refuses also shows offline. An empty records message, the
+//! heartbeat, is heard without touching the store; any other is heard once it is stored.
 //!
 //! Every store call runs on the blocking pool ([`on_store`]), so a slow disk or a busy store
 //! never stalls an async worker.
@@ -481,18 +481,18 @@ impl Peers {
             .collect()
     }
 
-    /// Every record held, from every owner, with the sessions and terminals of an offline
-    /// owner shown as unreachable. An owner with a record this build cannot read, one a newer
-    /// build wrote before a rollback, is left out with a warning so every other owner still
-    /// shows.
+    /// Every record held, from every owner, with the sessions and terminals of an offline owner
+    /// shown as unreachable, except an ended session with a `conversation`, which keeps its state
+    /// and `since`. An owner with a record this build cannot read, one a newer build wrote before a
+    /// rollback, is left out with a warning so every other owner still shows.
     pub async fn state(&self) -> Result<Vec<AnyRecord>, StoreError> {
         let online = self.online();
         let (_, records, _) = self.state_snapshot_for(&online).await?;
         Ok(records)
     }
 
-    /// Reads versions, all records (marked unreachable for offline owners), and shared settings
-    /// in a single blocking store pass.
+    /// Reads versions, all records (marked unreachable for offline owners, except an ended session
+    /// with a `conversation`), and shared settings in a single blocking store pass.
     pub(crate) async fn state_snapshot_for(
         &self,
         online: &BTreeSet<MachineId>,
