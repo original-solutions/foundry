@@ -772,6 +772,8 @@ describe("a factory run's stage", () => {
     expect(runStage({ run, step: "building", gate: true, gateTries: 1 })?.label).toBe("Gate");
     expect(runStage({ run, step: "building", gate: true, gating: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
     expect(runStage({ run, step: "pr-open", gate: true, gateTries: 1 })?.label).toBe("Gate");
+    expect(runStage({ run, step: "pr-open", gating: true, gateTries: 1 })?.label).toBe("Gate");
+    expect(runStage({ run, step: "pr-open", gate: true, gating: true, gateTries: 1 })?.label).toBe("Gate");
   });
 
   it("carries a live run's step and gate tries from its status, and names its stage on its terminals that ended", () => {

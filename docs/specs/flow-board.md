@@ -148,7 +148,7 @@ An Up next entry is blocked when its `blocked_by` is not empty. Ages are measure
 A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` stroke. From the top:
 
 1. **Head**. The project chip, then `#{issue}` in `flow-muted` linked to the issue, then `PR #{n}` in `flow-ok` linked to the pull request. Links keep these colours and underline on hover only.
-   - A run card whose run's gate workspace is on the fleet ends its head with `gate · {workspace name}` in JetBrains Mono 10 `flow-muted` on a `flow-raised` chip, right-aligned and titled `Gate workspace {workspace name}`. It shows whether or not that workspace still has sessions.
+   - A run card whose run's gate workspace is on the fleet ends its head with `gate · {workspace name}` in JetBrains Mono 10 `flow-muted` on a `flow-raised` chip, right-aligned and titled `Gate workspace {workspace name}`. It shows whether or not that workspace still has sessions. When more than one of the run's gate workspaces is on the fleet, it names the one with the highest gate number.
    - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link.
    - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text. In both cases the chip is followed by `project`, `machine` or `fleet` in `flow-muted`.
 2. **Title**. A factory run shows the issue title, a manual card its task, and an alert its title (below). Inter 13, wraps, with the line height the export gives it (18 px).

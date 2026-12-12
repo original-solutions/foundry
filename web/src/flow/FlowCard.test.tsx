@@ -175,6 +175,13 @@ describe("flow card session rows", () => {
       expect(badge?.getAttribute("title")).toBe("Gate workspace fac/42-1-g1");
     });
 
+    it("names the run's newest gate workspace in the head when an older one was left on the fleet", () => {
+      const left = { workspace: view({ id: "w8", name: "fac/42-1-g1" }), machine: studio };
+      const newest = { workspace: view({ id: "w9", name: "fac/42-1-g2" }), machine: studio };
+      const card = show(runCard(liveRun({ step: "building", gating: true }), "gate", { workspaces: [build, left, newest], terminals: [] }));
+      expect(card.querySelector("[data-gate-workspace]")?.textContent).toBe("gate · fac/42-1-g2");
+    });
+
     it("shows no gate badge on a run with only its build workspace", () => {
       const card = show(runCard(liveRun({ step: "building" }), "building", { workspaces: [build], terminals: [] }));
       expect(card.querySelector("[data-gate-workspace]")).toBeNull();

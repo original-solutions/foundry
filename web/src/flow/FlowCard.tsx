@@ -169,6 +169,14 @@ function Progress({ card, typical }: { card: Placed; typical: number | undefined
   );
 }
 
+function newestGate(names: string[]): string | undefined {
+  const gates = names.flatMap((name) => {
+    const gate = gateWorkspace(name);
+    return gate ? [{ name, gate: gate.gate }] : [];
+  });
+  return gates.reduce<{ name: string; gate: number } | undefined>((best, g) => (best === undefined || g.gate > best.gate ? g : best), undefined)?.name;
+}
+
 function issueOf(card: Placed, projects: Project[]): { issue: number; url?: string } | undefined {
   if (card.issue !== undefined) return { issue: card.issue, url: card.issueUrl };
   if (card.kind !== "manual") return undefined;
@@ -199,7 +207,7 @@ export function Head({ card, projects }: { card: Placed; projects: Project[] }) 
   const chip = project && <span className={`rounded px-1 font-flow-mono text-[10px] font-medium ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
   const alert = card.kind === "alert" ? card.items[0] : undefined;
   if (alert) return <AlertHead item={alert} projectChip={chip} />;
-  const gate = card.kind === "run" ? card.workspaces.find((w) => gateWorkspace(w.workspace.name) !== undefined)?.workspace.name : undefined;
+  const gate = card.kind === "run" ? newestGate(card.workspaces.map((w) => w.workspace.name)) : undefined;
   return (
     <div className="flex items-center gap-2">
       {chip}
