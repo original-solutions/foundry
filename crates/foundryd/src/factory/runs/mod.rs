@@ -1598,16 +1598,8 @@ pub fn abandon(
 const LABEL_REMOVED_CODE: &str = "label-removed";
 const ASSIGNEE_CHANGED_CODE: &str = "assignee-changed";
 
-pub(super) fn orphaned(
-    ctx: &RunContext<'_>,
-    state: Option<State>,
-    detail: &IssueDetail,
-) -> Option<&'static str> {
-    let held = match detail.state {
-        Some(State::Triage | State::Building) => true,
-        Some(State::Ready) => state.is_none(),
-        _ => false,
-    };
+pub(super) fn orphaned(ctx: &RunContext<'_>, detail: &IssueDetail) -> Option<&'static str> {
+    let held = matches!(detail.state, Some(State::Triage | State::Building));
     let identity = ctx.project.identity();
     if !held {
         Some(LABEL_REMOVED_CODE)

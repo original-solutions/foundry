@@ -1051,7 +1051,7 @@ fn time_limit_at(
     }
     if matches!(seen.state, None | Some(State::Triage)) {
         let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
-        if let Some(code) = orphaned(ctx, seen.state, &detail) {
+        if let Some(code) = orphaned(ctx, &detail) {
             wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code, &detail)?;
             return Ok(LimitStep::Abandoned);
         }

@@ -629,17 +629,12 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         };
     }
     // An issue put back to `ready` that the claim can take is the claim's, and so is a begun
-    // path; one it cannot take, while a person holds it or it is postponed, is wound up here.
+    // path; one it cannot take (assigned, postponed or blocked) is wound up here.
     if detail.state == Some(State::Ready) {
-        let claimable = detail.assignees.is_empty()
-            && !detail
-                .labels
-                .iter()
-                .any(|label| label.eq_ignore_ascii_case(POSTPONED));
         let begun = seen.stuck.is_some() || super::recorded_decision(run, &seen)?.is_some();
-        if !claimable
-            && !begun
-            && let Some(code) = orphaned(ctx, seen.state, &detail)
+        if !begun
+            && !claim_can_take(ctx, &detail)?
+            && let Some(code) = orphaned(ctx, &detail)
         {
             return released_orphan(ctx, run, &seen, code, &detail);
         }
@@ -655,7 +650,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     let ours =
         detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
     if (seen.state == Some(State::Triage) || claimed_label)
-        && let Some(code) = orphaned(ctx, seen.state, &detail)
+        && let Some(code) = orphaned(ctx, &detail)
     {
         return released_orphan(ctx, run, &seen, code, &detail);
     }
@@ -724,6 +719,20 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     build(ctx, run, &seen, &detail, &events, &mut at)
 }
 
+fn claim_can_take(ctx: &RunContext<'_>, detail: &IssueDetail) -> Result<bool, RunError> {
+    let postponed = detail
+        .labels
+        .iter()
+        .any(|label| label.eq_ignore_ascii_case(POSTPONED));
+    if postponed || !detail.assignees.is_empty() {
+        return Ok(false);
+    }
+    let blockers = ctx
+        .tracker()?
+        .text_blockers(ctx.repo(), detail.number, &detail.body)?;
+    Ok(blockers.is_empty())
+}
+
 fn holds_claim_label(labels: &[String]) -> bool {
     labels.iter().any(|label| {
         matches!(
@@ -753,8 +762,6 @@ fn release_cut_short_claim(
     })
 }
 
-/// Finishes the stuck path or the withdraw the run's ledger shows begun, if it does. `None`
-/// when the run has begun neither. A decision to give up that is in the ledger stands.
 fn released_orphan(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -771,6 +778,8 @@ fn released_orphan(
     })
 }
 
+/// Finishes the stuck path or the withdraw the run's ledger shows begun, if it does. `None`
+/// when the run has begun neither. A decision to give up that is in the ledger stands.
 fn finish_begun_path(
     ctx: &RunContext<'_>,
     run: &RunId,
