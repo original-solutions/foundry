@@ -2387,6 +2387,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                         })
                         .map(|events| read_progress(&events))
                         .ok();
+                    let title = Some(done.run.title.clone())
+                        .filter(|title| !title.is_empty())
+                        .or_else(|| {
+                            Some(self.title(done.run.run.issue())).filter(|title| !title.is_empty())
+                        });
                     self.results.held_up.push(HeldUp {
                         run: done.run.run.clone(),
                         kind,
@@ -2402,7 +2407,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
                         machine: progress.as_ref().and_then(stuck_machine),
                         held_since: progress.as_ref().and_then(|seen| held_since(kind, seen)),
-                        title: Some(done.run.title.clone()).filter(|title| !title.is_empty()),
+                        title,
                     });
                 }
             }

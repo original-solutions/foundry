@@ -2015,6 +2015,27 @@ mod flow_board_fields {
         }
 
         #[test]
+        fn a_confirmed_stuck_run_is_held_since_its_newest_stuck_and_named_by_its_issue() {
+            let mut rig = Rig::new();
+            let stuck = Event::Stuck {
+                reason: "no".into(),
+                branch: None,
+                commits_ahead: None,
+            };
+            let (run, newest) = held_live(&mut rig, "factory:stuck", State::Stuck, &stuck);
+            stamped(
+                &rig,
+                &run,
+                &Event::StepChanged {
+                    step: format!("approved {LABELED_AT}"),
+                },
+            );
+            let held = held_of(&mut rig, &run);
+            assert_eq!(held.held_since, Some(newest), "{held:?}");
+            assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
+        }
+
+        #[test]
         fn a_live_needs_info_run_is_held_since_its_newest_questions() {
             let mut rig = Rig::new();
             let asked = Event::QuestionsPosted {
@@ -2096,11 +2117,11 @@ mod flow_board_fields {
         }
 
         #[test]
-        fn a_finished_held_up_run_with_no_title_names_none() {
+        fn a_finished_held_up_run_with_no_title_is_named_by_its_issue() {
             let mut rig = Rig::new();
             let (run, _) = finished_held(&mut rig, None);
             let held = held_of(&mut rig, &run);
-            assert_eq!(held.title, None, "{held:?}");
+            assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
         }
 
         #[test]
@@ -9123,7 +9144,7 @@ mod the_held_up_runs_of_the_status {
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
-                title: None,
+                title: Some("Issue 5".into()),
             }]
         );
     }
@@ -9147,7 +9168,7 @@ mod the_held_up_runs_of_the_status {
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
                 held_since: said_at(&rig, &run, "questions_posted"),
-                title: None,
+                title: Some("Issue 5".into()),
             }]
         );
     }
@@ -9174,7 +9195,7 @@ mod the_held_up_runs_of_the_status {
                 approved_at: None,
                 machine: None,
                 held_since: None,
-                title: None,
+                title: Some("Issue 5".into()),
             }]
         );
     }
@@ -9880,7 +9901,7 @@ mod the_held_up_runs_of_the_status {
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
-                title: None,
+                title: Some("Issue 300".into()),
             }]
         );
     }
@@ -16240,7 +16261,7 @@ mod pass_routing_recovery {
         assert_eq!(held.retryable, retryable, "{held:?}");
         assert!(held.held_since.is_some(), "{held:?}");
         assert_eq!(held.held_since, stuck_ms, "{held:?}");
-        assert_eq!(held.title, None, "{held:?}");
+        assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
     }
 
     fn unconfirmed_in_triage(rig: &Rig) -> RunId {
