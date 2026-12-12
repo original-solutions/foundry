@@ -539,12 +539,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // A step that ran before the panic may have recorded a run that holds a slot: the
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
-            if let Ok(known) = known_of(world.ledger, &world.project.repo) {
-                world.book.finish(
-                    ticket,
-                    Pass::holding(&known, Some(world.view), Some(world.worker)),
-                );
-            }
+            finish_from_ledger(world, ticket);
             // The panic's own text is left out: it may quote what a call answered.
             failed(
                 world,
@@ -565,13 +560,21 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     failed(world, memo, PassReport::default(), pass, error.into())
 }
 
-fn refresh_book(world: &World<'_>, ticket: Ticket, pass: u64) {
-    if let Ok(known) = known_of(world.ledger, &world.project.repo) {
-        world.book.finish(
+fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
+    match known_of(world.ledger, &world.project.repo) {
+        Ok(known) => world.book.finish(
             ticket,
             Pass::holding(&known, Some(world.view), Some(world.worker)),
-        );
+        ),
+        Err(error) => tracing::warn!(
+            project = %world.project.id,
+            "factory: the book was not set from the ledger: {error}"
+        ),
     }
+}
+
+fn refresh_book(world: &World<'_>, ticket: Ticket, pass: u64) {
+    finish_from_ledger(world, ticket);
     world.book.prune(ticket, pass);
 }
 
@@ -1333,13 +1336,15 @@ impl<'a, 'w> Pass<'a, 'w> {
     }
 
     /// Whether `run` is on a host and its create was refused, so it holds no slot.
-    fn slotless(&self, run: &RunId) -> bool {
-        let place = self
-            .world
+    fn place(&self, run: &RunId) -> Option<HostPlace> {
+        self.world
             .project
             .host
-            .and_then(|_| self.world.worker.host()?.host_place(run));
-        refused_on_host(place.as_ref())
+            .and_then(|_| self.world.worker.host()?.host_place(run))
+    }
+
+    fn slotless(&self, run: &RunId) -> bool {
+        refused_on_host(self.place(run).as_ref())
     }
 
     /// The runs in the order a pass works them. On a host the order is, stable: a run at rest
@@ -1906,8 +1911,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let freed = of_issue
                 .iter()
                 .filter(|k| {
-                    holds_slot(&k.info)
-                        && !self.slotless(&k.info.id)
+                    holds_run_slot(&k.info, self.place(&k.info.id).as_ref())
                         && matches!(k.info.state, None | Some(State::Triage))
                         && !k.info.session
                 })
