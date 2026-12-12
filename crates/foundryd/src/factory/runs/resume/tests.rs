@@ -4177,7 +4177,10 @@ mod review_round_1 {
         say(&rig, DONE_MESSAGE);
         let before = event_count(&rig, &run);
         assert!(is_skipped(&pass(&rig, &run)));
-        assert_eq!(event_count(&rig, &run), before);
+        assert_eq!(event_count(&rig, &run), before + 1);
+        let waiting = format!("resume-turn-waiting {SESSION} 3 1 0");
+        assert!(rig.steps(&run).contains(&waiting), "{:?}", rig.steps(&run));
+        assert!(interruptions(&rig, &run).is_empty());
         assert_eq!(
             rig.worker.calls(),
             vec![Call::Turn {
@@ -5026,7 +5029,10 @@ mod a_turn_probe_that_keeps_failing {
         say(&rig, DONE_MESSAGE);
         let before = event_count(&rig, &run);
         assert!(is_skipped(&pass(&rig, &run)));
-        assert_eq!(event_count(&rig, &run), before);
+        assert!(records(&rig, &run).is_empty(), "{:?}", rig.steps(&run));
+        assert_eq!(event_count(&rig, &run), before + 1);
+        let waiting = format!("resume-turn-waiting {SESSION} 1 1 0");
+        assert!(rig.steps(&run).contains(&waiting), "{:?}", rig.steps(&run));
     }
 
     #[test]
@@ -6537,6 +6543,30 @@ mod resume_recovery_gaps {
             rig.worker.calls(),
             vec![probe(2), probe(2), probe(2), archived_call()]
         );
+    }
+
+    #[test]
+    fn an_ended_session_whose_next_turn_says_done_and_never_shows_is_interrupted_after_15_minutes()
+    {
+        let mut rig = Rig::new();
+        let run = run_id(1);
+        building(&rig, &run);
+        rig.step(&run, "turn-read 1");
+        rig.view = fleet(Some(SessionState::Finished))
+            .turn(turn_of(session(), old(), 1, 2))
+            .build();
+        say(&rig, DONE_MESSAGE);
+        assert!(is_skipped(&pass(&rig, &run)));
+        let waiting = format!("resume-turn-waiting {SESSION} 2 1 0");
+        assert!(rig.steps(&run).contains(&waiting), "{:?}", rig.steps(&run));
+        rig.clock.advance(secs(14 * 60));
+        say(&rig, DONE_MESSAGE);
+        assert!(is_skipped(&pass(&rig, &run)));
+        assert!(interruptions(&rig, &run).is_empty());
+        rig.clock.advance(secs(60));
+        say(&rig, DONE_MESSAGE);
+        pass_one(&rig, &run);
+        assert_eq!(interruptions(&rig, &run).len(), 1);
     }
 
     #[test]

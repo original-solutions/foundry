@@ -153,9 +153,9 @@
 //! - A machine recorded for a resume or a moved claim that is unreachable for 15 minutes before
 //!   the session started is given up (`resume-machine-given-up`, `claim-moved-given-up`) and
 //!   placement picks another, spending no resume. [`placed`] refuses a machine given up only
-//!   while it is not heard from: placement cannot be told to leave it out, so once it is online
-//!   again it is accepted, and the workspace it made of that name is found by its owner. A claim
-//!   whose own machine is heard from again after a target was given up is left to `start`.
+//!   while it is not heard from, and takes it once online again unless it keeps an archived
+//!   workspace of the claim, whose branch blocks the create. A claim whose workspace was archived
+//!   is placed again; one whose workspace stands on its own machine, heard from, is `start`'s.
 //! - A stuck path this step began and that was cut short is finished here, from the ledger, as
 //!   building finishes its own, at any cut point after its decision (`stuck-stop`), up to a
 //!   `state_changed` to stuck with no `finished`; a lone `stuck-detail` decided nothing and is
@@ -1502,13 +1502,6 @@ fn ended(
             let text = match ctx.worker()?.turn(session, next) {
                 Ok(said) => {
                     probe_answered(ctx, run, since, session, next)?;
-                    // A done message wins over the way the session ended.
-                    if matches!(
-                        result_line::read(Some(&said.message), ctx.repo()),
-                        SessionResult::Done { .. }
-                    ) {
-                        return Ok(None);
-                    }
                     if shown.is_none() {
                         return Ok(
                             turn_waited_out(ctx, run, waited, generation, session, next)?.then(
@@ -1518,6 +1511,13 @@ fn ended(
                                 },
                             ),
                         );
+                    }
+                    // A done message wins over the way the session ended.
+                    if matches!(
+                        result_line::read(Some(&said.message), ctx.repo()),
+                        SessionResult::Done { .. }
+                    ) {
+                        return Ok(None);
                     }
                     prepared(&said.message)
                 }
