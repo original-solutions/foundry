@@ -688,13 +688,7 @@ impl Round<'_> {
             eprintln!("foundryd review-round: the state file cannot be read: {error}");
             STATE_FAILED
         })?;
-        if bytes.iter().all(u8::is_ascii_whitespace) {
-            return Ok(None);
-        }
-        serde_json::from_slice::<Option<State>>(&bytes).map_err(|error| {
-            eprintln!("foundryd review-round: the state file does not parse: {error}");
-            STATE_FAILED
-        })
+        parse_state(&bytes)
     }
 
     fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
@@ -1020,7 +1014,7 @@ fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {
         return Ok(None);
     }
     serde_json::from_slice::<Option<State>>(stdout).map_err(|error| {
-        eprintln!("foundryd review-round: pr-state printed no state: {error}");
+        eprintln!("foundryd review-round: the state does not parse: {error}");
         STATE_FAILED
     })
 }
