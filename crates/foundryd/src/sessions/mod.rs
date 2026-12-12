@@ -1004,28 +1004,9 @@ impl Inner {
     async fn recover_resumed(&self) {
         let dir = self.dir.clone();
         let starting: HashSet<SessionId> = lock(&self.live).keys().copied().collect();
-        let found = blocking(move || {
-            let mut found = Vec::new();
-            for (path, id, partial) in resume_marker_files(&dir) {
-                if starting.contains(&id) {
-                    continue;
-                }
-                if partial {
-                    let _ = std::fs::remove_file(&path);
-                    continue;
-                }
-                match read_resume_marker(&path, id) {
-                    Ok(body) => found.push((path, body)),
-                    Err(error) => {
-                        tracing::warn!(session = %id, %error, "the resume marker cannot be read, so it is removed");
-                        let _ = std::fs::remove_file(&path);
-                    }
-                }
-            }
-            found
-        })
-        .await
-        .unwrap_or_default();
+        let found = blocking(move || leftover_markers(&dir, &starting))
+            .await
+            .unwrap_or_default();
         for (path, body) in found {
             let id = body.id;
             let mut backoff = Backoff::new();
@@ -1050,38 +1031,6 @@ impl Inner {
         }
     }
 
-    async fn recover_resumed_from(self: &Arc<Self>, from: SessionId) -> Result<bool, SessionError> {
-        let dir = self.dir.clone();
-        let starting: HashSet<SessionId> = lock(&self.live).keys().copied().collect();
-        let found = blocking(move || {
-            resume_marker_files(&dir)
-                .into_iter()
-                .filter(|(_, id, partial)| !partial && !starting.contains(id))
-                .filter_map(|(path, id, _)| {
-                    read_resume_marker(&path, id).ok().map(|body| (path, body))
-                })
-                .filter(|(_, body)| body.resumed_from == Some(from))
-                .collect::<Vec<_>>()
-        })
-        .await?;
-        let recovered = !found.is_empty();
-        for (path, body) in found {
-            let written = self.record_resumed(body.clone()).await?;
-            blocking(move || match std::fs::remove_file(&path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(SessionError::Io {
-                    what: format!("{}: remove the resume marker", path.display()),
-                    source: error,
-                }),
-                _ => Ok(()),
-            })
-            .await??;
-            if written {
-                self.take_up_recovered(body).await;
-            }
-        }
-        Ok(recovered)
-    }
-
     async fn record_resumed(&self, body: Session) -> Result<bool, SessionError> {
         let me = self.me;
         self.on_store(move |store| {
@@ -1102,23 +1051,6 @@ impl Inner {
             Ok(true)
         })
         .await
-    }
-
-    async fn take_up_recovered(self: &Arc<Self>, session: Session) {
-        let (me, id, terminal) = (self.me, session.id, session.terminal);
-        let read = self
-            .on_store(move |store| {
-                let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
-                Ok((cursor, terminal_exit(store.terminal(terminal)?)))
-            })
-            .await;
-        match read {
-            Ok((_, Some(code))) => self.end(session, code).await,
-            Ok((cursor, None)) => self.take_up(session, cursor).await,
-            Err(error) => {
-                tracing::warn!(session = %id, %error, "the resumed session's terminal cannot be read, so it is taken up at the next start");
-            }
-        }
     }
 
     /// This machine's sessions that are not deleted and, when finished or failed, still
@@ -2109,13 +2041,35 @@ fn resume_marker_files(dir: &Path) -> Vec<(PathBuf, SessionId, bool)> {
         .collect()
 }
 
-fn read_resume_marker(path: &Path, id: SessionId) -> Result<Session, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let body = serde_json::from_slice::<Session>(&bytes).map_err(|e| e.to_string())?;
-    if body.id != id {
-        return Err("the resume marker names another session".into());
+fn read_resume_marker(path: &Path, id: SessionId) -> io::Result<Option<Session>> {
+    let bytes = std::fs::read(path)?;
+    Ok(serde_json::from_slice::<Session>(&bytes)
+        .ok()
+        .filter(|body| body.id == id))
+}
+
+fn leftover_markers(dir: &Path, starting: &HashSet<SessionId>) -> Vec<(PathBuf, Session)> {
+    let mut found = Vec::new();
+    for (path, id, partial) in resume_marker_files(dir) {
+        if starting.contains(&id) {
+            continue;
+        }
+        if partial {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        match read_resume_marker(&path, id) {
+            Ok(Some(body)) => found.push((path, body)),
+            Ok(None) => {
+                tracing::warn!(session = %id, "the resume marker does not hold this session, so it is removed");
+                let _ = std::fs::remove_file(&path);
+            }
+            Err(error) => {
+                tracing::warn!(session = %id, %error, "the resume marker cannot be read, so it is kept");
+            }
+        }
     }
-    Ok(body)
+    found
 }
 
 fn at_rest_file(dir: &Path, id: SessionId) -> PathBuf {
