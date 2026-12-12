@@ -54,6 +54,13 @@ const FILE_CHANGED: u8 = 13;
 const NO_CHANGE: u8 = 14;
 const STALE: u8 = 15;
 
+const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
+const NO_GRAFTS: &str = "/dev/null/grafts";
+
+fn clean_repo(folder: &Path) -> PathBuf {
+    folder.join("repo")
+}
+
 struct Tools {
     python: PathBuf,
     git: PathBuf,
@@ -255,25 +262,31 @@ impl Mode {
     }
 }
 
-fn parse_args(args: &[String]) -> Result<(Mode, PathBuf), String> {
-    match args {
-        [request] => Ok((Mode::Whole, PathBuf::from(request))),
-        [mode, request] => {
-            let mode = match mode.as_str() {
-                "prepare" => Mode::Prepare,
-                "review" => Mode::Review,
-                "post" => Mode::Post,
-                other => return Err(format!("{other} is not a mode: prepare, review or post")),
-            };
-            Ok((mode, PathBuf::from(request)))
+fn parse_args(args: &[String]) -> Result<(Mode, PathBuf, Option<PathBuf>), String> {
+    let (mode, request, tree) = match args {
+        [request] => return Ok((Mode::Whole, PathBuf::from(request), None)),
+        [mode, request] => (mode, request, None),
+        [mode, request, tree] => (mode, request, Some(PathBuf::from(tree))),
+        _ => {
+            return Err(
+                "expected a request file, or a mode, a request file and a worktree".to_string(),
+            );
         }
-        _ => Err("expected a request file, or a mode and a request file".to_string()),
-    }
+    };
+    let mode = match mode.as_str() {
+        "prepare" => Mode::Prepare,
+        "review" => Mode::Review,
+        "post" => Mode::Post,
+        other => return Err(format!("{other} is not a mode: prepare, review or post")),
+    };
+    Ok((mode, PathBuf::from(request), tree))
 }
 
 pub fn command(args: &[String]) -> ExitCode {
     match parse_args(args) {
-        Ok((mode, request)) => ExitCode::from(round_here(mode, &request, &mode.tools())),
+        Ok((mode, request, tree)) => {
+            ExitCode::from(round_here(mode, &request, tree.as_deref(), &mode.tools()))
+        }
         Err(why) => {
             eprintln!("foundryd review-round: {why}");
             ExitCode::from(NOT_STARTED)
@@ -281,7 +294,7 @@ pub fn command(args: &[String]) -> ExitCode {
     }
 }
 
-fn round_here(mode: Mode, request: &Path, tools: &Tools) -> u8 {
+fn round_here(mode: Mode, request: &Path, tree: Option<&Path>, tools: &Tools) -> u8 {
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(error) => {
@@ -293,7 +306,14 @@ fn round_here(mode: Mode, request: &Path, tools: &Tools) -> u8 {
         eprintln!("foundryd review-round: the watchdog cannot be started: {error}");
         return NOT_STARTED;
     }
-    run_mode(mode, request, &dir, tools, &mut std::io::stdout().lock())
+    run_mode(
+        mode,
+        request,
+        &dir,
+        tree,
+        tools,
+        &mut std::io::stdout().lock(),
+    )
 }
 
 fn watch() -> nix::Result<()> {
@@ -356,10 +376,17 @@ fn report(group: u32) {
 
 #[cfg(test)]
 fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
-    run_mode(Mode::Whole, request, dir, tools, out)
+    run_mode(Mode::Whole, request, dir, None, tools, out)
 }
 
-fn run_mode(mode: Mode, request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
+fn run_mode(
+    mode: Mode,
+    request: &Path,
+    dir: &Path,
+    tree: Option<&Path>,
+    tools: &Tools,
+    out: &mut dyn Write,
+) -> u8 {
     if let Err(error) = plain_dir(dir, Path::new(SCRATCH)) {
         eprintln!("foundryd review-round: {SCRATCH} is not a plain folder: {error}");
         return WRITE_FAILED;
@@ -385,9 +412,24 @@ fn run_mode(mode: Mode, request: &Path, dir: &Path, tools: &Tools, out: &mut dyn
             return NOT_STARTED;
         }
     };
+    if tree.is_some() == request.base_sha.is_empty() {
+        eprintln!("foundryd review-round: a base_sha and a clean worktree come together");
+        return NOT_STARTED;
+    }
+    if tree.is_some_and(|tree| !tree.is_absolute()) {
+        eprintln!("foundryd review-round: the clean worktree is not an absolute path");
+        return NOT_STARTED;
+    }
+    if mode == Mode::Whole && tree.is_some() {
+        eprintln!(
+            "foundryd review-round: a clean worktree needs the prepare, review and post steps"
+        );
+        return NOT_STARTED;
+    }
     let round = Round {
         request: &request,
         dir,
+        tree,
         tools,
         mode,
         started: tools.clock.now(),
@@ -524,6 +566,7 @@ fn write_result(path: &Path, text: &str) -> io::Result<()> {
 struct Round<'a> {
     request: &'a Request,
     dir: &'a Path,
+    tree: Option<&'a Path>,
     tools: &'a Tools,
     mode: Mode,
     started: Duration,
@@ -549,17 +592,44 @@ impl Round<'_> {
     }
 
     fn gate(&self) -> Result<Option<State>, Ended> {
-        match self.history_rewritten() {
-            Ok(false) => {}
-            Ok(true) => return Err(Ended::before_state(DIFF_FAILED)),
-            Err(code) => return Err(Ended::before_state(code)),
+        if let Some(tree) = self.tree {
+            self.make_clean_repo(tree).map_err(Ended::before_state)?;
         }
         match self.review_file_changed() {
             Ok(false) => {}
             Ok(true) => return Err(Ended::before_state(FILE_CHANGED)),
             Err(code) => return Err(Ended::before_state(code)),
         }
-        self.pr_state().map_err(Ended::before_state)
+        let state = self.pr_state().map_err(Ended::before_state)?;
+        if let (Some(tree), Some(state)) = (self.tree, state.as_ref()) {
+            self.fetch_stored_head(tree, &state.head);
+        }
+        Ok(state)
+    }
+
+    fn fetch_stored_head(&self, tree: &Path, stored: &str) {
+        if !foundryd::workspaces::is_commit_id(stored)
+            || stored.eq_ignore_ascii_case(&self.request.head)
+            || stored.eq_ignore_ascii_case(&self.request.base_sha)
+        {
+            return;
+        }
+        let Some(repo) = tree.parent().map(clean_repo) else {
+            return;
+        };
+        let mut git = self.git();
+        git.args(["cat-file", "-e", &format!("{stored}^{{commit}}")]);
+        if matches!(
+            self.execute(git, &repo, "git cat-file", DIFF_FAILED, Step::Before),
+            Ok(Exited { code: Some(0), .. })
+        ) {
+            return;
+        }
+        if self.clean_fetch(&repo, &[stored]).is_err() {
+            eprintln!(
+                "foundryd review-round: the fetch of the stored head {stored} from the shared clone failed"
+            );
+        }
     }
 
     fn branch(&self) -> String {
@@ -709,42 +779,84 @@ impl Round<'_> {
     fn git(&self) -> Command {
         let mut git = Command::new(&self.tools.git);
         foundryd::git_auth::harden(&mut git);
-        git.env_remove(REVIEW_TOKEN_VAR).env_remove("GH_TOKEN");
+        git.env(GRAFT_FILE_VAR, NO_GRAFTS)
+            .env_remove(REVIEW_TOKEN_VAR)
+            .env_remove("GH_TOKEN")
+            .env_remove(foundryd::git_auth::TOKEN_VAR);
         git
     }
 
-    fn history_rewritten(&self) -> Result<bool, u8> {
+    fn work(&self) -> &Path {
+        self.tree.unwrap_or(self.dir)
+    }
+
+    fn make_clean_repo(&self, tree: &Path) -> Result<(), u8> {
+        let Some(folder) = tree.parent().filter(|folder| folder.is_dir()) else {
+            eprintln!("foundryd review-round: the clean worktree's folder is not there");
+            return Err(DIFF_FAILED);
+        };
+        let repo = clean_repo(folder);
+        for path in [tree, repo.as_path()] {
+            if fs::symlink_metadata(path).is_ok() {
+                eprintln!(
+                    "foundryd review-round: {} is left from an earlier round",
+                    path.display()
+                );
+                return Err(DIFF_FAILED);
+            }
+        }
+        let mut git = self.git();
+        git.args(["init", "--quiet", "--template="]).arg(&repo);
+        self.checked(git, folder, "git init")?;
         let mut git = self.git();
         git.args([
-            "for-each-ref",
-            "--count=1",
-            "--format=%(refname)",
-            "refs/replace/",
+            "config",
+            "remote.origin.url",
+            &format!("https://github.com/{}.git", self.request.repo),
         ]);
-        let Exited { code, stdout, .. } =
-            self.execute(git, "git for-each-ref", DIFF_FAILED, Step::Before)?;
-        if code != Some(0) {
-            eprintln!("foundryd review-round: git for-each-ref exited {code:?}");
+        self.checked(git, &repo, "git config")?;
+        let (base, head) = (&self.request.base_sha, &self.request.head);
+        if self.clean_fetch(&repo, &[base, head]).is_err() {
+            eprintln!(
+                "foundryd review-round: the fetch of {base} and {head} from the shared clone failed"
+            );
             return Err(DIFF_FAILED);
-        }
-        if !stdout.iter().all(u8::is_ascii_whitespace) {
-            eprintln!("foundryd review-round: the clone has replace refs");
-            return Ok(true);
         }
         let mut git = self.git();
-        git.args(["rev-parse", "--git-path", "info/grafts"]);
-        let Exited { code, stdout, .. } =
-            self.execute(git, "git rev-parse", DIFF_FAILED, Step::Before)?;
-        if code != Some(0) {
-            eprintln!("foundryd review-round: git rev-parse --git-path exited {code:?}");
+        git.args(["rev-parse", "--is-shallow-repository"]);
+        if self.checked(git, &repo, "git rev-parse")?.trim_ascii() != b"false" {
+            eprintln!("foundryd review-round: the clean repo is shallow");
             return Err(DIFF_FAILED);
         }
-        let grafts = self.dir.join(String::from_utf8_lossy(&stdout).trim());
-        if fs::symlink_metadata(&grafts).is_ok() {
-            eprintln!("foundryd review-round: the clone has a grafts file");
-            return Ok(true);
+        let mut git = self.git();
+        git.args(["merge-base", base, head]);
+        self.checked(git, &repo, "git merge-base")?;
+        let mut git = self.git();
+        git.args(["worktree", "add", "--detach", "--quiet"])
+            .arg(tree)
+            .arg(head);
+        self.checked(git, &repo, "git worktree add")?;
+        Ok(())
+    }
+
+    fn clean_fetch(&self, repo: &Path, shas: &[&str]) -> Result<Vec<u8>, u8> {
+        let mut git = self.git();
+        git.env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["fetch", "--no-tags"])
+            .arg(self.dir)
+            .args(shas);
+        self.checked(git, repo, "git fetch")
+    }
+
+    fn checked(&self, command: Command, at: &Path, name: &str) -> Result<Vec<u8>, u8> {
+        let Exited { code, stdout, .. } =
+            self.execute(command, at, name, DIFF_FAILED, Step::Before)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: {name} exited {code:?}");
+            return Err(DIFF_FAILED);
         }
-        Ok(false)
+        Ok(stdout)
     }
 
     fn review_file_changed(&self) -> Result<bool, u8> {
@@ -763,7 +875,7 @@ impl Round<'_> {
         let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
         let Exited { code, stdout, .. } =
-            self.execute(git, "git diff", DIFF_FAILED, Step::Before)?;
+            self.execute(git, self.work(), "git diff", DIFF_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git diff exited {code:?}");
             return Err(DIFF_FAILED);
@@ -793,7 +905,8 @@ impl Round<'_> {
             "--poster",
             &self.request.login,
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED, step)?;
+        let Exited { code, stdout, .. } =
+            self.execute(command, self.dir, "pr-state", STATE_FAILED, step)?;
         match code {
             Some(0) => {}
             Some(3) => return Err(HANDED_OFF),
@@ -808,7 +921,8 @@ impl Round<'_> {
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
         let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
-        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, Step::Before)?;
+        let Exited { code, .. } =
+            self.execute(git, self.work(), "git branch", BRANCH_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git branch exited {code:?}");
             return Err(BRANCH_FAILED);
@@ -829,7 +943,7 @@ impl Round<'_> {
             &format!("{name}^{{commit}}"),
         ]);
         let Exited { code, stdout, .. } =
-            self.execute(git, "git rev-parse", failed, Step::Before)?;
+            self.execute(git, self.work(), "git rev-parse", failed, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: {name} names no commit");
             return Err(failed);
@@ -852,6 +966,10 @@ impl Round<'_> {
         };
         let pr = self.request.pr.to_string();
         let base = self.base_ref();
+        let out = match self.tree {
+            Some(_) => self.dir.join(&self.request.out),
+            None => self.request.out.clone(),
+        };
         let title = format!("--title={}", self.request.title);
         let body = format!("--body={}", self.request.body);
         let command = self.python([
@@ -867,11 +985,12 @@ impl Round<'_> {
             OsStr::new("--state-file"),
             self.dir.join(STATE).as_os_str(),
             OsStr::new("--out"),
-            self.request.out.as_os_str(),
+            out.as_os_str(),
             OsStr::new(&title),
             OsStr::new(&body),
         ]);
-        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED, Step::Before)?;
+        let Exited { code, .. } =
+            self.execute(command, self.work(), "review", REVIEW_FAILED, Step::Before)?;
         if !matches!(code, Some(0 | 1)) {
             eprintln!("foundryd review-round: review exited {code:?}");
             return Err(REVIEW_FAILED);
@@ -902,7 +1021,8 @@ impl Round<'_> {
             OsStr::new("--out"),
             self.request.out.as_os_str(),
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "post", POST_FAILED, Step::Post)?;
+        let Exited { code, stdout, .. } =
+            self.execute(command, self.dir, "post", POST_FAILED, Step::Post)?;
         let stdout = String::from_utf8_lossy(&stdout);
         let first = stdout.split_whitespace().next();
         if says_moved(&stdout) {
@@ -934,6 +1054,7 @@ impl Round<'_> {
         let mut command = Command::new(&self.tools.python);
         foundryd::git_auth::harden_env(&mut command);
         command
+            .env(GRAFT_FILE_VAR, NO_GRAFTS)
             .args(["-P", "-m", "review_gate"])
             .args(args)
             .env("PYTHONPATH", &self.request.checkout);
@@ -943,6 +1064,7 @@ impl Round<'_> {
     fn execute(
         &self,
         mut command: Command,
+        at: &Path,
         name: &str,
         failed: u8,
         step: Step,
@@ -959,13 +1081,16 @@ impl Round<'_> {
             return Err(TIMED_OUT);
         }
         command
-            .current_dir(self.dir)
+            .current_dir(at)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
         if self.mode == Mode::Review {
-            command.env_remove(REVIEW_TOKEN_VAR).env_remove("GH_TOKEN");
+            command
+                .env_remove(REVIEW_TOKEN_VAR)
+                .env_remove("GH_TOKEN")
+                .env_remove(foundryd::git_auth::TOKEN_VAR);
         }
         let child = match command.spawn() {
             Ok(child) => child,
@@ -1382,15 +1507,22 @@ printf '%s' "${GITHUB_TOKEN-unset}" > "$d/calls/$n.token"
 printf '%s' "${GH_TOKEN-unset}" > "$d/calls/$n.ghtoken"
 env | grep -E '^GIT_' | sort > "$d/calls/$n.gitenv"
 echo $$ > "$d/calls/$n.pid"
+pwd -P > "$d/calls/$n.pwd"
 [ -e .factory/review-result.txt ] && touch "$d/calls/$n.result-present"
 prev=
 out=
 state=
+base=
+head=
 for a in "$@"; do
   [ "$prev" = --out ] && out=$a
   [ "$prev" = --state-file ] && state=$a
+  [ "$prev" = --base ] && base=$a
+  [ "$prev" = --head ] && head=$a
   prev=$a
 done
+[ "$4" = review ] && [ -f "$d/review.diff" ] && git diff "$base...$head" > "$d/calls/$n.diff" 2>&1
+[ "$4" = review ] && git remote get-url origin > "$d/calls/$n.origin" 2>/dev/null
 [ -n "$state" ] && [ -f "$state" ] && touch "$d/calls/$n.state-exists"
 [ -n "$state" ] && cat "$state" > "$d/calls/$n.state"
 [ -f "$d/$4.orphan" ] && { sleep 60 & echo $! > "$d/calls/$n.orphan"; }
@@ -1482,6 +1614,24 @@ exit 0
 
     fn fixture() -> Fixture {
         fixture_with(&[], |ws| fs::write(ws.join("b.txt"), "b\n").unwrap())
+    }
+
+    fn common_dir(f: &Fixture) -> PathBuf {
+        let common = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
+        if common.is_absolute() {
+            common
+        } else {
+            f.ws.join(common)
+        }
+    }
+
+    fn real_git() -> String {
+        let found = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout;
+        String::from_utf8(found).unwrap().trim().to_string()
     }
 
     impl Fixture {
@@ -1965,32 +2115,17 @@ exit 0
         }
 
         #[test]
-        fn a_base_sha_in_the_request_is_the_base_even_when_origin_base_was_moved_to_the_head() {
-            let f = fixture_with(&[], |ws| fs::write(ws.join(".review.md"), "x\n").unwrap());
-            let base = git(&f.ws, &["rev-parse", &format!("{}^", f.head)]);
-            git(&f.ws, &["update-ref", "refs/remotes/origin/main", &f.head]);
-            f.done();
-            let mut request = f.request();
-            request["base_sha"] = json!(base);
-            let (code, _) = f.run_with(request, &f.tools());
-            assert_eq!(code, 13);
-            assert!(f.calls().is_empty());
-
+        fn a_base_sha_with_no_clean_worktree_exits_two_and_runs_nothing() {
             let f = fixture();
             let base = git(&f.ws, &["rev-parse", &format!("{}^", f.head)]);
-            git(&f.ws, &["update-ref", "refs/remotes/origin/main", &f.head]);
             f.done();
             let mut request = f.request();
             request["base_sha"] = json!(base);
-            let (code, _) = f.run_with(request, &f.tools());
-            assert_eq!(code, 0);
-            let review = f
-                .calls()
-                .into_iter()
-                .find(|call| sub(call) == "review")
-                .unwrap();
-            let at = review.iter().position(|a| a == "--base").unwrap();
-            assert_eq!(review[at + 1], base);
+            let (code, printed) = f.run_with(request, &f.tools());
+            assert_eq!(code, NOT_STARTED);
+            assert_eq!(printed, "");
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+            assert!(!f.ws.join(".factory/review-result.txt").exists());
         }
 
         #[test]
@@ -2311,6 +2446,7 @@ exit 0
             std::process::exit(i32::from(round_here(
                 Mode::Whole,
                 Path::new("request.json"),
+                None,
                 &tools,
             )));
         }
@@ -2319,35 +2455,20 @@ exit 0
         fn git_runs_with_no_token_no_hook_and_the_hardened_config_and_the_cli_with_hooks_off() {
             let f = fixture();
             f.done();
-            let real = String::from_utf8(
-                Command::new("sh")
-                    .args(["-c", "command -v git"])
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .to_string();
+            let real = real_git();
             let log = f.stub.join("git.log");
             let wrapper = f.stub.join("bin").join("git");
             fs::write(
                 &wrapper,
                 format!(
-                    "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
+                    "#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"${{GIT_GRAFT_FILE-unset}}\" \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
                     log.display()
                 ),
             )
             .unwrap();
             fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
             let ran = f.stub.join("hook.ran");
-            let hooks = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
-            let hooks = if hooks.is_absolute() {
-                hooks
-            } else {
-                f.ws.join(hooks)
-            }
-            .join("hooks");
+            let hooks = common_dir(&f).join("hooks");
             fs::create_dir_all(&hooks).unwrap();
             let hook = hooks.join("reference-transaction");
             fs::write(
@@ -2367,8 +2488,14 @@ exit 0
                 calls.lines().any(|line| line.contains(" branch --force ")),
                 "{calls}"
             );
-            for line in calls.lines() {
-                assert!(line.starts_with("unset|unset|1|"), "{line}");
+            for line in calls
+                .lines()
+                .filter(|line| !line.ends_with("|remote get-url origin"))
+            {
+                assert!(
+                    line.starts_with("unset|unset|1|/dev/null/grafts|"),
+                    "{line}"
+                );
                 assert!(line.contains("-c core.hooksPath=/dev/null"), "{line}");
                 assert!(line.contains("-c core.fsmonitor=false"), "{line}");
             }
@@ -2380,6 +2507,7 @@ exit 0
                     .collect();
                 for (key, value) in [
                     ("GIT_NO_REPLACE_OBJECTS", "1"),
+                    ("GIT_GRAFT_FILE", "/dev/null/grafts"),
                     ("GIT_CONFIG_NOSYSTEM", "1"),
                     ("GIT_CONFIG_GLOBAL", "/dev/null"),
                 ] {
@@ -2402,36 +2530,46 @@ exit 0
             }
         }
 
-        #[test]
-        fn a_replace_ref_or_a_graft_in_the_clone_refuses_the_round_before_any_cli_call() {
+        fn the_round_in_the_clone_sees_the_true_diff(tamper: impl Fn(&Fixture)) {
             let f = fixture();
-            let base = git(&f.ws, &["rev-parse", "refs/remotes/origin/main"]);
-            let tree = format!("{}^{{tree}}", f.head);
-            let same = git(&f.ws, &["commit-tree", &tree, "-m", "base"]);
-            git(&f.ws, &["replace", &base, &same]);
+            let truth = git(
+                &f.ws,
+                &["diff", &format!("refs/remotes/origin/main...{}", f.head)],
+            );
+            assert!(truth.contains("+b"), "{truth}");
+            tamper(&f);
             f.done();
+            f.canned("review.diff", "");
             let (code, _) = f.run();
-            assert_eq!(code, DIFF_FAILED);
-            assert!(f.calls().is_empty(), "{:?}", f.calls());
+            assert_eq!(code, 0);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+            assert_eq!(f.call_file(1, "diff").unwrap().trim(), truth);
 
-            let g = fixture();
-            let common = PathBuf::from(git(&g.ws, &["rev-parse", "--git-common-dir"]));
-            let common = if common.is_absolute() {
-                common
-            } else {
-                g.ws.join(common)
-            };
-            fs::create_dir_all(common.join("info")).unwrap();
-            let base = git(&g.ws, &["rev-parse", "refs/remotes/origin/main"]);
-            fs::write(
-                common.join("info").join("grafts"),
-                format!("{} {base}\n", g.head),
-            )
-            .unwrap();
+            let g = fixture_with(&[], |ws| fs::write(ws.join(REVIEW_FILE), "x\n").unwrap());
+            tamper(&g);
             g.done();
             let (code, _) = g.run();
-            assert_eq!(code, DIFF_FAILED);
+            assert_eq!(code, FILE_CHANGED);
             assert!(g.calls().is_empty(), "{:?}", g.calls());
+        }
+
+        #[test]
+        fn a_replace_ref_in_the_clone_is_ignored_and_the_round_runs_on_the_true_diff() {
+            the_round_in_the_clone_sees_the_true_diff(|f| {
+                let base = git(&f.ws, &["rev-parse", "refs/remotes/origin/main"]);
+                let tree = format!("{}^{{tree}}", f.head);
+                let same = git(&f.ws, &["commit-tree", &tree, "-m", "base"]);
+                git(&f.ws, &["replace", &base, &same]);
+            });
+        }
+
+        #[test]
+        fn a_grafts_file_in_the_clone_is_ignored_and_the_round_runs_on_the_true_diff() {
+            the_round_in_the_clone_sees_the_true_diff(|f| {
+                let info = common_dir(f).join("info");
+                fs::create_dir_all(&info).unwrap();
+                fs::write(info.join("grafts"), format!("{}\n", f.head)).unwrap();
+            });
         }
 
         #[test]
@@ -3102,6 +3240,7 @@ exit 0
                 mode,
                 Path::new(".factory/review-request.json"),
                 &f.ws,
+                None,
                 tools,
                 &mut out,
             );
@@ -3449,6 +3588,7 @@ exit 0
             std::process::exit(i32::from(round_here(
                 mode,
                 Path::new(".factory/review-request.json"),
+                None,
                 &tools,
             )));
         }
@@ -3646,13 +3786,45 @@ exit 0
                 let crate::Command::ReviewRound { args } = parsed.command else {
                     panic!("not review-round");
                 };
-                assert_eq!(parse_args(&args), Ok((mode, PathBuf::from("req.json"))));
+                assert_eq!(
+                    parse_args(&args),
+                    Ok((mode, PathBuf::from("req.json"), None))
+                );
+            }
+            for (name, mode) in [
+                ("prepare", Mode::Prepare),
+                ("review", Mode::Review),
+                ("post", Mode::Post),
+            ] {
+                let parsed = crate::Cli::try_parse_from([
+                    "foundryd",
+                    "review-round",
+                    name,
+                    "req.json",
+                    "/data/reviews/w/r/tree",
+                ])
+                .unwrap();
+                let crate::Command::ReviewRound { args } = parsed.command else {
+                    panic!("not review-round");
+                };
+                assert_eq!(
+                    parse_args(&args),
+                    Ok((
+                        mode,
+                        PathBuf::from("req.json"),
+                        Some(PathBuf::from("/data/reviews/w/r/tree"))
+                    ))
+                );
             }
             assert!(parse_args(&["wat".to_string(), "req.json".to_string()]).is_err());
+            assert!(
+                parse_args(&["wat".to_string(), "req.json".to_string(), "/t".to_string()]).is_err()
+            );
             assert!(parse_args(&[]).is_err());
             assert!(crate::Cli::try_parse_from(["foundryd", "review-round"]).is_err());
             assert!(
-                crate::Cli::try_parse_from(["foundryd", "review-round", "a", "b", "c"]).is_err()
+                crate::Cli::try_parse_from(["foundryd", "review-round", "a", "b", "c", "d"])
+                    .is_err()
             );
             let cli = crate::Cli::command();
             let sub = cli
@@ -4392,6 +4564,660 @@ exit 0
                     );
                     assert!(!printed.contains("\nlast: "), "{printed}");
                 }
+            }
+        }
+    }
+
+    mod clean_repository {
+        use super::*;
+
+        const CLEAN_CHILD: &str = "FOUNDRY_REVIEW_CLEAN_CHILD";
+        const CLEAN_CHILD_TREE: &str = "FOUNDRY_REVIEW_CLEAN_CHILD_TREE";
+        const CLEAN_CHILD_TEST: &str =
+            "review::tests::clean_repository::a_clean_round_in_a_child_process";
+        const BRANCH: &str = "refs/heads/review/954-1-2";
+
+        fn real(path: &Path) -> String {
+            fs::canonicalize(path)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        }
+
+        fn folder(f: &Fixture) -> PathBuf {
+            let folder = f._root.path().join("reviews").join("round");
+            fs::create_dir_all(&folder).unwrap();
+            folder
+        }
+
+        fn tree(f: &Fixture) -> PathBuf {
+            folder(f).join("tree")
+        }
+
+        fn base(f: &Fixture) -> String {
+            git(&f.ws, &["rev-parse", &format!("{}^", f.head)])
+        }
+
+        fn with_base(f: &Fixture, base: &str) -> serde_json::Value {
+            let mut request = f.request();
+            request["base_sha"] = json!(base);
+            request
+        }
+
+        fn go(
+            f: &Fixture,
+            mode: Mode,
+            request: &serde_json::Value,
+            tree: Option<&Path>,
+        ) -> (u8, String) {
+            let path = f.ws.join(".factory").join("review-request.json");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, request.to_string()).unwrap();
+            let mut out = Vec::new();
+            let code = run_mode(
+                mode,
+                Path::new(".factory/review-request.json"),
+                &f.ws,
+                tree,
+                &f.tools(),
+                &mut out,
+            );
+            (code, String::from_utf8(out).unwrap())
+        }
+
+        fn whole(f: &Fixture, base: &str) -> (u8, String) {
+            let request = with_base(f, base);
+            let tree = tree(f);
+            let (code, printed) = go(f, Mode::Prepare, &request, Some(&tree));
+            if code != 0 {
+                return (code, printed);
+            }
+            go(f, Mode::Review, &request, Some(&tree));
+            go(f, Mode::Post, &request, Some(&tree))
+        }
+
+        fn children(
+            f: &Fixture,
+            request: &serde_json::Value,
+            tree: &Path,
+        ) -> (Option<i32>, String) {
+            let mut said = String::new();
+            let mut code = None;
+            for mode in ["prepare", "review", "post"] {
+                let output = child(f, mode, request, tree);
+                said.push_str(&String::from_utf8_lossy(&output.stderr));
+                code = output.status.code();
+                if mode == "prepare" && code != Some(0) {
+                    break;
+                }
+            }
+            (code, said)
+        }
+
+        fn wrap_git(f: &Fixture) -> PathBuf {
+            let real_git = real_git();
+            let log = f.stub.join("git.log");
+            let wrapper = f.stub.join("bin").join("git");
+            fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s|%s\\n' \"$(pwd -P)\" \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{FOUNDRY_GIT_TOKEN-unset}}\" \"${{GIT_ALLOW_PROTOCOL-unset}}\" \"${{GIT_NO_LAZY_FETCH-unset}}\" \"$*\" >> '{}'\nexec '{real_git}' \"$@\"\n",
+                    log.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            log
+        }
+
+        fn logged(log: &Path) -> Vec<Vec<String>> {
+            fs::read_to_string(log)
+                .unwrap()
+                .lines()
+                .map(|l| l.splitn(7, '|').map(str::to_string).collect())
+                .collect()
+        }
+
+        fn fetches(lines: &[Vec<String>]) -> Vec<&Vec<String>> {
+            lines.iter().filter(|l| l[6].contains(" fetch ")).collect()
+        }
+
+        fn marker(f: &Fixture, name: &str) -> PathBuf {
+            let script = f.stub.join(name);
+            fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\ntouch '{}'\ncat \"$1\" 2>/dev/null\nexit 0\n",
+                    f.stub.join("ran").display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            script
+        }
+
+        fn ran(f: &Fixture) -> bool {
+            f.stub.join("ran").exists()
+        }
+
+        fn arg(call: &[String], flag: &str) -> String {
+            let at = call.iter().position(|a| a == flag).unwrap();
+            call[at + 1].clone()
+        }
+
+        fn has(dir: &Path, name: &str) -> bool {
+            Command::new("git")
+                .args(["rev-parse", "--verify", "--quiet", name])
+                .current_dir(dir)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        }
+
+        fn child(
+            f: &Fixture,
+            mode: &str,
+            request: &serde_json::Value,
+            tree: &Path,
+        ) -> std::process::Output {
+            let path = f.ws.join(".factory").join("review-request.json");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, request.to_string()).unwrap();
+            let search = format!(
+                "{}:{}",
+                f.python.parent().unwrap().display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    CLEAN_CHILD_TEST,
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .current_dir(&f.ws)
+                .env(CLEAN_CHILD, mode)
+                .env(CLEAN_CHILD_TREE, tree)
+                .env("PATH", search)
+                .env("GITHUB_TOKEN", "token-one")
+                .env("GH_TOKEN", "token-two")
+                .env(foundryd::git_auth::TOKEN_VAR, "token-three")
+                .process_group(0)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
+        }
+
+        #[test]
+        fn a_clean_round_in_a_child_process() {
+            let Some(mode) = std::env::var_os(CLEAN_CHILD) else {
+                return;
+            };
+            let tree = PathBuf::from(std::env::var_os(CLEAN_CHILD_TREE).unwrap());
+            let mode = match mode.to_str() {
+                Some("prepare") => Mode::Prepare,
+                Some("review") => Mode::Review,
+                Some("post") => Mode::Post,
+                _ => Mode::Whole,
+            };
+            std::process::exit(i32::from(round_here(
+                mode,
+                Path::new(".factory/review-request.json"),
+                Some(&tree),
+                &Tools::system(),
+            )));
+        }
+
+        #[test]
+        fn a_round_reviews_and_branches_in_the_clean_worktree_and_keeps_its_files_in_the_gate_workspace()
+         {
+            let f = fixture();
+            f.done();
+            let tree = tree(&f);
+            let base = base(&f);
+            let (code, _) = whole(&f, &base);
+            assert_eq!(code, 0);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+            assert_eq!(git(&tree, &["rev-parse", "HEAD"]), f.head);
+            assert_eq!(git(&tree, &["rev-parse", BRANCH]), f.head);
+            assert!(!has(&f.ws, BRANCH));
+            let ws = real(&f.ws);
+            assert_eq!(f.call_file(0, "pwd").unwrap().trim(), ws);
+            assert_eq!(f.call_file(1, "pwd").unwrap().trim(), real(&tree));
+            assert_eq!(f.call_file(2, "pwd").unwrap().trim(), ws);
+            assert_eq!(f.call_file(3, "pwd").unwrap().trim(), ws);
+            let calls = f.calls();
+            assert_eq!(arg(&calls[1], "--base"), base);
+            assert_eq!(arg(&calls[1], "--head"), "review/954-1-2");
+            assert_eq!(arg(&calls[1], "--state-file"), f.state_file());
+            assert_eq!(
+                arg(&calls[1], "--out"),
+                f.ws.join(".factory/review-out").to_str().unwrap()
+            );
+            assert_eq!(arg(&calls[3], "--out"), ".factory/review-out");
+            assert_eq!(
+                f.call_file(1, "origin").as_deref().map(str::trim),
+                Some("https://github.com/o/r.git")
+            );
+            for name in [
+                ".factory/review-result.txt",
+                ".factory/review-state.json",
+                ".factory/review-out/verdict.json",
+            ] {
+                assert!(f.ws.join(name).exists(), "{name}");
+            }
+            assert!(!tree.join(".factory").exists());
+        }
+
+        #[test]
+        fn each_mode_runs_from_where_it_belongs_with_a_clean_worktree() {
+            let f = fixture();
+            f.done();
+            let tree = tree(&f);
+            let base = base(&f);
+            let request = with_base(&f, &base);
+            let (code, printed) = go(&f, Mode::Prepare, &request, Some(&tree));
+            assert_eq!((code, printed.as_str()), (0, "ready\n"));
+            assert_eq!(git(&tree, &["rev-parse", "HEAD"]), f.head);
+            assert_eq!(git(&tree, &["rev-parse", BRANCH]), f.head);
+            assert!(!has(&f.ws, BRANCH));
+            assert_eq!(f.subs(), ["pr-state"]);
+            let (code, _) = go(&f, Mode::Review, &request, Some(&tree));
+            assert_eq!(code, 0);
+            assert!(f.ws.join(".factory/review-reviewed.txt").exists());
+            let (code, _) = go(&f, Mode::Post, &request, Some(&tree));
+            assert_eq!(code, 0);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+            let ws = real(&f.ws);
+            assert_eq!(f.call_file(0, "pwd").unwrap().trim(), ws);
+            assert_eq!(f.call_file(1, "pwd").unwrap().trim(), real(&tree));
+            assert_eq!(f.call_file(2, "pwd").unwrap().trim(), ws);
+            assert_eq!(f.call_file(3, "pwd").unwrap().trim(), ws);
+            let calls = f.calls();
+            assert_eq!(arg(&calls[1], "--base"), base);
+            assert_eq!(arg(&calls[1], "--state-file"), f.state_file());
+            assert_eq!(
+                arg(&calls[1], "--out"),
+                f.ws.join(".factory/review-out").to_str().unwrap()
+            );
+            assert!(f.ws.join(".factory/review-result.txt").exists());
+            assert!(!tree.join(".factory").exists());
+        }
+
+        fn sees_the_true_diff(tamper: impl Fn(&Fixture)) {
+            let f = fixture();
+            let base = base(&f);
+            let truth = git(&f.ws, &["diff", &format!("{base}...{}", f.head)]);
+            assert!(truth.contains("+b"), "{truth}");
+            tamper(&f);
+            f.done();
+            f.canned("review.diff", "");
+            let (code, _) = whole(&f, &base);
+            assert_eq!(code, 0);
+            let at = f.subs().iter().position(|s| s == "review").unwrap();
+            assert_eq!(f.call_file(at, "diff").unwrap().trim(), truth);
+            assert!(!ran(&f));
+
+            let g = fixture_with(&[], |ws| fs::write(ws.join(REVIEW_FILE), "x\n").unwrap());
+            let twin = git(&g.ws, &["rev-parse", &format!("{}^", g.head)]);
+            tamper(&g);
+            g.done();
+            let (code, _) = whole(&g, &twin);
+            assert_eq!(code, FILE_CHANGED);
+            assert!(g.calls().is_empty(), "{:?}", g.calls());
+            assert!(!ran(&g));
+        }
+
+        #[test]
+        fn a_replace_ref_for_the_head_in_the_clone_leaves_the_true_diff() {
+            sees_the_true_diff(|f| {
+                let base = base(f);
+                git(&f.ws, &["replace", &f.head, &base]);
+            });
+        }
+
+        #[test]
+        fn a_grafts_file_in_the_clone_leaves_the_true_diff() {
+            sees_the_true_diff(|f| {
+                let info = common_dir(f).join("info");
+                fs::create_dir_all(&info).unwrap();
+                fs::write(info.join("grafts"), format!("{}\n", f.head)).unwrap();
+            });
+        }
+
+        #[test]
+        fn origin_base_moved_to_the_head_leaves_the_true_diff() {
+            sees_the_true_diff(|f| {
+                git(&f.ws, &["update-ref", "refs/remotes/origin/main", &f.head]);
+            });
+        }
+
+        #[test]
+        fn an_external_diff_and_a_textconv_in_the_clone_never_run() {
+            sees_the_true_diff(|f| {
+                let script = marker(f, "differ");
+                let script = script.to_str().unwrap();
+                git(&f.ws, &["config", "diff.external", script]);
+                git(&f.ws, &["config", "diff.evil.textconv", script]);
+                let info = common_dir(f).join("info");
+                fs::create_dir_all(&info).unwrap();
+                fs::write(info.join("attributes"), "* diff=evil\n").unwrap();
+            });
+        }
+
+        #[test]
+        fn hooks_in_the_clone_never_run() {
+            sees_the_true_diff(|f| {
+                let script = marker(f, "hook");
+                for dir in [common_dir(f).join("hooks"), f.stub.join("hooks")] {
+                    fs::create_dir_all(&dir).unwrap();
+                    for name in [
+                        "post-checkout",
+                        "reference-transaction",
+                        "post-index-change",
+                        "pre-auto-gc",
+                    ] {
+                        fs::copy(&script, dir.join(name)).unwrap();
+                    }
+                }
+                let script = script.to_str().unwrap();
+                git(&f.ws, &["config", "core.fsmonitor", script]);
+                git(&f.ws, &["config", "uploadpack.packObjectsHook", script]);
+                git(
+                    &f.ws,
+                    &[
+                        "config",
+                        "core.hooksPath",
+                        f.stub.join("hooks").to_str().unwrap(),
+                    ],
+                );
+            });
+        }
+
+        #[test]
+        fn a_head_tree_overwritten_with_the_base_tree_exits_three_and_posts_nothing() {
+            let f = fixture();
+            let objects = common_dir(&f).join("objects");
+            let loose = |sha: &str| objects.join(&sha[..2]).join(&sha[2..]);
+            let head_tree = git(&f.ws, &["rev-parse", &format!("{}^{{tree}}", f.head)]);
+            let base_tree = git(&f.ws, &["rev-parse", &format!("{}^^{{tree}}", f.head)]);
+            assert_ne!(head_tree, base_tree);
+            let target = loose(&head_tree);
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::copy(loose(&base_tree), &target).unwrap();
+            f.done();
+            let (code, _) = whole(&f, &base(&f));
+            assert_eq!(code, DIFF_FAILED);
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+        }
+
+        #[test]
+        fn a_base_sha_the_clone_lacks_exits_three_naming_the_fetch_and_both_commits() {
+            let f = fixture();
+            f.done();
+            let missing = "0123456789abcdef0123456789abcdef01234567";
+            let output = child(&f, "prepare", &with_base(&f, missing), &tree(&f));
+            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                said.lines().any(|line| line.contains("fetch")
+                    && line.contains(missing)
+                    && line.contains(&f.head)),
+                "{said}"
+            );
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+        }
+
+        #[test]
+        fn a_clean_repo_left_shallow_by_its_fetch_exits_three_naming_the_shallow_repo() {
+            let f = fixture();
+            f.done();
+            let base = base(&f);
+            let real_git = real_git();
+            let wrapper = f.stub.join("bin").join("git");
+            fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\n'{real_git}' \"$@\"\ncode=$?\ncase \" $* \" in *\" fetch \"*) [ $code -eq 0 ] && printf '%s\\n' '{base}' > \"$('{real_git}' rev-parse --git-dir)/shallow\" ;; esac\nexit $code\n"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)), "{said}");
+            assert!(said.contains("the clean repo is shallow"), "{said}");
+            assert!(!said.contains("git merge-base exited"), "{said}");
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+        }
+
+        #[test]
+        fn a_clone_shallow_at_the_base_stops_at_the_merge_base() {
+            let f = fixture_with(&[], |ws| {
+                fs::write(ws.join("c.txt"), "c\n").unwrap();
+                git(ws, &["add", "-A"]);
+                git(ws, &["commit", "-q", "-m", "middle"]);
+                fs::write(ws.join("b.txt"), "b\n").unwrap();
+            });
+            let base = base(&f);
+            fs::write(common_dir(&f).join("shallow"), format!("{base}\n")).unwrap();
+            f.done();
+            let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(said.contains("git merge-base exited"), "{said}");
+            assert!(!said.contains("from the shared clone failed"), "{said}");
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+        }
+
+        #[test]
+        fn a_base_with_no_history_in_common_with_the_head_exits_three() {
+            let f = fixture();
+            let lone = git(
+                &f.ws,
+                &[
+                    "commit-tree",
+                    &format!("{}^{{tree}}", base(&f)),
+                    "-m",
+                    "lone",
+                ],
+            );
+            f.done();
+            let output = child(&f, "prepare", &with_base(&f, &lone), &tree(&f));
+            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(said.contains("git merge-base exited"), "{said}");
+            assert!(!said.contains("from the shared clone failed"), "{said}");
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+        }
+
+        #[test]
+        fn every_git_call_runs_in_the_round_folder_with_no_token_and_one_fetch_reads_the_clone() {
+            let f = fixture();
+            f.done();
+            f.canned("review.diff", "");
+            let log = wrap_git(&f);
+            let base = base(&f);
+            let folder = folder(&f);
+            let (code, said) = children(&f, &with_base(&f, &base), &folder.join("tree"));
+            assert_eq!(code, Some(0), "{said}");
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+            let lines = logged(&log);
+            let text = fs::read_to_string(&log).unwrap();
+            let folder = real(&folder);
+            let repo = format!("{folder}/repo");
+            for line in &lines {
+                assert!(line[0].starts_with(&folder), "{line:?}");
+                assert_eq!(line[1..4], ["unset", "unset", "unset"], "{line:?}");
+            }
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l[6].starts_with("diff ") && l[0] == format!("{folder}/tree")),
+                "{text}"
+            );
+            let fetches = fetches(&lines);
+            assert_eq!(fetches.len(), 1, "{text}");
+            let fetch = fetches[0];
+            assert_eq!(fetch[0], repo);
+            assert_eq!((fetch[4].as_str(), fetch[5].as_str()), ("file", "1"));
+            assert!(
+                fetch[6].ends_with(&format!(
+                    " fetch --no-tags {} {base} {}",
+                    real(&f.ws),
+                    f.head
+                )),
+                "{}",
+                fetch[6]
+            );
+            for line in lines.iter().filter(|l| !l[6].contains(" fetch ")) {
+                assert_eq!(
+                    (line[4].as_str(), line[5].as_str()),
+                    ("https", "1"),
+                    "{line:?}"
+                );
+            }
+            let init = lines
+                .iter()
+                .find(|l| l[6].contains(" init "))
+                .unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(init[0], folder);
+            assert!(init[6].contains(" --template= "), "{}", init[6]);
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l[6].contains(" worktree add --detach ")),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn a_stored_head_the_clean_repo_lacks_is_fetched_from_the_clone_by_a_second_fetch() {
+            let missing = "0123456789abcdef0123456789abcdef01234567";
+            let token = "ghs_storedHeadTokenValue0123456789abcdefXYZ";
+            for case in [
+                "rebased away",
+                "the base",
+                "the head",
+                "missing",
+                "an option",
+                "a token",
+            ] {
+                let f = fixture();
+                let base = base(&f);
+                let marker = f.stub.join("upload-pack-ran");
+                let upload = f.stub.join("upload-pack");
+                fs::write(
+                    &upload,
+                    format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+                )
+                .unwrap();
+                fs::set_permissions(&upload, fs::Permissions::from_mode(0o755)).unwrap();
+                let stored = match case {
+                    "rebased away" => git(
+                        &f.ws,
+                        &[
+                            "commit-tree",
+                            &format!("{base}^{{tree}}"),
+                            "-p",
+                            &base,
+                            "-m",
+                            "the head before a rebase",
+                        ],
+                    ),
+                    "the base" => base.clone(),
+                    "the head" => f.head.clone(),
+                    "an option" => format!("--upload-pack={}", upload.display()),
+                    "a token" => token.to_string(),
+                    _ => missing.to_string(),
+                };
+                let stored = stored.as_str();
+                let fetched = matches!(case, "rebased away" | "missing");
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &json!({"round": 1, "head": stored, "findings": []}).to_string(),
+                );
+                let log = wrap_git(&f);
+                let folder = folder(&f);
+                let output = child(&f, "prepare", &with_base(&f, &base), &folder.join("tree"));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(0), "{stored}: {said}");
+                let lines = logged(&log);
+                let fetches = fetches(&lines);
+                let repo = format!("{}/repo", real(&folder));
+                assert!(!marker.exists(), "{stored}");
+                assert!(!said.contains(token), "{said}");
+                if !fetched {
+                    assert_eq!(fetches.len(), 1, "{stored}: {lines:?}");
+                    continue;
+                }
+                assert_eq!(fetches.len(), 2, "{stored}: {lines:?}");
+                let second = fetches[1];
+                assert_eq!(second[0], repo);
+                assert_eq!(second[1..4], ["unset", "unset", "unset"]);
+                assert_eq!((second[4].as_str(), second[5].as_str()), ("file", "1"));
+                assert!(
+                    second[6].ends_with(&format!(" fetch --no-tags {} {stored}", real(&f.ws))),
+                    "{}",
+                    second[6]
+                );
+                if stored == missing {
+                    assert!(
+                        said.lines()
+                            .any(|l| l.contains("fetch") && l.contains(missing)),
+                        "{said}"
+                    );
+                } else {
+                    assert!(has(&folder.join("tree"), stored), "{stored}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_leftover_worktree_or_repo_is_never_reused() {
+            for leftover in ["tree", "repo"] {
+                let f = fixture();
+                f.done();
+                let left = folder(&f).join(leftover);
+                fs::create_dir_all(&left).unwrap();
+                fs::write(left.join("kept"), "x").unwrap();
+                let (code, _) = whole(&f, &base(&f));
+                assert_eq!(code, DIFF_FAILED, "{leftover}");
+                assert!(f.calls().is_empty(), "{leftover}: {:?}", f.calls());
+                assert_eq!(
+                    fs::read_dir(&left).unwrap().count(),
+                    1,
+                    "{leftover} was touched"
+                );
+            }
+        }
+
+        #[test]
+        fn a_base_sha_and_a_clean_worktree_come_together_or_nothing_runs() {
+            for mode in [Mode::Whole, Mode::Prepare, Mode::Review, Mode::Post] {
+                let f = fixture();
+                f.done();
+                let base = base(&f);
+                let tree = tree(&f);
+                let relative = PathBuf::from("round/tree");
+                let mut cases = vec![
+                    (with_base(&f, &base), None),
+                    (f.request(), Some(tree.as_path())),
+                    (with_base(&f, &base), Some(relative.as_path())),
+                ];
+                if mode == Mode::Whole {
+                    cases.push((with_base(&f, &base), Some(tree.as_path())));
+                }
+                for (request, tree) in cases {
+                    let (code, printed) = go(&f, mode, &request, tree);
+                    assert_eq!(code, NOT_STARTED, "{mode:?} {tree:?}");
+                    assert_eq!(printed, "");
+                }
+                assert!(f.calls().is_empty(), "{mode:?}: {:?}", f.calls());
+                assert!(!tree.exists());
             }
         }
     }
