@@ -96,7 +96,7 @@ export type ProjectId = string;
 
 export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body: T, };
 
-export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "finishing" | "unknown";
+export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "unknown";
 
 export type RunId = string;
 

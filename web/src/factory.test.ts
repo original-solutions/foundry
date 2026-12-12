@@ -104,6 +104,14 @@ describe("a run's stage, read from its lifecycle step", () => {
     expect(stepStage({ step, gating })).toBe(stage);
   });
 
+  it.each(["building", "pr-open", "claimed"])("reads a run's gate workspace at step %s as at its gate", (step) => {
+    expect(stepStage({ step, gate: true })).toBe("gate");
+  });
+
+  it("says a run's gate workspace is not building now", () => {
+    expect(buildingNow({ step: "building", gate: true })).toBe(false);
+  });
+
   it("says a run is at its building step whether or not it is gating", () => {
     expect(atBuildingStep({ step: "building" })).toBe(true);
     const gating = { step: "building", gating: true };
