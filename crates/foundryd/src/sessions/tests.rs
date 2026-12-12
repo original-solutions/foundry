@@ -146,7 +146,8 @@ impl Fixture {
         }
         let seen = seen(secrets.clone());
         let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
-            .with_secrets(seen);
+            .with_secrets(seen)
+            .with_folders(crate::workspaces::folder_in);
         let router = sessions.router();
         let server = tokio::spawn(async move {
             axum::serve(
