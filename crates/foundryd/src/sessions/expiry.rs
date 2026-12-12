@@ -103,3 +103,148 @@ impl Sessions {
         self.inner.expire_settled().await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use foundry_proto::ids::{TerminalId, WorkspaceId};
+    use foundry_proto::record::Terminal;
+    use foundry_proto::state::{SessionState, TerminalState};
+
+    const SINCE: u64 = 1_764_547_200_000;
+
+    struct Held {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+        store: Store,
+        me: MachineId,
+        workspace: WorkspaceId,
+    }
+
+    impl Held {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            let store = Store::open(&path).unwrap();
+            Held {
+                _dir: dir,
+                path,
+                store,
+                me: MachineId::random(),
+                workspace: WorkspaceId::random(),
+            }
+        }
+
+        fn now(&self) -> u64 {
+            SINCE + u64::try_from(SETTLED_FOR.as_millis()).unwrap()
+        }
+
+        fn closed_terminal(&mut self) -> TerminalId {
+            let id = TerminalId::random();
+            let (me, workspace) = (self.me, self.workspace);
+            self.store
+                .write_own(|version| {
+                    AnyRecord::Terminal(Record {
+                        owner: me,
+                        version,
+                        deleted: true,
+                        body: Terminal {
+                            id,
+                            workspace,
+                            state: TerminalState::Exited,
+                            exit_code: Some(0),
+                        },
+                    })
+                })
+                .unwrap();
+            id
+        }
+
+        fn unreadable_terminal(&mut self) -> TerminalId {
+            let id = self.closed_terminal();
+            rusqlite::Connection::open(&self.path)
+                .unwrap()
+                .execute(
+                    "UPDATE records SET record = '{}' WHERE kind = 'terminal' AND id = ?1",
+                    [id.to_string()],
+                )
+                .unwrap();
+            assert!(self.store.terminal(id).is_err());
+            id
+        }
+
+        fn settled(&mut self, terminal: TerminalId) -> SessionId {
+            let id = SessionId::random();
+            let (me, workspace) = (self.me, self.workspace);
+            self.store
+                .write_own(|version| {
+                    AnyRecord::Session(Record {
+                        owner: me,
+                        version,
+                        deleted: false,
+                        body: Session {
+                            id,
+                            workspace,
+                            terminal,
+                            model: "claude-opus-5-5".into(),
+                            state: SessionState::Finished,
+                            name: None,
+                            since: Some(SINCE),
+                            folder: Some("/work/folder".into()),
+                            conversation: Some("conversation-1".into()),
+                            transcript: None,
+                            resumed_from: None,
+                        },
+                    })
+                })
+                .unwrap();
+            id
+        }
+
+        fn kept(&self) -> Vec<SessionId> {
+            self.store
+                .sessions_of(self.me)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.body.id)
+                .collect()
+        }
+
+        fn expire(&mut self, live: &HashSet<SessionId>) -> (Vec<SessionId>, Option<StoreError>) {
+            let now = self.now();
+            expire(&mut self.store, self.me, now, live)
+        }
+    }
+
+    mod settled_expiry {
+        use super::*;
+
+        #[test]
+        fn an_unreadable_terminal_keeps_its_session_and_the_next_one_still_expires() {
+            let mut held = Held::new();
+            let unreadable = held.unreadable_terminal();
+            let first = held.settled(unreadable);
+            let closed = held.closed_terminal();
+            let second = held.settled(closed);
+
+            let (deleted, failure) = held.expire(&HashSet::new());
+
+            assert_eq!(deleted, vec![second]);
+            assert!(failure.is_none());
+            assert_eq!(held.kept(), vec![first]);
+        }
+
+        #[test]
+        fn a_session_still_live_in_sessions_is_not_expired() {
+            let mut held = Held::new();
+            let closed = held.closed_terminal();
+            let live = held.settled(closed);
+
+            let (deleted, failure) = held.expire(&HashSet::from([live]));
+
+            assert!(deleted.is_empty());
+            assert!(failure.is_none());
+            assert_eq!(held.kept(), vec![live]);
+        }
+    }
+}
