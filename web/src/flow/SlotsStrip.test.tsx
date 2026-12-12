@@ -58,8 +58,13 @@ describe("slots strip pause", () => {
   });
 
   it("names a project on a Vims host by its host's pause, as the daemon reads it", () => {
-    const region = strip({ p1: status("p1", []) }, { settings: { project_host: { p1: host(true), p2: host(false) }, project_factory: { p2: project(true) } } });
+    const region = strip({ p1: status("p1", []) }, { settings: { project_host: { p1: host(true), p2: host(false) }, project_factory: { p2: project(true, false) } } });
     expect(qualifier(region)).toBe("claims paused in demo");
+  });
+
+  it("reads a project's own pause when both its switches are on, as Settings · Factory does, since the factory then builds it on neither", () => {
+    const region = strip({ p1: status("p1", []) }, { settings: { project_host: { p1: host(true), p2: host(false) }, project_factory: { p1: project(false), p2: project(true) } } });
+    expect(qualifier(region)).toBe("claims paused in tools");
   });
 
   it("reads a project's own pause when its Vims host is turned off, even if that host is paused", () => {

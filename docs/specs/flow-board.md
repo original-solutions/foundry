@@ -73,7 +73,7 @@ From top to bottom, as in `pipeline-v1.png`:
      - `{n} start as slots free`: Up next entries that are not blocked and whose `reason` is `no run slot is free`, the only thing they wait for;
      - `{n} held back`: the other Up next entries that are not blocked, such as those the model pool, a missing machine, a pause, `postponed` or their stuck rounds hold;
      - `{n} wait on other issues`: blocked Up next entries;
-     - `claims paused` when the fleet's claims are paused, or else `claims paused in {projects}`, naming each project whose claims are paused: by its host's pause for a project on Vims, and by its factory setting while that is on otherwise;
+     - `claims paused` when the fleet's claims are paused, or else `claims paused in {projects}`, naming each project whose claims are paused: by its factory setting while that is on, and otherwise by its host's pause while its Vims host is on. A project with both switches on is built on neither and reads its factory setting, as Settings · Factory does. Both screens use one rule, `claimsPaused` in `web/src/SettingsFactoryStatus.tsx`;
      - `model pool {words}{suffix}` when a project reports its pool `spent` (or else `no_accounts`), in the words and suffix of Settings · Factory's model pool line. The suffix is left out until the factory's pool mode is known.
    - On the right, one group per machine in the fleet's machine order. A group shows the machine's short name and one bar for each run on that machine that holds a run slot, filled `flow-accent`.
    - A machine with no such runs shows its name and nothing else. A machine the factory may not use (`MachineHeld`, or a run limit of 0) shows `paused` in `flow-dim`. An offline machine shows `offline` in `flow-dim`. A project on Vims adds a `vims` group counted the same way.
@@ -192,7 +192,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 
 The Need you column has the `flow-accent-wash` fill and a `flow-accent-line` stroke. A card in it whose reason is `flow-err` takes a `flow-err-line` stroke.
 
-The right-click card menu stays as today: Changes in, New session in, New shell in, Archive, plus `Stop` for a factory run, which is today's stop with its confirm.
+The right-click card menu stays as today: Changes in, New session in, New shell in, Archive, plus `Stop` for a live, unheld factory run at its building step, gating or not, which is today's stop with its confirm. A run at any other step has no `Stop`, as the daemon refuses to stop it.
 
 ## Need you
 
@@ -253,7 +253,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - Clicking another row expands that row instead.
    - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows.
 4. **Changes**. `+{added} −{removed} · {files} files`, from today's changes read.
-5. **Footer**. `Open workspace` (primary), `Stop` (factory runs only, today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+5. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
 
 ## Daemon changes
 

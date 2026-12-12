@@ -3,7 +3,7 @@ import { readyBlocked, upNext } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
 import type { PoolMode } from "../generated/wire";
-import { hostOn, poolState, poolSuffix, poolWords } from "../SettingsFactoryStatus";
+import { claimsPaused, poolState, poolSuffix, poolWords } from "../SettingsFactoryStatus";
 import { slotCounts } from "../slots";
 
 export const stripLabel = (name: string): string => name.split("-").filter((part) => part !== "foundry")[0] ?? name;
@@ -16,15 +16,9 @@ function readyParts(statuses: FactoryStatus[]): string[] {
   return [starting > 0 && `${starting} start as slots free`, held > 0 && `${held} held back`, blocked > 0 && `${blocked} wait on other issues`].filter((part): part is string => typeof part === "string");
 }
 
-function projectPaused(settings: SharedSettings, id: string): boolean {
-  if (hostOn(settings, id)) return settings.project_host?.[id]?.paused === true;
-  const project = settings.project_factory?.[id];
-  return project?.on === true && project.paused;
-}
-
 function pauseParts(settings: SharedSettings, paused: boolean): string[] {
   if (paused) return ["claims paused"];
-  const names = settings.projects.filter((project) => projectPaused(settings, project.id)).map((project) => project.name);
+  const names = settings.projects.filter((project) => claimsPaused(settings, project.id, settings.project_factory?.[project.id])).map((project) => project.name);
   return names.length > 0 ? [`claims paused in ${names.join(", ")}`] : [];
 }
 
