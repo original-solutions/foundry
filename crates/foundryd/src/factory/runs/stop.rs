@@ -846,7 +846,12 @@ pub(super) fn wind_up(
         if let (true, Some(id)) = (session, worktree) {
             let gone = match live.iter().find(|live| live.id == id) {
                 Some(live) => live.gone(ctx),
-                None => machine_gone(ctx, id, at.machine.as_deref()),
+                None => {
+                    !ctx.view
+                        .session_of(id)
+                        .is_some_and(|session| !session.body.state.is_ended())
+                        || machine_gone(ctx, id, at.machine.as_deref())
+                }
             };
             if !gone {
                 match ctx.end_sessions(id) {
@@ -2699,7 +2704,7 @@ mod tests {
                 with_feedback_workspace(&mut rig, None);
                 rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
-                assert_eq!(archive_calls(&rig), vec![fws()]);
+                assert_eq!(calls(&rig), vec![Call::Archive { workspace: fws() }]);
                 assert!(rig.finished(&run));
                 let finished = outcome(&rig, &run);
                 assert_eq!(finished["outcome"], "pr-open");
@@ -2853,6 +2858,27 @@ mod tests {
                     steps_starting(&rig, &run, "reconcile-left"),
                     vec![format!("reconcile-left {FEEDBACK_WS} its machine is gone")]
                 );
+            }
+
+            #[test]
+            fn a_merged_pull_request_of_a_host_run_whose_build_workspace_the_host_let_go_ends_with_no_end_call()
+             {
+                let (mut rig, run) = (Rig::on_fake(), run_id(1));
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                built_at(&mut rig, &run, "vims");
+                rig.write(&run, pr_opened());
+                rig.moved(&run, State::Building, State::PrOpen);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:pr-open"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[]);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                rig.view = StoreView::builder().online(rig.machine).build();
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "refused".into(),
+                    )));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert!(calls(&rig).is_empty(), "{:?}", calls(&rig));
+                assert!(rig.finished(&run));
             }
 
             #[test]
