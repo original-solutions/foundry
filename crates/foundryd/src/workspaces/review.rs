@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
 use foundryd::process::{drain, kill_group};
-use foundryd::workspaces::REVIEW_TOKEN_VAR;
+use foundryd::workspaces::{
+    REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
+};
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::libc;
@@ -20,15 +22,17 @@ use nix::unistd::{ForkResult, fork, pipe};
 use serde::Deserialize;
 use serde_json::Value;
 
-const LIMIT: Duration = Duration::from_secs(50 * 60);
+const LIMIT: Duration = REVIEW_LIMIT;
 const POST_TIME: Duration = Duration::from_secs(2 * 60);
+const PREPARE_TIME: Duration = Duration::from_secs(10 * 60);
 const ARGUMENT_LIMIT: usize = 128 * 1024 - 1;
 const POLL: Duration = Duration::from_millis(10);
-const SCRATCH: &str = ".factory";
+const SCRATCH: &str = REVIEW_SCRATCH;
 const PYTHON: &str = "python3";
 const GIT: &str = "git";
-const RESULT: &str = ".factory/review-result.txt";
-const STATE: &str = ".factory/review-state.json";
+const RESULT: &str = REVIEW_RESULT;
+const REVIEWED: &str = REVIEW_REVIEWED;
+const STATE: &str = REVIEW_STATE;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";
@@ -70,6 +74,13 @@ impl Tools {
         }
     }
 
+    fn tokenless() -> Self {
+        Tools {
+            token: None,
+            ..Tools::system()
+        }
+    }
+
     fn hide(&self, text: String) -> String {
         match &self.token {
             Some(token) => text.replace(token.as_str(), HIDDEN),
@@ -86,6 +97,8 @@ struct Request {
     attempt: u64,
     k: u64,
     base: String,
+    #[serde(default)]
+    base_sha: String,
     head: String,
     title: String,
     body: String,
@@ -190,11 +203,63 @@ struct Posted {
     last: String,
 }
 
-pub fn command(request: &Path) -> ExitCode {
-    ExitCode::from(round_here(request, &Tools::system()))
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Whole,
+    Prepare,
+    Review,
+    Post,
 }
 
-fn round_here(request: &Path, tools: &Tools) -> u8 {
+impl Mode {
+    fn reserve(self) -> Duration {
+        match self {
+            Mode::Whole | Mode::Review => POST_TIME,
+            Mode::Prepare | Mode::Post => Duration::ZERO,
+        }
+    }
+
+    fn tools(self) -> Tools {
+        let tools = match self {
+            Mode::Review => Tools::tokenless(),
+            _ => Tools::system(),
+        };
+        let limit = match self {
+            Mode::Whole | Mode::Review => LIMIT,
+            Mode::Prepare => PREPARE_TIME,
+            Mode::Post => POST_TIME,
+        };
+        Tools { limit, ..tools }
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<(Mode, PathBuf), String> {
+    match args {
+        [request] => Ok((Mode::Whole, PathBuf::from(request))),
+        [mode, request] => {
+            let mode = match mode.as_str() {
+                "prepare" => Mode::Prepare,
+                "review" => Mode::Review,
+                "post" => Mode::Post,
+                other => return Err(format!("{other} is not a mode: prepare, review or post")),
+            };
+            Ok((mode, PathBuf::from(request)))
+        }
+        _ => Err("expected a request file, or a mode and a request file".to_string()),
+    }
+}
+
+pub fn command(args: &[String]) -> ExitCode {
+    match parse_args(args) {
+        Ok((mode, request)) => ExitCode::from(round_here(mode, &request, &mode.tools())),
+        Err(why) => {
+            eprintln!("foundryd review-round: {why}");
+            ExitCode::from(NOT_STARTED)
+        }
+    }
+}
+
+fn round_here(mode: Mode, request: &Path, tools: &Tools) -> u8 {
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(error) => {
@@ -206,7 +271,7 @@ fn round_here(request: &Path, tools: &Tools) -> u8 {
         eprintln!("foundryd review-round: the watchdog cannot be started: {error}");
         return NOT_STARTED;
     }
-    run(request, &dir, tools, &mut std::io::stdout().lock())
+    run_mode(mode, request, &dir, tools, &mut std::io::stdout().lock())
 }
 
 fn watch() -> nix::Result<()> {
@@ -267,15 +332,29 @@ fn report(group: u32) {
     }
 }
 
+#[cfg(test)]
 fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
+    run_mode(Mode::Whole, request, dir, tools, out)
+}
+
+fn run_mode(mode: Mode, request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
     if let Err(error) = plain_dir(dir, Path::new(SCRATCH)) {
         eprintln!("foundryd review-round: {SCRATCH} is not a plain folder: {error}");
         return WRITE_FAILED;
     }
     let result = dir.join(RESULT);
-    if let Err(error) = remove(&result) {
-        eprintln!("foundryd review-round: an earlier result cannot be removed: {error}");
-        return WRITE_FAILED;
+    let reviewed = dir.join(REVIEWED);
+    let stale: &[&Path] = match mode {
+        Mode::Whole => &[&result],
+        Mode::Prepare => &[&result, &reviewed],
+        Mode::Review => &[&reviewed],
+        Mode::Post => &[],
+    };
+    for path in stale {
+        if let Err(error) = remove(path) {
+            eprintln!("foundryd review-round: an earlier result cannot be removed: {error}");
+            return WRITE_FAILED;
+        }
     }
     let request = match read_request(&dir.join(request)) {
         Ok(request) => request,
@@ -288,11 +367,32 @@ fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
         request: &request,
         dir,
         tools,
+        mode,
         started: tools.clock.now(),
     };
-    let ended = round.steps();
-    let text = tools.hide(ended.render(&request.head));
-    if let Err(error) = write_result(&result, &text) {
+    let (code, text, target) = match mode {
+        Mode::Whole => {
+            let ended = round.steps();
+            (ended.code, ended.render(&request.head), Some(&result))
+        }
+        Mode::Prepare => match round.prepare() {
+            Ok(()) => (DONE, "ready\n".to_string(), None),
+            Err(ended) => (ended.code, ended.render(&request.head), Some(&result)),
+        },
+        Mode::Review => {
+            let code = round.reviewing();
+            let text = format!("commit: {}\nexit: {code}\n", request.head);
+            (code, text, Some(&reviewed))
+        }
+        Mode::Post => match round.posting() {
+            Ok(ended) => (ended.code, ended.render(&request.head), Some(&result)),
+            Err(code) => return code,
+        },
+    };
+    let text = tools.hide(text);
+    if let Some(target) = target
+        && let Err(error) = write_result(target, &text)
+    {
         eprintln!("foundryd review-round: the result cannot be written: {error}");
         return WRITE_FAILED;
     }
@@ -300,20 +400,18 @@ fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
         eprintln!("foundryd review-round: the result cannot be printed: {error}");
         return WRITE_FAILED;
     }
-    ended.code
+    code
 }
 
 fn read_request(path: &Path) -> Result<Request, String> {
     let bytes = fs::read(path).map_err(|error| format!("the request cannot be read: {error}"))?;
     let request: Request = serde_json::from_slice(&bytes)
         .map_err(|error| format!("the request does not parse: {error}"))?;
-    let commit = request.head.len() == 40
-        && request
-            .head
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !commit {
+    if !foundryd::workspaces::is_commit_id(&request.head) {
         return Err("the request's head is not a commit id".to_string());
+    }
+    if !request.base_sha.is_empty() && !foundryd::workspaces::is_commit_id(&request.base_sha) {
+        return Err("the request's base_sha is not a commit id".to_string());
     }
     for (name, value) in [
         ("repo", &request.repo),
@@ -405,33 +503,17 @@ struct Round<'a> {
     request: &'a Request,
     dir: &'a Path,
     tools: &'a Tools,
+    mode: Mode,
     started: Duration,
 }
 
 impl Round<'_> {
     fn steps(&self) -> Ended {
-        match self.review_file_changed() {
-            Ok(false) => {}
-            Ok(true) => return Ended::before_state(FILE_CHANGED),
-            Err(code) => return Ended::before_state(code),
-        }
-        let state = match self.pr_state() {
+        let state = match self.gate() {
             Ok(state) => state,
-            Err(code) => return Ended::before_state(code),
+            Err(ended) => return ended,
         };
-        let line = match &state {
-            Some(state) => format!(
-                "round {} head {} settled {}",
-                state.round,
-                one_line(&state.head),
-                state
-                    .findings
-                    .iter()
-                    .filter(|f| f.status == "settled")
-                    .count()
-            ),
-            None => "none".to_string(),
-        };
+        let line = state_line(state.as_ref());
         let (code, findings, last) = match self.after_state(state.as_ref()) {
             Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
             Err(code) => (code, Vec::new(), None),
@@ -444,7 +526,28 @@ impl Round<'_> {
         }
     }
 
-    fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
+    fn gate(&self) -> Result<Option<State>, Ended> {
+        match self.history_rewritten() {
+            Ok(false) => {}
+            Ok(true) => return Err(Ended::before_state(DIFF_FAILED)),
+            Err(code) => return Err(Ended::before_state(code)),
+        }
+        match self.review_file_changed() {
+            Ok(false) => {}
+            Ok(true) => return Err(Ended::before_state(FILE_CHANGED)),
+            Err(code) => return Err(Ended::before_state(code)),
+        }
+        self.pr_state().map_err(Ended::before_state)
+    }
+
+    fn branch(&self) -> String {
+        format!(
+            "review/{}-{}-{}",
+            self.request.issue, self.request.attempt, self.request.k
+        )
+    }
+
+    fn unchanged(&self, state: Option<&State>) -> Result<(), u8> {
         if let Some(state) = state
             && state.head.eq_ignore_ascii_case(&self.request.head)
             && state
@@ -454,34 +557,170 @@ impl Round<'_> {
         {
             return Err(NO_CHANGE);
         }
-        let branch = format!(
-            "review/{}-{}-{}",
-            self.request.issue, self.request.attempt, self.request.k
-        );
+        Ok(())
+    }
+
+    fn prepare(&self) -> Result<(), Ended> {
+        let state = self.gate()?;
+        let line = state_line(state.as_ref());
+        self.unchanged(state.as_ref())
+            .and_then(|()| self.make_branch(&self.branch()))
+            .map_err(|code| Ended {
+                code,
+                state: Some(line),
+                findings: Vec::new(),
+                last: None,
+            })
+    }
+
+    fn reviewing(&self) -> u8 {
+        let branch = self.branch();
+        let outcome = self
+            .resolve(&branch, BRANCH_FAILED)
+            .and_then(|head| {
+                if head == self.request.head {
+                    Ok(())
+                } else {
+                    eprintln!(
+                        "foundryd review-round: {branch} names something other than the head"
+                    );
+                    Err(BRANCH_FAILED)
+                }
+            })
+            .and_then(|()| self.review(&branch))
+            .and_then(|verdict| verdict_code(&verdict));
+        outcome.unwrap_or_else(|code| code)
+    }
+
+    fn posting(&self) -> Result<Ended, u8> {
+        let text = fs::read_to_string(self.dir.join(REVIEWED)).map_err(|error| {
+            eprintln!("foundryd review-round: the reviewed file cannot be read: {error}");
+            NOT_STARTED
+        })?;
+        let reviewed = parse_reviewed(&text, &self.request.head).ok_or_else(|| {
+            eprintln!("foundryd review-round: the reviewed file is not for this head");
+            NOT_STARTED
+        })?;
+        let state = match self.saved_state() {
+            Ok(state) => state,
+            Err(code) => return Ok(Ended::before_state(code)),
+        };
+        let line = state_line(state.as_ref());
+        let (code, findings, last) = match self.after_review(reviewed) {
+            Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
+            Err(code) => (code, Vec::new(), None),
+        };
+        Ok(Ended {
+            code,
+            state: Some(line),
+            findings,
+            last,
+        })
+    }
+
+    fn after_review(&self, reviewed: u8) -> Result<Posted, u8> {
+        if !matches!(reviewed, DONE | OPEN | INCOMPLETE) {
+            return Err(reviewed);
+        }
+        if reviewed == INCOMPLETE {
+            return Err(INCOMPLETE);
+        }
+        let verdict = self.read_verdict()?;
+        verdict_code(&verdict)?;
+        let (url, moved) = self.post()?;
+        Ok(summary(
+            &verdict,
+            if moved { STALE } else { reviewed },
+            &url,
+        ))
+    }
+
+    fn saved_state(&self) -> Result<Option<State>, u8> {
+        let bytes = fs::read(self.dir.join(STATE)).map_err(|error| {
+            eprintln!("foundryd review-round: the state file cannot be read: {error}");
+            STATE_FAILED
+        })?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        serde_json::from_slice::<Option<State>>(&bytes).map_err(|error| {
+            eprintln!("foundryd review-round: the state file does not parse: {error}");
+            STATE_FAILED
+        })
+    }
+
+    fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
+        self.unchanged(state)?;
+        let branch = self.branch();
         self.make_branch(&branch)?;
         let verdict = self.review(&branch)?;
-        let code = match verdict.status.as_str() {
-            "done" => DONE,
-            "open" => OPEN,
-            "incomplete" => return Err(INCOMPLETE),
-            _ => {
-                eprintln!("foundryd review-round: review wrote an unknown status");
-                return Err(REVIEW_FAILED);
-            }
-        };
+        let code = verdict_code(&verdict)?;
         let (url, moved) = self.post()?;
         Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
 
-    fn review_file_changed(&self) -> Result<bool, u8> {
-        let short = format!("origin/{}", self.request.base);
-        let full = format!("refs/remotes/origin/{}", self.request.base);
-        if self.resolve(&short, DIFF_FAILED)? != self.resolve(&full, DIFF_FAILED)? {
-            eprintln!("foundryd review-round: {short} names something other than {full}");
+    fn base_ref(&self) -> String {
+        if self.request.base_sha.is_empty() {
+            format!("origin/{}", self.request.base)
+        } else {
+            self.request.base_sha.clone()
+        }
+    }
+
+    fn git(&self) -> Command {
+        let mut git = Command::new(&self.tools.git);
+        foundryd::git_auth::harden(&mut git);
+        git.env_remove(REVIEW_TOKEN_VAR).env_remove("GH_TOKEN");
+        git
+    }
+
+    fn history_rewritten(&self) -> Result<bool, u8> {
+        let mut git = self.git();
+        git.args([
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/replace/",
+        ]);
+        let Exited { code, stdout, .. } =
+            self.execute(git, "git for-each-ref", DIFF_FAILED, false)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: git for-each-ref exited {code:?}");
             return Err(DIFF_FAILED);
         }
-        let range = format!("origin/{}...{}", self.request.base, self.request.head);
-        let mut git = Command::new(&self.tools.git);
+        if !stdout.iter().all(u8::is_ascii_whitespace) {
+            eprintln!("foundryd review-round: the clone has replace refs");
+            return Ok(true);
+        }
+        let mut git = self.git();
+        git.args(["rev-parse", "--git-path", "info/grafts"]);
+        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", DIFF_FAILED, false)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: git rev-parse --git-path exited {code:?}");
+            return Err(DIFF_FAILED);
+        }
+        let grafts = self.dir.join(String::from_utf8_lossy(&stdout).trim());
+        if fs::symlink_metadata(&grafts).is_ok() {
+            eprintln!("foundryd review-round: the clone has a grafts file");
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn review_file_changed(&self) -> Result<bool, u8> {
+        if self.request.base_sha.is_empty() {
+            let short = format!("origin/{}", self.request.base);
+            let full = format!("refs/remotes/origin/{}", self.request.base);
+            if self.resolve(&short, DIFF_FAILED)? != self.resolve(&full, DIFF_FAILED)? {
+                eprintln!("foundryd review-round: {short} names something other than {full}");
+                return Err(DIFF_FAILED);
+            }
+        } else if self.resolve(&self.request.base_sha, DIFF_FAILED)? != self.request.base_sha {
+            eprintln!("foundryd review-round: the base commit is not in this clone");
+            return Err(DIFF_FAILED);
+        }
+        let range = format!("{}...{}", self.base_ref(), self.request.head);
+        let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
         let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED, false)?;
         if code != Some(0) {
@@ -527,7 +766,7 @@ impl Round<'_> {
     }
 
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
-        let mut git = Command::new(&self.tools.git);
+        let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
         let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, false)?;
         if code != Some(0) {
@@ -542,7 +781,7 @@ impl Round<'_> {
     }
 
     fn resolve(&self, name: &str, failed: u8) -> Result<String, u8> {
-        let mut git = Command::new(&self.tools.git);
+        let mut git = self.git();
         git.args([
             "rev-parse",
             "--verify",
@@ -571,7 +810,7 @@ impl Round<'_> {
             }
         };
         let pr = self.request.pr.to_string();
-        let base = format!("origin/{}", self.request.base);
+        let base = self.base_ref();
         let title = format!("--title={}", self.request.title);
         let body = format!("--body={}", self.request.body);
         let command = self.python([
@@ -596,14 +835,17 @@ impl Round<'_> {
             eprintln!("foundryd review-round: review exited {code:?}");
             return Err(REVIEW_FAILED);
         }
-        let bytes = fs::read(&verdict).map_err(|error| {
-            eprintln!("foundryd review-round: review wrote no verdict: {error}");
-            REVIEW_FAILED
-        })?;
-        serde_json::from_slice(&bytes).map_err(|error| {
-            eprintln!("foundryd review-round: the verdict does not parse: {error}");
-            REVIEW_FAILED
-        })
+        read_verdict_file(&verdict)
+    }
+
+    fn read_verdict(&self) -> Result<Verdict, u8> {
+        let path = plain_dir(self.dir, &self.request.out)
+            .map(|out| out.join("verdict.json"))
+            .map_err(|error| {
+                eprintln!("foundryd review-round: the output folder cannot be read: {error}");
+                REVIEW_FAILED
+            })?;
+        read_verdict_file(&path)
     }
 
     fn post(&self) -> Result<(String, bool), u8> {
@@ -649,6 +891,7 @@ impl Round<'_> {
         S: AsRef<OsStr>,
     {
         let mut command = Command::new(&self.tools.python);
+        foundryd::git_auth::harden_env(&mut command);
         command
             .args(["-P", "-m", "review_gate"])
             .args(args)
@@ -666,7 +909,7 @@ impl Round<'_> {
         let budget = if last {
             self.tools.limit
         } else {
-            self.tools.limit.saturating_sub(POST_TIME)
+            self.tools.limit.saturating_sub(self.mode.reserve())
         };
         let spent = self.tools.clock.now().saturating_sub(self.started);
         let left = budget.saturating_sub(spent);
@@ -680,6 +923,9 @@ impl Round<'_> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
+        if self.mode == Mode::Review {
+            command.env_remove(REVIEW_TOKEN_VAR).env_remove("GH_TOKEN");
+        }
         let child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -706,6 +952,54 @@ impl Round<'_> {
             }
         }
     }
+}
+
+fn read_verdict_file(path: &Path) -> Result<Verdict, u8> {
+    let bytes = fs::read(path).map_err(|error| {
+        eprintln!("foundryd review-round: review wrote no verdict: {error}");
+        REVIEW_FAILED
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        eprintln!("foundryd review-round: the verdict does not parse: {error}");
+        REVIEW_FAILED
+    })
+}
+
+fn verdict_code(verdict: &Verdict) -> Result<u8, u8> {
+    match verdict.status.as_str() {
+        "done" => Ok(DONE),
+        "open" => Ok(OPEN),
+        "incomplete" => Err(INCOMPLETE),
+        _ => {
+            eprintln!("foundryd review-round: review wrote an unknown status");
+            Err(REVIEW_FAILED)
+        }
+    }
+}
+
+fn state_line(state: Option<&State>) -> String {
+    match state {
+        Some(state) => format!(
+            "round {} head {} settled {}",
+            state.round,
+            one_line(&state.head),
+            state
+                .findings
+                .iter()
+                .filter(|f| f.status == "settled")
+                .count()
+        ),
+        None => "none".to_string(),
+    }
+}
+
+fn parse_reviewed(text: &str, head: &str) -> Option<u8> {
+    let rest = text.strip_prefix(&format!("commit: {head}\nexit: "))?;
+    let code = rest.strip_suffix('\n')?;
+    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    code.parse().ok()
 }
 
 enum Waited {
@@ -907,6 +1201,8 @@ n=$(ls "$d/calls" | grep -c argv)
 printf '%s\0' "$@" > "$d/calls/$n.argv"
 printf '%s' "$PYTHONPATH" > "$d/calls/$n.pythonpath"
 printf '%s' "${GITHUB_TOKEN-unset}" > "$d/calls/$n.token"
+printf '%s' "${GH_TOKEN-unset}" > "$d/calls/$n.ghtoken"
+env | grep -E '^GIT_' | sort > "$d/calls/$n.gitenv"
 echo $$ > "$d/calls/$n.pid"
 [ -e .factory/review-result.txt ] && touch "$d/calls/$n.result-present"
 prev=
@@ -1433,6 +1729,65 @@ exit 0
         }
 
         #[test]
+        fn a_base_sha_in_the_request_is_the_base_even_when_origin_base_was_moved_to_the_head() {
+            let f = fixture_with(&[], |ws| fs::write(ws.join(".review.md"), "x\n").unwrap());
+            let base = git(&f.ws, &["rev-parse", &format!("{}^", f.head)]);
+            git(&f.ws, &["update-ref", "refs/remotes/origin/main", &f.head]);
+            f.done();
+            let mut request = f.request();
+            request["base_sha"] = json!(base);
+            let (code, _) = f.run_with(request, &f.tools());
+            assert_eq!(code, 13);
+            assert!(f.calls().is_empty());
+
+            let f = fixture();
+            let base = git(&f.ws, &["rev-parse", &format!("{}^", f.head)]);
+            git(&f.ws, &["update-ref", "refs/remotes/origin/main", &f.head]);
+            f.done();
+            let mut request = f.request();
+            request["base_sha"] = json!(base);
+            let (code, _) = f.run_with(request, &f.tools());
+            assert_eq!(code, 0);
+            let review = f
+                .calls()
+                .into_iter()
+                .find(|call| sub(call) == "review")
+                .unwrap();
+            let at = review.iter().position(|a| a == "--base").unwrap();
+            assert_eq!(review[at + 1], base);
+        }
+
+        #[test]
+        fn a_base_sha_that_is_not_a_commit_id_or_not_in_the_clone_runs_nothing() {
+            for base in ["main", "0123456789abcdef0123456789abcdef01234567"] {
+                let f = fixture();
+                f.done();
+                let mut request = f.request();
+                request["base_sha"] = json!(base);
+                let (code, _) = f.run_with(request, &f.tools());
+                assert_ne!(code, 0, "{base}");
+                assert!(f.calls().is_empty(), "{base}");
+            }
+        }
+
+        #[test]
+        fn the_request_takes_a_head_and_base_sha_by_the_one_commit_id_rule() {
+            let f = fixture();
+            let upper = f.head.to_ascii_uppercase();
+            let long = "a".repeat(64);
+            for field in ["head", "base_sha"] {
+                for (value, ok) in [(upper.as_str(), false), (long.as_str(), true)] {
+                    let mut request = f.request();
+                    request[field] = json!(value);
+                    let path = f.ws.join("check.json");
+                    fs::write(&path, request.to_string()).unwrap();
+                    assert_eq!(read_request(&path).is_ok(), ok, "{field} {value}");
+                    assert_eq!(foundryd::workspaces::is_commit_id(value), ok, "{value}");
+                }
+            }
+        }
+
+        #[test]
         fn pr_state_exit_three_exits_twelve_with_no_state_line() {
             let f = fixture();
             f.done();
@@ -1717,7 +2072,130 @@ exit 0
             {
                 tools.limit = Duration::from_millis(ms);
             }
-            std::process::exit(i32::from(round_here(Path::new("request.json"), &tools)));
+            std::process::exit(i32::from(round_here(
+                Mode::Whole,
+                Path::new("request.json"),
+                &tools,
+            )));
+        }
+
+        #[test]
+        fn git_runs_with_no_token_no_hook_and_the_hardened_config_and_the_cli_with_hooks_off() {
+            let f = fixture();
+            f.done();
+            let real = String::from_utf8(
+                Command::new("sh")
+                    .args(["-c", "command -v git"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_string();
+            let log = f.stub.join("git.log");
+            let wrapper = f.stub.join("bin").join("git");
+            fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"${{GITHUB_TOKEN-unset}}\" \"${{GH_TOKEN-unset}}\" \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
+                    log.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            let ran = f.stub.join("hook.ran");
+            let hooks = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
+            let hooks = if hooks.is_absolute() {
+                hooks
+            } else {
+                f.ws.join(hooks)
+            }
+            .join("hooks");
+            fs::create_dir_all(&hooks).unwrap();
+            let hook = hooks.join("reference-transaction");
+            fs::write(
+                &hook,
+                format!(
+                    "#!/bin/sh\nprintf '%s' \"$GITHUB_TOKEN\" >> '{}'\n",
+                    ran.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            let status = f.child(Some("token-from-the-caller"), None).wait().unwrap();
+            assert_eq!(status.code(), Some(0));
+            assert!(!ran.exists(), "{:?}", fs::read_to_string(&ran));
+            let calls = fs::read_to_string(&log).unwrap();
+            assert!(
+                calls.lines().any(|line| line.contains(" branch --force ")),
+                "{calls}"
+            );
+            for line in calls.lines() {
+                assert!(line.starts_with("unset|unset|1|"), "{line}");
+                assert!(line.contains("-c core.hooksPath=/dev/null"), "{line}");
+                assert!(line.contains("-c core.fsmonitor=false"), "{line}");
+            }
+            for n in 0..3 {
+                let text = f.call_file(n, "gitenv").unwrap();
+                let env: std::collections::BTreeMap<&str, &str> = text
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .collect();
+                for (key, value) in [
+                    ("GIT_NO_REPLACE_OBJECTS", "1"),
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                ] {
+                    assert_eq!(env.get(key).copied(), Some(value), "{key}: {text}");
+                }
+                let count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+                let config: Vec<(&str, &str)> = (0..count)
+                    .map(|i| {
+                        (
+                            env[format!("GIT_CONFIG_KEY_{i}").as_str()],
+                            env.get(format!("GIT_CONFIG_VALUE_{i}").as_str())
+                                .copied()
+                                .unwrap_or(""),
+                        )
+                    })
+                    .collect();
+                for want in [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false")] {
+                    assert!(config.contains(&want), "{want:?}: {text}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_replace_ref_or_a_graft_in_the_clone_refuses_the_round_before_any_cli_call() {
+            let f = fixture();
+            let base = git(&f.ws, &["rev-parse", "refs/remotes/origin/main"]);
+            let tree = format!("{}^{{tree}}", f.head);
+            let same = git(&f.ws, &["commit-tree", &tree, "-m", "base"]);
+            git(&f.ws, &["replace", &base, &same]);
+            f.done();
+            let (code, _) = f.run();
+            assert_eq!(code, DIFF_FAILED);
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+
+            let g = fixture();
+            let common = PathBuf::from(git(&g.ws, &["rev-parse", "--git-common-dir"]));
+            let common = if common.is_absolute() {
+                common
+            } else {
+                g.ws.join(common)
+            };
+            fs::create_dir_all(common.join("info")).unwrap();
+            let base = git(&g.ws, &["rev-parse", "refs/remotes/origin/main"]);
+            fs::write(
+                common.join("info").join("grafts"),
+                format!("{} {base}\n", g.head),
+            )
+            .unwrap();
+            g.done();
+            let (code, _) = g.run();
+            assert_eq!(code, DIFF_FAILED);
+            assert!(g.calls().is_empty(), "{:?}", g.calls());
         }
 
         #[test]
@@ -2240,8 +2718,585 @@ exit 0
                 crate::Cli::try_parse_from(["foundryd", "review-round", "req.json"]).unwrap();
             assert!(matches!(
                 parsed.command,
-                crate::Command::ReviewRound { request } if request == Path::new("req.json")
+                crate::Command::ReviewRound { args } if args == ["req.json"]
             ));
+            let cli = crate::Cli::command();
+            let sub = cli
+                .get_subcommands()
+                .find(|c| c.get_name() == "review-round")
+                .unwrap();
+            assert!(sub.is_hide_set());
+        }
+    }
+
+    mod review_modes {
+        use super::*;
+
+        const MODE_CHILD: &str = "FOUNDRY_REVIEW_MODES_CHILD";
+        const MODE_CHILD_TEST: &str = "review::tests::review_modes::a_mode_in_a_child_process";
+
+        fn go(f: &Fixture, mode: Mode) -> (u8, String) {
+            go_with(f, mode, &f.tools())
+        }
+
+        fn go_with(f: &Fixture, mode: Mode, tools: &Tools) -> (u8, String) {
+            let path = f.ws.join(".factory").join("review-request.json");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, f.request().to_string()).unwrap();
+            let mut out = Vec::new();
+            let code = run_mode(
+                mode,
+                Path::new(".factory/review-request.json"),
+                &f.ws,
+                tools,
+                &mut out,
+            );
+            (code, String::from_utf8(out).unwrap())
+        }
+
+        fn reviewed_file(f: &Fixture) -> String {
+            fs::read_to_string(f.ws.join(".factory/review-reviewed.txt")).unwrap()
+        }
+
+        fn reviewed(f: &Fixture) {
+            let (code, _) = go(f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let (code, _) = go(f, Mode::Review);
+            assert_eq!(code, 0);
+        }
+
+        fn open_verdict(f: &Fixture) {
+            f.verdict(json!({
+                "status": "open",
+                "round": 3,
+                "score": 3,
+                "head": f.head,
+                "counts": {"blocker": 1, "action": 0},
+                "findings": [
+                    {"id": "F1", "severity": "blocker", "status": "open", "title": "bad", "fix": "fix it", "sites": ["src/a.rs:1"]},
+                ],
+            }));
+            f.canned("post.out", &format!("{URL}\n"));
+        }
+
+        #[test]
+        fn prepare_runs_the_gate_steps_only_and_prints_ready() {
+            let f = fixture();
+            f.done();
+            let (code, printed) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            assert_eq!(printed, "ready\n");
+            assert!(!f.ws.join(".factory/review-result.txt").exists());
+            assert!(!f.ws.join(".factory/review-reviewed.txt").exists());
+            assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+            assert_eq!(
+                git(&f.ws, &["rev-parse", "refs/heads/review/954-1-2"]),
+                f.head
+            );
+            assert_eq!(f.subs(), ["pr-state"]);
+        }
+
+        #[test]
+        fn prepare_removes_an_earlier_result_and_reviewed_file() {
+            let f = fixture();
+            f.done();
+            fs::create_dir_all(f.ws.join(".factory")).unwrap();
+            fs::write(f.ws.join(".factory/review-result.txt"), "old\n").unwrap();
+            fs::write(f.ws.join(".factory/review-reviewed.txt"), "old\n").unwrap();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            assert!(!f.ws.join(".factory/review-result.txt").exists());
+            assert!(!f.ws.join(".factory/review-reviewed.txt").exists());
+        }
+
+        type Failure = (Box<dyn Fn() -> Fixture>, u8, &'static str);
+
+        fn failures() -> Vec<Failure> {
+            fn done(f: Fixture) -> Fixture {
+                f.done();
+                f
+            }
+            vec![
+                (
+                    Box::new(|| {
+                        done(fixture_with(&[], |ws| {
+                            fs::write(ws.join(".review.md"), "x\n").unwrap()
+                        }))
+                    }),
+                    13,
+                    "",
+                ),
+                (
+                    Box::new(|| {
+                        let f = done(fixture());
+                        f.canned("pr-state.code", "3");
+                        f
+                    }),
+                    12,
+                    "",
+                ),
+                (
+                    Box::new(|| {
+                        let f = done(fixture());
+                        f.canned("pr-state.out", "not json");
+                        f
+                    }),
+                    4,
+                    "",
+                ),
+                (
+                    Box::new(|| {
+                        let f = done(fixture());
+                        f.canned(
+                            "pr-state.out",
+                            &json!({
+                                "round": 2,
+                                "head": f.head,
+                                "findings": [{"id": "F1", "severity": "blocker", "status": "open"}],
+                            })
+                            .to_string(),
+                        );
+                        f
+                    }),
+                    14,
+                    "round 2 head",
+                ),
+                (
+                    Box::new(|| {
+                        let f = done(fixture());
+                        git(
+                            &f.ws,
+                            &["tag", "review/954-1-2", "refs/remotes/origin/main"],
+                        );
+                        f
+                    }),
+                    5,
+                    "none",
+                ),
+            ]
+        }
+
+        #[test]
+        fn prepare_failures_write_the_result_the_whole_round_writes() {
+            for (make, expected, state) in failures() {
+                let f = make();
+                let (code, printed) = go(&f, Mode::Prepare);
+                assert_eq!(code, expected);
+                assert_eq!(f.result_file(), printed);
+                assert!(
+                    printed.starts_with(&format!("commit: {}\nexit: {expected}\n", f.head)),
+                    "{printed}"
+                );
+                if state.is_empty() {
+                    assert!(!printed.contains("review-gate-state"), "{printed}");
+                } else {
+                    assert!(
+                        printed.contains(&format!("review-gate-state: {state}")),
+                        "{printed}"
+                    );
+                }
+                assert!(!f.subs().iter().any(|s| s == "review" || s == "post"));
+                let g = make();
+                let (whole_code, whole) = g.run();
+                assert_eq!(whole_code, expected);
+                assert_eq!(printed.replace(&f.head, "H"), whole.replace(&g.head, "H"));
+            }
+        }
+
+        #[test]
+        fn prepare_hides_the_token_in_the_result_file() {
+            let token = "ghs_PLANTEDPREPARETOKEN001";
+            let g = fixture();
+            g.done();
+            g.canned(
+                "pr-state.out",
+                &json!({"round": 1, "head": token, "findings": []}).to_string(),
+            );
+            git(
+                &g.ws,
+                &["tag", "review/954-1-2", "refs/remotes/origin/main"],
+            );
+            let tools = Tools {
+                token: Some(token.to_string()),
+                ..g.tools()
+            };
+            let (code, printed) = go_with(&g, Mode::Prepare, &tools);
+            assert_eq!(code, BRANCH_FAILED);
+            assert!(!printed.contains(token), "{printed}");
+            assert!(
+                printed.contains("review-gate-state: round 1 head [hidden] settled 0"),
+                "{printed}"
+            );
+            assert!(!g.result_file().contains(token));
+        }
+
+        #[test]
+        fn prepare_gets_its_own_time_for_pr_state_and_stops_a_slow_step_with_eight() {
+            let f = fixture();
+            f.done();
+            f.canned("pr-state.sleep", "30");
+            let tools = Tools {
+                limit: Duration::from_secs(2),
+                ..f.tools()
+            };
+            let started = std::time::Instant::now();
+            let (code, printed) = go_with(&f, Mode::Prepare, &tools);
+            assert!(started.elapsed() < Duration::from_secs(20));
+            assert_eq!(code, TIMED_OUT);
+            assert_eq!(printed, format!("commit: {}\nexit: 8\n", f.head));
+            assert_eq!(f.result_file(), printed);
+            assert_eq!(PREPARE_TIME, Duration::from_secs(10 * 60));
+            assert_eq!(Mode::Prepare.tools().limit, PREPARE_TIME);
+        }
+
+        #[test]
+        fn review_runs_only_review_with_todays_argv_and_writes_what_it_prints() {
+            let f = fixture();
+            f.done();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let (code, printed) = go(&f, Mode::Review);
+            assert_eq!(code, 0);
+            let expected = format!("commit: {}\nexit: 0\n", f.head);
+            assert_eq!(printed, expected);
+            assert_eq!(reviewed_file(&f), expected);
+            assert!(printed.ends_with("exit: 0\n"));
+            assert!(!f.ws.join(".factory/review-result.txt").exists());
+            assert_eq!(f.subs(), ["pr-state", "review"]);
+            let state = f.state_file();
+            let expected_call: Vec<String> = [
+                "-P",
+                "-m",
+                "review_gate",
+                "review",
+                "--format",
+                "plain",
+                "--base",
+                "origin/main",
+                "--head",
+                "review/954-1-2",
+                "--pr",
+                "7",
+                "--state-file",
+                &state,
+                "--out",
+                ".factory/review-out",
+                "--title=feat: a change",
+                "--body=the body",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            assert_eq!(f.calls()[1], expected_call);
+            assert_eq!(f.call_file(1, "pythonpath").as_deref(), f.checkout.to_str());
+        }
+
+        #[test]
+        fn review_removes_an_earlier_reviewed_file_first() {
+            let f = fixture();
+            f.done();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            fs::write(f.ws.join(".factory/review-reviewed.txt"), "old\n").unwrap();
+            f.canned("review.code", "0");
+            fs::remove_file(f.stub.join("verdict.json")).unwrap();
+            let (code, _) = go(&f, Mode::Review);
+            assert_eq!(code, REVIEW_FAILED);
+            assert_eq!(reviewed_file(&f), format!("commit: {}\nexit: 6\n", f.head));
+        }
+
+        #[test]
+        fn review_maps_the_verdict_to_a_code() {
+            for (status, expected) in [("open", 10u8), ("incomplete", 11), ("odd", 6)] {
+                let f = fixture();
+                f.verdict(json!({
+                    "status": status,
+                    "round": 1,
+                    "score": 3,
+                    "head": f.head,
+                    "counts": {"blocker": 0, "action": 0},
+                    "findings": [],
+                }));
+                let (code, _) = go(&f, Mode::Prepare);
+                assert_eq!(code, 0);
+                let (code, printed) = go(&f, Mode::Review);
+                assert_eq!(code, expected, "{status}");
+                let text = format!("commit: {}\nexit: {expected}\n", f.head);
+                assert_eq!(printed, text);
+                assert_eq!(reviewed_file(&f), text);
+                assert!(!f.ws.join(".factory/review-result.txt").exists());
+            }
+            let f = fixture();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let (code, printed) = go(&f, Mode::Review);
+            assert_eq!(code, REVIEW_FAILED);
+            assert!(printed.ends_with("exit: 6\n"));
+        }
+
+        #[test]
+        fn review_out_of_time_is_eight() {
+            let f = fixture();
+            f.done();
+            f.canned("review.sleep", "30");
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let tools = Tools {
+                limit: POST_TIME + Duration::from_secs(2),
+                ..f.tools()
+            };
+            let started = std::time::Instant::now();
+            let (code, printed) = go_with(&f, Mode::Review, &tools);
+            assert!(started.elapsed() < Duration::from_secs(20));
+            assert_eq!(code, TIMED_OUT);
+            assert_eq!(printed, format!("commit: {}\nexit: 8\n", f.head));
+        }
+
+        #[test]
+        fn review_of_a_branch_that_names_another_commit_is_five_and_runs_nothing() {
+            let f = fixture();
+            f.done();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            git(
+                &f.ws,
+                &[
+                    "branch",
+                    "--force",
+                    "review/954-1-2",
+                    "refs/remotes/origin/main",
+                ],
+            );
+            let (code, printed) = go(&f, Mode::Review);
+            assert_eq!(code, BRANCH_FAILED);
+            assert_eq!(printed, format!("commit: {}\nexit: 5\n", f.head));
+            assert_eq!(f.subs(), ["pr-state"]);
+        }
+
+        #[test]
+        fn mode_tools_never_hold_a_token_for_review() {
+            assert!(Tools::tokenless().token.is_none());
+            assert_eq!(Mode::Review.tools().limit, LIMIT);
+            assert_eq!(Mode::Post.tools().limit, POST_TIME);
+        }
+
+        #[test]
+        fn a_mode_in_a_child_process() {
+            let Some(mode) = std::env::var_os(MODE_CHILD) else {
+                return;
+            };
+            let (mode, tools) = match mode.to_str() {
+                Some("prepare") => (Mode::Prepare, Tools::system()),
+                Some("post") => (Mode::Post, Tools::system()),
+                _ => (Mode::Review, Tools::system()),
+            };
+            std::process::exit(i32::from(round_here(
+                mode,
+                Path::new(".factory/review-request.json"),
+                &tools,
+            )));
+        }
+
+        fn child_mode(f: &Fixture, mode: &str, token: &str) -> Option<i32> {
+            let path = format!(
+                "{}:{}",
+                f.python.parent().unwrap().display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    MODE_CHILD_TEST,
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .current_dir(&f.ws)
+                .env(MODE_CHILD, mode)
+                .env("PATH", path)
+                .env("GITHUB_TOKEN", token)
+                .env("GH_TOKEN", token)
+                .process_group(0)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .code()
+        }
+
+        #[test]
+        fn review_passes_no_token_to_anything_while_prepare_and_post_pass_it_on() {
+            let f = fixture();
+            f.done();
+            let path = f.ws.join(".factory/review-request.json");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, f.request().to_string()).unwrap();
+            assert_eq!(child_mode(&f, "prepare", "tok-from-env"), Some(0));
+            assert_eq!(child_mode(&f, "review", "tok-from-env"), Some(0));
+            assert_eq!(child_mode(&f, "post", "tok-from-env"), Some(0));
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.call_file(0, "token").as_deref(), Some("tok-from-env"));
+            assert_eq!(f.call_file(1, "token").as_deref(), Some("unset"));
+            assert_eq!(f.call_file(1, "ghtoken").as_deref(), Some("unset"));
+            assert_eq!(f.call_file(2, "token").as_deref(), Some("tok-from-env"));
+        }
+
+        #[test]
+        fn post_runs_only_post_and_writes_the_whole_rounds_result() {
+            let f = fixture();
+            f.done();
+            reviewed(&f);
+            let (code, printed) = go(&f, Mode::Post);
+            assert_eq!(code, 0);
+            let expected = format!(
+                "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                head = f.head
+            );
+            assert_eq!(printed, expected);
+            assert_eq!(f.result_file(), expected);
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            let out = ".factory/review-out".to_string();
+            let expected_call: Vec<String> = [
+                "-P",
+                "-m",
+                "review_gate",
+                "post",
+                "--repo",
+                "o/r",
+                "--pr",
+                "7",
+                "--poster",
+                "factory-bot",
+                "--out",
+                &out,
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            assert_eq!(f.calls()[2], expected_call);
+        }
+
+        #[test]
+        fn post_after_open_findings_is_ten_with_a_line_each() {
+            let f = fixture();
+            open_verdict(&f);
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let (code, _) = go(&f, Mode::Review);
+            assert_eq!(code, 10);
+            let (code, printed) = go(&f, Mode::Post);
+            assert_eq!(code, 10);
+            assert_eq!(
+                printed,
+                format!(
+                    "commit: {head}\nexit: 10\nreview-gate-state: none\nfinding: F1 | blocker | src/a.rs:1 | bad | fix: fix it\nlast: review-gate: open round 3 score 3/5 head {head} open 1/0 settled 0 comment {URL}\n",
+                    head = f.head
+                )
+            );
+            assert_eq!(f.result_file(), printed);
+        }
+
+        #[test]
+        fn post_of_a_moved_head_is_fifteen() {
+            let f = fixture();
+            f.done();
+            reviewed(&f);
+            f.canned("post.out", "stale the head moved\n");
+            f.canned("post.code", "0");
+            let (code, printed) = go(&f, Mode::Post);
+            assert_eq!(code, 15);
+            assert_eq!(
+                printed,
+                format!("commit: {}\nexit: 15\nreview-gate-state: none\n", f.head)
+            );
+        }
+
+        #[test]
+        fn post_of_an_incomplete_or_failed_review_posts_nothing() {
+            for (exit, status) in [(11u8, "incomplete"), (6, "odd")] {
+                let f = fixture();
+                f.verdict(json!({
+                    "status": status,
+                    "round": 1,
+                    "score": 3,
+                    "head": f.head,
+                    "counts": {"blocker": 0, "action": 0},
+                    "findings": [],
+                }));
+                let (code, _) = go(&f, Mode::Prepare);
+                assert_eq!(code, 0);
+                let (code, _) = go(&f, Mode::Review);
+                assert_eq!(code, exit);
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, exit);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {}\nexit: {exit}\nreview-gate-state: none\n",
+                        f.head
+                    )
+                );
+                assert_eq!(f.result_file(), printed);
+                assert_eq!(f.subs(), ["pr-state", "review"]);
+            }
+        }
+
+        #[test]
+        fn post_without_a_matching_reviewed_file_is_two_and_writes_nothing() {
+            let other = "0".repeat(40);
+            for text in [
+                None,
+                Some("garbage\n".to_string()),
+                Some(format!("commit: {other}\nexit: 0\n")),
+                Some("commit: x\nexit: 0\n".to_string()),
+            ] {
+                let f = fixture();
+                f.done();
+                fs::create_dir_all(f.ws.join(".factory")).unwrap();
+                if let Some(text) = text {
+                    fs::write(f.ws.join(".factory/review-reviewed.txt"), text).unwrap();
+                }
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, NOT_STARTED);
+                assert_eq!(printed, "");
+                assert!(!f.ws.join(".factory/review-result.txt").exists());
+                assert!(f.calls().is_empty());
+            }
+        }
+
+        #[test]
+        fn post_with_a_state_file_that_does_not_parse_is_four() {
+            let f = fixture();
+            f.done();
+            reviewed(&f);
+            fs::write(f.state_file(), "not json").unwrap();
+            let (code, printed) = go(&f, Mode::Post);
+            assert_eq!(code, STATE_FAILED);
+            assert_eq!(printed, format!("commit: {}\nexit: 4\n", f.head));
+            assert_eq!(f.subs(), ["pr-state", "review"]);
+        }
+
+        #[test]
+        fn the_modes_parse_from_the_command_line() {
+            for (args, mode) in [
+                (vec!["review-round", "req.json"], Mode::Whole),
+                (vec!["review-round", "prepare", "req.json"], Mode::Prepare),
+                (vec!["review-round", "review", "req.json"], Mode::Review),
+                (vec!["review-round", "post", "req.json"], Mode::Post),
+            ] {
+                let mut argv = vec!["foundryd"];
+                argv.extend(args);
+                let parsed = crate::Cli::try_parse_from(argv).unwrap();
+                let crate::Command::ReviewRound { args } = parsed.command else {
+                    panic!("not review-round");
+                };
+                assert_eq!(parse_args(&args), Ok((mode, PathBuf::from("req.json"))));
+            }
+            assert!(parse_args(&["wat".to_string(), "req.json".to_string()]).is_err());
+            assert!(parse_args(&[]).is_err());
+            assert!(crate::Cli::try_parse_from(["foundryd", "review-round"]).is_err());
+            assert!(
+                crate::Cli::try_parse_from(["foundryd", "review-round", "a", "b", "c"]).is_err()
+            );
             let cli = crate::Cli::command();
             let sub = cli
                 .get_subcommands()

@@ -3374,6 +3374,26 @@ impl Worker for VimsWorker<'_> {
         ))
     }
 
+    fn start_review(
+        &self,
+        _: WorkspaceId,
+        _: crate::factory::worker::ReviewStart,
+    ) -> Result<(), WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host runs no review session".into(),
+        ))
+    }
+
+    fn review_state(
+        &self,
+        _: WorkspaceId,
+        _: &str,
+    ) -> Result<crate::factory::worker::ReviewState, WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host runs no review session".into(),
+        ))
+    }
+
     /// Writes the message's body, if it has one, and starts the next turn with `--resume`, once
     /// per ledger message ([`turns`]).
     fn send(

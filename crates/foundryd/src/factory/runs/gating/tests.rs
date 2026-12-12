@@ -11297,7 +11297,7 @@ mod gate_session_in_ci {
             view,
             online,
             gate_machine(),
-            foundry_proto::messages::CREATE_LOGIN_SINCE,
+            foundry_proto::messages::REVIEW_SESSION_SINCE,
         )
     }
 
@@ -11313,7 +11313,10 @@ mod gate_session_in_ci {
     }
 
     pub(super) fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_with(gate_machine(), foundry_proto::messages::CREATE_LOGIN_SINCE)
+        on_with(
+            gate_machine(),
+            foundry_proto::messages::REVIEW_SESSION_SINCE,
+        )
     }
 
     fn on_with(held: MachineHeld, protocol: u16) -> (Rig, RunId, Arc<Hub>) {
@@ -12094,7 +12097,7 @@ mod gate_session_in_ci {
                 review: false,
                 ..gate_machine()
             },
-            foundry_proto::messages::CREATE_LOGIN_SINCE,
+            foundry_proto::messages::REVIEW_SESSION_SINCE,
         );
         no_machine_takes_the_session(&rig, &run);
     }
@@ -13524,13 +13527,13 @@ mod local_gate_session {
     use crate::factory::github::read::MAX_LISTED_FILES;
     use crate::factory::worker::CreateWorkspace;
     use foundry_proto::factory::HostKind;
-    use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE};
+    use foundry_proto::messages::{GATE_SESSION_SINCE, REVIEW_SESSION_SINCE};
 
     const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
     const SKIPPED_TAIL: &str = "$ cargo test\ntest src/it.rs::it ... ignored\nrunning 3 tests\n";
 
-    fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_speaking(CREATE_LOGIN_SINCE)
+    pub(super) fn on() -> (Rig, RunId, Arc<Hub>) {
+        on_speaking(REVIEW_SESSION_SINCE)
     }
 
     fn on_speaking(protocol: u16) -> (Rig, RunId, Arc<Hub>) {
@@ -13595,16 +13598,16 @@ mod local_gate_session {
         view.build()
     }
 
-    fn show_local(
+    pub(super) fn show_local(
         rig: &mut Rig,
         run: &RunId,
         gates: &[G],
         gate_session: Option<(u32, SessionState)>,
     ) {
-        rig.view = local_view(run, CREATE_LOGIN_SINCE, gates, gate_session, false);
+        rig.view = local_view(run, REVIEW_SESSION_SINCE, gates, gate_session, false);
     }
 
-    fn setup_exits(rig: &mut Rig, run: &RunId, code: i32, tail: &str) -> GateStep {
+    pub(super) fn setup_exits(rig: &mut Rig, run: &RunId, code: i32, tail: &str) -> GateStep {
         rig.worker.on_create(Ok(gate_ws(1)));
         assert_eq!(go(rig, run), GateStep::Running);
         show_local(rig, run, &[running(1)], None);
@@ -13616,7 +13619,7 @@ mod local_gate_session {
         go(rig, run)
     }
 
-    fn passed_setup(rig: &mut Rig, run: &RunId, tail: &str) {
+    pub(super) fn passed_setup(rig: &mut Rig, run: &RunId, tail: &str) {
         assert_eq!(setup_exits(rig, run, 0, tail), GateStep::Running);
         show_local(rig, run, &[], Some((2, SessionState::Working)));
     }
@@ -13659,7 +13662,7 @@ mod local_gate_session {
             .count()
     }
 
-    fn receipt_read(rig: &mut Rig, run: &RunId, text: &str) -> GateStep {
+    pub(super) fn receipt_read(rig: &mut Rig, run: &RunId, text: &str) -> GateStep {
         show_local(rig, run, &[], Some((2, SessionState::Idle)));
         rig.worker.on_factory_file(Ok(receipt(text)));
         go(rig, run)
@@ -13778,7 +13781,7 @@ mod local_gate_session {
         passed_setup(&mut rig, &run, PASS_TAIL);
         rig.view = local_view(
             &run,
-            CREATE_LOGIN_SINCE,
+            REVIEW_SESSION_SINCE,
             &[],
             Some((2, SessionState::Idle)),
             true,
@@ -13898,16 +13901,22 @@ mod local_gate_session {
     }
 
     #[test]
-    fn an_accepted_receipt_on_a_local_attempt_marks_nothing_ready_and_starts_no_review() {
+    fn an_accepted_receipt_on_a_local_attempt_marks_nothing_ready_and_reviews_in_the_gate_session()
+    {
         let (mut rig, run, hub) = on();
+        super::review_session::posting(&mut rig, &hub);
         passed_setup(&mut rig, &run, PASS_TAIL);
         assert_eq!(receipt_read(&mut rig, &run, PASSING), GateStep::NotReady);
-        assert_eq!(go(&rig, &run), GateStep::NotReady);
         assert!(calls(&rig).iter().all(|call| !matches!(
             call,
             Call::Create { request, .. } if matches!(request.setup, Setup::Review(_))
         )));
-        assert!(!has_step(&rig, &run, "review-"));
+        show_local(&mut rig, &run, &[], Some((2, SessionState::Finished)));
+        for _ in 0..3 {
+            go(&rig, &run);
+        }
+        assert_eq!(rig.worker.review_starts().len(), 1);
+        assert!(has_step(&rig, &run, "review-session-requested 1 3 "));
         assert!(hub.lock().pulls[&12].draft);
         assert_eq!(rig.sim.labels(), ["factory:building"]);
     }
@@ -13960,7 +13969,7 @@ mod local_gate_session {
         rig.config.required_checks = vec!["lint".into(), "test".into()];
         rig.sim.set_body(AC);
         hub.set_changed(&[("src/lib.rs", None)]);
-        rig.view = local_view(&run, CREATE_LOGIN_SINCE, &[], None, false);
+        rig.view = local_view(&run, REVIEW_SESSION_SINCE, &[], None, false);
         rig.worker.on_create(Ok(gate_ws(1)));
         go(&rig, &run);
         let targets: Vec<Target> = calls(&rig)
@@ -14023,10 +14032,1031 @@ mod local_gate_session {
     }
 }
 
+mod review_session {
+    use super::gate_session_in_ci::{
+        FAILING, PASSING, creates_of, green, idle, placed, receipt, red, view,
+    };
+    use super::gate_session_retries_writes_and_waits::stuck_code;
+    use super::local_gate_session as local;
+    use super::*;
+    use crate::factory::gate_spend::Open;
+    use crate::factory::github::Poster;
+    use crate::factory::review::Saved;
+    use crate::factory::worker::{FactoryFile, FileRead, ReviewState};
+
+    const TOKEN: &str = "ghs_session0123456789abcdefghij";
+    const BOT: &str = "softfac-app[bot]";
+    const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
+    const FINDING: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
+
+    struct Flow {
+        rig: Rig,
+        run: RunId,
+        hub: Arc<Hub>,
+        gate: u32,
+        local: bool,
+    }
+
+    impl Flow {
+        fn ci() -> Flow {
+            let (mut rig, run, hub) = super::gate_session_in_ci::on();
+            posting(&mut rig, &hub);
+            Flow {
+                rig,
+                run,
+                hub,
+                gate: 1,
+                local: false,
+            }
+        }
+
+        fn local() -> Flow {
+            let (mut rig, run, hub) = local::on();
+            posting(&mut rig, &hub);
+            Flow {
+                rig,
+                run,
+                hub,
+                gate: 2,
+                local: true,
+            }
+        }
+
+        fn show(&mut self, state: SessionState) {
+            if self.local {
+                local::show_local(&mut self.rig, &self.run, &[], Some((self.gate, state)));
+            } else {
+                view(
+                    &mut self.rig,
+                    &self.run,
+                    SessionState::Idle,
+                    Some((self.gate, state)),
+                    None,
+                );
+            }
+        }
+
+        fn go(&self) -> GateStep {
+            go(&self.rig, &self.run)
+        }
+
+        fn accepted(&mut self) {
+            if self.local {
+                local::passed_setup(&mut self.rig, &self.run, PASS_TAIL);
+                local::receipt_read(&mut self.rig, &self.run, PASSING);
+            } else {
+                green(&self.hub);
+                placed(&mut self.rig, &self.run, 1);
+                idle(&mut self.rig, &self.run, 1);
+                self.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+                self.go();
+            }
+            assert!(has_step(
+                &self.rig,
+                &self.run,
+                &format!("gate-receipt-passed {}", self.gate)
+            ));
+        }
+
+        fn started(&mut self) {
+            self.accepted();
+            self.show(SessionState::Finished);
+            for _ in 0..4 {
+                self.go();
+                if !self.rig.worker.review_starts().is_empty() {
+                    return;
+                }
+            }
+            panic!("no review started in {:?}", calls(&self.rig));
+        }
+
+        fn finishes(&mut self, state: ReviewState, text: Option<String>) -> GateStep {
+            self.show(SessionState::Finished);
+            self.rig.worker.on_review_state(Ok(state));
+            if let Some(text) = text {
+                self.rig.worker.on_factory_file(Ok(file(&text)));
+            } else if matches!(state, ReviewState::Lost | ReviewState::TimedOut) {
+                self.rig.worker.on_factory_file(Ok(FileRead {
+                    text: None,
+                    ..file("")
+                }));
+            }
+            self.go()
+        }
+
+        fn rounds(&self) -> u64 {
+            Log::read(&self.rig.events(&self.run))
+                .tally(2)
+                .review_rounds
+        }
+    }
+
+    pub(super) fn posting(rig: &mut Rig, hub: &Arc<Hub>) {
+        rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(|| {
+                Ok(Poster {
+                    login: BOT.into(),
+                    token: TOKEN.into(),
+                })
+            }));
+    }
+
+    fn file(text: &str) -> FileRead {
+        FileRead {
+            text: Some(text.into()),
+            head: HEAD.into(),
+            ..FileRead::default()
+        }
+    }
+
+    fn result(code: i32, status: &str, round: u64, open: (u64, u64)) -> String {
+        let score = if status == "done" { 5 } else { 3 };
+        let mut text = format!("commit: {HEAD}\nexit: {code}\n");
+        if status == "open" {
+            text.push_str(&format!("finding: {FINDING}\n"));
+        }
+        text.push_str(&format!(
+            "last: review-gate: {status} round {round} score {score}/5 head {HEAD} open {}/{} comment {COMMENT}\n",
+            open.0, open.1
+        ));
+        text
+    }
+
+    fn found(round: u64, open: (u64, u64)) -> messages::Message {
+        let saved = Saved {
+            status: "open".into(),
+            round,
+            score: "3".into(),
+            head: HEAD.into(),
+            open: Open {
+                blockers: open.0,
+                actions: open.1,
+            },
+            settled: 0,
+            comment: COMMENT.into(),
+        };
+        messages::review_found(&saved, &[FINDING.into()], BODY_PATH)
+    }
+
+    fn review_creates(rig: &Rig) -> usize {
+        creates_of(rig)
+            .iter()
+            .filter(|request| matches!(request.setup, Setup::Review(_)))
+            .count()
+    }
+
+    fn ends(rig: &Rig, k: u32) -> usize {
+        calls(rig)
+            .iter()
+            .filter(|call| {
+                **call
+                    == Call::EndSessions {
+                        workspace: gate_ws(k),
+                    }
+            })
+            .count()
+    }
+
+    fn state_reads(rig: &Rig) -> usize {
+        calls(rig)
+            .iter()
+            .filter(|call| matches!(call, Call::ReviewState { .. }))
+            .count()
+    }
+
+    #[test]
+    fn a_ci_attempt_ends_the_gate_session_then_starts_the_review_in_its_workspace() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        assert_eq!(flow.go(), GateStep::NotReady);
+        assert!(ends(&flow.rig, 1) >= 1);
+        assert!(flow.rig.worker.review_starts().is_empty());
+        flow.show(SessionState::Finished);
+        let mut step = GateStep::NotReady;
+        for _ in 0..3 {
+            step = flow.go();
+            if !flow.rig.worker.review_starts().is_empty() {
+                break;
+            }
+        }
+        assert_eq!(step, GateStep::Running);
+        let starts = flow.rig.worker.review_starts();
+        let [start] = &starts[..] else {
+            panic!("expected one review start in {:?}", calls(&flow.rig));
+        };
+        assert_eq!(start.review.head, HEAD);
+        assert_eq!(start.review.k, 2);
+        assert_eq!(start.review.attempt, 1);
+        assert!(calls(&flow.rig).contains(&Call::StartReview {
+            workspace: gate_ws(1),
+            head: HEAD.into(),
+        }));
+        assert_eq!(review_creates(&flow.rig), 0);
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("review-session-requested 1 2 {HEAD} ")
+        ));
+        assert!(has_step(&flow.rig, &flow.run, "review-session-started 2"));
+        assert!(!has_step(&flow.rig, &flow.run, "review-requested"));
+        assert!(flow.hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_local_attempt_starts_the_review_in_the_gate_session_workspace() {
+        let mut flow = Flow::local();
+        flow.started();
+        assert_eq!(flow.rig.worker.review_starts().len(), 1);
+        assert!(calls(&flow.rig).contains(&Call::StartReview {
+            workspace: gate_ws(2),
+            head: HEAD.into(),
+        }));
+        assert_eq!(review_creates(&flow.rig), 0);
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("review-session-requested 1 3 {HEAD} ")
+        ));
+        assert!(has_step(&flow.rig, &flow.run, "review-session-started 3"));
+    }
+
+    #[test]
+    fn a_failed_receipt_starts_no_review() {
+        let mut flow = Flow::ci();
+        green(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        idle(&mut flow.rig, &flow.run, 1);
+        flow.rig.worker.on_factory_file(Ok(receipt(FAILING)));
+        flow.go();
+        assert!(has_step(&flow.rig, &flow.run, "gate-receipt-failed 1"));
+        flow.go();
+        assert!(flow.rig.worker.review_starts().is_empty());
+        assert!(!has_step(&flow.rig, &flow.run, "review-session-requested"));
+    }
+
+    #[test]
+    fn a_red_suite_starts_no_review() {
+        let mut flow = Flow::ci();
+        red(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        idle(&mut flow.rig, &flow.run, 1);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        flow.go();
+        flow.go();
+        assert!(flow.rig.worker.review_starts().is_empty());
+        assert!(!has_step(&flow.rig, &flow.run, "review-session-requested"));
+    }
+
+    #[test]
+    fn a_running_review_keeps_the_run_running_and_is_not_started_again() {
+        let mut flow = Flow::ci();
+        flow.started();
+        for _ in 0..3 {
+            assert_eq!(flow.finishes(ReviewState::Running, None), GateStep::Running);
+        }
+        assert_eq!(flow.rig.worker.review_starts().len(), 1);
+        assert!(state_reads(&flow.rig) >= 3);
+        assert_eq!(
+            step_count(&flow.rig, &flow.run, "review-session-started"),
+            1
+        );
+        assert_eq!(
+            step_count(&flow.rig, &flow.run, "review-session-requested"),
+            1
+        );
+    }
+
+    #[test]
+    fn a_review_that_is_done_with_5_of_5_marks_the_pr_ready_with_the_comment_link() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let step = flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert!(!flow.hub.lock().pulls[&12].draft);
+        assert_eq!(flow.rig.sim.labels(), ["factory:pr-open"]);
+        let comment = flow
+            .rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|c| c.contains("**Factory gate: passed**"))
+            .expect("a results comment");
+        assert!(
+            comment.contains(&format!("[review-gate: round 1, 5/5]({COMMENT})")),
+            "{comment}"
+        );
+        assert!(has_step(&flow.rig, &flow.run, "review-saved 2"));
+        assert!(has_step(&flow.rig, &flow.run, "review-passed 2"));
+        assert!(sends(&flow.rig).is_empty());
+        assert!(calls(&flow.rig).iter().any(|call| matches!(
+            call,
+            Call::FactoryFile {
+                file: FactoryFile::ReviewResult,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn a_local_review_that_is_done_with_5_of_5_marks_the_pr_ready() {
+        let mut flow = Flow::local();
+        flow.started();
+        let step = flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert!(!flow.hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_review_with_findings_sends_them_back_and_spends_one_review_round() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert_eq!(sends(&flow.rig), vec![sent(1, found(1, (1, 0)))]);
+        assert_eq!(flow.rounds(), 1);
+        assert!(flow.hub.lock().pulls[&12].draft);
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 review"));
+    }
+
+    #[test]
+    fn a_lost_review_could_not_run_spends_no_round_and_is_asked_again_in_the_same_workspace() {
+        let mut flow = Flow::ci();
+        flow.started();
+        assert!(matches!(
+            flow.finishes(ReviewState::Lost, None),
+            GateStep::BackingOff { .. }
+        ));
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 1);
+        assert!(
+            flow.rig.steps(&flow.run).iter().any(
+                |step| step.contains("the review session ended with no review for this commit")
+            )
+        );
+        assert_eq!(flow.rounds(), 0);
+        for _ in 0..6 {
+            flow.show(SessionState::Finished);
+            flow.go();
+            if flow.rig.worker.review_starts().len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(flow.rig.worker.review_starts().len(), 2);
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("review-session-requested 1 3 {HEAD} ")
+        ));
+        let workspaces: Vec<_> = calls(&flow.rig)
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::StartReview { workspace, .. } => Some(workspace),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(workspaces, vec![gate_ws(1), gate_ws(1)]);
+        assert_eq!(flow.rig.worker.review_starts()[1].review.k, 3);
+    }
+
+    #[test]
+    fn a_review_that_timed_out_could_not_run_and_spends_no_round() {
+        let mut flow = Flow::ci();
+        flow.started();
+        assert!(matches!(
+            flow.finishes(ReviewState::TimedOut, None),
+            GateStep::BackingOff { .. }
+        ));
+        assert!(
+            flow.rig
+                .steps(&flow.run)
+                .iter()
+                .any(|step| step.contains("the review session ran for 50 minutes"))
+        );
+        assert_eq!(flow.rounds(), 0);
+        assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
+    }
+
+    #[test]
+    fn a_review_whose_result_lists_a_path_outside_the_factory_directory_sticks_wrote() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            status: vec!["src/lib.rs".into()],
+            ..file(&result(0, "done", 1, (0, 0)))
+        }));
+        assert!(matches!(flow.go(), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&flow.rig, &flow.run), "gate-session-wrote");
+        assert!(!archived(&flow.rig).contains(&gate_ws(1)));
+        assert!(flow.hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_lost_or_timed_out_review_session_that_wrote_outside_the_factory_directory_sticks_wrote() {
+        for state in [ReviewState::Lost, ReviewState::TimedOut] {
+            let mut flow = Flow::ci();
+            flow.started();
+            flow.show(SessionState::Finished);
+            let before = ends(&flow.rig, 1);
+            flow.rig.worker.on_review_state(Ok(state));
+            flow.rig.worker.on_factory_file(Ok(FileRead {
+                status: vec!["src/lib.rs".into()],
+                text: None,
+                ..file("")
+            }));
+            assert!(matches!(flow.go(), GateStep::Stuck { .. }), "{state:?}");
+            assert_eq!(stuck_code(&flow.rig, &flow.run), "gate-session-wrote");
+            assert!(ends(&flow.rig, 1) > before, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_review_whose_result_shows_another_head_sticks_wrote() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: MOVED.into(),
+            ..file(&result(0, "done", 1, (0, 0)))
+        }));
+        assert!(matches!(flow.go(), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&flow.rig, &flow.run), "gate-session-wrote");
+        assert!(!archived(&flow.rig).contains(&gate_ws(1)));
+    }
+
+    #[test]
+    fn a_review_that_left_no_result_file_could_not_run() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            ..FileRead::default()
+        }));
+        assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
+        assert!(
+            flow.rig
+                .steps(&flow.run)
+                .iter()
+                .any(|step| step.contains("the review session left no result file"))
+        );
+        assert_eq!(flow.rounds(), 0);
+    }
+
+    #[test]
+    fn a_review_result_that_does_not_parse_could_not_run() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let step = flow.finishes(ReviewState::Done, Some("no exit line here\n".into()));
+        assert!(matches!(step, GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 1);
+        assert_eq!(flow.rounds(), 0);
+    }
+
+    #[test]
+    fn a_head_move_during_the_review_ends_the_session_and_spends_one_retry_and_no_round() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.show(SessionState::Working);
+        let before = ends(&flow.rig, 1);
+        flow.hub.set_head(MOVED);
+        flow.go();
+        assert!(ends(&flow.rig, 1) > before);
+        assert!(has_step(&flow.rig, &flow.run, "gate-head-moved"));
+        let log = Log::read(&flow.rig.events(&flow.run));
+        assert_eq!(log.tally(2).gate_retries, 1);
+        assert_eq!(log.tally(2).review_rounds, 0);
+        assert_eq!(review_creates(&flow.rig), 0);
+    }
+
+    #[test]
+    fn the_review_start_carries_the_token_and_no_record_holds_it() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.finishes(ReviewState::Running, None);
+        let starts = flow.rig.worker.review_starts();
+        let [start] = &starts[..] else {
+            panic!("expected one start");
+        };
+        assert_eq!(start.review.token, TOKEN);
+        assert_eq!(start.review.poster, BOT);
+        assert_eq!(start.model, flow.rig.settings.fleet.model);
+        assert_eq!(start.effort, flow.rig.settings.fleet.effort);
+        assert!(!start.review.body.contains("--maker-model"));
+        assert!(!format!("{start:?}").contains(TOKEN));
+        for event in flow.rig.events(&flow.run) {
+            assert!(!format!("{event:?}").contains(TOKEN), "{event:?}");
+            assert!(!event.data.to_string().contains(TOKEN), "{event:?}");
+        }
+        assert!(
+            flow.rig
+                .steps(&flow.run)
+                .iter()
+                .all(|step| !step.contains(TOKEN))
+        );
+    }
+
+    #[test]
+    fn with_review_gate_off_no_review_session_starts() {
+        let mut flow = Flow::ci();
+        flow.rig.config.review_gate = false;
+        green(&flow.hub);
+        flow.rig.worker.on_create(Ok(gate_ws(1)));
+        flow.rig
+            .worker
+            .on_start_session(Ok(super::gate_session_in_ci::gsession(1)));
+        assert!(matches!(flow.go(), GateStep::Passed { .. }));
+        assert!(flow.rig.worker.review_starts().is_empty());
+        assert!(!has_step(&flow.rig, &flow.run, "review-session-requested"));
+        assert!(
+            !calls(&flow.rig)
+                .iter()
+                .any(|call| matches!(call, Call::StartReview { .. }))
+        );
+    }
+
+    #[test]
+    fn a_start_the_worker_refuses_could_not_run_without_the_token_in_the_reason() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        flow.show(SessionState::Finished);
+        flow.rig
+            .worker
+            .on_start_review(Err(WorkerError::Failed(format!("refused with {TOKEN}"))));
+        let mut step = GateStep::NotReady;
+        for _ in 0..3 {
+            step = flow.go();
+            if matches!(step, GateStep::BackingOff { .. }) {
+                break;
+            }
+        }
+        assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 1);
+        assert!(!has_step(&flow.rig, &flow.run, "review-session-started"));
+        assert_eq!(flow.rounds(), 0);
+        for event in flow.rig.events(&flow.run) {
+            assert!(!event.data.to_string().contains(TOKEN), "{event:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_answered_unreachable_keeps_the_run_running_and_is_asked_again() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        flow.show(SessionState::Finished);
+        flow.rig
+            .worker
+            .on_start_review(Err(WorkerError::Unreachable("no route".into())));
+        for _ in 0..3 {
+            let step = flow.go();
+            assert!(!matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+            if flow.rig.worker.review_starts().len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(flow.rig.worker.review_starts().len(), 2);
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
+    }
+
+    #[test]
+    fn a_review_state_answered_unreachable_keeps_the_run_running() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.show(SessionState::Finished);
+        flow.rig
+            .worker
+            .on_review_state(Err(WorkerError::Unreachable("no route".into())));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
+    }
+
+    #[test]
+    fn a_gate_machine_gone_mid_review_is_a_review_that_could_not_run_and_spends_no_round() {
+        for read in ["state", "result"] {
+            let mut flow = Flow::ci();
+            flow.started();
+            view(
+                &mut flow.rig,
+                &flow.run,
+                SessionState::Idle,
+                Some((flow.gate, SessionState::Finished)),
+                Some(gate::MACHINE_GONE_AFTER),
+            );
+            let gone = || WorkerError::Unreachable("no route".into());
+            if read == "state" {
+                flow.rig.worker.on_review_state(Err(gone()));
+            } else {
+                flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+                flow.rig.worker.on_factory_file(Err(gone()));
+            }
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                1,
+                "{read}: {events:?}"
+            );
+            assert_eq!(flow.rounds(), 0, "{read}");
+        }
+    }
+
+    #[test]
+    fn a_failed_state_or_result_read_waits_the_unseen_passes_before_the_round_could_not_run() {
+        for read in ["state", "result"] {
+            let mut flow = Flow::ci();
+            flow.started();
+            flow.show(SessionState::Finished);
+            let failed = || WorkerError::Failed("HTTP 502".into());
+            let queue = |flow: &Flow| {
+                if read == "state" {
+                    flow.rig.worker.on_review_state(Err(failed()));
+                } else {
+                    flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+                    flow.rig.worker.on_factory_file(Err(failed()));
+                }
+            };
+            for pass in 1..UNSEEN_PASSES {
+                queue(&flow);
+                assert_eq!(flow.go(), GateStep::Running, "{read} pass {pass}");
+                assert_eq!(
+                    step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                    0,
+                    "{read} pass {pass}"
+                );
+            }
+            assert!(flow.rig.worker.review_starts().len() == 1, "{read}");
+            queue(&flow);
+            flow.go();
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                1,
+                "{read}: {:?}",
+                flow.rig.events(&flow.run)
+            );
+            assert_eq!(flow.rounds(), 0, "{read}");
+        }
+    }
+
+    #[test]
+    fn a_lost_round_whose_status_cannot_be_read_waits_instead_of_skipping_the_write_check() {
+        for state in [ReviewState::Lost, ReviewState::TimedOut] {
+            let mut flow = Flow::ci();
+            flow.started();
+            flow.show(SessionState::Finished);
+            flow.rig.worker.on_review_state(Ok(state));
+            flow.rig
+                .worker
+                .on_factory_file(Err(WorkerError::Failed("HTTP 502".into())));
+            assert_eq!(flow.go(), GateStep::Running, "{state:?}");
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                0,
+                "{state:?}: {:?}",
+                flow.rig.events(&flow.run)
+            );
+            assert!(has_step(&flow.rig, &flow.run, "gate-unseen 2"), "{state:?}");
+            flow.rig.worker.on_review_state(Ok(state));
+            flow.rig.worker.on_factory_file(Ok(FileRead {
+                text: None,
+                status: vec!["src/lib.rs".into()],
+                ..file("")
+            }));
+            flow.go();
+            assert!(
+                has_step(&flow.rig, &flow.run, "gate-session-stuck"),
+                "{state:?}: {:?}",
+                flow.rig.events(&flow.run)
+            );
+        }
+    }
+
+    #[test]
+    fn a_review_session_no_login_can_post_could_not_run_and_starts_nothing() {
+        let mut flow = Flow::ci();
+        flow.rig.tracker = Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(|| {
+                Err(crate::factory::github::NoPoster::Never(
+                    "the App is not installed on the repo".into(),
+                ))
+            }));
+        flow.accepted();
+        flow.show(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if step_count(&flow.rig, &flow.run, "review-could-not-run ") > 0 {
+                break;
+            }
+        }
+        let steps = flow.rig.steps(&flow.run);
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| step.starts_with("review-could-not-run ")
+                    && step.contains("no login can post the review"))
+                .count(),
+            1,
+            "{steps:?}"
+        );
+        assert!(flow.rig.worker.review_starts().is_empty());
+        assert_eq!(flow.rounds(), 0);
+    }
+
+    #[test]
+    fn a_review_session_whose_token_mint_fails_waits_then_starts_once_it_answers() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let mut flow = Flow::ci();
+        let asked = AtomicU32::new(0);
+        flow.rig.tracker = Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(move || {
+                if asked.fetch_add(1, Ordering::SeqCst) < 1 {
+                    return Err(crate::factory::github::NoPoster::from(
+                        crate::factory::github::app::MintError::Refused {
+                            owner: "o".into(),
+                            call: "POST /app/installations/{id}/access_tokens",
+                            status: 502,
+                        },
+                    ));
+                }
+                Ok(Poster {
+                    login: BOT.into(),
+                    token: TOKEN.into(),
+                })
+            }));
+        flow.accepted();
+        flow.show(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if has_step(&flow.rig, &flow.run, "gate-unseen 2") {
+                break;
+            }
+        }
+        assert!(
+            has_step(&flow.rig, &flow.run, "gate-unseen 2"),
+            "{:?}",
+            flow.rig.events(&flow.run)
+        );
+        assert!(flow.rig.worker.review_starts().is_empty());
+        for _ in 0..4 {
+            flow.go();
+            if !flow.rig.worker.review_starts().is_empty() {
+                break;
+            }
+        }
+        assert_eq!(flow.rig.worker.review_starts().len(), 1);
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
+    }
+
+    #[test]
+    fn a_prepare_that_stops_the_round_reaches_the_factory_through_the_session_path() {
+        for (code, stuck) in [
+            (12, Some("review-handed-off")),
+            (13, Some("review-file-changed")),
+            (14, Some("review-no-change")),
+            (3, None),
+        ] {
+            let mut flow = Flow::ci();
+            flow.started();
+            let step = flow.finishes(
+                ReviewState::Done,
+                Some(format!("commit: {HEAD}\nexit: {code}\n")),
+            );
+            let events = flow.rig.events(&flow.run);
+            match stuck {
+                Some(reason) => {
+                    assert!(matches!(step, GateStep::Stuck { .. }), "{code}: {step:?}");
+                    assert_eq!(stuck_code(&flow.rig, &flow.run), reason, "{code}");
+                }
+                None => assert_eq!(
+                    step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                    1,
+                    "{code}: {events:?}"
+                ),
+            }
+            assert_eq!(flow.rounds(), 0, "{code}");
+            assert!(!has_step(&flow.rig, &flow.run, "gate-failing"), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_review_session_is_a_review_running_and_not_a_gate_session_running() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let events = flow.rig.events(&flow.run);
+        assert!(review_running(&events));
+        assert!(!gate_session_running(&events));
+        assert!(gate_running(&events));
+        assert!(gate_holds_slot(&events));
+    }
+
+    #[test]
+    fn a_review_session_that_ends_in_a_pass_leaves_no_slot_held() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
+        assert!(!review_running(&flow.rig.events(&flow.run)));
+    }
+
+    #[test]
+    fn archiving_a_review_session_writes_archived_and_calls_nothing() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let before = archived(&flow.rig).len();
+        flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert!(has_step(&flow.rig, &flow.run, "gate-archived 2"));
+        assert!(!has_step(&flow.rig, &flow.run, "gate-archiving 2"));
+        assert!(
+            archived(&flow.rig)[before..]
+                .iter()
+                .all(|workspace| *workspace != gate_ws(2))
+        );
+    }
+
+    #[test]
+    fn an_interruption_while_the_review_session_runs_archives_the_workspace_it_runs_in() {
+        let mut flow = Flow::ci();
+        flow.started();
+        assert!(!archived(&flow.rig).contains(&gate_ws(1)));
+        let events = flow.rig.events(&flow.run);
+        interrupted(&flow.rig.ctx(), &flow.run, &events).unwrap();
+        assert!(archived(&flow.rig).contains(&gate_ws(1)));
+    }
+
+    #[test]
+    fn a_closed_issue_while_the_review_session_runs_ends_it() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let before = ends(&flow.rig, 1);
+        flow.rig.sim.set_closed(true);
+        flow.rig.snapshot = None;
+        flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+        flow.go();
+        assert!(
+            flow.rig.finished(&flow.run),
+            "{:?}",
+            flow.rig.events(&flow.run)
+        );
+        assert!(ends(&flow.rig, 1) > before, "{:?}", calls(&flow.rig));
+    }
+
+    #[test]
+    fn a_review_session_that_could_not_be_ended_is_not_recorded_archived() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.rig
+            .worker
+            .on_end_sessions(Err(WorkerError::Unreachable("asleep".into())));
+        flow.rig.sim.set_closed(true);
+        flow.rig.snapshot = None;
+        flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+        flow.go();
+        let events = flow.rig.events(&flow.run);
+        assert!(flow.rig.finished(&flow.run), "{events:?}");
+        assert!(
+            !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+            "{events:?}"
+        );
+        assert!(has_step(&flow.rig, &flow.run, "gate-left 2"), "{events:?}");
+    }
+
+    #[test]
+    fn a_gate_machine_below_review_session_since_is_a_could_not_run_with_no_start() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        for _ in 0..4 {
+            flow.show(SessionState::Finished);
+            flow.rig.view = std::mem::take(&mut flow.rig.view)
+                .speaking(machine(), foundry_proto::messages::REVIEW_SESSION_SINCE - 1);
+            flow.go();
+            if has_step(&flow.rig, &flow.run, "review-could-not-run") {
+                assert!(flow.rig.worker.review_starts().is_empty());
+                let events = flow.rig.events(&flow.run);
+                assert!(
+                    events
+                        .iter()
+                        .any(|e| e.data.to_string().contains("REVIEW_SESSION_SINCE")),
+                    "{events:?}"
+                );
+                return;
+            }
+        }
+        panic!("no could-not-run: {:?}", flow.rig.events(&flow.run));
+    }
+
+    #[test]
+    fn the_review_start_pins_the_base_tip_read_from_github() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        let moved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        flow.hub.set_tip("main", moved);
+        flow.show(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if !flow.rig.worker.review_starts().is_empty() {
+                break;
+            }
+        }
+        let starts = flow.rig.worker.review_starts();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].review.base, "main");
+        assert_eq!(starts[0].review.base_sha, moved);
+    }
+
+    #[test]
+    fn a_base_tip_github_does_not_answer_starts_no_review_and_waits() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        let tip = "cccccccccccccccccccccccccccccccccccccccc";
+        flow.hub.set_tip("main", tip);
+        flow.hub.fail("/git/ref/heads/main", 1);
+        flow.show(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if has_step(&flow.rig, &flow.run, "gate-unseen 2") {
+                break;
+            }
+        }
+        let events = flow.rig.events(&flow.run);
+        assert!(
+            has_step(&flow.rig, &flow.run, "gate-unseen 2"),
+            "{events:?}"
+        );
+        assert!(flow.rig.worker.review_starts().is_empty(), "{events:?}");
+        assert!(
+            !has_step(&flow.rig, &flow.run, "review-session-started"),
+            "{events:?}"
+        );
+        for _ in 0..4 {
+            flow.go();
+            if !flow.rig.worker.review_starts().is_empty() {
+                break;
+            }
+        }
+        let starts = flow.rig.worker.review_starts();
+        assert_eq!(starts.len(), 1, "{:?}", flow.rig.events(&flow.run));
+        assert_eq!(starts[0].review.base_sha, tip);
+    }
+
+    #[test]
+    fn a_review_that_sticks_review_stuck_keeps_the_gate_workspace() {
+        let mut flow = Flow::ci();
+        flow.started();
+        for round in 0..7u32 {
+            let step = flow.finishes(ReviewState::Lost, None);
+            if matches!(step, GateStep::Stuck { .. }) {
+                break;
+            }
+            for _ in 0..12 {
+                flow.show(SessionState::Finished);
+                flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+                flow.rig.clock.advance(Duration::from_secs(60 * 10));
+                flow.go();
+                if flow.rig.worker.review_starts().len() as u32 > round + 1 {
+                    break;
+                }
+            }
+        }
+        assert!(flow.rig.finished(&flow.run));
+        assert!(!archived(&flow.rig).contains(&gate_ws(1)));
+    }
+
+    #[test]
+    fn a_review_session_running_past_the_minutes_limit_is_not_counted_as_a_gate_session() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.rig.clock.advance(Duration::from_secs(60 * 60 * 5));
+        let events = flow.rig.events(&flow.run);
+        assert!(!gate_session_running(&events));
+        assert!(gate_running(&events));
+        assert_eq!(flow.finishes(ReviewState::Running, None), GateStep::Running);
+        assert!(!flow.rig.finished(&flow.run));
+    }
+
+    #[test]
+    fn a_started_review_session_is_a_started_session_req_of_the_reviews_lane() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let events = flow.rig.events(&flow.run);
+        let log = Log::read(&events);
+        let (_, req) = log
+            .in_flight()
+            .find(|(kind, _)| *kind == ReqKind::Review)
+            .expect("a review session in flight");
+        assert!(req.session);
+        assert!(req.review_started);
+        assert!(!req.cnr);
+        assert_eq!(
+            req.created.as_deref(),
+            Some(gate_ws(1).0.to_string().as_str())
+        );
+    }
+}
+
 mod a_busy_fleet_makes_the_gate_wait {
     use super::gate_session_in_ci::{gate_machine, gsession, on};
     use super::*;
-    use foundry_proto::messages::CREATE_LOGIN_SINCE;
+    use foundry_proto::messages::{CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
 
     fn fleet(
         held: MachineHeld,
@@ -14042,7 +15072,7 @@ mod a_busy_fleet_makes_the_gate_wait {
                 s.free_data_volume = Bytes(free_disk);
             }))
             .held(machine(), held)
-            .speaks(machine(), CREATE_LOGIN_SINCE)
+            .speaks(machine(), REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
             .session(session_record(
                 builder(),
                 session(),

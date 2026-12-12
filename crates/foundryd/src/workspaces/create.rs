@@ -308,7 +308,14 @@ impl Inner {
                 Vec::new()
             });
         };
-        if review.token.is_empty() {
+        self.review_env(&review.token).await
+    }
+
+    pub(super) async fn review_env(
+        &self,
+        token: &str,
+    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+        if token.is_empty() {
             return Err(WorkspaceError::ReviewNotReady(
                 "the review came with no GitHub token".into(),
             ));
@@ -317,7 +324,7 @@ impl Inner {
             .into_iter()
             .filter(|(key, _)| key != super::REVIEW_TOKEN_VAR)
             .collect();
-        env.push((super::REVIEW_TOKEN_VAR.into(), review.token.clone()));
+        env.push((super::REVIEW_TOKEN_VAR.into(), token.to_owned()));
         let Some(url) = crate::sessions::gateway_url(self.gateway_url.clone()) else {
             return Ok(env);
         };
@@ -344,8 +351,20 @@ impl Inner {
         folder: &Path,
         review: ReviewSetup,
     ) -> Result<Vec<String>, WorkspaceError> {
+        self.write_review_request(folder, review).await?;
+        Ok(vec![
+            self.review_program.to_string_lossy().into_owned(),
+            "review-round".into(),
+            super::REVIEW_REQUEST.into(),
+        ])
+    }
+
+    pub(super) async fn write_review_request(
+        &self,
+        folder: &Path,
+        review: ReviewSetup,
+    ) -> Result<(), WorkspaceError> {
         let link = self.review_link.clone();
-        let program = self.review_program.clone();
         let folder = folder.to_path_buf();
         tokio::task::spawn_blocking(move || {
             let checkout = link
@@ -354,12 +373,7 @@ impl Inner {
                 .ok_or_else(|| {
                     WorkspaceError::ReviewNotReady("it has no review-gate checkout".into())
                 })?;
-            write_request(&folder, &review, checkout)?;
-            Ok(vec![
-                program.to_string_lossy().into_owned(),
-                "review-round".into(),
-                format!("{REVIEW_SCRATCH}/{REVIEW_REQUEST}"),
-            ])
+            write_request(&folder, &review, checkout)
         })
         .await?
     }
@@ -637,10 +651,6 @@ impl Inner {
     }
 }
 
-const REVIEW_SCRATCH: &str = ".factory";
-const REVIEW_REQUEST: &str = "review-request.json";
-const REVIEW_OUT: &str = ".factory/review-out";
-
 #[derive(serde::Serialize)]
 struct ReviewRequest<'a> {
     repo: &'a str,
@@ -649,6 +659,8 @@ struct ReviewRequest<'a> {
     attempt: u32,
     k: u32,
     base: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    base_sha: &'a str,
     head: &'a str,
     title: &'a str,
     body: &'a str,
@@ -662,18 +674,19 @@ fn write_request(
     review: &ReviewSetup,
     checkout: PathBuf,
 ) -> Result<(), WorkspaceError> {
-    let scratch = folder.join(REVIEW_SCRATCH);
+    let scratch = folder.join(super::REVIEW_SCRATCH);
     match std::fs::symlink_metadata(&scratch) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             return Err(WorkspaceError::ReviewNotReady(format!(
-                "{REVIEW_SCRATCH} in the reviewed commit is not a plain folder"
+                "{} in the reviewed commit is not a plain folder",
+                super::REVIEW_SCRATCH
             )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::create_dir(&scratch)?,
         Err(error) => return Err(error.into()),
     }
-    let path = scratch.join(REVIEW_REQUEST);
+    let path = folder.join(super::REVIEW_REQUEST);
     match std::fs::remove_file(&path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
@@ -685,12 +698,13 @@ fn write_request(
         attempt: review.attempt,
         k: review.k,
         base: &review.base,
+        base_sha: &review.base_sha,
         head: &review.head,
         title: &review.title,
         body: &review.body,
         login: &review.poster,
         checkout,
-        out: REVIEW_OUT,
+        out: super::REVIEW_OUT,
     };
     let json = serde_json::to_vec(&request).map_err(io::Error::other)?;
     std::fs::OpenOptions::new()

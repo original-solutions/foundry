@@ -74,6 +74,9 @@ struct Cli {
     #[arg(long)]
     #[allow(dead_code)]
     add_dir: Option<PathBuf>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    tools: Option<String>,
 }
 
 #[derive(Deserialize)]

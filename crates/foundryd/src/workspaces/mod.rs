@@ -136,6 +136,14 @@ pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
 
 pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
 
+pub const REVIEW_SCRATCH: &str = ".factory";
+pub const REVIEW_REQUEST: &str = ".factory/review-request.json";
+pub const REVIEW_STATE: &str = ".factory/review-state.json";
+pub const REVIEW_REVIEWED: &str = ".factory/review-reviewed.txt";
+pub const REVIEW_RESULT: &str = ".factory/review-result.txt";
+pub const REVIEW_OUT: &str = ".factory/review-out";
+pub const REVIEW_LIMIT: Duration = Duration::from_secs(50 * 60);
+
 /// The longest branch [`safe_branch`] makes, in bytes.
 const BRANCH_AT_MOST: usize = 100;
 
@@ -478,6 +486,8 @@ pub struct ReviewSetup {
     pub attempt: u32,
     pub k: u32,
     pub base: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub base_sha: String,
     pub head: String,
     pub title: String,
     pub body: String,
@@ -494,6 +504,7 @@ impl fmt::Debug for ReviewSetup {
             .field("attempt", &self.attempt)
             .field("k", &self.k)
             .field("base", &self.base)
+            .field("base_sha", &self.base_sha)
             .field("head", &self.head)
             .field("poster", &self.poster)
             .finish_non_exhaustive()
@@ -613,7 +624,7 @@ pub fn branch_refused(branch: &str) -> bool {
 }
 
 /// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
-fn is_commit_id(sha: &str) -> bool {
+pub fn is_commit_id(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64)
         && sha
             .bytes()
@@ -788,6 +799,25 @@ impl Workspaces {
             .expect("set before the workspaces are shared")
             .review_link = link;
         self
+    }
+
+    pub(crate) async fn review_env(
+        &self,
+        token: &str,
+    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+        self.inner.review_env(token).await
+    }
+
+    pub(crate) async fn write_review_request(
+        &self,
+        folder: &Path,
+        review: ReviewSetup,
+    ) -> Result<(), WorkspaceError> {
+        self.inner.write_review_request(folder, review).await
+    }
+
+    pub(crate) fn review_program(&self) -> PathBuf {
+        self.inner.review_program.clone()
     }
 
     #[cfg(test)]

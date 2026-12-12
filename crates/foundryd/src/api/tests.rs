@@ -6291,3 +6291,42 @@ async fn the_body_of_a_create_left_waiting_has_exactly_a_request_and_its_reasons
         reply.body
     );
 }
+
+#[tokio::test]
+async fn the_live_review_host_opens_a_read_only_session_with_no_project_settings() {
+    use super::review_round::{LiveHost, RoundHost as _};
+    let daemon = Daemon::new("- print_args\n- hook: {event: Stop}\n- wait_input\n").await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "gate").await;
+    let host = LiveHost::new(daemon.workspaces.clone(), daemon.sessions.clone());
+    let start = crate::sessions::factory::GateStart {
+        project,
+        model: MODEL.into(),
+        effort: "high".into(),
+    };
+    let first = crate::factory::messages::review_session_first(".factory/review-out/report.md");
+    let session = host.start(workspace, start, first).await.unwrap();
+    let terminal = daemon
+        .until_session(session, SessionState::Idle)
+        .await
+        .terminal;
+    let screen = daemon.terminals.tail(terminal, 1 << 16).await.unwrap();
+    let args: Vec<&str> = screen
+        .lines()
+        .filter_map(|line| line.trim_end().strip_prefix("ARG="))
+        .collect();
+    let after = |flag: &str| {
+        args.iter()
+            .position(|a| *a == flag)
+            .map(|at| args.get(at + 1).copied().unwrap_or_default())
+    };
+    assert_eq!(after("--setting-sources"), Some(""), "{args:?}");
+    assert_eq!(after("--tools"), Some("Read"), "{args:?}");
+
+    let review = crate::workspaces::ReviewSetup {
+        head: "0123456789abcdef0123456789abcdef01234567".into(),
+        token: TOKEN.into(),
+        ..Default::default()
+    };
+    assert_eq!(host.prepare(workspace, review).await, Ok(None));
+}
