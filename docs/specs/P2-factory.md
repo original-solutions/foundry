@@ -290,7 +290,7 @@ Every machine works these out from `factory_status`, as it works out P1's items 
 |---|---|---|
 | Run stuck | A run goes stuck | The issue leaves `stuck` |
 | Run needs info | A run posts questions | The issue leaves `needs-info` |
-| Factory idle | At once, with the reason, when the newest status gives a reason and either holds the lease or gives no cause for not holding it, such as `.dw/config.yml` not loading, `gh` failing three passes running, or a lease that could not be read. At once when the status does not hold the lease because the holder has no token for the project's login. After 10 minutes, for a project whose factory is on, when the newest status says another machine holds the lease, or no fresh status has arrived. When another machine holds it, the item names that machine and the lease's generation, and quotes the status's reason if it gives one | The cause clears |
+| Factory idle | At once, with the reason, when the newest status gives a reason and either holds the lease or gives no cause for not holding it, such as `.dw/config.yml` not loading, `gh` failing three passes running, or a lease that could not be read. At once when the status does not hold the lease because the holder has no token for the project's login. After 10 minutes, for a project whose factory is on, on the fleet or on Vims, when the newest status says another machine holds the lease, or no fresh status has arrived. When another machine holds it, the item names that machine and the lease's generation, and quotes the status's reason if it gives one | The cause clears |
 | Foreign claim | The status lists one | The issue is closed or leaves `triage` and `building` |
 | Gate infra | A gate could not run at all | A gate of that run starts, or the run ends |
 
