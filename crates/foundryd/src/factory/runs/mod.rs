@@ -1627,13 +1627,13 @@ pub(super) fn wind_up_orphaned(
     code: &str,
     detail: &IssueDetail,
 ) -> Result<(), RunError> {
-    ctx.held()?;
-    stop_session(ctx, &progress_from(run, step, seen, State::Triage))?;
     let events = ctx.ledger.read(run)?;
-    for live in progress::live_workspaces(ctx, run, &events) {
-        if !live.gone(ctx) {
-            ctx.archive(live.id)?;
-        }
+    if let stop::Wound::Waiting(workspaces) = stop::wind_up(ctx, run, &events, seen, step)? {
+        let ids: Vec<String> = workspaces.iter().map(|id| id.0.to_string()).collect();
+        return Err(RunError::Worker(WorkerError::Unreachable(format!(
+            "the machine of workspace {} did not answer, so run {run} is wound up on a later pass",
+            ids.join(", ")
+        ))));
     }
     let identity = ctx.project.identity();
     if detail

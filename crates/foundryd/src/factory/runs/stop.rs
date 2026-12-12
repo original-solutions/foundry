@@ -786,7 +786,7 @@ fn abandoned(
 }
 
 /// What winding up the workspaces of a run that ends came to.
-enum Wound {
+pub(super) enum Wound {
     /// Every workspace is archived or left, and the session is ended.
     Done,
     /// A machine did not answer: asked again next pass, nothing finished.
@@ -826,7 +826,7 @@ impl Recorded {
 /// recorded before it is asked and each once. A machine unreachable for as long as its
 /// workspaces are kept for is left with no call; one that does not answer yet is waited for.
 /// A failed call is an error, and the next pass carries on from the ledger.
-fn wind_up(
+pub(super) fn wind_up(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
