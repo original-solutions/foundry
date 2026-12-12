@@ -506,9 +506,7 @@ impl BookState {
             for hold in holds.iter_mut() {
                 hold.note(*project, view);
             }
-            holds.retain(|hold| {
-                hold.gate.is_some() || hold.session_at.is_none() || hold.counts(view)
-            });
+            holds.retain(|hold| hold.gate.is_some() || hold.counts(view));
         }
         for hold in self
             .holds
