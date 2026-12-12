@@ -129,16 +129,67 @@ describe("flow card session rows", () => {
     expect(within(row).queryByText("Done")).toBeNull();
   });
 
-  it("shows the gate attempt for a session of a run that holds a gate slot", () => {
-    const item = liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 1 });
-    const row = rows(show(runCard(item, "gate", { terminals: [sessionRow("idle")] })))[0];
-    expect(within(row).getByText("Gate · attempt 2").className).toContain("text-(--flow-muted)");
-    expect(dot(row).className).toContain("bg-(--flow-warn)");
-    expect(within(row).queryByText("14m")).toBeNull();
+  describe("a run's gate workspace sessions", () => {
+    const build = { workspace: view({ id: "w1", name: "fac/42-1" }), machine: studio };
+    const gate = { workspace: view({ id: "w9", name: "fac/42-1-g1" }), machine: studio };
+    const gateRow = (state: SessionState) => sessionRow(state, { terminal: "t9", session: "s9", workspace: "w9" });
+
+    it("names a gate workspace's session gate and its build session claude, each with its own state and age", () => {
+      const item = liveRun({ step: "building", gating: true, holds_gate: true, gate_retries_used: 1 });
+      const card = show(runCard(item, "gate", { workspaces: [build, gate], terminals: [sessionRow("idle"), gateRow("working")] }));
+      const [first, second] = rows(card);
+      expect(within(first).getByText("claude")).toBeDefined();
+      expect(within(first).getByText("Idle").className).toContain("text-(--flow-muted)");
+      expect(within(first).getByText("14m")).toBeDefined();
+      expect(within(second).getByText("gate")).toBeDefined();
+      expect(within(second).getByText("Working").className).toContain("text-(--flow-accent)");
+      expect(dot(second).className).toContain("bg-(--flow-accent)");
+      expect(within(second).getByText("14m")).toBeDefined();
+      expect(card.textContent).not.toMatch(/Gate · attempt/);
+    });
+
+    it.each([
+      ["failed", "Failed", "bg-(--flow-err)"],
+      ["stuck", "Stuck", "bg-(--flow-err)"],
+      ["waiting_for_you", "Waiting for you", "bg-(--flow-warn)"],
+    ] as [SessionState, string, string][])("keeps a %s session of a run that holds a gate slot as %s", (state, label, dotColour) => {
+      const item = liveRun({ step: "building", gating: true, holds_gate: true });
+      const row = rows(show(runCard(item, "gate", { workspaces: [build, gate], terminals: [sessionRow(state)] })))[0];
+      expect(within(row).getByText("claude")).toBeDefined();
+      expect(within(row).getByText(label)).toBeDefined();
+      expect(dot(row).className).toContain(dotColour);
+    });
+
+    it("names a gate workspace's session gate in Building too, while the run is not gating", () => {
+      const item = liveRun({ step: "building", pr_url: "https://github.com/o/r/pull/5" });
+      const row = rows(show(runCard(item, "building", { workspaces: [build, gate], terminals: [gateRow("idle")] })))[0];
+      expect(within(row).getByText("gate")).toBeDefined();
+      expect(within(row).getByText("Idle")).toBeDefined();
+    });
+
+    it("names the gate workspace in the head while it is on the fleet, even with no sessions left", () => {
+      const item = liveRun({ step: "building", pr_url: "https://github.com/o/r/pull/5" });
+      const card = show(runCard(item, "building", { workspaces: [build, gate], terminals: [] }));
+      const badge = card.querySelector("[data-gate-workspace]");
+      expect(badge?.textContent).toBe("gate · fac/42-1-g1");
+      expect(badge?.getAttribute("title")).toBe("Gate workspace fac/42-1-g1");
+    });
+
+    it("names the run's newest gate workspace in the head when an older one was left on the fleet", () => {
+      const newest = { workspace: view({ id: "w9", name: "fac/42-1-g10" }), machine: studio };
+      const left = { workspace: view({ id: "w8", name: "fac/42-1-g2" }), machine: studio };
+      const card = show(runCard(liveRun({ step: "building", gating: true }), "gate", { workspaces: [build, newest, left], terminals: [] }));
+      expect(card.querySelector("[data-gate-workspace]")?.textContent).toBe("gate · fac/42-1-g10");
+    });
+
+    it("shows no gate badge on a run with only its build workspace", () => {
+      const card = show(runCard(liveRun({ step: "building" }), "building", { workspaces: [build], terminals: [] }));
+      expect(card.querySelector("[data-gate-workspace]")).toBeNull();
+    });
   });
 
   it("shows the session's own label while its run waits for a gate slot", () => {
-    const item = liveRun({ step: "pr-open", gating: true, holds_gate: false });
+    const item = liveRun({ step: "building", gating: true, holds_gate: false, activity: "gate_slot" });
     const row = rows(show(runCard(item, "gate", { terminals: [sessionRow("idle")], waitsForGateSlot: true })))[0];
     expect(within(row).getByText("Idle")).toBeDefined();
     expect(within(row).queryByText(/Gate · attempt/)).toBeNull();
@@ -297,15 +348,35 @@ describe("flow card meta", () => {
     expect(within(meta(show(runCard(liveRun({ step: "pr-open" }), "merge")))).getByText("foundry-studio · gate passed")).toBeDefined();
   });
 
-  it("says it waits for a gate slot, with a dash for the time", () => {
-    const m = meta(show(runCard(liveRun({ step: "pr-open", gating: true, minutes_used: 9 }), "gate", { waitsForGateSlot: true })));
-    expect(within(m).getByText("waiting for a gate slot")).toBeDefined();
-    expect(within(m).getByText("—")).toBeDefined();
-    expect(within(m).queryByText("9m")).toBeNull();
+  it("says it waits for a gate slot after its machine, and keeps its time", () => {
+    const m = meta(show(runCard(liveRun({ step: "building", gating: true, minutes_used: 9, activity: "gate_slot" }), "gate", { waitsForGateSlot: true })));
+    expect(within(m).getByText("foundry-studio · waiting for a gate slot")).toBeDefined();
+    expect(within(m).getByText("9m")).toBeDefined();
+    expect(within(m).queryByText("—")).toBeNull();
   });
 
-  it("says it waits for a feedback slot", () => {
-    expect(within(meta(show(runCard(liveRun({ step: "pr-open" }), "merge", { feedbackWaiting: true })))).getByText("waiting for a feedback slot")).toBeDefined();
+  it("keeps what a Vims run waits on and its time while it waits for a gate slot", () => {
+    const host = { kind: "vims" as const, workspace: "vw-3", unreachable: false, waits_on: "a template" };
+    const m = meta(show(runCard(liveRun({ step: "building", gating: true, minutes_used: 9, activity: "gate_slot", host }), "gate", { waitsForGateSlot: true })));
+    expect(within(m).getByText("vw-3 waits on a template · waiting for a gate slot")).toBeDefined();
+    expect(within(m).getByText("9m")).toBeDefined();
+  });
+
+  it("shows the attempt and the time in the footer of a gating card that does not wait for a gate slot", () => {
+    const m = meta(show(runCard(liveRun({ step: "building", gating: true, holds_gate: false, minutes_used: 9, activity: "checks" }), "gate")));
+    expect(within(m).getByText("foundry-studio · attempt 1")).toBeDefined();
+    expect(within(m).getByText("9m")).toBeDefined();
+    expect(m.textContent).not.toContain("waiting for a gate slot");
+  });
+
+  it("says it waits for a feedback slot after its machine", () => {
+    expect(within(meta(show(runCard(liveRun({ step: "pr-open" }), "merge", { feedbackWaiting: true })))).getByText("foundry-studio · waiting for a feedback slot")).toBeDefined();
+  });
+
+  it("keeps what a Vims run waits on while it waits for a feedback slot", () => {
+    const host = { kind: "vims" as const, workspace: "vw-3", unreachable: false, waits_on: "a template" };
+    const m = meta(show(runCard(liveRun({ step: "pr-open", host }), "merge", { feedbackWaiting: true })));
+    expect(within(m).getByText("vw-3 waits on a template · waiting for a feedback slot")).toBeDefined();
   });
 
   it("marks a dead run in err before the time", () => {
@@ -320,6 +391,30 @@ describe("flow card meta", () => {
 
   it("shows normal for a ready entry without high priority", () => {
     expect(within(meta(show(readyCard({ issue: 7, title: "a", reason: "r", run: null })))).getByText("normal")).toBeDefined();
+  });
+
+  describe("an Up next card's reason", () => {
+    const reason = (card: HTMLElement) => card.querySelector("[data-ready-reason]");
+
+    it("shows why the issue waits when the daemon says something other than a free slot", () => {
+      const card = show(readyCard({ issue: 7, title: "a", reason: "labelled postponed, so it is not claimed", run: null }));
+      expect(reason(card)?.textContent).toBe("labelled postponed, so it is not claimed");
+      expect(within(card).getByText("labelled postponed, so it is not claimed").className).toContain("text-(--flow-muted)");
+    });
+
+    it("shows no reason when the issue waits only for a run slot", () => {
+      expect(reason(show(readyCard({ issue: 7, title: "a", reason: "no run slot is free", run: null })))).toBeNull();
+    });
+
+    it("shows no reason when the daemon sent an empty one", () => {
+      expect(reason(show(readyCard({ issue: 7, title: "a", reason: "", run: null })))).toBeNull();
+    });
+
+    it("shows the reason beside the blockers it names", () => {
+      const card = show(readyCard({ issue: 7, title: "a", reason: "waits on #3", run: null, blocked_by: [{ number: 3 }] }, true));
+      expect(reason(card)?.textContent).toBe("waits on #3");
+      expect(within(meta(card)).getByText("after #3 lands")).toBeDefined();
+    });
   });
 
   it("names one blocker", () => {
@@ -425,6 +520,12 @@ describe("flow card menu", () => {
     expect(screen.getByText("Stop run #42? It goes stuck on the holder's next pass.")).toBeDefined();
   });
 
+  it("adds Stop for a gating run, which is still at its building step", () => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1", gating: true }), "gate", { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toContain("Stop");
+  });
+
   it("offers only Stop for a run with no fleet workspace", () => {
     const card = show(runCard(liveRun({ run: "o__r__42__1" }), "building"), { wrap: actions });
     fireEvent.contextMenu(card);
@@ -442,6 +543,12 @@ describe("flow card menu", () => {
 
   it("offers no Stop on a held run", async () => {
     const card = await showNeed(held(heldUp({ run: "o__r__42__1" }), { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).not.toContain("Stop");
+  });
+
+  it.each(["pr-open", "claimed"] as const)("offers no Stop for a live run at step %s, as the peek has none", (step) => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1", step }), step === "pr-open" ? "merge" : "building", { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
     fireEvent.contextMenu(card);
     expect(entries()).not.toContain("Stop");
   });

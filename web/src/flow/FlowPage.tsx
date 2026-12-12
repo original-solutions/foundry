@@ -1,7 +1,7 @@
 import "./flow.css";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useCallback, useEffect, useEffectEvent, useState } from "react";
-import type { FactoryStatus, MachineHeld, ManualWorkspace, SharedSettings } from "../api";
+import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { Composer, showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
 import type { MachineView } from "../fleet";
@@ -25,6 +25,11 @@ const LOOK: Record<Column, { name: string; label: string; dot: string; shown?: n
   gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
   merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)" },
 };
+
+function poolMode(overview: FactoryOverview | undefined, settings: SharedSettings): PoolMode | undefined {
+  const factory = overview?.settings ?? settings.factory;
+  return factory && (factory.pool ?? "ignore");
+}
 
 const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
 
@@ -171,7 +176,7 @@ export function FlowPage({
     <div className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
       <div className="absolute inset-0 overflow-y-auto">
         <div className="flex min-h-full flex-col">
-          <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} />
+          <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />
           <div className="px-6 pt-4.5">
             <Composer
               mode="bar"
