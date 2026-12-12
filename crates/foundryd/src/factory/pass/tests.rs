@@ -16211,6 +16211,23 @@ mod pass_routing_recovery {
             "{:?}",
             rig.hub.writes()
         );
+        assert!(
+            rig.hub.lock().issues[&5]
+                .labels
+                .iter()
+                .any(|l| l == "factory:stuck")
+        );
+        rig.pass();
+        let status = rig.status();
+        assert!(status.runs.iter().all(|r| &r.run != run), "{status:?}");
+        assert!(
+            status
+                .held_up
+                .iter()
+                .any(|h| &h.run == run && h.kind == HeldUpKind::Stuck),
+            "{:?}",
+            status.held_up
+        );
     }
 
     fn unconfirmed_in_triage(rig: &Rig) -> RunId {
