@@ -1335,7 +1335,6 @@ impl<'a, 'w> Pass<'a, 'w> {
         stepped
     }
 
-    /// Whether `run` is on a host and its create was refused, so it holds no slot.
     fn place(&self, run: &RunId) -> Option<HostPlace> {
         self.world
             .project
@@ -1343,6 +1342,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             .and_then(|_| self.world.worker.host()?.host_place(run))
     }
 
+    /// Whether `run` is on a host and its create was refused, so it holds no slot.
     fn slotless(&self, run: &RunId) -> bool {
         refused_on_host(self.place(run).as_ref())
     }
