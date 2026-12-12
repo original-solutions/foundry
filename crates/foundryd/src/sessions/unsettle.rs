@@ -77,6 +77,19 @@ impl Sessions {
     {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
+        if let Some((old, replacement, terminal_there)) = self.half_done(id).await? {
+            if let Some(live) = self.inner.live(id) {
+                live.ended_on_purpose.store(true, Ordering::SeqCst);
+            }
+            if terminal_there {
+                match self.inner.terminals.close(old.terminal).await {
+                    Ok(()) | Err(TerminalError::Unknown(_)) => {}
+                    Err(error) => return Err(SessionError::from(error).into()),
+                }
+            }
+            self.forget(old, true).await?;
+            return Ok(Unsettled::Started(replacement));
+        }
         let Some(found) = self.resumable(id).await? else {
             return Ok(Unsettled::Unknown);
         };
@@ -114,6 +127,35 @@ impl Sessions {
         }
         self.forget(old, true).await?;
         Ok(Unsettled::Started(terminal))
+    }
+
+    async fn half_done(
+        &self,
+        id: SessionId,
+    ) -> Result<Option<(Session, TerminalId, bool)>, SessionError> {
+        let me = self.inner.me;
+        self.inner
+            .on_store(move |store| {
+                let replacement = store
+                    .sessions_of(me)?
+                    .into_iter()
+                    .filter(|r| !r.deleted && r.body.resumed_from == Some(id))
+                    .max_by_key(|r| r.version);
+                let Some(replacement) = replacement else {
+                    return Ok(None);
+                };
+                let Some(old) = store.session(id)? else {
+                    return Ok(None);
+                };
+                if old.owner != me || old.deleted {
+                    return Ok(None);
+                }
+                let terminal_there = store
+                    .terminal(old.body.terminal)?
+                    .is_some_and(|terminal| !terminal.deleted);
+                Ok(Some((old.body, replacement.body.terminal, terminal_there)))
+            })
+            .await
     }
 
     async fn resumable(&self, id: SessionId) -> Result<Option<Found>, SessionError> {

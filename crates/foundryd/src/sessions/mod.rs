@@ -295,6 +295,8 @@ struct Inner {
     unsettle: unsettle::Turns,
     #[cfg(test)]
     launch_gate: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    stop_before_record: AtomicBool,
 }
 
 /// A session this daemon started, or took up from the daemon before it.
@@ -367,6 +369,8 @@ impl Sessions {
                 unsettle: Mutex::default(),
                 #[cfg(test)]
                 launch_gate: tokio::sync::Mutex::new(()),
+                #[cfg(test)]
+                stop_before_record: AtomicBool::new(false),
             }),
         }
     }
@@ -856,6 +860,22 @@ impl Inner {
             }
         };
         body.terminal = terminal;
+        if resume.is_some()
+            && let Err(error) = self.write_resumed_marker(body.clone()).await
+        {
+            lock(&self.live).remove(&id);
+            lock(&self.factory).forget(id);
+            drop(body);
+            let _ = self.terminals.close(terminal).await;
+            self.discard(id).await;
+            return Err(error);
+        }
+        #[cfg(test)]
+        if resume.is_some() && self.stop_before_record.load(Ordering::SeqCst) {
+            lock(&self.live).remove(&id);
+            drop(body);
+            return Err(SessionError::Ended);
+        }
         if let Err(error) = self.write(body.clone()).await {
             lock(&self.live).remove(&id);
             lock(&self.factory).forget(id);
@@ -863,6 +883,10 @@ impl Inner {
             let _ = self.terminals.close(terminal).await;
             self.discard(id).await;
             return Err(error);
+        }
+        if resume.is_some() {
+            let marker = resumed_file(&self.dir, id);
+            let _ = blocking(move || std::fs::remove_file(marker)).await;
         }
         drop(body);
 
@@ -909,6 +933,7 @@ impl Inner {
     /// session left out would be refused and counted for the daemon's whole run. Any other
     /// failure would fail the same way every time, and the daemon must still start.
     async fn adopt(self: &Arc<Self>) {
+        self.recover_resumed().await;
         // Before the store is read, so a store that fails still leaves the marks known.
         if self.adopt_marks().await {
             self.ensure_sweeper();
@@ -939,6 +964,97 @@ impl Inner {
         }
         // A tally a daemon before this one left ahead of its record is written by the sweeper.
         self.load_behind(None).await;
+    }
+
+    async fn write_resumed_marker(&self, body: Session) -> Result<(), SessionError> {
+        let (dir, id) = (self.dir.clone(), body.id);
+        blocking(move || {
+            let json = serde_json::to_vec(&body).map_err(|error| SessionError::Io {
+                what: format!("{id}: write the resume marker"),
+                source: io::Error::other(error),
+            })?;
+            let marker = resumed_file(&dir, id);
+            let temp = dir.join(format!("{id}{RESUMED}{TEMP}"));
+            let _ = std::fs::remove_file(&temp);
+            claude::write_new_private(&temp, &json)?;
+            std::fs::rename(&temp, &marker).map_err(|source| {
+                let _ = std::fs::remove_file(&temp);
+                SessionError::Io {
+                    what: format!("{}: write the resume marker", marker.display()),
+                    source,
+                }
+            })
+        })
+        .await?
+    }
+
+    async fn recover_resumed(&self) {
+        let dir = self.dir.clone();
+        let starting: HashSet<SessionId> = lock(&self.live).keys().copied().collect();
+        let found = blocking(move || {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                return Vec::new();
+            };
+            let mut found = Vec::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let Some(id) = name
+                    .strip_suffix(RESUMED)
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    .map(SessionId)
+                else {
+                    continue;
+                };
+                if starting.contains(&id) {
+                    continue;
+                }
+                match std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<Session>(&bytes).map_err(|e| e.to_string())
+                    }) {
+                    Ok(body) if body.id == id => found.push((path, Some(body))),
+                    Ok(_) => {
+                        tracing::warn!(session = %id, "the resume marker names another session, so it is removed");
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    Err(error) => {
+                        tracing::warn!(session = %id, %error, "the resume marker cannot be read, so it is removed");
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+            found
+        })
+        .await
+        .unwrap_or_default();
+        for (path, body) in found {
+            let Some(body) = body else { continue };
+            let id = body.id;
+            let me = self.me;
+            let there = self
+                .on_store(move |store| {
+                    Ok(store.session(id)?.is_some_and(|record| record.owner == me))
+                })
+                .await;
+            match there {
+                Ok(true) => {}
+                Ok(false) => {
+                    if let Err(error) = self.write(body).await {
+                        tracing::warn!(session = %id, %error, "the resumed session's record was not written, so its marker is kept");
+                        continue;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(session = %id, %error, "the resumed session's record cannot be read, so its marker is kept");
+                    continue;
+                }
+            }
+            let _ = blocking(move || std::fs::remove_file(path)).await;
+        }
     }
 
     /// This machine's sessions that are not deleted and, when finished or failed, still
@@ -1880,7 +1996,11 @@ const PROMPT: &str = ".prompt.md";
 
 const AT_REST: &str = ".at-rest";
 
-fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
+const RESUMED: &str = ".resumed";
+
+const TEMP: &str = ".tmp";
+
+fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 7] {
     let (settings, curl, given) = files(dir, id);
     [
         settings,
@@ -1888,7 +2008,13 @@ fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
         given,
         prompt_file(dir, id),
         at_rest_file(dir, id),
+        resumed_file(dir, id),
+        dir.join(format!("{id}{RESUMED}{TEMP}")),
     ]
+}
+
+fn resumed_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}{RESUMED}"))
 }
 
 fn at_rest_file(dir: &Path, id: SessionId) -> PathBuf {
