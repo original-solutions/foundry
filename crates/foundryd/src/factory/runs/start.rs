@@ -605,13 +605,14 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         };
     }
     // An issue put back to `ready` that the claim can take is the claim's, and so is a begun
-    // path; one it cannot take (assigned, postponed or blocked) is wound up here.
+    // path; one it cannot take (paused, assigned, postponed or blocked) is wound up here.
     if detail.state == Some(State::Ready) {
         let begun = seen.stuck.is_some()
             || seen.withdrawn
             || super::recorded_decision(run, &seen)?.is_some();
         if !begun
-            && claim_refusal(ctx, &detail).is_ok_and(|refusal| refusal.is_some())
+            && (claims_paused(ctx.settings).is_some()
+                || claim_refusal(ctx, &detail).is_ok_and(|refusal| refusal.is_some()))
             && let Some(code) = orphaned(ctx, &detail)
         {
             return released_orphan(ctx, run, &seen, code, &detail);

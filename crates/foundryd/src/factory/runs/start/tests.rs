@@ -473,10 +473,11 @@ mod a_fresh_ready_issue {
         assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
     }
 
-    struct Issues {
+    pub(super) struct Issues {
         sim: Arc<Sim>,
         known: Vec<(&'static str, u64, &'static str)>,
         hidden: Vec<(&'static str, u64)>,
+        unanswered: Vec<(&'static str, u64)>,
         reads: std::sync::Mutex<Vec<String>>,
         attempts: std::sync::Mutex<Vec<String>>,
     }
@@ -492,6 +493,14 @@ mod a_fresh_ready_issue {
                 });
                 if is_issue_read {
                     self.attempts.lock().unwrap().push((*path).to_string());
+                }
+                for (repo, number) in &self.unanswered {
+                    if *path == format!("repos/{repo}/issues/{number}") {
+                        return Err(crate::factory::github::TrackerError::Other {
+                            kind: crate::factory::github::OtherKind::NoAnswer,
+                            message: "HTTP 502".into(),
+                        });
+                    }
                 }
                 for (repo, number) in &self.hidden {
                     if *path == format!("repos/{repo}/issues/{number}") {
@@ -519,15 +528,25 @@ mod a_fresh_ready_issue {
     ) -> (Rig, Arc<Issues>) {
         let mut rig = Rig::new();
         rig.sim.set_body(body);
+        let issues = answer_issue_reads(&mut rig, known, vec![]);
+        (rig, issues)
+    }
+
+    pub(super) fn answer_issue_reads(
+        rig: &mut Rig,
+        known: Vec<(&'static str, u64, &'static str)>,
+        unanswered: Vec<(&'static str, u64)>,
+    ) -> Arc<Issues> {
         let issues = Arc::new(Issues {
             sim: rig.sim.clone(),
             known,
             hidden: vec![],
+            unanswered,
             reads: Default::default(),
             attempts: Default::default(),
         });
         rig.tracker = Hiding::new(issues.clone(), Arc::new(|t: &str| t.to_string()));
-        (rig, issues)
+        issues
     }
 
     fn skipped_for(rig: &Rig, reason: &str) {
@@ -613,6 +632,7 @@ mod a_fresh_ready_issue {
             sim: rig.sim.clone(),
             known: vec![(REPO, 9, "closed")],
             hidden: vec![("Trilogy-Care/tc-review-gate", 42)],
+            unanswered: vec![],
             reads: Default::default(),
             attempts: Default::default(),
         });
@@ -6558,6 +6578,7 @@ mod the_launch {
         }
     }
     mod start_recovery_gaps {
+        use super::super::a_fresh_ready_issue::answer_issue_reads;
         use super::*;
         use crate::factory::runs::progress::UNREACHABLE_FOR;
 
@@ -6697,6 +6718,22 @@ mod the_launch {
         }
 
         #[test]
+        fn a_triage_run_put_back_to_ready_while_claims_are_paused_is_wound_up_with_nothing_written()
+        {
+            for (fleet, project) in [(true, false), (false, true)] {
+                let (mut rig, run) = launch_sent_in_triage();
+                rig.settings.fleet.paused = fleet;
+                rig.settings.project.paused = project;
+                rig.sim.set_labels(&["factory:ready"]);
+                rig.sim.set_assignees(&[]);
+                let writes = rig.sim.writes().len();
+                wound_up(&rig, &run, writes);
+                assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+                assert!(rig.sim.assignees().is_empty());
+            }
+        }
+
+        #[test]
         fn a_triage_run_put_back_to_ready_for_the_claim_to_take_is_left_to_it() {
             let (rig, run) = launch_sent_in_triage();
             rig.sim.set_labels(&["factory:ready"]);
@@ -6717,32 +6754,9 @@ mod the_launch {
             assert_eq!(rig.sim.assignees(), vec!["someone"]);
         }
 
-        struct Named {
-            sim: std::sync::Arc<Sim>,
-            state: &'static str,
-        }
-
-        impl crate::factory::github::Gh for Named {
-            fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
-                if args.len() == 2
-                    && args[0] == "api"
-                    && args[1] == format!("repos/{REPO}/issues/9")
-                {
-                    return Ok(format!("{{\"state\":\"{}\"}}", self.state));
-                }
-                self.sim.gh(args)
-            }
-        }
-
         fn depend_on_an_issue(rig: &mut Rig, state: &'static str) {
             rig.sim.set_body("Do it.\n\n## Depends on\n- #9\n");
-            rig.tracker = crate::factory::github::Hiding::new(
-                std::sync::Arc::new(Named {
-                    sim: rig.sim.clone(),
-                    state,
-                }),
-                std::sync::Arc::new(|text: &str| text.to_string()),
-            );
+            answer_issue_reads(rig, vec![(REPO, 9, state)], vec![]);
         }
 
         fn claimed_with_no_state() -> (Rig, RunId) {
@@ -6875,25 +6889,6 @@ mod the_launch {
             left_alone_at_ready_though_the_claim_cannot_take_it(&rig, &run);
         }
 
-        struct Unanswered {
-            sim: std::sync::Arc<Sim>,
-        }
-
-        impl crate::factory::github::Gh for Unanswered {
-            fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
-                if args.len() == 2
-                    && args[0] == "api"
-                    && args[1] == format!("repos/{REPO}/issues/9")
-                {
-                    return Err(crate::factory::github::TrackerError::Other {
-                        kind: crate::factory::github::OtherKind::NoAnswer,
-                        message: "HTTP 502".into(),
-                    });
-                }
-                self.sim.gh(args)
-            }
-        }
-
         fn ready_again_for_the_claim(rig: &Rig, run: &RunId) {
             rig.sim.set_labels(&["factory:ready"]);
             rig.sim.set_assignees(&[]);
@@ -6908,12 +6903,7 @@ mod the_launch {
         fn a_run_put_back_to_ready_whose_blocker_cannot_be_read_is_left_to_the_claim() {
             let (mut rig, run) = launch_sent_in_triage();
             rig.sim.set_body("Do it.\n\n## Depends on\n- #9\n");
-            rig.tracker = crate::factory::github::Hiding::new(
-                std::sync::Arc::new(Unanswered {
-                    sim: rig.sim.clone(),
-                }),
-                std::sync::Arc::new(|text: &str| text.to_string()),
-            );
+            answer_issue_reads(&mut rig, vec![], vec![(REPO, 9)]);
             ready_again_for_the_claim(&rig, &run);
         }
 

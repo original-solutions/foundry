@@ -4499,14 +4499,19 @@ mod tests {
             assignees: &[&str],
         ) -> (Rig, RunId, Arc<AtomicU64>) {
             let (mut rig, cell) = timed();
+            let run = in_triage(&mut rig, labels, assignees);
+            clock_to(&cell, LIMIT_MS + 1);
+            (rig, run, cell)
+        }
+
+        fn in_triage(rig: &mut Rig, labels: &[&str], assignees: &[&str]) -> RunId {
             let run = run_id(1);
-            started_with(&rig, &run, launch(Some(BRANCH), None, Some("main")));
-            start_the_session(&rig);
+            started_with(rig, &run, launch(Some(BRANCH), None, Some("main")));
+            start_the_session(rig);
             rig.view = shown_live();
             rig.sim.set_labels(labels);
             rig.sim.set_assignees(assignees);
-            clock_to(&cell, LIMIT_MS + 1);
-            (rig, run, cell)
+            run
         }
 
         fn wound_up_with_nothing_written(rig: &Rig, run: &RunId, cell: &AtomicU64) {
@@ -4904,7 +4909,8 @@ mod tests {
 
         #[test]
         fn a_lost_lease_stops_an_orphaned_triage_run_from_being_wound_up() {
-            let (mut rig, run, _) = triage_past_the_limit(&[], &[LOGIN]);
+            let mut rig = Rig::new();
+            let run = in_triage(&mut rig, &[], &[LOGIN]);
             let before = rig.names(&run);
             let seen = rig.ctx().seen(&run).unwrap();
             let detail = issue_detail(&rig);
