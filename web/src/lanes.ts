@@ -1,5 +1,5 @@
 import type { Changes, FactoryStatus, RunHost } from "./api";
-import { inReview, issueUrl, prNumber, runParts } from "./factory";
+import { inReview, issueUrl, prNumber, runParts, stepStage } from "./factory";
 import { byUrgency, needsYouIn, rows, tendedByFactory, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
 
@@ -8,17 +8,7 @@ export type Lane = "needs" | "triage" | "building" | "gate" | "review" | "workin
 export const laneOrder: Lane[] = ["needs", "working", "triage", "building", "gate", "review", "quiet"];
 
 function stepLane(run: FactoryRun | undefined): Lane | undefined {
-  if (!run || !tendedByFactory(run)) return undefined;
-  if (inReview(run)) return "review";
-  switch (run.step) {
-    case "claimed":
-    case "triage":
-      return "triage";
-    case "building":
-      return run.gating ? "gate" : "building";
-    default:
-      return undefined;
-  }
+  return run && tendedByFactory(run) ? stepStage(run) : undefined;
 }
 
 export interface Card {

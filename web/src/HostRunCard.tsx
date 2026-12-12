@@ -1,9 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { handBack, resumeSession, runEvents, stopSession, takeOver, type Blockers, type FactoryStatus, type HostSession, type ManualWorkspace, type RunEvent } from "./api";
+import { handBack, resumeSession, runEvents, stopSession, takeOver, type Blockers, type FactoryStatus, type HostSession, type ManualWorkspace, type RunEvent, type SessionState } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
-import { gateWorkspace, parseRun, runWorkspace } from "./factory";
+import { buildingNow, gateWorkspace, parseRun, runWorkspace } from "./factory";
 import { newestHostSessions, type FactoryRun } from "./fleet";
 import { integrationOf } from "./integrations";
 import { archiveOf, BlockerLines, LOSING } from "./Archive";
@@ -239,8 +239,6 @@ const accent: Partial<Record<Lane, string>> = { gate: "bg-violet-500/70", review
 
 export const Keyboards = createContext<{ sessions?: HostSession[]; factory?: Record<string, FactoryStatus> }>({});
 
-export const buildingNow = (run: { step?: string; gating?: boolean } | undefined) => run?.step === "building" && !run.gating;
-
 export function keyboardOffer(session: HostSession | undefined, building: boolean): "take" | "hand" | undefined {
   if (!session || session.task.kind !== "factory" || sessionEnded(session.state)) return undefined;
   if (session.keyboard.holder === "person") return "hand";
@@ -310,14 +308,14 @@ export function RelayCard({
   session,
   workspace,
   project,
-  unreachable,
+  state,
   machine,
   list = false,
 }: {
   session: HostSession;
   workspace: ManualWorkspace;
   project: string;
-  unreachable: boolean;
+  state: SessionState;
   machine?: string;
   list?: boolean;
 }) {
@@ -328,7 +326,6 @@ export function RelayCard({
   const stop = useMutation({ mutationFn: () => stopSession(session.session) });
   const resume = useMutation({ mutationFn: () => resumeSession(session.session) });
   const archive = useMutation(archiveOf(workspace.workspace));
-  const state = unreachable ? "unreachable" : session.state;
   const glyph = sessionGlyph[state];
   const ended = sessionEnded(session.state);
   const gone = workspace.removed === true;

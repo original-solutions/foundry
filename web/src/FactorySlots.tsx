@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { stopRun } from "./api";
-import { runParts } from "./factory";
+import { atBuildingStep, runParts } from "./factory";
 import { Issue, RunPlace } from "./FactoryRun";
 import { Stop } from "./FactoryStop";
 import { plural } from "./labels";
@@ -98,7 +98,7 @@ function StopDead({ rows }: { rows: SlotRow[] }) {
 }
 
 export function Slots({ rows, name }: { rows: SlotRow[]; name: (id: string) => string }) {
-  const deadBuilding = rows.filter((r) => r.dead && r.run.step === "building");
+  const deadBuilding = rows.filter((r) => r.dead && atBuildingStep(r.run));
   return (
     <section aria-label="Slots" className="mt-5 rounded-lg border border-neutral-800 p-3">
       <h2 className="font-medium text-neutral-100">Slots</h2>
@@ -124,7 +124,7 @@ export function Slots({ rows, name }: { rows: SlotRow[]; name: (id: string) => s
                   {row.run.holds_slot === true && <span>run slot</span>}
                   {row.run.holds_gate === true && <span>gate slot</span>}
                 </p>
-                {row.run.step === "building" && parts && (
+                {atBuildingStep(row.run) && parts && (
                   <div className="mt-1 text-xs">
                     <Stop run={row.run.run} issue={parts.issue} />
                   </div>

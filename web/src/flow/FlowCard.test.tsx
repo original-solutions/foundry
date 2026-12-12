@@ -1,8 +1,12 @@
+/// <reference types="node" />
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryWaiting, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
+import type { RunActivity } from "../generated/wire";
 import type { MachineView, SessionView, WorkspaceView } from "../fleet";
 import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
@@ -440,5 +444,117 @@ describe("flow card menu", () => {
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(document.activeElement).toBe(card);
+  });
+});
+
+describe("flow card activity row", () => {
+  const copy: [RunActivity, string][] = [
+    ["setting_up", "Setting up the build"],
+    ["gate_running", "Running the gate"],
+    ["gate_slot", "Waiting for a gate machine"],
+    ["gate_session", "Gate session checking the receipt"],
+    ["checks", "Waiting for GitHub checks"],
+    ["reviewing", "Reviewing the pull request"],
+    ["sending_back", "Sending findings back to the build"],
+    ["finishing", "Marking the pull request ready"],
+  ];
+
+  const activityCard = (activity: RunActivity | undefined, column: Column = "gate", extra: Partial<LiveRun> = {}) =>
+    runCard(liveRun({ step: "pr-open", ...(activity && { activity }), activity_since: NOW - 4 * MIN, pr_url: "https://github.com/o/r/pull/7", ...extra }), column, { terminals: [sessionRow("idle")] });
+
+  it.each(copy)("shows %s as %s with its age, in muted text and a dim age", (activity, text) => {
+    const card = show(activityCard(activity));
+    const row = within(card).getByRole("status");
+    expect(row.textContent).toContain(text);
+    expect(within(row).getByText(text).className).toContain("text-(--flow-muted)");
+    expect(within(row).getByText("4m").className).toContain("text-(--flow-dim)");
+    expect(row.className).toContain("text-xs");
+  });
+
+  it.each(copy)("shows %s on a Building card too", (activity, text) => {
+    const row = within(show(activityCard(activity, "building"))).getByRole("status");
+    expect(row.textContent).toContain(text);
+  });
+
+  it.each([["unknown"], ["building"], [undefined]] as [RunActivity | undefined][])("shows no row for %s", (activity) => {
+    expect(within(show(activityCard(activity))).queryByRole("status")).toBeNull();
+    cleanup();
+    expect(within(show(activityCard(activity, "building"))).queryByRole("status")).toBeNull();
+  });
+
+  it("leaves the age out when activity_since is absent", () => {
+    const row = within(show(activityCard("reviewing", "gate", { activity_since: undefined }))).getByRole("status");
+    expect(row.textContent).toBe("Reviewing the pull request");
+    expect(row.getAttribute("aria-label")).toBe("Reviewing the pull request");
+  });
+
+  it("is named by its text and its age", () => {
+    expect(within(show(activityCard("checks"))).getByRole("status", { name: "Waiting for GitHub checks, 4m" })).toBeDefined();
+  });
+
+  it("sits between the terminal rows and the meta row", () => {
+    const card = show(activityCard("gate_running"));
+    const row = within(card).getByRole("status");
+    const list = card.querySelector("ul") as HTMLElement;
+    const meta = card.querySelector("[data-meta]") as HTMLElement;
+    expect(list.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows a 12px turning loader and no GitHub mark for a non-checks activity", () => {
+    const row = within(show(activityCard("gate_session"))).getByRole("status");
+    const svgs = row.querySelectorAll("svg");
+    expect(svgs).toHaveLength(1);
+    const loader = svgs[0];
+    for (const c of ["size-3", "flow-activity-spin"]) expect(loader.getAttribute("class")).toContain(c);
+    expect(row.querySelector("a")).toBeNull();
+  });
+
+  it("puts the GitHub mark before the loader and links the checks row to the pull request's checks", () => {
+    const row = within(show(activityCard("checks"))).getByRole("status");
+    const [mark, loader] = [...row.querySelectorAll("svg")];
+    expect(mark.getAttribute("data-icon")).toBe("github-mark");
+    expect(mark.getAttribute("class")).toContain("size-3");
+    expect(loader.getAttribute("class")).toContain("flow-activity-spin");
+    const link = row.querySelector("a") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/7/checks");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noreferrer");
+    expect(link.className).toContain("hover:underline");
+    expect(link.className).toContain("text-(--flow-muted)");
+    expect(link.className.split(" ")).not.toContain("underline");
+    expect(link.contains(mark)).toBe(true);
+  });
+
+  it("shows the checks row as plain text when the run has no pull request", () => {
+    const row = within(show(activityCard("checks", "gate", { pr_url: undefined }))).getByRole("status");
+    expect(row.querySelector("a")).toBeNull();
+    expect(row.querySelectorAll("svg")).toHaveLength(2);
+    expect(row.textContent).toContain("Waiting for GitHub checks");
+  });
+
+  it("shows no row on a Ready for merge card whose run has an activity", () => {
+    expect(within(show(activityCard("finishing", "merge"))).queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    ["an Up next card", readyCard({ issue: 9, title: "t", reason: "ready", run: null })],
+    ["a live run in Need you", activityCard("checks", "need")],
+    ["a held run in Need you", held(heldUp({ kind: "stuck" }))],
+    ["a manual card in Gate", placed({ column: "gate", terminals: [sessionRow("idle")] })],
+    ["an alert card", placed({ key: "a1", kind: "alert", column: "need" })],
+  ] as [string, Placed][])("shows no row on %s", async (_name, card) => {
+    const box = card.column === "need" ? await showNeed(card) : show(card);
+    expect(within(box).queryByRole("status")).toBeNull();
+  });
+
+  it("turns the loader once a second and stops it under reduced motion, in flow.css", () => {
+    const css = readFileSync(join(import.meta.dirname, "flow.css"), "utf8").replace(/\s+/g, " ");
+    expect(css).toMatch(/@keyframes flow-activity-turn \{ to \{ transform: rotate\(360deg\); \} \}/);
+    expect(css).toMatch(/\.flow-activity-spin \{[^}]*animation: flow-activity-turn 1s linear infinite;/);
+    expect(css).toMatch(/\.flow-activity-spin path \{ fill: var\(--flow-accent\); \}/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.flow-activity-spin \{ animation: none; \} \}/);
+    expect(css.match(/animation:/g)).toHaveLength(2);
+    expect(css.match(/@keyframes/g)).toHaveLength(1);
   });
 });
