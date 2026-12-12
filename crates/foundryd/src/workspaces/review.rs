@@ -3960,6 +3960,87 @@ exit 0
             }
         }
 
+        mod prepare_ends_with_a_saved_round {
+            use super::*;
+
+            fn review_branches(f: &Fixture) -> String {
+                git(&f.ws, &["for-each-ref", "refs/heads/review/"])
+            }
+
+            #[test]
+            fn prepare_on_a_head_whose_saved_round_is_settled_ends_with_that_result_and_makes_no_branch()
+             {
+                for (status, score, expected) in [
+                    ("done", 5, DONE),
+                    ("done", 4, POST_FAILED),
+                    ("incomplete", 3, POST_FAILED),
+                ] {
+                    let f = fixture();
+                    f.done();
+                    f.canned(
+                        "pr-state.out",
+                        &saved_round(&f.head, status, score, json!([])),
+                    );
+                    let (code, printed) = go(&f, Mode::Prepare);
+                    assert_eq!(code, expected, "{status} {score} {printed}");
+                    assert_eq!(
+                        printed,
+                        format!(
+                            "commit: {head}\nexit: {expected}\nreview-gate-state: round 1 head {head} settled 0\nlast: review-gate: {status} round 1 score {score}/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                            head = f.head
+                        ),
+                        "{status} {score}"
+                    );
+                    assert_eq!(f.result_file(), printed, "{status} {score}");
+                    assert_eq!(f.subs(), ["pr-state"], "{status} {score}");
+                    assert_eq!(review_branches(&f), "", "{status} {score}");
+                    assert!(!f.ws.join(".factory/review-reviewed.txt").exists());
+                }
+            }
+
+            #[test]
+            fn prepare_on_a_head_with_no_saved_round_or_an_open_one_prints_ready_and_makes_the_branch()
+             {
+                let open = |head: &str| {
+                    saved_round(
+                        head,
+                        "open",
+                        3,
+                        json!([{"id": "f1", "severity": "blocker", "status": "settled"}]),
+                    )
+                };
+                let elsewhere = |_: &str| saved_round(&"0".repeat(40), "done", 5, json!([]));
+                let no_status = |head: &str| {
+                    let mut saved: Value =
+                        serde_json::from_str(&saved_round(head, "done", 5, json!([]))).unwrap();
+                    saved.as_object_mut().unwrap().remove("status");
+                    saved.to_string()
+                };
+                let none = |_: &str| String::new();
+                let reads: [(&str, &dyn Fn(&str) -> String); 4] = [
+                    ("none", &none),
+                    ("open", &open),
+                    ("elsewhere", &elsewhere),
+                    ("no status", &no_status),
+                ];
+                for (name, read) in reads {
+                    let f = fixture();
+                    f.done();
+                    f.canned("pr-state.out", &read(&f.head));
+                    let (code, printed) = go(&f, Mode::Prepare);
+                    assert_eq!(code, DONE, "{name} {printed}");
+                    assert_eq!(printed, "ready\n", "{name}");
+                    assert!(!f.ws.join(".factory/review-result.txt").exists(), "{name}");
+                    assert_eq!(f.subs(), ["pr-state"], "{name}");
+                    assert_eq!(
+                        git(&f.ws, &["rev-parse", "refs/heads/review/954-1-2"]),
+                        f.head,
+                        "{name}"
+                    );
+                }
+            }
+        }
+
         mod both_paths_read_state_again {
             use super::*;
 
