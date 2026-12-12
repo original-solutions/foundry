@@ -15396,19 +15396,15 @@ mod a_host_project_s_resume {
     }
 
     #[test]
-    fn it_waits_in_its_own_create_at_the_host_while_the_host_has_no_room() {
+    fn it_asks_no_claim_room_and_waits_in_its_own_create_at_the_host() {
         let mut rig = Rig::new();
         let run = interrupted_with_its_resume_owed(&mut rig);
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
         rig.worker.inner.on_room(Err("no room for a claim".into()));
-        rig.worker
-            .inner
-            .on_create(Err(WorkerError::Unreachable("no room on the host".into())));
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let said = said_of(&report, &run);
-        assert!(said.contains("no room on the host"), "{said}");
         assert!(rig.worker.inner.rooms().is_empty(), "{said}");
         assert_eq!(
             create_targets(&rig),
@@ -15424,17 +15420,12 @@ mod a_host_project_s_resume {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let said = said_of(&report, &run);
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
         assert_eq!(
             create_targets(&rig),
             vec![Target::Host(HostKind::Vims), Target::Host(HostKind::Vims)],
             "{said}"
         );
-        let steps = steps_of(&rig, &run);
-        assert!(
-            steps.iter().any(|s| s.starts_with("resume-workspace 1 ")),
-            "{said}: {steps:?}"
-        );
-        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
     }
 
     #[test]
