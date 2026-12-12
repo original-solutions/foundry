@@ -620,7 +620,7 @@ impl Round<'_> {
             Err(code) => return Ok(Ended::before_state(code)),
         };
         let line = state_line(state.as_ref());
-        let (code, findings, last) = match self.after_review(reviewed) {
+        let (code, findings, last) = match self.after_review(reviewed, state.as_ref()) {
             Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
             Err(code) => (code, Vec::new(), None),
         };
@@ -632,7 +632,7 @@ impl Round<'_> {
         })
     }
 
-    fn after_review(&self, reviewed: u8) -> Result<Posted, u8> {
+    fn after_review(&self, reviewed: u8, before: Option<&State>) -> Result<Posted, u8> {
         if !matches!(reviewed, DONE | OPEN | INCOMPLETE) {
             return Err(reviewed);
         }
@@ -641,17 +641,18 @@ impl Round<'_> {
         }
         let verdict = self.read_verdict()?;
         let code = verdict_code(&verdict)?;
-        if let Some(saved) = self.saved_on_head()? {
+        if let Some(saved) = self.saved_on_head(before)? {
             return Ok(saved);
         }
         let (url, moved) = self.post()?;
         Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
 
-    fn saved_on_head(&self) -> Result<Option<Posted>, u8> {
+    fn saved_on_head(&self, before: Option<&State>) -> Result<Option<Posted>, u8> {
         let state = parse_state(&self.read_pr_state()?)?;
-        let Some(state) = state.filter(|state| state.head.eq_ignore_ascii_case(&self.request.head))
-        else {
+        let Some(state) = state.filter(|state| {
+            state.head.eq_ignore_ascii_case(&self.request.head) && !same_round(before, state)
+        }) else {
             return Ok(None);
         };
         match state.comment.as_deref().filter(|url| is_url(url)) {
@@ -685,6 +686,9 @@ impl Round<'_> {
         self.make_branch(&branch)?;
         let verdict = self.review(&branch)?;
         let code = verdict_code(&verdict)?;
+        if let Some(saved) = self.saved_on_head(state)? {
+            return Ok(saved);
+        }
         let (url, moved) = self.post()?;
         Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
@@ -981,6 +985,12 @@ impl Round<'_> {
             }
         }
     }
+}
+
+fn same_round(before: Option<&State>, state: &State) -> bool {
+    before.is_some_and(|before| {
+        before.round == state.round && before.head.eq_ignore_ascii_case(&state.head)
+    })
 }
 
 fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {
@@ -2436,7 +2446,7 @@ exit 0
                     "{kind}: {printed}"
                 );
                 assert!(started.elapsed() < Duration::from_secs(30), "{kind}");
-                let left = f.call_file(2, kind).unwrap();
+                let left = f.call_file(3, kind).unwrap();
                 wait_for("what post left running to be stopped", || gone(left.trim()));
             }
         }
