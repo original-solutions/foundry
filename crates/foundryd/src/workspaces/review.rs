@@ -902,16 +902,11 @@ impl Round<'_> {
         S: AsRef<OsStr>,
     {
         let mut command = Command::new(&self.tools.python);
+        foundryd::git_auth::harden_env(&mut command);
         command
             .args(["-P", "-m", "review_gate"])
             .args(args)
-            .env("PYTHONPATH", &self.request.checkout)
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .env("GIT_CONFIG_COUNT", "2")
-            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-            .env("GIT_CONFIG_VALUE_0", "/dev/null")
-            .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
-            .env("GIT_CONFIG_VALUE_1", "false");
+            .env("PYTHONPATH", &self.request.checkout);
         command
     }
 
@@ -1217,7 +1212,7 @@ n=$(ls "$d/calls" | grep -c argv)
 printf '%s\0' "$@" > "$d/calls/$n.argv"
 printf '%s' "$PYTHONPATH" > "$d/calls/$n.pythonpath"
 printf '%s' "${GITHUB_TOKEN-unset}" > "$d/calls/$n.token"
-printf '%s' "${GIT_NO_REPLACE_OBJECTS-unset} ${GIT_CONFIG_COUNT-unset} ${GIT_CONFIG_KEY_0-} ${GIT_CONFIG_VALUE_0-} ${GIT_CONFIG_KEY_1-} ${GIT_CONFIG_VALUE_1-}" > "$d/calls/$n.gitenv"
+env | grep -E '^GIT_' | sort > "$d/calls/$n.gitenv"
 echo $$ > "$d/calls/$n.pid"
 [ -e .factory/review-result.txt ] && touch "$d/calls/$n.result-present"
 prev=
@@ -2135,10 +2130,32 @@ exit 0
                 assert!(line.contains("-c core.fsmonitor=false"), "{line}");
             }
             for n in 0..3 {
-                assert_eq!(
-                    f.call_file(n, "gitenv").as_deref(),
-                    Some("1 2 core.hooksPath /dev/null core.fsmonitor false")
-                );
+                let text = f.call_file(n, "gitenv").unwrap();
+                let env: std::collections::BTreeMap<&str, &str> = text
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .collect();
+                for (key, value) in [
+                    ("GIT_NO_REPLACE_OBJECTS", "1"),
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                ] {
+                    assert_eq!(env.get(key).copied(), Some(value), "{key}: {text}");
+                }
+                let count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+                let config: Vec<(&str, &str)> = (0..count)
+                    .map(|i| {
+                        (
+                            env[format!("GIT_CONFIG_KEY_{i}").as_str()],
+                            env.get(format!("GIT_CONFIG_VALUE_{i}").as_str())
+                                .copied()
+                                .unwrap_or(""),
+                        )
+                    })
+                    .collect();
+                for want in [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false")] {
+                    assert!(config.contains(&want), "{want:?}: {text}");
+                }
             }
         }
 
