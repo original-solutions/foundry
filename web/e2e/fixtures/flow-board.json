@@ -1018,20 +1018,20 @@
         {
           "issue": 2411,
           "title": "API reference table has its own accessible name",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null,
           "high_priority": true
         },
         {
           "issue": 2412,
           "title": "A refused supplier is told only the roles that open the page",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
           "issue": 2413,
           "title": "After Clear all, picking a field adds that filter",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
@@ -1544,7 +1544,8 @@
           "gating": true,
           "pr_url": "https://github.com/example/tally-sheets/pull/2442",
           "claimed_at": 1794454800000,
-          "built_at": 1794456840000
+          "built_at": 1794456840000,
+          "activity": "gate_slot"
         },
         {
           "run": "example__tally-sheets__2395__1",
@@ -1621,31 +1622,31 @@
         {
           "issue": 1598,
           "title": "Employment Hero sync shows waiting or running",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
           "issue": 1603,
           "title": "Rosters export as CSV",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
           "issue": 1604,
           "title": "A leave request shows its approver",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
           "issue": 1605,
           "title": "Timesheets lock after payroll runs",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
           "issue": 1606,
           "title": "Sync errors link to the employee",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         }
       ],
@@ -1727,25 +1728,25 @@
         {
           "issue": 6,
           "title": "Sign-in tokens by link or 6-digit code",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
           "issue": 7,
           "title": "A user can sign out of every device",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
           "issue": 8,
           "title": "Admins see who signed in last",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         },
         {
           "issue": 9,
           "title": "Password reset links expire after an hour",
-          "reason": "ready",
+          "reason": "no run slot is free",
           "run": null
         }
       ],

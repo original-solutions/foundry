@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, applyBatch, branchOf, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -653,6 +653,15 @@ describe("factoryRuns", () => {
     expect(at("w1", "fac/9-3")).toMatchObject({ issue: 9, url: "https://github.com/acme/foundry/issues/9" });
     expect(at("w9", "fac/9-3-g1")).toMatchObject({ issue: 9, gate: true });
   });
+
+  it("marks a gate workspace the run lists as its gate, and its build workspace as not", () => {
+    const statuses = factoryStatus("p1", { "run-9-3": ["w1", "w9"] });
+    const runOf = factoryRuns(statuses);
+    const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
+    expect(at("w9", "fac/9-3-g1")).toMatchObject({ run: "run-9-3", gate: true });
+    expect(at("w1", "fac/9-3")?.gate).toBeUndefined();
+    expect([builtByFactory(at("w9", "fac/9-3-g1")), builtByFactory(at("w1", "fac/9-3"))]).toEqual([true, true]);
+  });
 });
 
 describe("a gate workspace's terminal", () => {
@@ -756,6 +765,15 @@ describe("a factory run's stage", () => {
     expect(runStage({ run, step: "triage" })?.label).toBe("Triage");
     expect(runStage({ run, step: "merge-queue" })?.label).toBe("Merge queue");
     expect(runStage({ run })).toBeUndefined();
+  });
+
+  it("says Gate for a run's gate workspace whatever step the run is at, with no attempt for a gate left behind by a send-back", () => {
+    expect(runStage({ run, step: "building", gate: true })?.label).toBe("Gate");
+    expect(runStage({ run, step: "building", gate: true, gateTries: 1 })?.label).toBe("Gate");
+    expect(runStage({ run, step: "building", gate: true, gating: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
+    expect(runStage({ run, step: "pr-open", gate: true, gateTries: 1 })?.label).toBe("Gate");
+    expect(runStage({ run, step: "pr-open", gating: true, gateTries: 1 })?.label).toBe("Gate");
+    expect(runStage({ run, step: "pr-open", gate: true, gating: true, gateTries: 1 })?.label).toBe("Gate");
   });
 
   it("carries a live run's step and gate tries from its status, and names its stage on its terminals that ended", () => {
