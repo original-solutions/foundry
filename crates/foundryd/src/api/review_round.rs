@@ -250,6 +250,7 @@ impl Round {
 #[derive(Clone)]
 pub(crate) struct Rounds {
     host: Arc<dyn RoundHost>,
+    swept: Arc<tokio::sync::OnceCell<()>>,
     rounds: Arc<Mutex<HashMap<WorkspaceId, Round>>>,
     limit: Duration,
     nudge_every: Duration,
@@ -258,18 +259,9 @@ pub(crate) struct Rounds {
 
 impl Rounds {
     pub(crate) fn new(host: Arc<dyn RoundHost>) -> Self {
-        let reviews = host.reviews();
-        match std::fs::remove_dir_all(&reviews) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!(
-                path = %reviews.display(),
-                %error,
-                "review round folders left by an earlier run cannot be removed"
-            ),
-        }
         Self {
             host,
+            swept: Arc::default(),
             rounds: Arc::default(),
             limit: REVIEW_LIMIT,
             nudge_every: NUDGE_EVERY,
@@ -341,6 +333,7 @@ impl Rounds {
             effort,
             review,
             host: self.host.clone(),
+            swept: self.swept.clone(),
             progress: progress.clone(),
             stopped: stopped.clone(),
             limit: self.limit,
@@ -367,6 +360,7 @@ struct Job {
     effort: String,
     review: ReviewSetup,
     host: Arc<dyn RoundHost>,
+    swept: Arc<tokio::sync::OnceCell<()>>,
     progress: Arc<Mutex<Progress>>,
     stopped: Arc<AtomicBool>,
     limit: Duration,
@@ -413,6 +407,7 @@ async fn run(job: Job) {
         project,
         ref review,
         ref host,
+        ref swept,
         ..
     } = job;
     let worktree = match host.prepare(workspace, review.clone()).await {
@@ -433,6 +428,7 @@ async fn run(job: Job) {
     let folder = if review.base_sha.is_empty() {
         None
     } else {
+        swept.get_or_init(|| sweep(host.reviews())).await;
         match Folder::make(&host.reviews(), workspace).await {
             Ok(folder) => Some(folder),
             Err(error) => {
@@ -500,6 +496,18 @@ async fn run(job: Job) {
     job.set(Phase::Posting);
     child(&program, "post", &worktree, tree, &env).await;
     job.set(Phase::Done);
+}
+
+async fn sweep(reviews: PathBuf) {
+    match tokio::fs::remove_dir_all(&reviews).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            path = %reviews.display(),
+            %error,
+            "review round folders left by an earlier run cannot be removed"
+        ),
+    }
 }
 
 struct Folder(PathBuf);
