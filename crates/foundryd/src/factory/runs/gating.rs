@@ -367,7 +367,7 @@ use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
-use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
+use crate::factory::worker::{CreateWorkspace, FileRead, Target, WorkerError, fleet_machine};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -506,7 +506,7 @@ pub fn gate_session_workspace(run: &RunId, events: &[RunEvent]) -> Option<String
 pub fn gate_session_running(events: &[RunEvent]) -> bool {
     Log::read(events)
         .in_flight()
-        .any(|(_, req)| req.session && req.receipt.is_none())
+        .any(|(kind, req)| kind == ReqKind::Gate && req.session && req.receipt.is_none())
 }
 
 pub fn end_gate_sessions(ctx: &RunContext<'_>, events: &[RunEvent]) -> Result<(), RunError> {
@@ -583,6 +583,19 @@ fn end_live_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
     } else {
         Ok(())
     }
+}
+
+fn session_wrote(read: &FileRead, req: &Req) -> bool {
+    let committed = !read.head.eq_ignore_ascii_case(&req.sha);
+    let status: Vec<receipt::StatusPath> = read
+        .status
+        .iter()
+        .map(|path| receipt::StatusPath {
+            path: path.clone(),
+            gitignored: false,
+        })
+        .collect();
+    receipt::gate_session_wrote(committed, &status)
 }
 
 fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
@@ -737,7 +750,7 @@ pub fn interrupted(
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
     }
-    if kind == ReqKind::Review && gate.ended_review(&req, &log)?.is_some() {
+    if kind == ReqKind::Review && !req.session && gate.ended_review(&req, &log)?.is_some() {
         return Ok(Interrupted::Clear);
     }
     let gone = uuid::Uuid::parse_str(&req.machine)
@@ -750,7 +763,7 @@ pub fn interrupted(
                 None,
             )
         });
-    if kind == ReqKind::Review {
+    if kind == ReqKind::Review && !req.session {
         if gone.is_none() && gate.review_runs(&req) {
             return Ok(Interrupted::Waiting);
         }
@@ -805,6 +818,7 @@ struct Req {
     /// Passes that found the created gate's workspace or terminal missing from the fleet.
     unseen: u32,
     session: bool,
+    review_started: bool,
     session_id: Option<String>,
     retired: Vec<String>,
     receipt: Option<bool>,
@@ -1468,6 +1482,29 @@ impl Log {
                     machine: target,
                     ..Req::default()
                 });
+            }
+            Step::ReviewSessionRequested {
+                attempt,
+                k,
+                head,
+                target,
+                workspace,
+            } => {
+                self.note(attempt, k);
+                self.reviews.reqs.push(Req {
+                    attempt,
+                    k,
+                    sha: head,
+                    machine: target,
+                    created: Some(workspace),
+                    session: true,
+                    ..Req::default()
+                });
+            }
+            Step::ReviewSessionStarted { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.review_started = true;
+                }
             }
             Step::ReviewCouldNotRun {
                 attempt,

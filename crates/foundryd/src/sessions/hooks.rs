@@ -58,14 +58,18 @@ pub(super) async fn hook(
     let text = text_of(hook, &payload);
     let api_error = api_error_of(hook, &payload);
     let at_rest = at_rest_after(hook, &payload);
-    tokio::spawn(
-        async move { apply(&inner, &live, hook, &text, api_error.as_deref(), at_rest).await },
-    )
-    .await
-    .unwrap_or_else(|error| {
-        tracing::error!(session = %session, %error, "hook not recorded");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })
+    let prompted = prompted_of(hook, &payload);
+    let said = Said {
+        text,
+        api_error,
+        prompted,
+    };
+    tokio::spawn(async move { apply(&inner, &live, hook, &said, at_rest).await })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(session = %session, %error, "hook not recorded");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s or `StopFailure`'s
@@ -83,6 +87,35 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .and_then(|text| text.as_str())
         .unwrap_or_default()
         .to_owned()
+}
+
+struct Prompted {
+    conversation: String,
+    transcript: Option<String>,
+}
+
+struct Said {
+    text: String,
+    api_error: Option<String>,
+    prompted: Option<Prompted>,
+}
+
+fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
+    if hook != Hook::UserPromptSubmit {
+        return None;
+    }
+    let conversation = payload.get("session_id")?.as_str()?;
+    if conversation.is_empty() || conversation.starts_with('-') {
+        return None;
+    }
+    let transcript = payload
+        .get("transcript_path")
+        .and_then(|path| path.as_str())
+        .filter(|path| !path.is_empty());
+    Some(Prompted {
+        conversation: conversation.to_owned(),
+        transcript: transcript.map(str::to_owned),
+    })
 }
 
 fn api_error_of(hook: Hook, payload: &serde_json::Value) -> Option<String> {
@@ -135,15 +168,13 @@ fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
     lock(&live.brief).note(payload, &secrets, super::wall_ms());
 }
 
-/// Applies `hook` to the session, trying again for [`KEEP_TRYING_FOR`] while the store does not
-/// take it, and gives the answer for the hook command. A factory session's hook is prepared
-/// once, whatever the tries; a session that is no factory session just takes the event.
+/// Applies `hook` until the store takes it, for [`KEEP_TRYING_FOR`]. A factory session's hook is
+/// prepared once; a person's prompt also records its conversation, transcript and missing folder.
 async fn apply(
     inner: &Inner,
     live: &Arc<Live>,
     hook: Hook,
-    text: &str,
-    api_error: Option<&str>,
+    said: &Said,
     at_rest: Option<bool>,
 ) -> StatusCode {
     let give_up_at = tokio::time::Instant::now() + KEEP_TRYING_FOR;
@@ -159,7 +190,17 @@ async fn apply(
             Err(error)
         } else if factory {
             inner
-                .hook_step(live, hook, text, api_error, &mut prepared)
+                .hook_step(
+                    live,
+                    hook,
+                    &said.text,
+                    said.api_error.as_deref(),
+                    &mut prepared,
+                )
+                .await
+        } else if let Some(prompted) = &said.prompted {
+            inner
+                .prompted(live, &prompted.conversation, prompted.transcript.as_deref())
                 .await
         } else {
             inner.event(live, Event::Hook(hook)).await

@@ -317,6 +317,17 @@ pub fn local_factory_args(effort: &str, skill_stage: Option<&Path>) -> Vec<Strin
     args
 }
 
+pub fn watching_factory_args(effort: &str) -> Vec<String> {
+    let mut args = factory_args(effort);
+    args.extend([
+        "--setting-sources".into(),
+        String::new(),
+        "--tools".into(),
+        "Read".into(),
+    ]);
+    args
+}
+
 pub(super) fn stage_factory_skill(
     data_dir: &Path,
     skill_file: Option<&Path>,

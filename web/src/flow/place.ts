@@ -1,7 +1,7 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import { gateWorkspace, issueUrl, runParts } from "../factory";
-import { gateUnsaid, type MachineView, newestHostSessions, type WorkspaceView } from "../fleet";
+import { gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
+import { gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
@@ -71,7 +71,7 @@ export interface Header {
 const NEEDING: SessionState[] = ["waiting_for_you", "stuck", "failed"];
 const QUIET: SessionState[] = ["idle", "finished", "unreachable"];
 const ACTIVE: SessionState[] = ["starting", "working"];
-const BUILDING_STEPS = ["claimed", "triage", "building"];
+const COLUMN_OF: Record<StepStage, Column> = { triage: "building", building: "building", gate: "gate", review: "merge" };
 const WEIGHT: Record<Priority, number> = { high: 4, normal: 2, low: 1 };
 
 type Draft = Omit<FlowCard, "column" | "lead"> & { column?: Column; gating?: boolean };
@@ -110,9 +110,8 @@ function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versio
 }
 
 function relayTerminal(session: HostSession, machines: MachineView[]): FlowTerminal {
-  const machine = machines.find((m) => m.id === session.owner);
-  const unreachable = session.state === "unreachable" || machine?.status === "offline";
-  return { kind: "session", terminal: session.session, session: session.session, state: unreachable ? "unreachable" : session.state, machine, workspace: session.workspace, relay: true };
+  const machine = relayOwner(session, machines);
+  return { kind: "session", terminal: session.session, session: session.session, state: relayState(session, machines), machine, workspace: session.workspace, relay: true };
 }
 
 const blank = () => ({ items: [] as AttentionItem[], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false });
@@ -170,16 +169,12 @@ function manualCards(input: FlowInput, runs: Set<string>, hosts: HostSession[], 
       offBoard.push(made.workspace);
       return [];
     }
-    const machine = machines.find((m) => m.id === session.owner);
+    const machine = relayOwner(session, machines);
     const workspace: WorkspaceView = { id: made.workspace, name: made.name, branch: made.branch, base: "", project: made.project, projectId: session.project, sessions: [], shells: [] };
     const workspaces = [{ workspace, machine }];
     return [{ ...blank(), key: made.workspace, kind: "manual", project: session.project, ...prUrl(made.workspace), title: made.name, workspaces, terminals: terminalsOf(workspaces, [relayTerminal(session, machines)], versions) }];
   });
   return [...fleet, ...relays];
-}
-
-function isBlocked(entry: FactoryWaiting): boolean {
-  return entry.blockers_read !== false && (entry.blocked_by?.length ?? 0) > 0;
 }
 
 function readyCards(input: FlowInput): Draft[] {
@@ -188,15 +183,12 @@ function readyCards(input: FlowInput): Draft[] {
     return at < 0 ? Infinity : at;
   };
   const claimants = Object.values(input.statuses ?? {}).map((status) => {
-    const taken = new Set([...status.runs, ...status.held_up].flatMap((r) => runParts(r)?.issue ?? []));
     const repo = githubRepo(input.projects.find((p) => p.id === status.project)?.repo ?? "");
-    const cards = status.ready
-      .filter((entry) => !taken.has(entry.issue))
-      .map((entry): Draft => {
-        const parts = runParts(entry);
-        const url = parts ? issueUrl(parts) : repo && issueUrl({ ...repo, issue: entry.issue });
-        return { ...blank(), key: `${status.project}#${entry.issue}`, kind: "ready", project: status.project, issue: entry.issue, ...(url && { issueUrl: url }), title: entry.title, workspaces: [], terminals: [], ready: entry, blocked: isBlocked(entry) };
-      });
+    const cards = upNext(status).map((entry): Draft => {
+      const parts = runParts(entry);
+      const url = parts ? issueUrl(parts) : repo && issueUrl({ ...repo, issue: entry.issue });
+      return { ...blank(), key: `${status.project}#${entry.issue}`, kind: "ready", project: status.project, issue: entry.issue, ...(url && { issueUrl: url }), title: entry.title, workspaces: [], terminals: [], ready: entry, blocked: readyBlocked(entry) };
+    });
     return {
       project: status.project,
       position: position(status.project),
@@ -255,9 +247,8 @@ function placeOf(card: Draft, prs: FlowInput["prs"]): Column | undefined {
   }
   const run = card.run as FlowRun;
   if (run.held !== undefined) return "need";
-  if (card.gating) return "gate";
-  if (BUILDING_STEPS.includes(run.item.step)) return "building";
-  return run.item.step === "pr-open" ? "merge" : undefined;
+  const stage = stepStage({ step: run.item.step, gating: card.gating });
+  return stage && COLUMN_OF[stage];
 }
 
 function runOrder(projects: Project[]): (a: FlowCard, b: FlowCard) => number {

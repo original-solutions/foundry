@@ -72,6 +72,109 @@ tester.run("one-rule-owners: factory workspace names", rule, {
   ],
 });
 
+const runStep = [{ messageId: "runStep" }];
+
+tester.run("one-rule-owners: run lifecycle steps", rule, {
+  valid: [
+    { code: "const lane = stepStage(run);", filename: elsewhere },
+    { code: "const busy = card.column !== 'building' && card.column !== 'gate';", filename: elsewhere },
+    { code: "const order = ['needs', 'working', 'triage', 'building', 'gate', 'review', 'quiet'];", filename: elsewhere },
+    { code: "if (step === 'branch') go();", filename: elsewhere },
+    { code: "const named = ATTEMPT_STEP.exec(data.step);", filename: elsewhere },
+    { code: "const words = { building: 'Building', triage: 'Triage' };", filename: elsewhere },
+    { code: "const lane = lanes.includes(card.lane);", filename: elsewhere },
+    { code: "const steps = run.steps === 'building' || stepper.step2 === 'triage';", filename: elsewhere },
+    { code: "const label = <span title='claims paused' />;", filename: "/repo/web/src/Board.tsx" },
+    { code: "const merged = finished.outcome === 'pr-open';", filename: elsewhere },
+    { code: "const foreign = f.state === 'claimed';", filename: elsewhere },
+    { code: "const outcomes = { 'pr-open': 'Opened a PR', stuck: 'Stuck' };", filename: elsewhere },
+    { code: "const states = ['claimed', 'open'];", filename: elsewhere },
+    { code: "const fixture = { outcome: 'pr-open', state: 'claimed' };", filename: elsewhere },
+    { code: "const run = { run: id, step: 'building' };", filename: elsewhere },
+    { code: "export const PR_OPEN = 'pr-open'; export const inReview = (run) => run.step === PR_OPEN; const x = run.step === 'building'; switch (run.step) { case 'claimed': case 'triage': return 1; }", filename: "/repo/web/src/factory.ts" },
+  ],
+  invalid: [
+    { code: "if (row.run.step === 'building') stop();", filename: elsewhere, errors: runStep },
+    { code: "const dead = rows.filter((r) => r.dead && r.run.step === \"building\");", filename: elsewhere, errors: runStep },
+    { code: "const now = run?.step === 'building' && !run.gating;", filename: elsewhere, errors: runStep },
+    { code: "const now = 'triage' !== run.item.step;", filename: elsewhere, errors: runStep },
+    { code: "const now = run.item.step == `building`;", filename: elsewhere, errors: runStep },
+    { code: "const step = run.step; const now = step === 'triage';", filename: elsewhere, errors: runStep },
+    { code: "const r = run.item.step === 'pr-open' ? 'merge' : undefined;", filename: elsewhere, errors: [{ messageId: "runStep" }] },
+    { code: "switch (run.step) { case 'triage': return 'triage'; }", filename: elsewhere, errors: runStep },
+    { code: "switch (run.step) { case 'claimed': case 'triage': return 'triage'; }", filename: elsewhere, errors: runStep },
+    { code: "switch (run.step) { case 'pr-open': return 'merge'; }", filename: elsewhere, errors: runStep },
+    { code: "const now = run.step === 'claimed';", filename: elsewhere, errors: runStep },
+    { code: "const BUILDING_STEPS = ['claimed', 'triage', 'building'];", filename: elsewhere, errors: runStep },
+    { code: "const mark = { run: id, step: 'pr-open' };", filename: elsewhere, errors: runStep },
+    { code: "const mark = { run: id, step: `pr-open` };", filename: elsewhere, errors: runStep },
+    { code: "const mark = { run: id, step: 'claimed' };", filename: elsewhere, errors: runStep },
+    { code: "const mark = { run: id, 'step': 'pr-open' };", filename: elsewhere, errors: runStep },
+    { code: "const LATE = ['building', 'pr-open'];", filename: elsewhere, errors: runStep },
+    { code: "const lane = BUILDING_STEPS.includes(run.item.step);", filename: elsewhere, errors: runStep },
+    { code: "const lane = STEPS.has(run?.step);", filename: elsewhere, errors: runStep },
+    { code: "const lane = STEPS.indexOf(r.run.step) >= 0;", filename: elsewhere, errors: runStep },
+    { code: "const word = stepWords[run.step];", filename: elsewhere, errors: runStep },
+    { code: "const word = stepWords[run?.step ?? ''];", filename: elsewhere, errors: runStep },
+    { code: "const lane = STEPS.includes(run.step ?? '');", filename: elsewhere, errors: runStep },
+    { code: "const now = (run.step ?? '') === 'building';", filename: elsewhere, errors: runStep },
+    { code: "const now = run.step! === 'building';", filename: elsewhere, errors: runStep },
+    { code: "const now = (run.step as string) === 'triage';", filename: elsewhere, errors: runStep },
+    { code: "const now = run['step'] === 'building';", filename: elsewhere, errors: runStep },
+    { code: "const known = run.step in WORDS;", filename: elsewhere, errors: runStep },
+    { code: "const known = Object.hasOwn(WORDS, run.step);", filename: elsewhere, errors: runStep },
+    { code: "if (run.step === 'building') stop();", filename: "/repo/web/src/factory.test.ts", errors: runStep },
+    { code: "if (run.step === 'building') stop();", filename: "/repo/web/src/flow/factory.ts", errors: runStep },
+  ],
+});
+
+const relayState = [{ messageId: "relayState" }];
+const board = "/repo/web/src/Board.tsx";
+
+tester.run("one-rule-owners: a relay session's shown state", rule, {
+  valid: [
+    { code: "const state = relayState(session, machines);", filename: board },
+    { code: "if (state === 'unreachable') return sessionLabel.unreachable;", filename: board },
+    { code: "const off = m.status === 'offline';", filename: board },
+    { code: "const word = { away: 'unreachable' };", filename: board },
+    { code: "const shown = unreachable ? 'away' : state;", filename: board },
+    { code: "export const relayState = (s, ms) => (s.state === 'unreachable' || owner(s, ms)?.status === 'offline' ? 'unreachable' : s.state);", filename: "/repo/web/src/fleet.ts" },
+  ],
+  invalid: [
+    { code: "const unreachable = session.state === \"unreachable\" || machine?.status === \"offline\";", filename: board, errors: relayState },
+    { code: "const unreachable = session.state === 'unreachable' || machines.find((m) => m.id === session.owner)?.status === 'offline';", filename: board, errors: relayState },
+    { code: "const gone = 'offline' === machine.status || 'unreachable' === s.state;", filename: board, errors: relayState },
+    { code: "const gone = ok && (machine.status === `offline` || s.state === `unreachable`);", filename: board, errors: relayState },
+    { code: "const state = unreachable ? \"unreachable\" : session.state;", filename: board, errors: relayState },
+    { code: "const state = live ? session.state : 'unreachable';", filename: board, errors: relayState },
+    { code: "const glyph = sessionGlyph[unreachable ? `unreachable` : session.state];", filename: board, errors: relayState },
+    { code: "const state = unreachable ? 'unreachable' : s.state;", filename: "/repo/web/src/fleet.test.ts", errors: relayState },
+  ],
+});
+
+const upNext = [{ messageId: "upNext" }];
+const strip = "/repo/web/src/flow/SlotsStrip.tsx";
+
+tester.run("one-rule-owners: Up next and blocked", rule, {
+  valid: [
+    { code: "const ready = upNext(status).filter((e) => !readyBlocked(e));", filename: strip },
+    { code: "const blockers = card.blocked ? (card.ready.blocked_by ?? []) : []; const n = blockers.length;", filename: strip },
+    { code: "const n = status.ready.length;", filename: strip },
+    { code: "const taker = list.find((t) => t.ready);", filename: strip },
+    { code: "export const readyBlocked = (e) => e.blockers_read !== false && (e.blocked_by?.length ?? 0) > 0; export const upNext = (s) => s.ready.filter((e) => !taken.has(e.issue));", filename: "/repo/web/src/factory.ts" },
+  ],
+  invalid: [
+    { code: "const free = ready.filter((entry) => (entry.blocked_by ?? []).length === 0).length;", filename: strip, errors: upNext },
+    { code: "const b = entry.blockers_read !== false && (entry.blocked_by?.length ?? 0) > 0;", filename: strip, errors: [{ messageId: "upNext" }, { messageId: "upNext" }] },
+    { code: "const b = entry.blocked_by!.length > 0;", filename: strip, errors: upNext },
+    { code: "const b = entry['blockers_read'];", filename: strip, errors: upNext },
+    { code: "return status.ready.filter((entry) => !taken.has(entry.issue));", filename: strip, errors: upNext },
+    { code: "const cards = status.ready\n  .filter((entry) => !taken.has(entry.issue))\n  .map(card);", filename: strip, errors: upNext },
+    { code: "const left = s?.ready?.filter(open);", filename: strip, errors: upNext },
+    { code: "const b = (entry.blocked_by ?? []).length;", filename: "/repo/web/src/factory.test.ts", errors: upNext },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

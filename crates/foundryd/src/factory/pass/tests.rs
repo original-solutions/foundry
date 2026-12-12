@@ -102,6 +102,21 @@ impl Worker for Watched {
     ) -> Result<crate::factory::worker::FileRead, WorkerError> {
         self.inner.factory_file(w, f, c)
     }
+    fn start_review(
+        &self,
+        w: WorkspaceId,
+        s: crate::factory::worker::ReviewStart,
+    ) -> Result<(), WorkerError> {
+        self.note("start_review");
+        self.inner.start_review(w, s)
+    }
+    fn review_state(
+        &self,
+        w: WorkspaceId,
+        c: &str,
+    ) -> Result<crate::factory::worker::ReviewState, WorkerError> {
+        self.inner.review_state(w, c)
+    }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
         self.note("send");
         self.inner.send(s, m, o)
@@ -13545,6 +13560,45 @@ mod which_step_acts {
         gate_session_shown(&mut rig, None);
         acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
         assert_eq!(gate_session_ends(&rig), 1);
+    }
+
+    fn review_session_open(rig: &mut Rig) -> RunId {
+        let run = gate_session_open(rig);
+        let sha = "1111111111111111111111111111111111111111";
+        step(rig, &run, "gate-receipt-passed 1");
+        step(
+            rig,
+            &run,
+            &format!(
+                "review-session-requested 1 2 {sha} {} {}",
+                me(),
+                WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
+            ),
+        );
+        step(rig, &run, "review-session-started 2");
+        gate_session_shown(rig, Some(SessionState::Finished));
+        run
+    }
+
+    #[test]
+    fn a_review_session_open_past_the_time_limit_is_not_stuck_for_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, review_session_open);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        let report = rig.pass();
+        let events = rig.ledger.read(&run).unwrap();
+        assert!(
+            events.iter().all(|event| event.event != "finished"),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .runs
+                .iter()
+                .all(|(_, said)| !said.contains(TIME_LIMIT)),
+            "{report:?}"
+        );
+        assert_eq!(gate_session_ends(&rig), 0);
     }
 
     #[test]

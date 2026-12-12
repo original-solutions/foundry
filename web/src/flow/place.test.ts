@@ -469,6 +469,10 @@ describe("placement", () => {
     expect(keys(board, "building")).toEqual(["o__r__13__1"]);
   });
 
+  it("puts a gating run whose step is pr-open in Merge, since only the building step gates", () => {
+    expect(card(build({ statuses: runs(liveRun({ run: RUN, step: "pr-open", gating: true })) }), RUN).column).toBe("merge");
+  });
+
   it("marks a gating run without holds_gate as waiting for a gate slot", () => {
     const board = build({ statuses: runs(liveRun({ run: RUN, gating: true, holds_gate: false }), liveRun({ run: "o__r__13__1", gating: true, holds_gate: true })) });
     expect(card(board, RUN).waitsForGateSlot).toBe(true);

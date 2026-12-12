@@ -52,7 +52,10 @@ enum Command {
         command: FactoryCommand,
     },
     #[command(hide = true)]
-    ReviewRound { request: PathBuf },
+    ReviewRound {
+        #[arg(required = true, num_args = 1..=2, value_name = "MODE_AND_REQUEST")]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -106,6 +109,6 @@ fn main() -> ExitCode {
         Command::Factory {
             command: FactoryCommand::Export { dir },
         } => factory::ledger::export::command(&dir),
-        Command::ReviewRound { request } => review::command(&request),
+        Command::ReviewRound { args } => review::command(&args),
     }
 }

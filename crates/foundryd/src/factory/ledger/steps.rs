@@ -147,6 +147,16 @@ pub enum Step {
         head: String,
         target: String,
     },
+    ReviewSessionRequested {
+        attempt: u32,
+        k: u32,
+        head: String,
+        target: String,
+        workspace: String,
+    },
+    ReviewSessionStarted {
+        k: u32,
+    },
     ReviewCouldNotRun {
         attempt: u32,
         k: u32,
@@ -807,6 +817,25 @@ fn parse_gate(text: &str) -> Option<Step> {
                 target: target.to_owned(),
             })
         }
+        ("review-session-requested", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [attempt, k, head, target, workspace] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) || target.is_empty() || workspace.is_empty() {
+                return None;
+            }
+            Some(Step::ReviewSessionRequested {
+                attempt: canonical(attempt)?,
+                k: canonical(k)?,
+                head: head.to_owned(),
+                target: target.to_owned(),
+                workspace: workspace.to_owned(),
+            })
+        }
+        ("review-session-started", Some(rest)) => Some(Step::ReviewSessionStarted {
+            k: canonical(rest)?,
+        }),
         ("review-could-not-run", Some(rest)) => {
             let mut part = rest.splitn(5, ' ');
             Some(Step::ReviewCouldNotRun {
@@ -1089,6 +1118,17 @@ impl fmt::Display for Step {
                 head,
                 target,
             } => write!(f, "review-requested {attempt} {k} {head} {target}"),
+            Step::ReviewSessionRequested {
+                attempt,
+                k,
+                head,
+                target,
+                workspace,
+            } => write!(
+                f,
+                "review-session-requested {attempt} {k} {head} {target} {workspace}"
+            ),
+            Step::ReviewSessionStarted { k } => write!(f, "review-session-started {k}"),
             Step::ReviewCouldNotRun {
                 attempt,
                 k,
@@ -1373,6 +1413,8 @@ mod tests {
                 Step::GateArchiveFailed { .. } => "GateArchiveFailed",
                 Step::GateLeft { .. } => "GateLeft",
                 Step::ReviewRequested { .. } => "ReviewRequested",
+                Step::ReviewSessionRequested { .. } => "ReviewSessionRequested",
+                Step::ReviewSessionStarted { .. } => "ReviewSessionStarted",
                 Step::ReviewCouldNotRun { .. } => "ReviewCouldNotRun",
                 Step::ReviewWaiting { .. } => "ReviewWaiting",
                 Step::ReviewSaved { .. } => "ReviewSaved",
@@ -1454,7 +1496,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 100);
+            assert_eq!(distinct.len(), 102);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1826,9 +1868,17 @@ mod tests {
                 Step::ReviewRequested {
                     attempt: 1,
                     k: 3,
-                    head,
+                    head: head.clone(),
                     target: "00000000-0000-0000-0000-000000000002".into(),
                 },
+                Step::ReviewSessionRequested {
+                    attempt: 1,
+                    k: 4,
+                    head,
+                    target: "00000000-0000-0000-0000-000000000002".into(),
+                    workspace: "00000000-0000-0000-0000-000000000b02".into(),
+                },
+                Step::ReviewSessionStarted { k: 4 },
                 Step::ReviewCouldNotRun {
                     attempt: 1,
                     k: 3,
@@ -1947,7 +1997,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 100);
+            assert_eq!(named.len(), 102);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2191,6 +2241,11 @@ pub(crate) mod gate_forms {
             "review-requested 1 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002",
         ),
         (
+            "ReviewSessionRequested",
+            "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02",
+        ),
+        ("ReviewSessionStarted", "review-session-started 4"),
+        (
             "ReviewCouldNotRun",
             "review-could-not-run 1 3 2 2 no machine can review now: vps: no review-gate",
         ),
@@ -2270,6 +2325,21 @@ pub(crate) mod gate_forms {
             "ReviewRequested",
             "review-requested 01 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps",
         ),
+        (
+            "ReviewSessionRequested",
+            "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps",
+        ),
+        (
+            "ReviewSessionRequested",
+            "review-session-requested 1 4 nothex vps ws",
+        ),
+        (
+            "ReviewSessionRequested",
+            "review-session-requested 01 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps ws",
+        ),
+        ("ReviewSessionStarted", "review-session-started"),
+        ("ReviewSessionStarted", "review-session-started 04"),
+        ("ReviewSessionStarted", "review-session-started 4 extra"),
         ("ReviewCouldNotRun", "review-could-not-run 1 3 1 1"),
         ("ReviewCouldNotRun", "review-could-not-run x 3 1 1 why"),
         ("ReviewWaiting", "review-waiting"),

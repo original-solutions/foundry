@@ -3,6 +3,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useTerminalActions } from "./TerminalMenu";
 import { Children, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { cards, emptyLane, glance, hostRuns, laneOf, laneOrder, laneSize, lanes, openPrs, type Lane, type OpenPr } from "./lanes";
+import { PR_OPEN } from "./factory";
 import { HostRunCard, RelayCard, RunCard } from "./HostRunCard";
 import { buttonShape, viewLook } from "./Modal";
 import { needing } from "./needing";
@@ -10,9 +11,9 @@ import { shipLanes, useStaged, type ShipLane } from "./staged";
 import { archiveKey, useArchive } from "./Archive";
 import { ended } from "./ends";
 import { shippingQuery } from "./shippingRead";
-import { factoryLetsGo, locate, newestHostSessions, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
+import { factoryLetsGo, locate, newestHostSessions, relayOwner, relayState, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
-import type { FactoryStatus, HostSession, MachineHeld, ManualWorkspace, Project, SharedSettings } from "./api";
+import type { FactoryStatus, HostSession, MachineHeld, ManualWorkspace, Project, SessionState, SharedSettings } from "./api";
 import { BoardPeek, BoardPeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { couldNot, plural, sessionGlyph, type Glyph } from "./labels";
@@ -66,18 +67,18 @@ interface Relay {
   session: HostSession;
   workspace: ManualWorkspace;
   lane: Lane;
-  unreachable: boolean;
+  state: SessionState;
 }
 
 function relaysOf(sessions: HostSession[] | undefined, workspaces: ManualWorkspace[] | undefined, machines: MachineView[], only: MachineView | undefined): Relay[] {
   return newestHostSessions(sessions).flatMap((session) => {
     const workspace = workspaces?.find((w) => w.workspace === session.workspace);
     if (session.task.kind !== "manual" || !workspace || (only && session.owner !== only.id)) return [];
-    const unreachable = session.state === "unreachable" || machines.find((m) => m.id === session.owner)?.status === "offline";
-    const glyph = sessionGlyph[unreachable ? "unreachable" : session.state];
+    const state = relayState(session, machines);
+    const glyph = sessionGlyph[state];
     const ending = workspace.removed === true || workspace.removal_asked === true;
     const lane: Lane = ending ? "quiet" : laneOf(glyph, undefined);
-    return [{ session, workspace, unreachable, lane }];
+    return [{ session, workspace, state, lane }];
   });
 }
 
@@ -230,8 +231,8 @@ export function Board({
                               session={r.session}
                               workspace={r.workspace}
                               project={projects.find((p) => p.id === r.workspace.project)?.name ?? r.workspace.project}
-                              unreachable={r.unreachable}
-                              machine={several ? fleetWide.find((m) => m.id === r.session.owner)?.name : undefined}
+                              state={r.state}
+                              machine={several ? relayOwner(r.session, fleetWide)?.name : undefined}
                               list={layout === "list"}
                             />
                           )),
@@ -249,7 +250,7 @@ export function Board({
 }
 
 function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: boolean }) {
-  const mark: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: "pr-open", ...(pr.pr && { prUrl: pr.pr.url }) };
+  const mark: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: PR_OPEN, ...(pr.pr && { prUrl: pr.pr.url }) };
   return (
     <RunCard mark={mark} title={pr.title} project={pr.project} minutes={pr.minutes} machine={machine} list={list} accent="bg-emerald-500/70">
       {pr.pr && (
