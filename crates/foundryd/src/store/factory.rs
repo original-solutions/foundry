@@ -780,7 +780,9 @@ impl Store {
             let host = match decoded {
                 Ok(host) => host,
                 Err(error) if read == HostRunsRead::Beside => {
-                    warn_unreadable_host_run(&self.db, &id, version, &error);
+                    if first_warning(&self.db, "host_run", &id, version) {
+                        tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -936,20 +938,25 @@ impl Store {
         let mut query = self
             .db
             .read("SELECT id, version, record FROM factory_records WHERE kind = 'account'")?;
-        let rows = query.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut accounts = Vec::new();
-        for row in rows {
-            let (id, version, json) = row?;
+        for (id, version, json) in rows {
             match decode_row("account", &id, &json) {
                 Ok(FactoryBody::Account(account)) => accounts.push(account),
                 Ok(other) => return Err(wrong_kind_of("account", &id, &other)),
-                Err(error) => warn_unreadable_account(&self.db, &id, version, &error),
+                Err(error) => {
+                    if first_warning(&self.db, "account", &id, version) {
+                        tracing::warn!(%id, %error, "an account record this build cannot read is left out");
+                    }
+                }
             }
         }
         accounts.sort_by_key(|account| (account.owner, account.id));
@@ -1234,23 +1241,29 @@ fn warn_unreadable_owner(db: &Db, owner: &[u8]) {
 /// goes when it closes. Should that table fail, the warning goes anyway. `error` names the
 /// machine, the fault and where it is, and nothing of the record ([`decode_row`]).
 fn warn_unreadable_held(db: &Db, machine: MachineId, version: i64, error: &StoreError) {
+    if first_warning(db, "machine_held", &machine.to_string(), version) {
+        tracing::warn!("what {machine} holds is left out: {error}");
+    }
+}
+
+fn first_warning(db: &Db, kind: &str, id: &str, version: i64) -> bool {
     let changed = db
         .memo(
-            "CREATE TEMP TABLE IF NOT EXISTS factory_helds_warned \
-             (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+            "CREATE TEMP TABLE IF NOT EXISTS factory_unreadable_warned \
+             (kind TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, \
+             PRIMARY KEY (kind, id))",
             [],
         )
         .and_then(|_| {
             db.memo(
-                "INSERT INTO temp.factory_helds_warned (id, version) VALUES (?1, ?2) \
-                 ON CONFLICT (id) DO UPDATE SET version = excluded.version \
+                "INSERT INTO temp.factory_unreadable_warned (kind, id, version) \
+                 VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (kind, id) DO UPDATE SET version = excluded.version \
                  WHERE version <> excluded.version",
-                params![machine.to_string(), version],
+                params![kind, id, version],
             )
         });
-    if !matches!(changed, Ok(0)) {
-        tracing::warn!("what {machine} holds is left out: {error}");
-    }
+    !matches!(changed, Ok(0))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1285,46 +1298,6 @@ fn remember_ended_host_run(db: &Db, id: &str, version: i64) {
     );
     if let Err(error) = remembered {
         tracing::debug!(%id, %error, "an ended host_run record is read again next count");
-    }
-}
-
-fn warn_unreadable_account(db: &Db, id: &str, version: i64, error: &StoreError) {
-    let changed = db
-        .memo(
-            "CREATE TEMP TABLE IF NOT EXISTS factory_accounts_warned \
-             (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
-            [],
-        )
-        .and_then(|_| {
-            db.memo(
-                "INSERT INTO temp.factory_accounts_warned (id, version) VALUES (?1, ?2) \
-                 ON CONFLICT (id) DO UPDATE SET version = excluded.version \
-                 WHERE version <> excluded.version",
-                params![id, version],
-            )
-        });
-    if !matches!(changed, Ok(0)) {
-        tracing::warn!(%id, %error, "an account record this build cannot read is left out");
-    }
-}
-
-fn warn_unreadable_host_run(db: &Db, id: &str, version: i64, error: &StoreError) {
-    let changed = db
-        .memo(
-            "CREATE TEMP TABLE IF NOT EXISTS factory_host_runs_warned \
-             (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
-            [],
-        )
-        .and_then(|_| {
-            db.memo(
-                "INSERT INTO temp.factory_host_runs_warned (id, version) VALUES (?1, ?2) \
-                 ON CONFLICT (id) DO UPDATE SET version = excluded.version \
-                 WHERE version <> excluded.version",
-                params![id, version],
-            )
-        });
-    if !matches!(changed, Ok(0)) {
-        tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
     }
 }
 
@@ -2349,6 +2322,56 @@ mod accounts {
         assert_eq!(changed, 1);
         assert_eq!(store.accounts().unwrap(), vec![readable.clone()]);
         assert_eq!(store.accounts().unwrap(), vec![readable]);
+    }
+
+    #[test]
+    fn an_unreadable_account_row_read_before_the_others_is_warned_of_once_and_they_are_listed() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let spoiled = AccountId::random();
+        store
+            .apply_factory(
+                &record(owner, 1, account(owner, spoiled, "gone@x.io")),
+                owner,
+            )
+            .unwrap();
+        let mut readable = Vec::new();
+        for (version, email) in [(2, "a@x.io"), (3, "b@x.io")] {
+            let kept = account(owner, AccountId::random(), email);
+            store
+                .apply_factory(&record(owner, version, kept.clone()), owner)
+                .unwrap();
+            readable.push(kept);
+        }
+        readable.sort_by_key(|account| (account.owner, account.id));
+        store
+            .db
+            .conn()
+            .execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'account' AND id = ?1",
+                rusqlite::params![spoiled.to_string()],
+            )
+            .unwrap();
+        let first: String = store
+            .db
+            .conn()
+            .query_row(
+                "SELECT id FROM factory_records WHERE kind = 'account' ORDER BY rowid LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(first, spoiled.to_string());
+
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        assert_eq!(store.accounts().unwrap(), readable);
+        assert_eq!(store.accounts().unwrap(), readable);
+        drop(_capture);
+
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains(&spoiled.to_string()), "{warnings:?}");
     }
 }
 
