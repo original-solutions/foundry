@@ -12,7 +12,6 @@ The sweep in `Tidy` archives with one click and no confirm. `factoryLetsGo` lets
 
 ## Code
 
-- `web/src/Board.tsx`: `Tidy`
 - `web/src/fleet.ts`: `factoryLetsGo`
 - `web/src/attention/attention.ts`: `closable`
 - `web/src/TerminalMenu.tsx`: `Actions`

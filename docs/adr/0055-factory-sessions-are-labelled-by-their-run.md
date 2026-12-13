@@ -16,4 +16,3 @@ A terminal at rest in a run's workspace, ended, failed or ready, shows the run's
 - `web/src/fleet.ts`: `sessionLabelIn`
 - `web/src/fleet.ts`: `runStage`
 - `web/src/fleet.ts`: `FactoryRun.gateTries`
-- `web/src/SessionList.tsx`: `SessionRow`

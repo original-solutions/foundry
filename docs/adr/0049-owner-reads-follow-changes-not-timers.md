@@ -25,4 +25,3 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s. The board calls `useRere
 - `web/src/shippingRead.ts`: `SHIPPING_STALE`
 - `web/src/poll.ts`: `useRereadOnStateChange`
 - `web/src/TerminalHeader.tsx`: `ChangesButton`
-- `web/src/FactoryView.tsx`: `FactoryView`

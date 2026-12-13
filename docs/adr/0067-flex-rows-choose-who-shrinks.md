@@ -13,6 +13,4 @@ The state label in `TabStrip` and in a timeline lane is `shrink-0` with a max wi
 ## Code
 
 - `web/src/TabStrip.tsx`: `TabStrip`
-- `web/src/Timeline.tsx`: `Timeline`
-- `web/src/Timeline.test.tsx`: `splits a turn waiting on your answer from the agent's work, and heads the lanes with how long you kept them waiting`
 - `web/src/attention/AttentionList.tsx`: `Line`

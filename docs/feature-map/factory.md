@@ -2,7 +2,7 @@
 
 A user watches what the factory is doing at `/factory`: the line of issues, the run and gate slots, the fleet's settings line and one section per project. They can stop a live run, open a run's workspace or changes, and jump to the settings that turn a project's factory on.
 
-Source: web/src/FactoryView.tsx, web/src/FactoryLine.tsx, web/src/FactorySlots.tsx, web/src/FactoryStop.tsx, web/src/FactoryRun.tsx, web/src/factory.ts
+Source: web/src/FactoryStop.tsx, web/src/FactoryRun.tsx, web/src/factory.ts
 
 ## Sub-features
 

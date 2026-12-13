@@ -25,5 +25,3 @@ A board card shows how long each session has held its state, such as `Working 14
 - `crates/foundryd/src/factory/vims/worker/turns.rs`: `since`
 - `web/src/trail.ts`: `inState`
 - `web/src/fleet.ts`: `rows`
-- `web/src/WorkspaceCard.tsx`: `InState`
-- `web/src/WorkspaceCard.tsx`: `LONG_WAIT`

@@ -12,6 +12,4 @@ A reload or a shared link must land on the same lens. The board's head can hold 
 
 ## Code
 
-- `web/src/Board.tsx`: `Lens`
-- `web/src/Board.tsx`: `Board`
 - `web/src/routing.ts`: `rootSearch`

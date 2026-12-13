@@ -2,7 +2,7 @@
 
 The home page at `/`: one card per workspace, grouped by what needs you, with the Shipping and Timeline lenses, a peek panel, the Sessions list and the jump palette.
 
-Source: web/src/Board.tsx, web/src/BoardList.tsx, web/src/BoardPeek.tsx, web/src/lanes.ts, web/src/staged.ts, web/src/Shipping.tsx, web/src/Timeline.tsx, web/src/SessionList.tsx, web/src/JumpPalette.tsx, web/src/AlertsBell.tsx, web/src/Toasts.tsx, web/src/Away.tsx, web/src/attention/AttentionList.tsx, web/src/SettingsNotifications.tsx
+Source: web/src/flow/FlowPage.tsx, web/src/lanes.ts, web/src/JumpPalette.tsx, web/src/AlertsBell.tsx, web/src/Toasts.tsx, web/src/Away.tsx, web/src/attention/AttentionList.tsx, web/src/SettingsNotifications.tsx
 
 ## Sub-features
 

@@ -13,4 +13,3 @@ The page already leads to a session's question, stall or failure from session st
 ## Code
 
 - `web/src/attention/attention.ts`: `aboutASession`
-- `web/src/FactoryView.tsx`: `FactoryView`

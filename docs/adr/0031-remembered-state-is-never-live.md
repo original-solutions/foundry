@@ -15,6 +15,5 @@ The page can show a fleet the browser remembered, or a frozen one while the link
 - `web/src/App.tsx`: `Layout`
 - `web/src/FleetView.tsx`: `FleetViewProvider`
 - `web/src/AlertsBell.tsx`: `useAlerts`
-- `web/src/Board.tsx`: `Tidy`
 - `web/src/samples.ts`: `remember`
 - `web/src/Connection.tsx`: `Unreachable`
