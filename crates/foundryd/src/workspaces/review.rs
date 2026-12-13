@@ -652,11 +652,15 @@ impl Round<'_> {
         let state = self.gate()?;
         let line = state_line(state.as_ref());
         let lost = |code| Ended::after(line.clone(), Err(code));
-        self.unchanged(state.as_ref()).map_err(lost)?;
-        if let Some(saved) = state.as_ref().and_then(|state| self.settled_on_head(state)) {
+        if let Some(saved) = self.step_one(state.as_ref()).map_err(lost)? {
             return Err(Ended::after(line, Ok(saved)));
         }
         self.make_branch(&self.branch()).map_err(lost)
+    }
+
+    fn step_one(&self, state: Option<&State>) -> Result<Option<Posted>, u8> {
+        self.unchanged(state)?;
+        Ok(state.and_then(|state| self.settled_on_head(state)))
     }
 
     fn on_head(&self, head: &str) -> bool {
@@ -762,7 +766,9 @@ impl Round<'_> {
     }
 
     fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
-        self.unchanged(state)?;
+        if let Some(saved) = self.step_one(state)? {
+            return Ok(saved);
+        }
         let branch = self.branch();
         self.make_branch(&branch)?;
         self.post_unless_saved(self.review(&branch), state)
@@ -4234,6 +4240,163 @@ exit 0
             }
         }
 
+        mod whole_mode_ends_with_a_saved_round {
+            use super::*;
+
+            fn review_branches(f: &Fixture) -> String {
+                git(&f.ws, &["for-each-ref", "refs/heads/review/"])
+            }
+
+            fn without(head: &str, field: &str) -> String {
+                let mut saved: Value =
+                    serde_json::from_str(&saved_round(head, "done", 5, json!([]))).unwrap();
+                saved.as_object_mut().unwrap().remove(field);
+                saved.to_string()
+            }
+
+            #[test]
+            fn a_whole_round_on_a_head_whose_saved_round_is_settled_ends_with_that_result_as_prepare_does()
+             {
+                for (status, score, expected) in [
+                    ("done", 5, DONE),
+                    ("done", 4, POST_FAILED),
+                    ("incomplete", 3, POST_FAILED),
+                ] {
+                    let p = fixture();
+                    p.done();
+                    p.canned(
+                        "pr-state.out",
+                        &saved_round(&p.head, status, score, json!([])),
+                    );
+                    let (_, prepared) = go(&p, Mode::Prepare);
+
+                    let f = fixture();
+                    f.done();
+                    f.canned(
+                        "pr-state.out",
+                        &saved_round(&f.head, status, score, json!([])),
+                    );
+                    let (code, printed) = f.run();
+                    assert_eq!(code, expected, "{status} {score} {printed}");
+                    assert_eq!(
+                        printed,
+                        format!(
+                            "commit: {head}\nexit: {expected}\nreview-gate-state: round 1 head {head} settled 0\nlast: review-gate: {status} round 1 score {score}/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                            head = f.head
+                        ),
+                        "{status} {score}"
+                    );
+                    assert_eq!(f.result_file(), printed, "{status} {score}");
+                    assert_eq!(
+                        printed.replace(&f.head, "HEAD"),
+                        prepared.replace(&p.head, "HEAD"),
+                        "{status} {score}"
+                    );
+                    assert_eq!(f.subs(), ["pr-state"], "{status} {score}");
+                    assert_eq!(review_branches(&f), "", "{status} {score}");
+                }
+            }
+
+            #[test]
+            fn a_whole_round_on_any_other_step_one_read_runs_the_review_as_before() {
+                let open = |head: &str| {
+                    saved_round(
+                        head,
+                        "open",
+                        3,
+                        json!([{"id": "f1", "severity": "blocker", "status": "settled"}]),
+                    )
+                };
+                let elsewhere = |_: &str| saved_round(&"0".repeat(40), "done", 5, json!([]));
+                let no_status = |head: &str| without(head, "status");
+                let no_comment = |head: &str| without(head, "comment");
+                let no_score = |head: &str| without(head, "score");
+                let none = |_: &str| String::new();
+                type Read<'a> = &'a dyn Fn(&str) -> String;
+                let reads: [(&str, Read, u8, &[&str]); 6] = [
+                    (
+                        "none",
+                        &none,
+                        DONE,
+                        &["pr-state", "review", "pr-state", "post"],
+                    ),
+                    (
+                        "open",
+                        &open,
+                        DONE,
+                        &["pr-state", "review", "pr-state", "post"],
+                    ),
+                    (
+                        "elsewhere",
+                        &elsewhere,
+                        DONE,
+                        &["pr-state", "review", "pr-state", "post"],
+                    ),
+                    (
+                        "no status",
+                        &no_status,
+                        DONE,
+                        &["pr-state", "review", "pr-state", "post"],
+                    ),
+                    (
+                        "no comment",
+                        &no_comment,
+                        POST_FAILED,
+                        &["pr-state", "review", "pr-state"],
+                    ),
+                    (
+                        "no score",
+                        &no_score,
+                        POST_FAILED,
+                        &["pr-state", "review", "pr-state"],
+                    ),
+                ];
+                for (name, read, expected, programs) in reads {
+                    let f = fixture();
+                    f.done();
+                    f.canned("pr-state.out", &read(&f.head));
+                    let (code, printed) = f.run();
+                    assert_eq!(code, expected, "{name} {printed}");
+                    assert_eq!(f.subs(), programs, "{name}");
+                    assert_eq!(
+                        git(&f.ws, &["rev-parse", "refs/heads/review/954-1-2"]),
+                        f.head,
+                        "{name}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_whole_round_on_a_head_whose_settled_round_still_lists_an_open_blocker_ends_unchanged()
+             {
+                for severity in ["blocker", "action"] {
+                    let f = fixture();
+                    f.done();
+                    f.canned(
+                        "pr-state.out",
+                        &saved_round(
+                            &f.head,
+                            "incomplete",
+                            3,
+                            json!([{"id": "f1", "severity": severity, "status": "open"}]),
+                        ),
+                    );
+                    let (code, printed) = f.run();
+                    assert_eq!(code, NO_CHANGE, "{severity} {printed}");
+                    assert_eq!(
+                        printed,
+                        format!(
+                            "commit: {head}\nexit: {NO_CHANGE}\nreview-gate-state: round 1 head {head} settled 0\n",
+                            head = f.head
+                        ),
+                        "{severity}"
+                    );
+                    assert_eq!(f.subs(), ["pr-state"], "{severity}");
+                    assert_eq!(review_branches(&f), "", "{severity}");
+                }
+            }
+        }
+
         mod both_paths_read_state_again {
             use super::*;
 
@@ -4296,13 +4459,6 @@ exit 0
 
             fn none(_: &str) -> Canned {
                 Vec::new()
-            }
-
-            fn saved_at_step_one(run: Run) -> &'static [&'static str] {
-                match run {
-                    Run::Whole => &["pr-state", "review", "pr-state"],
-                    Run::Post => &["pr-state"],
-                }
             }
 
             fn settled(head: &str) -> Canned {
@@ -4414,7 +4570,7 @@ exit 0
                     };
                     let (f, code, printed) = round(run, read, none);
                     assert_eq!(code, 0, "{run:?} {printed}");
-                    assert_eq!(f.subs(), saved_at_step_one(run), "{run:?}");
+                    assert_eq!(f.subs(), ["pr-state"], "{run:?}");
                     assert_eq!(
                         printed,
                         format!(
@@ -4436,7 +4592,7 @@ exit 0
                         };
                         let (f, code, printed) = round(run, read, none);
                         assert_eq!(code, POST_FAILED, "{run:?} {status} {printed}");
-                        assert_eq!(f.subs(), saved_at_step_one(run), "{run:?}");
+                        assert_eq!(f.subs(), ["pr-state"], "{run:?}");
                         assert_eq!(
                             printed,
                             format!(
@@ -4510,7 +4666,7 @@ exit 0
                         };
                         let (f, code, printed) = round(run, read, none);
                         assert_eq!(code, 0, "{run:?} {n} {printed}");
-                        assert_eq!(f.subs(), saved_at_step_one(run), "{run:?} {n}");
+                        assert_eq!(f.subs(), ["pr-state"], "{run:?} {n}");
                         assert_eq!(
                             printed,
                             format!(
@@ -4601,7 +4757,7 @@ exit 0
                     }
                     let (code, printed) = timed_out(&f, run, Vec::new());
                     assert_eq!(code, 0, "{run:?} {printed}");
-                    assert_eq!(f.subs(), saved_at_step_one(run), "{run:?}");
+                    assert_eq!(f.subs(), ["pr-state"], "{run:?}");
                     assert_eq!(
                         printed,
                         format!(
