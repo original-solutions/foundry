@@ -1629,7 +1629,7 @@ pub(super) fn wind_up_orphaned(
 ) -> Result<(), RunError> {
     let events = ctx.ledger.read(run)?;
     if let stop::Wound::Waiting(workspaces) =
-        stop::wind_up(ctx, run, &events, seen, step, stop::Unrecorded::End)?
+        stop::wind_up(ctx, run, &events, seen, step, stop::NoRecord::AskItsMachine)?
     {
         let ids: Vec<String> = workspaces.iter().map(|id| id.0.to_string()).collect();
         return Err(RunError::Worker(WorkerError::Unreachable(format!(
@@ -6201,18 +6201,54 @@ mod tests {
         }
 
         #[test]
-        fn a_session_launched_after_a_cut_short_wind_up_is_ended_by_the_next_one() {
-            let (rig, run) = orphaned_in_triage();
+        fn an_unlisted_workspace_with_no_record_on_a_machine_gone_long_is_left_with_no_call() {
+            let (mut rig, run) = orphaned_in_triage();
+            rig.view = StoreView::builder()
+                .unreachable(machine(), super::progress::UNREACHABLE_FOR)
+                .build();
             rig.worker
-                .on_archive(Err(WorkerError::Failed("the disk is full".into())));
-            assert!(wind_up(&rig, &run).is_err());
-            rig.step(&run, "launch-sending");
+                .on_end_sessions(Err(WorkerError::Unreachable("did not answer".into())));
             wind_up(&rig, &run).unwrap();
-            assert_eq!(
-                rig.worker.calls(),
-                vec![ended(), archived(), ended(), archived()]
-            );
-            assert!(rig.finished(&run));
+            left_with_no_call(&rig, &run);
+        }
+
+        #[test]
+        fn a_session_launched_after_a_cut_short_wind_up_is_ended_by_the_next_one() {
+            for launched in [
+                "launch-sending",
+                "launch-sending resumed-from fac/8-1",
+                "session launched",
+            ] {
+                let (rig, run) = orphaned_in_triage();
+                rig.worker
+                    .on_archive(Err(WorkerError::Failed("the disk is full".into())));
+                assert!(wind_up(&rig, &run).is_err());
+                if launched == "session launched" {
+                    rig.write(
+                        &run,
+                        Event::SessionLaunched {
+                            thread_id: SESSION.into(),
+                            worktree: Some(WORKSPACE.into()),
+                            branch: Some("fac/8-1".into()),
+                            model_instance: None,
+                            model: Some("opus".into()),
+                            model_options: None,
+                            resumed_from: None::<ResumedFrom>,
+                            base: Some("main".into()),
+                            title: Some("Make it faster".into()),
+                        },
+                    );
+                } else {
+                    rig.step(&run, launched);
+                }
+                wind_up(&rig, &run).unwrap();
+                assert_eq!(
+                    rig.worker.calls(),
+                    vec![ended(), archived(), ended(), archived()],
+                    "{launched}"
+                );
+                assert!(rig.finished(&run));
+            }
         }
 
         #[test]
