@@ -2356,7 +2356,8 @@ mod accounts {
             .db
             .conn()
             .query_row(
-                "SELECT id FROM factory_records WHERE kind = 'account' ORDER BY rowid LIMIT 1",
+                "SELECT id FROM factory_records WHERE rowid = \
+                 (SELECT min(rowid) FROM factory_records WHERE kind = 'account')",
                 [],
                 |row| row.get(0),
             )
