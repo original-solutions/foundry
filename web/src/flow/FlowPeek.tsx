@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
@@ -51,14 +51,14 @@ function stagesOf(card: Placed, live: LiveRun): Stage[] {
 
 function StageTrack({ stages }: { stages: Stage[] }) {
   return (
-    <ol aria-label="Stages" className="flex items-center gap-2 font-flow-mono text-[11px]">
+    <ol aria-label="Stages" className="flex items-center gap-1.5 text-[12px] leading-[normal]">
       {stages.map((stage, i) => (
-        <li key={stage.name} data-stage={stage.name} data-state={stage.state} className="flex min-w-0 flex-1 items-center gap-2 first:flex-none">
-          {i > 0 && <span data-line aria-hidden className={`h-0 min-w-3 flex-1 border-t ${stage.state === "current" ? "border-dashed border-(--flow-warn)" : stage.state === "done" ? "border-(--flow-ok)" : "border-(--flow-border)"}`} />}
-          <span data-dot aria-hidden className={`size-2 shrink-0 rounded-full ${stage.state === "done" ? "bg-(--flow-ok)" : stage.state === "current" ? "bg-(--flow-warn)" : "border border-(--flow-dim)"}`} />
-          <span className={stage.state === "todo" ? "text-(--flow-dim)" : "text-(--flow-text)"}>{stage.name}</span>
+        <li key={stage.name} data-stage={stage.name} data-state={stage.state} className="contents">
+          {i > 0 && <span data-line aria-hidden className={`min-w-3 flex-1 ${stage.state === "current" ? "h-0.5 border-t-2 border-dashed border-(--flow-warn)" : "h-px bg-(--flow-border)"}`} />}
+          <span data-dot aria-hidden className={`size-2 shrink-0 rounded-full ${stage.state === "done" ? "bg-(--flow-ok)" : stage.state === "current" ? "bg-(--flow-warn)" : "outline-1 outline-offset-[-0.5px] outline-(--flow-dim) outline-solid"}`} />
+          <span className={stage.state === "todo" ? "text-(--flow-dim)" : stage.state === "current" ? "font-semibold text-(--flow-text)" : "text-(--flow-text)"}>{stage.name}</span>
           {stage.time !== undefined && (
-            <span data-time className="text-(--flow-dim)">
+            <span data-time className="font-flow-mono text-[10px] text-(--flow-dim)">
               {stage.time}
             </span>
           )}
@@ -89,25 +89,26 @@ function TerminalRows({ card, here, gating }: { card: Placed; here: string | und
   const [chosen, setOpen] = useState<string>();
   const open = card.terminals.some((t) => t.terminal === chosen) ? chosen : leadOf(card);
   return (
-    <ul aria-label="Terminals" className="flex flex-col gap-1.5">
+    <ul aria-label="Terminals" className="flex w-full flex-col gap-2.5">
       {card.terminals.map((terminal) => {
         const look = rowLook(terminal, card, now);
         const expanded = terminal.terminal === open;
         const local = terminal.kind !== "session" || terminal.relay !== true;
         return (
-          <li key={terminal.terminal} className={`overflow-hidden rounded-lg border ${expanded ? "border-(--flow-muted)" : "border-(--flow-border)"} bg-(--flow-card)`}>
-            <button type="button" aria-expanded={expanded} onClick={() => setOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left text-[13px]">
+          <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
+            <button type="button" aria-expanded={expanded} onClick={() => setOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
               <RowIcon terminal={terminal} />
-              <span className={look.nameLook ?? "text-(--flow-text)"}>{look.name}</span>
-              {look.model && <span className="font-flow-mono text-[11px] text-(--flow-dim)">{look.model}</span>}
-              <span className="ml-auto flex shrink-0 items-center gap-2">
-                <span data-dot aria-hidden className={`size-1.5 rounded-full ${look.dot}`} />
-                <span className={look.labelLook}>{look.label}</span>
-                {look.age && <span className="font-flow-mono text-[11px] text-(--flow-dim)">{look.age}</span>}
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex items-center gap-2">
+                  <span className="text-[13px] font-semibold text-(--flow-text)">{look.name}</span>
+                  {look.model && <span className="font-flow-mono text-[10px] text-(--flow-dim)">{look.model}</span>}
+                </span>
+                <span className={`font-flow-mono text-[11px] ${look.labelLook}`}>{look.label}</span>
               </span>
+              {look.age && <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">{look.age}</span>}
             </button>
             {expanded && (
-              <div className="border-t border-(--flow-border)">
+              <>
                 <TerminalPane
                   id={terminal.terminal}
                   running={terminal.kind === "shell" ? terminal.state === "running" : undefined}
@@ -119,20 +120,20 @@ function TerminalRows({ card, here, gating }: { card: Placed; here: string | und
                   look="flow"
                   readOnly={gating}
                 />
-                <div className="flex items-center gap-3 border-t border-(--flow-border) px-3 py-2 text-xs">
-                  {gating && <span className="text-(--flow-warn)">read-only while the gate runs</span>}
+                <div className="flex items-center gap-2 px-3 py-2 leading-[normal]">
                   <Link
                     to="/terminals/$terminalId"
                     params={{ terminalId: terminal.terminal }}
-                    className="ml-auto flex items-center gap-1.5 rounded-md border border-(--flow-border) px-2.5 py-1 text-(--flow-text) hover:border-(--flow-muted)"
+                    className="flex h-[30px] items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold text-(--flow-text) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)"
                   >
                     <span data-icon="terminal" aria-hidden>
-                      <LucideTerminal className="size-3.5" />
+                      <LucideTerminal className="size-[13px]" />
                     </span>
                     Attach
                   </Link>
+                  {gating && <span className="ml-auto text-[11px] text-(--flow-dim)">read-only while the gate runs</span>}
                 </div>
-              </div>
+              </>
             )}
           </li>
         );
@@ -146,16 +147,16 @@ function Changes({ workspace }: { workspace: string }) {
   if (!data) return null;
   const sum = totals(data);
   return (
-    <section className="flex flex-col gap-1.5">
-      <h3 className="font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)">CHANGES</h3>
-      <p className="font-flow-mono text-xs text-(--flow-text)">{`+${sum.added} −${sum.removed} · ${sum.files} files`}</p>
-    </section>
+    <dl className="flex w-full flex-col pt-1.5 leading-[normal]">
+      <div className="flex items-start gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
+        <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">Changes</dt>
+        <dd className="font-flow-mono text-[11px] text-(--flow-text)">{`+${sum.added} −${sum.removed} · ${sum.files} files`}</dd>
+      </div>
+    </dl>
   );
 }
 
-function Section({ children }: { children: ReactNode }) {
-  return <div className="flex flex-col gap-3 border-b border-(--flow-border) px-5 py-4">{children}</div>;
-}
+const BUTTON = "flex h-[30px] items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold";
 
 export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: () => void }) {
   const panel = useRef<HTMLElement>(null);
@@ -172,55 +173,55 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
     <aside
       ref={panel}
       aria-label={`Peek at ${title}`}
-      className="absolute inset-y-0 right-0 z-30 flex w-[540px] max-w-full flex-col overflow-y-auto border-l border-(--flow-border) bg-(--flow-bg) font-flow text-(--flow-text) shadow-2xl shadow-(color:--flow-shadow)"
+      className="absolute top-px bottom-0 right-0 z-30 flex w-[540px] max-w-full flex-col overflow-y-auto border-l border-(--flow-border) bg-(--flow-bg) font-flow text-(--flow-text) shadow-[-12px_0_40px_var(--flow-shadow)]"
     >
-      <Section>
-        <div className="flex items-center gap-2">
-          <Head card={card} projects={projects} />
+      <div className="flex flex-col gap-2.5 border-b border-(--flow-border) px-5 pt-[18px] pb-4">
+        <div className="flex items-center gap-2 leading-[normal]">
+          <Head card={card} projects={projects} peek />
           <span className="ml-auto font-flow-mono text-[10px] text-(--flow-dim)">esc</span>
-          <button type="button" aria-label="Close peek" title="Close (Esc)" onClick={onClose} className="grid size-6 place-items-center rounded-md hover:bg-(--flow-raised)">
-            <LucideX className="size-3.5" />
+          <button type="button" aria-label="Close peek" title="Close (Esc)" onClick={onClose} className="grid size-4 place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text)">
+            <LucideX className="size-4" />
           </button>
         </div>
-        <h2 className="font-flow text-[20px] leading-7 font-semibold text-(--flow-text)">{title}</h2>
+        <h2 className="font-flow text-[20px] leading-[26px] font-semibold text-(--flow-text)">{title}</h2>
         {card.kind === "run" && live && <StageTrack stages={stagesOf(card, live)} />}
-      </Section>
-      <Section>
-        <div className="flex items-center gap-2 text-xs">
-          <h3 className="font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)">Workspace</h3>
-          {first && (
-            <span className="min-w-0 truncate text-(--flow-dim)">
-              {[`${card.terminals.length} sessions`, first.machine?.name, branchOf(first.workspace)].filter(Boolean).join(" · ")}
-            </span>
-          )}
+      </div>
+      <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
+        <div className="flex items-center justify-between gap-2 leading-[normal]">
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="text-[14px] font-semibold text-(--flow-text)">Workspace</h3>
+            {first && (
+              <span className="min-w-0 truncate font-flow-mono text-[11px] text-(--flow-dim)">
+                {[`${card.terminals.length} sessions`, first.machine?.name, branchOf(first.workspace)].filter(Boolean).join(" · ")}
+              </span>
+            )}
+          </div>
           {connected && (
-            <span className="ml-auto flex items-center gap-1.5 text-(--flow-ok)">
-              <span data-dot aria-hidden className="size-1.5 rounded-full bg-(--flow-ok)" />
+            <span className="flex shrink-0 items-center gap-1 font-flow-mono text-[10px] text-(--flow-ok)">
+              <span aria-hidden className="grid size-3.5 place-items-center">
+                <span data-dot className="size-1.5 rounded-full bg-(--flow-ok)" />
+              </span>
               live
             </span>
           )}
         </div>
         {first ? <TerminalRows card={card} here={here} gating={live?.gating === true} /> : <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>}
-      </Section>
-      {first && onThis(first.machine, here) && !relayed(card, first.workspace.id) && (
-        <div className="border-b border-(--flow-border) px-5 py-4">
-          <Changes workspace={first.workspace.id} />
-        </div>
-      )}
-      <div className="mt-auto flex items-center gap-2 px-5 py-4">
+        {first && onThis(first.machine, here) && !relayed(card, first.workspace.id) && <Changes workspace={first.workspace.id} />}
+      </div>
+      <div className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
         {lead !== undefined && (
-          <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className="flex items-center gap-1.5 rounded-md bg-(--flow-accent) px-3 py-1.5 text-xs font-medium text-(--flow-on-accent)">
-            <LucideMaximize2 className="size-3.5" />
+          <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>
+            <LucideMaximize2 className="size-[13px]" />
             Open workspace
           </Link>
         )}
         {stoppable(card) && (
-          <button type="button" onClick={() => setStopping(true)} className="flex items-center gap-1.5 rounded-md border border-(--flow-border) px-3 py-1.5 text-xs text-(--flow-text) hover:border-(--flow-muted)">
-            <LucideSquare className="size-3.5" />
+          <button type="button" onClick={() => setStopping(true)} className={`${BUTTON} text-(--flow-text) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`}>
+            <LucideSquare className="size-[13px]" />
             Stop
           </button>
         )}
-        <span className="ml-auto font-flow-mono text-[10px] text-(--flow-dim)">space peek · ↵ open · J/K next card</span>
+        <span className="ml-auto font-[JetBrains_Mono,system-ui,sans-serif] text-[10px] text-(--flow-dim)">space peek · ↵ open · J/K next card</span>
       </div>
       {stoppable(card) && <StopDialog card={card} open={stopping} onOpenChange={setStopping} />}
     </aside>

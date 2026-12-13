@@ -18,12 +18,12 @@ import { useFlowAttention } from "./attention";
 import { useFlowBoard } from "./useFlowBoard";
 import { typing } from "../shortcut";
 
-const LOOK: Record<Column, { name: string; label: string; dot: string; shown?: number }> = {
-  need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)" },
+const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: string; shown?: number }> = {
+  need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent)" },
   next: { name: "Up next", label: "UP NEXT", dot: "bg-(--flow-muted)", shown: 5 },
   building: { name: "Building", label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
   gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
-  merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)" },
+  merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
 };
 
 function poolMode(overview: FactoryOverview | undefined, settings: SharedSettings): PoolMode | undefined {
@@ -150,6 +150,7 @@ export function FlowPage({
         label={look.label}
         dot={look.dot}
         need={id === "need"}
+        tone={look.tone}
         header={header[id]}
         shown={look.shown}
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}

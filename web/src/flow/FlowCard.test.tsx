@@ -92,7 +92,7 @@ describe("flow card box", () => {
   it("is an article named by its title with the card padding, radius, fill and stroke", () => {
     const card = show(placed());
     expect(screen.getByRole("article", { name: "login-fix" })).toBe(card);
-    for (const c of ["p-3", "rounded-lg", "bg-(--flow-card)", "border-(--flow-border)"]) expect(card.className).toContain(c);
+    for (const c of ["p-3", "rounded-lg", "bg-(--flow-card)", "outline-(--flow-border)"]) expect(card.className).toContain(c);
   });
 });
 
@@ -312,10 +312,10 @@ describe("flow card title", () => {
 describe("flow card meta", () => {
   const meta = (card: HTMLElement) => card.querySelector("[data-meta]") as HTMLElement;
 
-  it("shows the machine's full name and the minutes used, all in dim", () => {
+  it("shows the machine's full name in dim and the minutes used in muted", () => {
     const m = meta(show(runCard(liveRun({ minutes_used: 75 }), "building")));
     expect(within(m).getByText("foundry-studio").className).toContain("text-(--flow-dim)");
-    expect(within(m).getByText("1h 15m").className).toContain("text-(--flow-dim)");
+    expect(within(m).getByText("1h 15m").className).toContain("text-(--flow-muted)");
   });
 
   it("shows a Vims run's host workspace and what it waits on", () => {

@@ -114,7 +114,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("flow peek drawer", () => {
   it("is a 540 px drawer on the right over the page with a flow-border left edge and the flow-shadow shadow", async () => {
     const { drawer } = await peek(placed());
-    for (const c of ["absolute", "right-0", "w-[540px]", "border-l", "border-(--flow-border)", "shadow-2xl", "shadow-(color:--flow-shadow)"]) expect(drawer.className).toContain(c);
+    for (const c of ["absolute", "right-0", "w-[540px]", "border-l", "border-(--flow-border)", "shadow-[-12px_0_40px_var(--flow-shadow)]"]) expect(drawer.className).toContain(c);
   });
 });
 
@@ -209,7 +209,7 @@ describe("flow peek stage track", () => {
         expect(stage(name).dataset.state).toBe("current");
       } else {
         expect(dot.className).not.toMatch(/bg-\(--flow-(ok|warn)\)/);
-        expect(dot.className).toContain("border-(--flow-dim)");
+        expect(dot.className).toContain("outline-(--flow-dim)");
         expect(stage(name).dataset.state).toBe("todo");
         expect(stageTime(name)).toBeNull();
       }
