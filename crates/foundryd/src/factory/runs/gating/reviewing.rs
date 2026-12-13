@@ -562,6 +562,54 @@ impl Gate<'_, '_> {
         self.reread_after_review(&seen, &log, pass, state, turn)
     }
 
+    fn unposted_pass(&self, log: &Log, req: &Req) -> Result<Option<GateStep>, RunError> {
+        let tracker = self.ctx.tracker()?;
+        let login = match tracker.review_poster() {
+            Ok(poster) => poster.login,
+            Err(NoPoster::Never(why)) => {
+                return self
+                    .could_not_run_as(
+                        ReqKind::Review,
+                        log,
+                        req.attempt,
+                        req.k,
+                        &format!("no login can post the review: {why}"),
+                        None,
+                    )
+                    .map(Some);
+            }
+            Err(NoPoster::Later(e)) => {
+                return self
+                    .read_waits(req, &format!("the review's poster could not be named: {e}"))
+                    .map(Some);
+            }
+        };
+        let comments = match tracker.issue_comments(self.ctx.repo(), self.pr) {
+            Ok(comments) => comments,
+            Err(e) => {
+                return self
+                    .read_waits(
+                        req,
+                        &format!("review-gate's comment could not be read from GitHub: {e}"),
+                    )
+                    .map(Some);
+            }
+        };
+        match review::posted_pass(&comments, &login, &req.sha) {
+            Ok(()) => Ok(None),
+            Err(why) => self
+                .could_not_run_as(
+                    ReqKind::Review,
+                    log,
+                    req.attempt,
+                    req.k,
+                    &format!("GitHub does not show review-gate's 5/5 on this head: {why}"),
+                    None,
+                )
+                .map(Some),
+        }
+    }
+
     pub(super) fn settle_review(&self, req: Req, turn: Option<u64>) -> Result<GateStep, RunError> {
         let Some((code, tail)) = req.ended.clone() else {
             return Err(RunError::Invalid("the review has no verdict".into()));
@@ -611,6 +659,11 @@ impl Gate<'_, '_> {
         });
         match outcome {
             Some(Outcome::Pass(saved)) => {
+                if !log.review_passed.contains(&req.k)
+                    && let Some(step) = self.unposted_pass(&log, &req)?
+                {
+                    return Ok(step);
+                }
                 self.save_round(&log, &req, &saved)?;
                 if !log.review_passed.contains(&req.k) {
                     self.write(
