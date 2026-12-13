@@ -12,16 +12,12 @@ use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, Message, prepare_output_tail};
 use crate::factory::text;
-use crate::factory::worker::{CreateWorkspace, FleetView, Target, WorkerError, fleet_machine};
+use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub(super) fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
-    unreachable_long_in(ctx.view, machine)
-}
-
-pub(super) fn unreachable_long_in(view: &dyn FleetView, machine: MachineId) -> bool {
-    view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
+    ctx.view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
 }
 
 pub(super) fn decision_detail(events: &[RunEvent], code: &str) -> Option<String> {

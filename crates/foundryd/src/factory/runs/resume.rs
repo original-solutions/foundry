@@ -302,7 +302,7 @@ use super::progress::{
 };
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
-    note_step, run_base, setup_failed, stuck_step, unreachable_long, unreachable_long_in,
+    note_step, run_base, setup_failed, stuck_step, unreachable_long,
 };
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
@@ -906,8 +906,9 @@ fn waiting_claim(
                 .find(|record| record.body.id == workspace)
                 .map_or(made_on, |record| record.owner);
             let archived = view.archived(workspace);
-            let lost =
-                archived || unreachable_long_in(view, owner) || (moved.is_some() && moved_since);
+            let lost = archived
+                || view.unreachable_for(Target::Machine(owner)) >= UNREACHABLE_FOR
+                || (moved.is_some() && moved_since);
             if seen.thread_id.is_some() || seen.launch_sent || !lost {
                 return Ok(Err("has its build workspace"));
             }
