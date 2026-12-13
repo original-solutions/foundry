@@ -42,6 +42,8 @@ const PROTOCOL_VAR: &str = "GIT_ALLOW_PROTOCOL";
 
 const LOCAL_REMOTE_PROTOCOLS: &str = "https:file";
 
+const LOCAL_ONLY_PROTOCOLS: &str = "file";
+
 /// The askpass script's name in the data directory.
 pub const ASKPASS: &str = "git-askpass";
 
@@ -255,6 +257,10 @@ pub fn allow_local_remote(command: &mut Command, remote: &str) {
     if remote.starts_with('/') || remote.starts_with("file://") {
         command.env(PROTOCOL_VAR, LOCAL_REMOTE_PROTOCOLS);
     }
+}
+
+pub fn only_local_remotes(command: &mut Command) {
+    command.env(PROTOCOL_VAR, LOCAL_ONLY_PROTOCOLS);
 }
 
 pub fn allowed_protocols(command: &Command) -> Option<(String, String)> {
@@ -1349,6 +1355,17 @@ mod tests {
             assert_eq!(
                 protocol("file:///srv/repos/o/r.git").as_deref(),
                 Some("https:file")
+            );
+        }
+
+        #[test]
+        fn a_call_kept_to_local_remotes_allows_the_file_transport_alone() {
+            let mut git = Command::new("git");
+            harden(&mut git);
+            only_local_remotes(&mut git);
+            assert_eq!(
+                allowed_protocols(&git),
+                Some(("GIT_ALLOW_PROTOCOL".to_owned(), "file".to_owned()))
             );
         }
 
