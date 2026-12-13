@@ -27,6 +27,7 @@ A status is one of:
 | [Flow board](flow-board.md) | approved | none | `web/src/App.tsx`, `web/src/Board.tsx`, `web/src/FactoryView.tsx`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/pass.rs` |
 | [Long skill prompts](long-skill-prompts.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs` |
 | [Manual updates](manual-updates.md) | built | none | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` |
+| [AI accounts](ai-accounts.md) | draft | none | `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `web/src/NewSession.tsx` |
 | [Optional gateway](optional-gateway.md) | built | none | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/daemon.rs` |
 | [Pool pressure](pool-pressure.md) | built | [pool-pressure-plan.md](pool-pressure-plan.md) | `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/factory/pass.rs` |
 | [Scoped session credentials](scoped-session-credentials.md) | draft | [scoped-session-credentials-plan.md](scoped-session-credentials-plan.md) | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/gateway.rs` |
