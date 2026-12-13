@@ -1192,6 +1192,60 @@ mod restore {
     }
 
     #[tokio::test]
+    async fn a_missing_project_clone_is_refused_as_a_gone_branch() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "no-clone").await;
+        std::fs::remove_dir_all(&gone.clone).unwrap();
+
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(
+            answer,
+            Restored::Refused(Refusal::BranchGone(gone.branch.clone()))
+        );
+        assert_eq!(setup.record(gone.id).unwrap(), gone.record);
+        assert!(!gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_add_that_fails_is_a_worktree_error_and_a_second_restore_adopts_what_it_left()
+     {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "add-fails").await;
+        hook_in(&gone.clone, "exit 1");
+
+        let error = restore(&setup, gone.id, &gone.folder).await.unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                WorkspaceError::Git {
+                    command: "worktree",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(setup.record(gone.id).unwrap(), gone.record);
+        assert_eq!(
+            git(
+                &gone.clone,
+                &["rev-parse", &format!("refs/heads/{}", gone.branch)]
+            ),
+            gone.tip
+        );
+
+        std::fs::remove_file(gone.clone.join("hooks/post-checkout")).unwrap();
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        assert!(gone.folder.exists());
+        assert!(!setup.record(gone.id).unwrap().deleted);
+    }
+
+    #[tokio::test]
     async fn a_branch_checked_out_in_another_worktree_is_refused() {
         let setup = Setup::new();
         let remote = setup.project(&[("README.md", "hello\n")]);
