@@ -18,8 +18,8 @@ use crate::sessions::factory::{GateStart, SendRefused};
 use crate::sessions::{SessionError, Sessions};
 use crate::sync::lock;
 use crate::workspaces::{
-    REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_STATE, REVIEW_TOKEN_VAR, ReviewSetup,
-    WorkspaceError, Workspaces,
+    REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_TOKEN_VAR,
+    ReviewSetup, WorkspaceError, Workspaces,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,8 +440,16 @@ async fn run(job: Job) {
     let tree = folder.as_ref().map(Folder::tree);
     let tree = tree.as_deref();
     let prepared = child(&program, "prepare", &worktree, tree, &env).await;
-    if prepared != Some(0) {
+    let result = plain_file(&worktree, REVIEW_RESULT);
+    let saved = result
+        .as_ref()
+        .and_then(|plain| crate::factory::review::parse(&plain.head))
+        .is_some_and(|file| file.last.is_some());
+    if prepared != Some(0) && !saved {
         return job.ends(Phase::Done, &exited("prepare", prepared));
+    }
+    if result.is_some() {
+        return job.set(Phase::Done);
     }
     let pinned = Pinned::read(&worktree).await;
     job.set(Phase::Reviewing);
