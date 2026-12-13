@@ -6,12 +6,13 @@ import type { ReactNode } from "react";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { emptyState, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
-import type { HostSession, ManualWorkspace } from "./api";
+import type { AnyRecord, HostSession, ManualWorkspace } from "./api";
 import { nextSteps } from "./next";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
-import { expectFieldLook, FakeSocket, json, renderApp } from "./test-utils";
+import { terminal, workspace } from "./test-fixtures";
+import { expectFieldLook, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
   ops: [] as string[],
@@ -1153,5 +1154,59 @@ describe("TerminalPane in the Flow peek's look", () => {
     pane.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("TerminalPane of a settled session", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const talked = (state: "idle" | "failed" | "finished", since: number, extra: { name?: string; conversation?: string; deleted?: boolean } = {}): AnyRecord => ({
+    kind: "session",
+    owner: "me",
+    version: state === "idle" ? 1 : 3,
+    deleted: extra.deleted ?? false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: extra.name ?? null, since, conversation: extra.conversation ?? "c1" },
+  });
+  const space = (deleted = false) => workspace("me", "w1", "auth-fix", { deleted });
+  const closed = terminal("me", "t1", "w1", "running", { deleted: true, version: 2 });
+  const pane = (records: AnyRecord[]) => {
+    const client = new QueryClient();
+    const state = { ...emptyState, synced: true, records };
+    return withFleet(
+      <QueryClientProvider client={client}>
+        <TerminalPane id="t1" running={false} name="opus" here />
+      </QueryClientProvider>,
+      { state, sent: state },
+    );
+  };
+
+  it("shows the workspace's name and the workspace in place of the terminal from the moment its terminal record is deleted, then Ended. once its state is", () => {
+    const { rerender } = render(pane([space(), closed, talked("idle", Date.now() - 8 * DAY)]));
+    const shown = screen.getByTestId("terminal-pane");
+    expect(within(shown).getByRole("heading", { name: "auth-fix" })).toBeTruthy();
+    expect(within(shown).getByText("auth-fix", { selector: "p" })).toBeTruthy();
+    expect(within(shown).queryByText("Ended.")).toBeNull();
+    expect(FakeSocket.all).toHaveLength(0);
+    rerender(pane([space(), closed, talked("failed", Date.now())]));
+    expect(within(screen.getByTestId("terminal-pane")).getByText("Ended.")).toBeTruthy();
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it("names a renamed session by its rename, and its archived workspace by the deleted record's name", () => {
+    render(pane([space(true), closed, talked("finished", Date.now() - DAY, { name: "login bug" })]));
+    const shown = screen.getByTestId("terminal-pane");
+    expect(within(shown).getByRole("heading", { name: "login bug" })).toBeTruthy();
+    expect(within(shown).getByText("auth-fix", { selector: "p" })).toBeTruthy();
+    expect(within(shown).getByText("Ended.")).toBeTruthy();
+  });
+
+  it.each([
+    ["has expired", talked("failed", Date.now() - 7 * DAY)],
+    ["is deleted", talked("failed", Date.now(), { deleted: true })],
+    ["has no conversation", talked("failed", Date.now(), { conversation: "" })],
+  ])("shows the closed terminal as today when its session %s", (_, session) => {
+    render(pane([space(), closed, session]));
+    expect(screen.queryByRole("heading", { name: "auth-fix" })).toBeNull();
+    expect(screen.queryByText("Ended.")).toBeNull();
+    expect(FakeSocket.all).toHaveLength(1);
   });
 });

@@ -255,3 +255,117 @@ describe("usePanes", () => {
     expect(read().pathname).toBe("/terminals/t1");
   });
 });
+
+describe("usePanes and a settled session", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const talk = (id: string, terminal: string, state: "idle" | "failed" | "finished", since: number, extra: { version?: number; deleted?: boolean; conversation?: string } = {}): AnyRecord => ({
+    kind: "session",
+    owner: "me",
+    version: extra.version ?? 1,
+    deleted: extra.deleted ?? false,
+    body: { id, workspace: "w1", terminal, model: "opus", state, name: null, since, conversation: extra.conversation ?? `c-${id}` },
+  });
+
+  function SettledProbe({ initial }: { initial: AnyRecord[] }) {
+    const { terminalId } = useParams({ strict: false });
+    const pathname = useRouterState({ select: (s) => s.location.pathname });
+    const navigate = useNavigate();
+    const [records, setRecords] = useState(initial);
+    const [paths, setPaths] = useState<string[]>([]);
+    if (paths[paths.length - 1] !== pathname) setPaths([...paths, pathname]);
+    const machines = useMemo<MachineView[]>(
+      () => [
+        {
+          id: "me",
+          name: "me",
+          listed: true,
+          status: "online",
+          sample: null,
+          workspaces: [{ id: "w1", name: "w1", branch: null, base: "main", project: "p", projectId: "p", sessions: [], shells: ["t1", "t2", "t3"].map((id) => ({ id, name: id, state: "running", exitCode: null })) }],
+        },
+      ],
+      [],
+    );
+    const located = terminalId ? locate(machines, terminalId) : undefined;
+    const panes = usePanes({ terminalId, machines, records, located });
+    const keyOf = (r: AnyRecord) => (r.kind === "machine_sample" ? r.owner : `${r.kind}:${r.body.id}`);
+    const put = (next: AnyRecord) => setRecords((all) => [...all.filter((r) => keyOf(r) !== keyOf(next)), next]);
+    return (
+      <div>
+        {["t1", "t2", "t3"].map((id) => (
+          <span key={id}>
+            <button onClick={() => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } })}>go {id}</button>
+            <button onClick={() => panes.openBeside(id)}>beside {id}</button>
+            <button onClick={() => put(terminalRecord(id))}>close {id}</button>
+          </span>
+        ))}
+        {["s1", "s2"].map((id) => (
+          <span key={id}>
+            <button onClick={() => put(talk(id, id === "s1" ? "t1" : "t2", "failed", Date.now(), { version: 3 }))}>end {id}</button>
+            <button onClick={() => put(talk(id, id === "s1" ? "t1" : "t2", "failed", Date.now(), { version: 4, deleted: true }))}>forget {id}</button>
+          </span>
+        ))}
+        <output aria-label="panes">{JSON.stringify({ attached: panes.attached, split: panes.split ?? null, pair: panes.pair ?? null, changed: [...panes.changed], pathname })}</output>
+        <output aria-label="paths">{JSON.stringify(paths)}</output>
+      </div>
+    );
+  }
+
+  const paths = () => JSON.parse(screen.getByLabelText("paths").textContent!) as string[];
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  it("keeps the URL and both panes of a split through End's real order for a session idle more than 7 days", async () => {
+    const idle = Date.now() - 8 * DAY;
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "idle", idle), talk("s2", "t2", "idle", idle)]} />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    click("close t2");
+    click("close t1");
+    await settle();
+    expect(read().pathname).toBe("/terminals/t2");
+    expect(read().split).toEqual({ left: "t1", right: "t2" });
+    expect(read().attached).toEqual(["t2", "t1"]);
+    click("end s2");
+    click("end s1");
+    await settle();
+    expect(read().pathname).toBe("/terminals/t2");
+    expect(read().split).toEqual({ left: "t1", right: "t2" });
+    expect(read().attached).toEqual(["t2", "t1"]);
+    expect(paths()).toEqual(["/terminals/t1", "/terminals/t2"]);
+  });
+
+  it("stays on a reload of a settled session's terminal", async () => {
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "failed", Date.now() - DAY), terminalRecord("t1")]} />, "/terminals/t1");
+    await settle();
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(read().attached).toEqual(["t1"]);
+  });
+
+  it("leaves a session that ended 7 days ago or more as it leaves a closed terminal", async () => {
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "failed", Date.now() - 7 * DAY), terminalRecord("t1")]} />, "/terminals/t1");
+    await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
+  });
+
+  it("leaves a settled session's terminal when its 7 days run out while it is open", async () => {
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "failed", Date.now() - 7 * DAY + 300), terminalRecord("t1")]} />, "/terminals/t1");
+    await settle();
+    expect(read().pathname).toBe("/terminals/t1");
+    await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
+  });
+
+  it("leaves a settled session's terminal once its record is deleted", async () => {
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "failed", Date.now() - DAY), terminalRecord("t1")]} />, "/terminals/t1");
+    await settle();
+    click("forget s1");
+    await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
+  });
+
+  it("leaves a closed terminal whose session has no conversation, and clears its split", async () => {
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "idle", Date.now(), { conversation: "" }), talk("s2", "t2", "idle", Date.now())]} />, "/terminals/t2");
+    click("beside t1");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t1"));
+    click("close t1");
+    await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
+    expect(read().split).toBeNull();
+  });
+});
