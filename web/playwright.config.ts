@@ -8,8 +8,11 @@ export default defineConfig({
   timeout: 180_000,
   expect: { timeout: 30_000 },
   reporter: "list",
-  snapshotPathTemplate: "test-results/flow-visual/{arg}{ext}",
   updateSnapshots: "none",
   globalSetup: "./e2e/global-setup.ts",
   use: { channel: "chrome", trace: "retain-on-failure", launchOptions: { args: ["--disable-webgl"] } },
+  projects: [
+    { name: "flow-visual", testMatch: "flow-visual.spec.ts", snapshotPathTemplate: "test-results/flow-visual/{arg}{ext}" },
+    { name: "e2e", testIgnore: "flow-visual.spec.ts" },
+  ],
 });
