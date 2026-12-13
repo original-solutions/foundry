@@ -10989,7 +10989,7 @@ mod tests {
                 assert_eq!(
                     text,
                     format!(
-                        "cannot pass a account setting on to {acting}, the acting coordinator, \
+                        "cannot pass an account setting on to {acting}, the acting coordinator, \
                          which speaks protocol {BEFORE_ACCOUNTS}: account settings need protocol \
                          {ACCOUNTS_SINCE}"
                     )

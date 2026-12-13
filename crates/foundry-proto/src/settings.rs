@@ -5354,6 +5354,39 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn defaults_naming_a_provider_this_build_does_not_know_are_held_but_read_as_claude_opus_high()
+         {
+            let json = serde_json::json!({
+                "defaults": {"provider": "codex", "model": "gpt", "effort": "low"},
+            });
+            let read: AccountSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                read.defaults,
+                Some(SessionDefaults {
+                    provider: Provider::Unknown,
+                    model: "gpt".into(),
+                    effort: "low".into(),
+                })
+            );
+            assert_eq!(
+                read.session_defaults(),
+                AccountSettings::default().session_defaults()
+            );
+        }
+
+        #[test]
+        fn a_provider_in_a_setting_key_is_read_by_its_wire_name() {
+            for provider in [Provider::Claude] {
+                let wire = serde_json::to_value(provider).unwrap();
+                assert_eq!(wire, provider.as_str());
+                assert_eq!(known_provider(provider.as_str()), Some(provider));
+            }
+            for text in ["unknown", "codex", "Claude", ""] {
+                assert_eq!(known_provider(text), None, "{text}");
+            }
+        }
+
+        #[test]
         fn a_copy_for_accounts_since_is_the_whole_copy() {
             let settings = settings_with_accounts();
             assert_eq!(settings.for_protocol(ACCOUNTS_SINCE), settings);
