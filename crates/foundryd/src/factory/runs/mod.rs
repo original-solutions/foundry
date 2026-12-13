@@ -6156,48 +6156,106 @@ mod tests {
             assert!(rig.finished(run));
         }
 
-        #[test]
-        fn an_unlisted_workspace_with_no_record_is_asked_until_its_record_is_overdue_then_counted_ended()
-         {
+        fn refused_for() -> u64 {
+            u64::try_from(progress::UNREACHABLE_FOR.as_millis()).unwrap()
+        }
+
+        fn refuse_the_end(rig: &Rig) {
+            rig.worker.on_end_sessions(Err(WorkerError::Unreachable(
+                "its owner is not known; nothing was sent".into(),
+            )));
+        }
+
+        fn refusals(rig: &Rig, run: &RunId) -> Vec<u64> {
+            rig.ledger
+                .read(run)
+                .unwrap()
+                .iter()
+                .filter(|e| {
+                    progress::step_text(e)
+                        .is_some_and(|step| step.starts_with("reconcile-end-refused"))
+                })
+                .map(|e| e.ms)
+                .collect()
+        }
+
+        fn unlisted_with_no_record() -> (Rig, RunId, std::sync::Arc<std::sync::atomic::AtomicU64>) {
             let (mut rig, run) = orphaned_in_triage();
             rig.view = StoreView::builder().online(machine()).build();
-            let created = rig
+            let latest = rig
                 .ledger
                 .read(&run)
                 .unwrap()
                 .iter()
-                .rev()
-                .find(|event| {
-                    progress::step_text(event)
-                        .is_some_and(|step| step.starts_with("workspace-created"))
-                })
-                .unwrap()
-                .ms;
-            let overdue = u64::try_from(progress::UNREACHABLE_FOR.as_millis()).unwrap();
-            let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(created + overdue - 1));
+                .map(|e| e.ms)
+                .max()
+                .unwrap();
+            let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(latest));
             let read = now.clone();
             rig.ledger = rig.ledger.clone().with_wall(std::sync::Arc::new(move || {
                 read.load(std::sync::atomic::Ordering::SeqCst)
             }));
-            rig.worker.on_end_sessions(Err(WorkerError::Unreachable(
-                "its owner is not known; nothing was sent".into(),
-            )));
-            assert!(matches!(
-                wind_up(&rig, &run),
-                Err(RunError::Worker(WorkerError::Unreachable(_)))
-            ));
+            (rig, run, now)
+        }
+
+        fn at(now: &std::sync::atomic::AtomicU64, ms: u64) {
+            now.store(ms, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        #[test]
+        fn an_unlisted_workspace_with_no_record_is_asked_until_refused_for_unreachable_for_then_counted_ended()
+         {
+            let (rig, run, now) = unlisted_with_no_record();
+            refuse_the_end(&rig);
+            assert!(wind_up(&rig, &run).is_err());
+            let first = refusals(&rig, &run)[0];
+            at(&now, first + refused_for() - 1);
+            refuse_the_end(&rig);
+            assert!(wind_up(&rig, &run).is_err());
             assert!(!rig.finished(&run));
-            now.store(created + overdue, std::sync::atomic::Ordering::SeqCst);
-            rig.worker.on_end_sessions(Err(WorkerError::Unreachable(
-                "its owner is not known; nothing was sent".into(),
-            )));
+            at(&now, first + refused_for());
+            refuse_the_end(&rig);
             wind_up(&rig, &run).unwrap();
-            assert_eq!(rig.worker.calls(), vec![ended(), ended()]);
+            assert_eq!(rig.worker.calls(), vec![ended(), ended(), ended()]);
+            assert_eq!(refusals(&rig, &run), vec![first]);
             assert!(
                 rig.steps(&run)
                     .contains(&"reconcile-session-ended".to_string())
             );
             assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn a_launch_after_a_refusal_starts_the_wait_again() {
+            for launched in ["launch-sending", "session launched"] {
+                let (rig, run, now) = unlisted_with_no_record();
+                refuse_the_end(&rig);
+                assert!(wind_up(&rig, &run).is_err());
+                let first = refusals(&rig, &run)[0];
+                if launched == "session launched" {
+                    rig.write(
+                        &run,
+                        Event::SessionLaunched {
+                            thread_id: SESSION.into(),
+                            worktree: Some(WORKSPACE.into()),
+                            branch: Some("fac/8-1".into()),
+                            model_instance: None,
+                            model: Some("opus".into()),
+                            model_options: None,
+                            resumed_from: None::<ResumedFrom>,
+                            base: Some("main".into()),
+                            title: Some("Make it faster".into()),
+                        },
+                    );
+                } else {
+                    rig.step(&run, launched);
+                }
+                at(&now, first + refused_for());
+                refuse_the_end(&rig);
+                assert!(wind_up(&rig, &run).is_err(), "{launched}");
+                assert_eq!(refusals(&rig, &run).len(), 2, "{launched}");
+                assert!(!rig.finished(&run), "{launched}");
+            }
         }
 
         #[test]

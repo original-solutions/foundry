@@ -124,6 +124,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::BuildArchiveWaiting { .. }
         | Step::BuildArchiveFailed => Some(RunActivity::Archiving),
         Step::ReconcileSessionEnded
+        | Step::ReconcileEndRefused { .. }
         | Step::ReconcileArchiving { .. }
         | Step::ReconcileArchived { .. }
         | Step::ReconcileLeft { .. }
