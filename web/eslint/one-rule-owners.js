@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts" };
 
 const ENDED = ["finished", "failed"];
 const WORKSPACE_NAME = /(^|\W)fac\\?\//;
@@ -48,6 +48,35 @@ const ternaryTests = (node) => (node.type === "ConditionalExpression" ? [node.te
 
 const holdsEnded = (values) => ENDED.every((value) => values.includes(value));
 
+const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"]);
+
+const holds = (node, wanted, keys, root = node) => {
+  if (!node || typeof node.type !== "string") return false;
+  if (node !== root && FUNCTIONS.has(node.type)) return false;
+  if (wanted(node)) return true;
+  return (keys[node.type] ?? []).some((key) => [node[key]].flat().some((child) => holds(child, wanted, keys, root)));
+};
+
+const namedStatus = (node) => {
+  const subject = unwrap(node);
+  return subject.type === "Identifier" ? subject.name === "status" : memberNamed(subject, "status");
+};
+
+const isOfflineTest = (node) =>
+  node.type === "BinaryExpression" && EQUALITY.has(node.operator) && ((stringOf(node.left) === "offline" && namedStatus(node.right)) || (stringOf(node.right) === "offline" && namedStatus(node.left)));
+
+const QUIET = ["done", "away"];
+
+const holdsQuiet = (values) => QUIET.every((value) => values.includes(value));
+
+const comparesMember = (node, value, name) => {
+  const test = unwrap(node);
+  if (test.type !== "BinaryExpression" || !EQUALITY.has(test.operator)) return false;
+  return (stringOf(test.left) === value && memberNamed(unwrap(test.right), name)) || (stringOf(test.right) === value && memberNamed(unwrap(test.left), name));
+};
+
+const calledWith = (node, method) => node.callee.type === "MemberExpression" && propertyName(node.callee) === method && node.arguments.length > 0;
+
 export default {
   meta: {
     type: "problem",
@@ -58,6 +87,11 @@ export default {
       upNext: `Which ready issues are Up next, and which of them are blocked, is decided by upNext and readyBlocked in ${OWNERS.upNext}.`,
       relayState: `Whether a relay session shows unreachable is decided by relayState in ${OWNERS.relayState}.`,
       runStep: `A run's lifecycle step is read by stepStage, atBuildingStep, buildingNow and inReview in ${OWNERS.runStep}.`,
+      offline: `How many machines are offline is counted by offlineCount in ${OWNERS.offline}.`,
+      ranked: `The machines in coordinator order are listed by rankedMachines in ${OWNERS.ranked}.`,
+      releases: `Which listed machines have a release waiting is listed by waitingReleases in ${OWNERS.releases}.`,
+      checksPending: `Whether an open pull request's checks are pending is decided by checksPending in ${OWNERS.checksPending}.`,
+      quietGlyph: `Whether a session row shows quiet is decided by quietGlyph in ${OWNERS.quietGlyph}.`,
     },
     schema: [],
   },
@@ -103,6 +137,9 @@ export default {
         if ((STEPS.has(left) && isStep(node.right)) || (STEPS.has(right) && isStep(node.left))) step(node);
       },
       CallExpression(node) {
+        const keys = context.sourceCode.visitorKeys;
+        if (!owns("offline") && calledWith(node, "filter") && holds(node.arguments[0], isOfflineTest, keys)) context.report({ node, messageId: "offline" });
+        if (!owns("ranked") && (calledWith(node, "sort") || calledWith(node, "toSorted")) && holds(node.arguments[0], (n) => memberNamed(n, "rank"), keys)) context.report({ node, messageId: "ranked" });
         const callee = node.callee;
         if (callee.type === "MemberExpression" && !callee.computed && MEMBERSHIP.has(callee.property.name) && node.arguments.some(isStep)) step(node);
       },
@@ -119,6 +156,13 @@ export default {
         endedBySubject(node, tests);
         const values = tests.map(comparison).flatMap((found) => (found ? [found.value] : []));
         if (values.includes("unreachable") && values.includes("offline")) relay(node);
+        if (node.operator === "&&" && !owns("checksPending") && tests.some((test) => comparesMember(test, "pending", "checks")) && tests.some((test) => comparesMember(test, "open", "state")))
+          context.report({ node, messageId: "checksPending" });
+        if (node.operator === "||" && !owns("quietGlyph") && bySubject(tests.map(comparison)).some(holdsQuiet)) context.report({ node, messageId: "quietGlyph" });
+        if (node.operator === "&&" && !owns("releases")) {
+          const mentions = (name) => tests.some((test) => holds(test, (n) => memberNamed(n, name), context.sourceCode.visitorKeys));
+          if (mentions("listed") && mentions("update_ready")) context.report({ node, messageId: "releases" });
+        }
       },
       ConditionalExpression(node) {
         if (stringOf(node.consequent) === "unreachable" || stringOf(node.alternate) === "unreachable") relay(node);
@@ -133,6 +177,7 @@ export default {
         const texts = node.elements.map((element) => (element ? stringOf(element) : undefined));
         ended(node, texts);
         if (listsSteps(texts)) step(node);
+        if (!owns("quietGlyph") && texts.length === QUIET.length && holdsQuiet(texts)) context.report({ node, messageId: "quietGlyph" });
       },
       SwitchStatement(node) {
         if (isStep(node.discriminant) && node.cases.some((branch) => branch.test && STEPS.has(stringOf(branch.test)))) step(node);

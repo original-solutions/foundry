@@ -200,6 +200,13 @@ export type SampleFacts = Pick<MachineSample, "version" | "update_ready" | "upda
 
 export const sampleFacts = ({ version, update_ready, update_refused }: MachineSample): SampleFacts => ({ version, update_ready, update_refused });
 
+export const offlineCount = (machines: readonly Pick<MachineView, "status">[]): number => machines.filter((m) => m.status === "offline").length;
+
+export const rankedMachines = <M extends Pick<MachineView, "rank">>(machines: readonly M[]): M[] => machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
+
+export const waitingReleases = (machines: readonly MachineView[]): { machine: MachineView; tag: string }[] =>
+  machines.flatMap((m) => (m.listed && m.sample?.update_ready ? [{ machine: m, tag: m.sample.update_ready }] : []));
+
 export const sameFacts = (a: SampleFacts, b: SampleFacts): boolean => a.version === b.version && a.update_ready === b.update_ready && a.update_refused === b.update_refused;
 
 export type HeldSample = { version: number; body: MachineSample };

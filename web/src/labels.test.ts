@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionState } from "./api";
-import { addsSteps, busy, couldNot, needsYou, plural, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, words, type Glyph } from "./labels";
+import { addsSteps, busy, quietGlyph, couldNot, needsYou, plural, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, words, type Glyph } from "./labels";
 
 describe("labels", () => {
   it("calls a session ended when it finished or failed, and no other state", () => {
@@ -76,5 +76,12 @@ describe("plural", () => {
     expect(plural(1, "file")).toBe("1 file");
     expect(plural(0, "file")).toBe("0 files");
     expect(plural(3, "commit")).toBe("3 commits");
+  });
+});
+
+describe("quietGlyph", () => {
+  it("is quiet for a done or away row only", () => {
+    const all: Glyph[] = ["starting", "working", "waiting", "ready", "done", "failed", "stuck", "away"];
+    expect(all.filter(quietGlyph)).toEqual(["done", "away"]);
   });
 });

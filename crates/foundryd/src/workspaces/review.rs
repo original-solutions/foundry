@@ -12,6 +12,11 @@ use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
 use foundryd::process::{drain, kill_group};
+use foundryd::workspaces::review_result::{
+    BRANCH_FAILED, COMMIT_LINE, DIFF_FAILED, DONE, EXIT_LINE, FILE_CHANGED, FINDING_LINE,
+    HANDED_OFF, INCOMPLETE, LAST_LINE, NO_CHANGE, NOT_STARTED, OPEN, POST_FAILED, REVIEW_FAILED,
+    STALE, STATE_FAILED, STATE_LINE, TIMED_OUT, WRITE_FAILED,
+};
 use foundryd::workspaces::{
     REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
 };
@@ -37,22 +42,6 @@ const STATE: &str = REVIEW_STATE;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";
-
-const DONE: u8 = 0;
-const NOT_STARTED: u8 = 2;
-const DIFF_FAILED: u8 = 3;
-const STATE_FAILED: u8 = 4;
-const BRANCH_FAILED: u8 = 5;
-const REVIEW_FAILED: u8 = 6;
-const POST_FAILED: u8 = 7;
-const TIMED_OUT: u8 = 8;
-const WRITE_FAILED: u8 = 9;
-const OPEN: u8 = 10;
-const INCOMPLETE: u8 = 11;
-const HANDED_OFF: u8 = 12;
-const FILE_CHANGED: u8 = 13;
-const NO_CHANGE: u8 = 14;
-const STALE: u8 = 15;
 
 const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
 const NO_GRAFTS: &str = "/dev/null/grafts";
@@ -215,15 +204,15 @@ impl Ended {
     }
 
     fn render(&self, head: &str) -> String {
-        let mut text = format!("commit: {head}\nexit: {}\n", self.code);
+        let mut text = format!("{COMMIT_LINE}{head}\n{EXIT_LINE}{}\n", self.code);
         if let Some(state) = &self.state {
-            text.push_str(&format!("review-gate-state: {state}\n"));
+            text.push_str(&format!("{STATE_LINE}{state}\n"));
         }
         for finding in &self.findings {
-            text.push_str(&format!("finding: {finding}\n"));
+            text.push_str(&format!("{FINDING_LINE}{finding}\n"));
         }
         if let Some(last) = &self.last {
-            text.push_str(&format!("last: {last}\n"));
+            text.push_str(&format!("{LAST_LINE}{last}\n"));
         }
         text
     }
@@ -462,7 +451,7 @@ fn run_mode(
         },
         Mode::Review => {
             let code = round.reviewing();
-            let text = format!("commit: {}\nexit: {code}\n", request.head);
+            let text = format!("{COMMIT_LINE}{}\n{EXIT_LINE}{code}\n", request.head);
             (code, text, Some(&reviewed))
         }
         Mode::Post => match round.posting() {
@@ -852,8 +841,8 @@ impl Round<'_> {
 
     fn clean_fetch(&self, repo: &Path, shas: &[&str]) -> Result<Vec<u8>, u8> {
         let mut git = self.git();
-        git.env("GIT_ALLOW_PROTOCOL", "file")
-            .env("GIT_NO_LAZY_FETCH", "1")
+        foundryd::git_auth::only_local_remotes(&mut git);
+        git.env("GIT_NO_LAZY_FETCH", "1")
             .args(["fetch", "--no-tags"])
             .arg(self.dir)
             .args(shas);
@@ -1206,7 +1195,7 @@ fn state_line(state: Option<&State>) -> String {
 }
 
 fn parse_reviewed(text: &str, head: &str) -> Option<u8> {
-    let rest = text.strip_prefix(&format!("commit: {head}\nexit: "))?;
+    let rest = text.strip_prefix(&format!("{COMMIT_LINE}{head}\n{EXIT_LINE}"))?;
     let code = rest.strip_suffix('\n')?;
     if code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -5342,6 +5331,173 @@ exit 0
                 }
                 assert!(f.calls().is_empty(), "{mode:?}: {:?}", f.calls());
                 assert!(!tree.exists());
+            }
+        }
+    }
+
+    mod result_file_round_trip {
+        use foundryd::factory::gate_spend::Open;
+        use foundryd::factory::review::{self as reader, Outcome, Round, Saved};
+        use foundryd::workspaces::review_result::{
+            BRANCH_FAILED, DIFF_FAILED, DONE, FILE_CHANGED, HANDED_OFF, INCOMPLETE, NO_CHANGE,
+            NOT_STARTED, OPEN, POST_FAILED, REVIEW_FAILED, STALE, STATE_FAILED, TIMED_OUT,
+            WRITE_FAILED,
+        };
+
+        use super::*;
+
+        const HEAD: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
+
+        const CODES: [u8; 15] = [
+            DONE,
+            NOT_STARTED,
+            DIFF_FAILED,
+            STATE_FAILED,
+            BRANCH_FAILED,
+            REVIEW_FAILED,
+            POST_FAILED,
+            TIMED_OUT,
+            WRITE_FAILED,
+            OPEN,
+            INCOMPLETE,
+            HANDED_OFF,
+            FILE_CHANGED,
+            NO_CHANGE,
+            STALE,
+        ];
+
+        fn done_round() -> Posted {
+            let verdict: Verdict = serde_json::from_value(json!({
+                "status": "done",
+                "round": 3,
+                "score": 5,
+                "head": HEAD,
+                "counts": {"blocker": 0, "action": 0, "settled": 1},
+                "findings": [],
+            }))
+            .unwrap();
+            summary(&verdict, DONE, URL)
+        }
+
+        fn open_round() -> Posted {
+            let verdict: Verdict = serde_json::from_value(json!({
+                "status": "open",
+                "round": 3,
+                "score": 3,
+                "head": HEAD,
+                "findings": [
+                    {"id": "F1", "severity": "blocker", "status": "open", "title": "two lines", "fix": "do this", "sites": [{"file": "src/a.rs", "line": 12}]},
+                    {"id": "F2", "severity": "action", "status": "open", "title": "no site", "fix": "add one"},
+                    {"id": "F3", "severity": "action", "status": "settled", "title": "kept", "fix": "none"},
+                ],
+            }))
+            .unwrap();
+            summary(&verdict, OPEN, URL)
+        }
+
+        fn saved(status: &str, score: &str, open: (u64, u64)) -> Saved {
+            Saved {
+                status: status.to_string(),
+                round: 3,
+                score: score.to_string(),
+                head: HEAD.to_string(),
+                open: Open {
+                    blockers: open.0,
+                    actions: open.1,
+                },
+                settled: 1,
+                comment: URL.to_string(),
+            }
+        }
+
+        fn states() -> Vec<Option<String>> {
+            let state: State = serde_json::from_value(json!({
+                "round": 2,
+                "head": HEAD,
+                "findings": [{"severity": "action", "status": "settled"}],
+            }))
+            .unwrap();
+            vec![None, Some(state_line(None)), Some(state_line(Some(&state)))]
+        }
+
+        fn expected(code: u8, round: Option<&str>, findings: &[String]) -> Option<Outcome> {
+            let last = match round {
+                Some("done") => Some(saved("done", "5", (0, 0))),
+                Some(_) => Some(saved("open", "3", (1, 1))),
+                None => None,
+            };
+            match code {
+                HANDED_OFF => Some(Outcome::HandedOff),
+                FILE_CHANGED => Some(Outcome::FileChanged),
+                NO_CHANGE => Some(Outcome::NoChange),
+                DONE => last.filter(|_| round == Some("done")).map(Outcome::Pass),
+                OPEN => last
+                    .filter(|_| round == Some("open"))
+                    .map(|saved| Outcome::Findings {
+                        saved,
+                        findings: findings.to_vec(),
+                    }),
+                _ => Some(Outcome::CouldNotRun { saved: last }),
+            }
+        }
+
+        #[test]
+        fn the_codes_are_one_table_of_fifteen_distinct_values() {
+            let mut sorted = CODES.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted.len(), 15);
+            assert_eq!((DONE, OPEN, STALE), (0, 10, 15));
+        }
+
+        #[test]
+        fn every_file_the_writer_renders_is_read_to_the_outcome_its_code_names() {
+            let round = Round {
+                gated: HEAD,
+                head: HEAD,
+                state_must_name: None,
+            };
+            for code in CODES {
+                for state in states() {
+                    let rounds = [
+                        (None, Vec::new(), None),
+                        (Some("done"), Vec::new(), Some(done_round().last)),
+                        {
+                            let open = open_round();
+                            assert_eq!(open.findings.len(), 2);
+                            (Some("open"), open.findings, Some(open.last))
+                        },
+                    ];
+                    for (status, findings, last) in rounds {
+                        let ended = Ended {
+                            code,
+                            state: state.clone(),
+                            findings: findings.clone(),
+                            last,
+                        };
+                        let text = ended.render(HEAD);
+                        let file = reader::parse(text.as_bytes())
+                            .unwrap_or_else(|| panic!("does not parse: {text}"));
+                        assert_eq!(file.exit, i64::from(code), "{text}");
+                        assert_eq!(file.findings, findings, "{text}");
+                        assert_eq!(
+                            reader::verdict(text.as_bytes(), &round),
+                            expected(code, status, &findings),
+                            "{text}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_review_step_writes_what_it_reads_back() {
+            for code in CODES {
+                let text = format!("{COMMIT_LINE}{HEAD}\n{EXIT_LINE}{code}\n");
+                assert_eq!(parse_reviewed(&text, HEAD), Some(code));
+                assert_eq!(Ended::before_state(code).render(HEAD), text);
+                let file = reader::parse(text.as_bytes()).unwrap();
+                assert_eq!((file.commit.as_str(), file.exit), (HEAD, i64::from(code)));
             }
         }
     }

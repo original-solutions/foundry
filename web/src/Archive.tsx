@@ -6,7 +6,7 @@ import { changesQuery } from "./changesRead";
 import { splitPath } from "./changes";
 import { Stop } from "./FactoryStop";
 import { builtByFactory, rows, runStage, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
-import { couldNot, plural, words, type Glyph } from "./labels";
+import { couldNot, plural, quietGlyph, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { Named } from "./Now";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
@@ -150,7 +150,7 @@ export function ArchiveDialog({
           ) : (
             <ul className="flex flex-col gap-0.5 text-sm">
               {terminals.map((r) => (
-                <li key={r.terminal} className={`flex min-w-0 items-center gap-2.5 ${r.glyph === "done" || r.glyph === "away" ? "text-neutral-500" : "text-neutral-200"}`}>
+                <li key={r.terminal} className={`flex min-w-0 items-center gap-2.5 ${quietGlyph(r.glyph) ? "text-neutral-500" : "text-neutral-200"}`}>
                   <StateGlyph glyph={r.glyph} />
                   <Named name={r.name} title={r.title} />
                   <StateLabel of={r} className={`shrink-0 text-xs ${glyphText[r.glyph]}`} />

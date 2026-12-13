@@ -11,7 +11,7 @@ import { shipLanes, useStaged, type ShipLane } from "./staged";
 import { archiveKey, useArchive } from "./Archive";
 import { ended } from "./ends";
 import { shippingQuery } from "./shippingRead";
-import { factoryLetsGo, locate, newestHostSessions, relayOwner, relayState, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
+import { factoryLetsGo, locate, offlineCount, newestHostSessions, relayOwner, relayState, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
 import type { FactoryStatus, HostSession, MachineHeld, ManualWorkspace, Project, SessionState, SharedSettings } from "./api";
 import { BoardPeek, BoardPeeking } from "./BoardPeek";
@@ -116,7 +116,7 @@ export function Board({
   const workspaces = machines.flatMap((m) => m.workspaces);
   const sessions = workspaces.reduce((n, w) => n + w.sessions.length, 0);
   const shells = workspaces.reduce((n, w) => n + w.shells.length, 0);
-  const offline = machines.filter((m) => m.status === "offline").length;
+  const offline = offlineCount(machines);
   const counts = [plural(sessions, "session"), plural(shells, "shell"), plural(workspaces.length, "workspace"), plural(machines.length, "machine"), ...(offline ? [`${offline} offline`] : [])].join(" · ");
   const launch = useCreateWorkspace();
   const all = cards(machines);

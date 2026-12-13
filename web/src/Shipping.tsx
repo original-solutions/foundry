@@ -3,9 +3,7 @@ import type { PullRequest, Shipping } from "./api";
 import { plural, words } from "./labels";
 import { buttonShape } from "./Modal";
 import { pollEvery } from "./poll";
-import { CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
-
-export const checksPending = (s: Shipping | undefined) => s?.pr?.state === "open" && s.pr.checks === "pending";
+import { checksPending, CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
 
 export type Tone = "quiet" | "warn" | "bad" | "good" | "merged";
 

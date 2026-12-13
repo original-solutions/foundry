@@ -141,6 +141,31 @@ pub const REVIEW_REQUEST: &str = ".factory/review-request.json";
 pub const REVIEW_STATE: &str = ".factory/review-state.json";
 pub const REVIEW_REVIEWED: &str = ".factory/review-reviewed.txt";
 pub const REVIEW_RESULT: &str = ".factory/review-result.txt";
+
+pub mod review_result {
+    pub const DONE: u8 = 0;
+    pub const NOT_STARTED: u8 = 2;
+    pub const DIFF_FAILED: u8 = 3;
+    pub const STATE_FAILED: u8 = 4;
+    pub const BRANCH_FAILED: u8 = 5;
+    pub const REVIEW_FAILED: u8 = 6;
+    pub const POST_FAILED: u8 = 7;
+    pub const TIMED_OUT: u8 = 8;
+    pub const WRITE_FAILED: u8 = 9;
+    pub const OPEN: u8 = 10;
+    pub const INCOMPLETE: u8 = 11;
+    pub const HANDED_OFF: u8 = 12;
+    pub const FILE_CHANGED: u8 = 13;
+    pub const NO_CHANGE: u8 = 14;
+    pub const STALE: u8 = 15;
+
+    pub const COMMIT_LINE: &str = "commit: ";
+    pub const EXIT_LINE: &str = "exit: ";
+    pub const STATE_LINE: &str = "review-gate-state: ";
+    pub const FINDING_LINE: &str = "finding: ";
+    pub const LAST_LINE: &str = "last: ";
+}
+
 pub const REVIEW_OUT: &str = ".factory/review-out";
 pub const REVIEW_LIMIT: Duration = Duration::from_secs(50 * 60);
 

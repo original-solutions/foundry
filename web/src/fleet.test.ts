@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, applyBatch, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, offlineCount, rankedMachines, waitingReleases, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -1025,5 +1025,27 @@ describe("a relay session's shown state", () => {
     const machines = [{ id: ME, status: "online" } as MachineView, ...owner("offline")];
     expect(relayOwner(relay("working"), machines)).toBe(machines[1]);
     expect(relayOwner(relay("working"), [machines[0]])).toBeUndefined();
+  });
+});
+
+describe("fleet-wide machine counts and orders", () => {
+  const machine = (id: string, extra: Partial<MachineView> = {}): MachineView => ({ id, name: id, listed: true, status: "online", sample: null, workspaces: [], ...extra });
+  const facts = (update_ready: string | null) => ({ version: "1.0.0", update_ready, update_refused: null }) as MachineView["sample"];
+
+  it("counts the offline machines", () => {
+    expect(offlineCount([machine("a"), machine("b", { status: "offline" }), machine("c", { status: "offline" })])).toBe(2);
+    expect(offlineCount([])).toBe(0);
+  });
+
+  it("orders the ranked machines by rank and leaves out the unranked", () => {
+    const ranked = rankedMachines([machine("c", { rank: 2 }), machine("x"), machine("a", { rank: 0 }), machine("b", { rank: 1 })]);
+    expect(ranked.map((m) => m.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("lists the release each listed machine has waiting", () => {
+    const ready = machine("a", { sample: facts("v2.0.0") });
+    const unlisted = machine("b", { listed: false, sample: facts("v2.0.0") });
+    const none = machine("c", { sample: facts(null) });
+    expect(waitingReleases([ready, unlisted, none, machine("d")])).toEqual([{ machine: ready, tag: "v2.0.0" }]);
   });
 });
