@@ -213,6 +213,8 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         credential: None,
         pool: None,
         typical_minutes: None,
+        unreadable: vec![],
+        gate_infra_detail: vec![],
     }
 }
 

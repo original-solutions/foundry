@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryStatus, FinishedRun, ForeignClaim, HeldUp, HostWorkspace, LiveRun, NotHolding, RunId,
-    Waiting,
+    FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp, HostWorkspace, LiveRun,
+    NotHolding, RunId, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 
@@ -23,6 +23,8 @@ use crate::clock::Clock;
 
 /// How many finished runs a status keeps.
 pub const FINISHED_KEPT: usize = 20;
+
+pub const SPENT_UNTIL: &str = " is spent until ";
 
 /// The status a machine believes for one project, from every writer's status of it, with the
 /// writer that wrote it.
@@ -98,6 +100,8 @@ pub struct PassResults {
     /// the pass has acted.
     pub to_remove: Vec<HostWorkspace>,
     pub typical_minutes: Option<u32>,
+    pub unreadable: Vec<RunId>,
+    pub gate_infra_detail: Vec<GateInfraDetail>,
 }
 
 impl PassResults {
@@ -118,6 +122,8 @@ impl PassResults {
             foreign: Vec::new(),
             to_remove: Vec::new(),
             typical_minutes: None,
+            unreadable: Vec::new(),
+            gate_infra_detail: Vec::new(),
         }
     }
 }
@@ -141,6 +147,8 @@ pub fn build(results: PassResults) -> FactoryStatus {
         foreign,
         to_remove,
         typical_minutes,
+        unreadable,
+        gate_infra_detail,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -162,6 +170,8 @@ pub fn build(results: PassResults) -> FactoryStatus {
         credential: None,
         pool: None,
         typical_minutes,
+        unreadable,
+        gate_infra_detail,
     }
 }
 
@@ -194,6 +204,8 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         credential: None,
         pool: None,
         typical_minutes: None,
+        unreadable: Vec::new(),
+        gate_infra_detail: Vec::new(),
     }
 }
 
@@ -294,8 +306,8 @@ mod tests {
     use std::time::Duration;
 
     use foundry_proto::factory::{
-        FactoryStatus, FinishedRun, ForeignClaim, HeldUp, HeldUpKind, LiveRun, NotHolding, RunId,
-        RunOutcome, Waiting,
+        FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp, HeldUpKind, LiveRun,
+        NotHolding, RunId, RunOutcome, Waiting,
     };
     use foundry_proto::ids::{MachineId, ProjectId};
 
@@ -706,6 +718,10 @@ mod tests {
             gate_at: None,
             activity: None,
             activity_since: None,
+            note: Some("the gate waits: no machine is free".into()),
+            limits_minutes: Some(180),
+            stop_requested: true,
+            gate_machine: Some(machine),
         }];
         let held_up = vec![HeldUp {
             run: run(7),
@@ -741,6 +757,8 @@ mod tests {
             foreign: foreign.clone(),
             to_remove: Vec::new(),
             typical_minutes: None,
+            unreadable: vec![run(11)],
+            gate_infra_detail: vec![detail(9)],
         });
 
         assert_eq!(
@@ -764,8 +782,19 @@ mod tests {
                 credential: None,
                 pool: None,
                 typical_minutes: None,
+                unreadable: vec![run(11)],
+                gate_infra_detail: vec![detail(9)],
             }
         );
+    }
+
+    fn detail(issue: u64) -> GateInfraDetail {
+        GateInfraDetail {
+            run: run(issue),
+            reason: "no machine holds review-gate".into(),
+            failures: 2,
+            passes_left: 4,
+        }
     }
 
     #[test]
@@ -828,6 +857,8 @@ mod tests {
                 credential: None,
                 pool: None,
                 typical_minutes: None,
+                unreadable: vec![],
+                gate_infra_detail: vec![],
             }
         );
     }
@@ -846,5 +877,23 @@ mod tests {
                 login: "octocat".into()
             })
         );
+    }
+
+    mod run_notes_and_gate_detail {
+        use super::super::SPENT_UNTIL;
+        use crate::factory::github::TrackerError;
+        use crate::factory::github::gh::Budget;
+
+        #[test]
+        fn a_spent_limit_reads_its_reset_after_the_marker() {
+            let error = TrackerError::Paused {
+                login: "bot".into(),
+                budget: Budget::Rest,
+                until: "2026-11-28T12:00:00.000Z".into(),
+            };
+            let text = error.to_string();
+            let (_, until) = text.rsplit_once(SPENT_UNTIL).expect(&text);
+            assert_eq!(until, "2026-11-28T12:00:00.000Z");
+        }
     }
 }

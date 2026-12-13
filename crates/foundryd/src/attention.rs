@@ -92,7 +92,7 @@ use crate::coordinator::{self, Coordinator, CoordinatorError};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
 use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
-use crate::factory::status::{Freshness, believed};
+use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
 use crate::machine::{Over, over_limits};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
@@ -882,13 +882,44 @@ fn factory_items(
                 .filter(|&terminal| !closed(terminal));
             items.push(item);
         }
+        for run in &status.unreadable {
+            let mut item = fleet.item(
+                Kind::RunStuck,
+                format!("{run}:unreadable"),
+                writer,
+                format!(
+                    "The factory's run of {} cannot be read: its events cannot be read, and it \
+                     holds a slot",
+                    issue(run)
+                ),
+                "Check the run's events in the factory's ledger; until they read, the run keeps \
+                 its slot"
+                    .to_owned(),
+            );
+            item.issue_url = Some(issue_url(run));
+            item.project = Some(project.id);
+            items.push(item);
+        }
         for run in &status.gate_infra {
+            let detail = status
+                .gate_infra_detail
+                .iter()
+                .find(|detail| &detail.run == run)
+                .map(|detail| {
+                    format!(
+                        ": {}; it failed {} times and tries again in {} passes",
+                        redact(&detail.reason),
+                        detail.failures,
+                        detail.passes_left
+                    )
+                })
+                .unwrap_or_default();
             let mut item = fleet.item(
                 Kind::GateInfra,
                 run,
                 writer,
                 format!(
-                    "A gate of the factory's run of {} could not run at all",
+                    "A gate of the factory's run of {} could not run at all{detail}",
                     issue(run)
                 ),
                 "Check that a machine that holds the project's GitHub login, and review-gate when \
@@ -989,10 +1020,18 @@ fn idle(
             .as_ref()
             .filter(|_| status.holds || status.not_holding.is_none())
         {
+            let todo = match reason.rsplit_once(SPENT_UNTIL) {
+                Some((_, until)) => format!(
+                    "Wait until {}: GitHub's limit is spent, and the factory starts again on its \
+                     first pass after it",
+                    redact(until)
+                ),
+                None => "Fix what it names; the factory starts again on its next pass".to_owned(),
+            };
             return item(
                 writer,
                 format!("The factory of {name} is idle: {}", redact(reason)),
-                "Fix what it names; the factory starts again on its next pass".to_owned(),
+                todo,
             );
         }
         if let (false, Some(NotHolding::NoToken { login })) = (status.holds, &status.not_holding) {
@@ -4059,6 +4098,112 @@ mod tests {
         assert!(world.of(Kind::GateInfra).is_empty());
     }
 
+    mod run_notes_and_gate_detail {
+        use foundry_proto::factory::GateInfraDetail;
+
+        use super::*;
+
+        #[test]
+        fn a_run_this_build_cannot_read_raises_an_item_that_says_it_holds_a_slot() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.unreadable.push(run(41));
+            world.status(world.peer, status);
+            let items: Vec<Item> = world
+                .of(Kind::RunStuck)
+                .into_iter()
+                .filter(|i| i.what.contains("o/foundry#41"))
+                .collect();
+            assert_eq!(items.len(), 1, "{:?}", world.items());
+            let item = &items[0];
+            assert_eq!(item.machine, world.peer);
+            assert!(item.what.contains("cannot be read"), "{}", item.what);
+            assert!(item.what.contains("holds a slot"), "{}", item.what);
+            assert_eq!(
+                item.issue_url.as_deref(),
+                Some("https://github.com/o/foundry/issues/41")
+            );
+            assert!(!item.retryable);
+            world.status(world.peer, holding(project, 3, 8));
+            assert!(world.of(Kind::RunStuck).is_empty());
+        }
+
+        #[test]
+        fn a_gate_infra_item_names_the_reason_the_failures_and_the_passes_left() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            status.gate_infra_detail.push(GateInfraDetail {
+                run: run(30),
+                reason: "no machine holds review-gate".into(),
+                failures: 3,
+                passes_left: 4,
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::GateInfra);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let what = &items[0].what;
+            assert!(what.contains("o/foundry#30"), "{what}");
+            assert!(what.contains("no machine holds review-gate"), "{what}");
+            assert!(what.contains("3 times"), "{what}");
+            assert!(what.contains("tries again in 4 passes"), "{what}");
+        }
+
+        #[test]
+        fn a_gate_infra_item_with_no_detail_reads_as_before() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            world.status(world.peer, status);
+            let items = world.of(Kind::GateInfra);
+            assert_eq!(
+                items[0].what,
+                "A gate of the factory's run of o/foundry#30 could not run at all"
+            );
+        }
+
+        #[test]
+        fn a_spent_github_limit_tells_the_user_to_wait_until_it_resets() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 1);
+            status.idle =
+                Some("GitHub's rest limit for bot is spent until 2026-11-28T12:00:00.000Z".into());
+            world.status(world.peer, status);
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(
+                items[0].todo,
+                "Wait until 2026-11-28T12:00:00.000Z: GitHub's limit is spent, and the factory \
+                 starts again on its first pass after it"
+            );
+        }
+
+        #[test]
+        fn a_peers_gate_and_review_terminals_named_in_its_status_raise_no_setup_failed() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let peer = world.peer;
+            let failed = |world: &mut World| {
+                let setup = TerminalId::random();
+                let workspace = world.workspace(peer, Some(setup));
+                world.terminal(peer, setup, workspace, Some(Some(1)), false);
+                workspace
+            };
+            let (gate, review) = (failed(&mut world), failed(&mut world));
+            assert_eq!(world.of(Kind::SetupFailed).len(), 2);
+            name_in_status(&mut world, project, vec![gate, review], Vec::new());
+            assert!(
+                world.of(Kind::SetupFailed).is_empty(),
+                "{:?}",
+                world.items()
+            );
+        }
+    }
+
     // which status is read
 
     /// A status that holds the lease and has one of each item a status raises.
@@ -4164,6 +4309,10 @@ mod tests {
             gate_at: None,
             activity: None,
             activity_since: None,
+            note: None,
+            limits_minutes: None,
+            stop_requested: false,
+            gate_machine: None,
         });
         status
     }
@@ -4811,6 +4960,10 @@ mod tests {
             gate_at: None,
             activity: None,
             activity_since: None,
+            note: None,
+            limits_minutes: None,
+            stop_requested: false,
+            gate_machine: None,
         });
         let record = FactoryRecord {
             owner: served.me,

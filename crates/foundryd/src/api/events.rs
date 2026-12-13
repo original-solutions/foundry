@@ -839,6 +839,8 @@ mod factory_events {
             credential: None,
             pool: None,
             typical_minutes: None,
+            unreadable: vec![],
+            gate_infra_detail: vec![],
         }
     }
 

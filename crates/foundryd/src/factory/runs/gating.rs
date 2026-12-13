@@ -499,6 +499,40 @@ pub fn pr_open_unfinished(events: &[RunEvent]) -> bool {
     seen.state == Some(State::PrOpen) && !seen.finished && !cleaned_up(&Log::read(events))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GateWork {
+    pub machine: Option<MachineId>,
+    pub workspaces: Vec<WorkspaceId>,
+    pub sessions: Vec<SessionId>,
+}
+
+pub fn gate_work(events: &[RunEvent]) -> GateWork {
+    let log = Log::read(events);
+    let mut work = GateWork::default();
+    for (_, req) in log.all_reqs().filter(|(_, req)| req.held()) {
+        let workspace = req.created.as_deref().and_then(|t| workspace_id(t).ok());
+        if let Some(id) = workspace.filter(|id| !work.workspaces.contains(id)) {
+            work.workspaces.push(id);
+        }
+        let session = req.session_id.as_deref().and_then(|t| session_id(t).ok());
+        if let Some(id) = session.filter(|id| !work.sessions.contains(id)) {
+            work.sessions.push(id);
+        }
+    }
+    work.machine = log
+        .in_flight()
+        .find_map(|(_, req)| uuid::Uuid::parse_str(&req.machine).ok().map(MachineId));
+    work
+}
+
+pub fn could_not_run(events: &[RunEvent]) -> Option<(String, u32)> {
+    let log = Log::read(events);
+    log.gates
+        .active_cnr()
+        .or_else(|| log.reviews.active_cnr())
+        .map(|cnr| (cnr.reason.clone(), cnr.failures))
+}
+
 fn cleaned_up(log: &Log) -> bool {
     log.session_done()
         && (log.build_archived || log.build_left)

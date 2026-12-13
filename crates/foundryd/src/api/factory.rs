@@ -3173,6 +3173,8 @@ mod view_tests {
             credential: None,
             pool: None,
             typical_minutes: None,
+            unreadable: vec![],
+            gate_infra_detail: vec![],
         }
     }
 

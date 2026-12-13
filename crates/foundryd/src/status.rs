@@ -744,6 +744,8 @@ mod tests {
             credential,
             pool: None,
             typical_minutes: None,
+            unreadable: vec![],
+            gate_infra_detail: vec![],
         });
         serde_json::json!({
             "id": id,
