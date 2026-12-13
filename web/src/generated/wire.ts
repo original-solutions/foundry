@@ -1,8 +1,16 @@
+export type AccountId = string;
+
+export type AccountRecord = { id: AccountId, owner: MachineId, provider: Provider, identity: IdentityKey, email: string, plan?: Plan, directory: string, default_login?: boolean, status: AccountStatus, at_limit?: AtLimit, removed?: boolean, };
+
+export type AccountStatus = "ready" | "signed_out" | "at_limit" | "failed" | "unknown";
+
 export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind": "login", login: string, text?: string, };
 
 export type AnyRecord = { "kind": "workspace" } & Rec<Workspace> | { "kind": "terminal" } & Rec<Terminal> | { "kind": "session" } & Rec<Session> | { "kind": "machine_sample" } & Rec<MachineSample>;
 
 export type ArchiveRefused = { workspace: WorkspaceId, reason: string, };
+
+export type AtLimit = { session: SessionId, name: string, };
 
 export type Bytes = number;
 
@@ -42,6 +50,8 @@ export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on
 
 export type Hour = number;
 
+export type IdentityKey = string;
+
 export type IssueRef = { repo?: string, number: number, };
 
 export type Keyboard = { "holder": "factory" } | { "holder": "person" } | { "holder": "handing_back", target: number, };
@@ -76,6 +86,8 @@ export type OpenMessage = { n: number, ended: boolean, };
 
 export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, };
 
+export type Plan = { subscription?: string, tier?: string, };
+
 export type PoolLine = { state: PoolState, horizon?: string, reason?: string, };
 
 export type PoolMode = "defer_bulk" | "ignore";
@@ -95,6 +107,8 @@ export type ProjectFactory = { on: boolean, logins: Array<string>, login?: strin
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 
 export type ProjectId = string;
+
+export type Provider = "claude" | "unknown";
 
 export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body: T, };
 
@@ -142,7 +156,7 @@ export type TerminalId = string;
 
 export type TerminalState = "running" | "exited" | "unreachable";
 
-export type UiMessage = { "type": "state", protocol: number, records: Array<AnyRecord>, settings: SharedSettings, online?: Array<MachineId>, held?: { [key in MachineId]: MachineHeld }, protocols?: { [key in MachineId]: number }, status?: { [key in MachineId]: MachineStatus }, acting?: MachineId, capabilities?: { [key in MachineId]: Capabilities }, } | { "type": "record", protocol: number, record: AnyRecord, } | { "type": "settings", protocol: number, settings: SharedSettings, acting?: MachineId, } | { "type": "factory_status", protocol: number, status: FactoryStatus, } | { "type": "held", protocol: number, machine: MachineId, held: MachineHeld, } | { "type": "host_records", protocol: number, sessions: Array<HostSession>, workspaces: Array<ManualWorkspace>, };
+export type UiMessage = { "type": "state", protocol: number, records: Array<AnyRecord>, settings: SharedSettings, online?: Array<MachineId>, held?: { [key in MachineId]: MachineHeld }, protocols?: { [key in MachineId]: number }, status?: { [key in MachineId]: MachineStatus }, acting?: MachineId, capabilities?: { [key in MachineId]: Capabilities }, accounts?: Array<AccountRecord>, } | { "type": "record", protocol: number, record: AnyRecord, } | { "type": "settings", protocol: number, settings: SharedSettings, acting?: MachineId, } | { "type": "factory_status", protocol: number, status: FactoryStatus, } | { "type": "held", protocol: number, machine: MachineId, held: MachineHeld, } | { "type": "host_records", protocol: number, sessions: Array<HostSession>, workspaces: Array<ManualWorkspace>, };
 
 export type UnendedRun = { run: RunId, step: string, };
 

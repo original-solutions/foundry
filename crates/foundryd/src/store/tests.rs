@@ -3156,7 +3156,7 @@ fn helds_warn_of_each_unreadable_machine_once() {
         .db
         .conn()
         .query_row(
-            "SELECT count(*) FROM main.sqlite_master WHERE name = 'factory_helds_warned'",
+            "SELECT count(*) FROM main.sqlite_master WHERE name = 'factory_unreadable_warned'",
             [],
             |row| row.get(0),
         )

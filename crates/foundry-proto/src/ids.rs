@@ -33,6 +33,7 @@ uuid_id!(SkillId);
 uuid_id!(WorkspaceId);
 uuid_id!(TerminalId);
 uuid_id!(SessionId);
+uuid_id!(AccountId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(type = "string"))]

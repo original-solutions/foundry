@@ -2,13 +2,15 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::factory::{FactoryRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace};
+use crate::factory::{
+    AccountRecord, FactoryRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace,
+};
 use crate::hex::Hex;
 use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SETTLE_SINCE;
+pub const PROTOCOL: u16 = ACCOUNTS_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -55,6 +57,8 @@ pub const FACTORY_CONFIG_SINCE: u16 = 21;
 pub const REVIEW_SESSION_SINCE: u16 = 22;
 
 pub const SETTLE_SINCE: u16 = 23;
+
+pub const ACCOUNTS_SINCE: u16 = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -196,6 +200,12 @@ pub enum UiMessage {
             ts(optional, as = "Option<BTreeMap<MachineId, Capabilities>>")
         )]
         capabilities: BTreeMap<MachineId, Capabilities>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(optional, as = "Option<Vec<AccountRecord>>")
+        )]
+        accounts: Vec<AccountRecord>,
     },
     Record {
         protocol: u16,
@@ -558,7 +568,58 @@ mod tests {
         fn a_carried_unsettle_call_needs_the_protocol_after_the_review_session_and_this_build_speaks_it()
          {
             assert_eq!(SETTLE_SINCE, REVIEW_SESSION_SINCE + 1);
-            assert_eq!(PROTOCOL, SETTLE_SINCE);
+            const { assert!(PROTOCOL >= SETTLE_SINCE) };
+        }
+    }
+
+    mod accounts {
+        use super::super::*;
+        use crate::factory::AccountRecord;
+
+        #[test]
+        fn an_account_record_needs_the_protocol_after_settle_and_this_build_speaks_it() {
+            assert_eq!(ACCOUNTS_SINCE, SETTLE_SINCE + 1);
+            assert_eq!(PROTOCOL, ACCOUNTS_SINCE);
+        }
+
+        fn state(accounts: Vec<AccountRecord>) -> UiMessage {
+            UiMessage::State {
+                protocol: PROTOCOL,
+                records: vec![],
+                settings: SharedSettings::default(),
+                online: None,
+                held: BTreeMap::new(),
+                protocols: BTreeMap::new(),
+                status: BTreeMap::new(),
+                acting: None,
+                capabilities: BTreeMap::new(),
+                accounts,
+            }
+        }
+
+        #[test]
+        fn a_state_carries_every_machines_accounts_and_leaves_the_key_out_when_there_are_none() {
+            let list = vec![
+                crate::factory::tests::accounts::account(MachineId::random()),
+                crate::factory::tests::accounts::account(MachineId::random()),
+            ];
+            let with = state(list.clone());
+            let json = serde_json::to_value(&with).unwrap();
+            assert_eq!(json["accounts"].as_array().unwrap().len(), 2, "{json}");
+            assert_eq!(serde_json::from_value::<UiMessage>(json).unwrap(), with);
+
+            let json = serde_json::to_value(state(vec![])).unwrap();
+            assert!(json.get("accounts").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_state_written_before_accounts_parses_with_an_empty_list() {
+            let mut json = serde_json::to_value(state(vec![])).unwrap();
+            json.as_object_mut().unwrap().remove("accounts");
+            let UiMessage::State { accounts, .. } = serde_json::from_value(json).unwrap() else {
+                panic!("not a state");
+            };
+            assert!(accounts.is_empty());
         }
     }
 
@@ -650,6 +711,7 @@ mod tests {
                 status: BTreeMap::new(),
                 acting: None,
                 capabilities: BTreeMap::new(),
+                accounts: Vec::new(),
             },
             UiMessage::State {
                 protocol: PROTOCOL,
@@ -661,6 +723,7 @@ mod tests {
                 status: BTreeMap::new(),
                 acting: None,
                 capabilities: BTreeMap::new(),
+                accounts: Vec::new(),
             },
             UiMessage::Record {
                 protocol: PROTOCOL,
@@ -719,6 +782,7 @@ mod tests {
             status: BTreeMap::new(),
             acting: None,
             capabilities: BTreeMap::new(),
+            accounts: Vec::new(),
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["online"], serde_json::json!([me]), "{json}");
@@ -737,6 +801,7 @@ mod tests {
                 status: BTreeMap::new(),
                 acting: None,
                 capabilities: BTreeMap::new(),
+                accounts: Vec::new(),
             }
         );
 
@@ -750,6 +815,7 @@ mod tests {
             status: BTreeMap::new(),
             acting: None,
             capabilities: BTreeMap::new(),
+            accounts: Vec::new(),
         };
         let json = serde_json::to_value(&none).unwrap();
         assert!(json.get("online").is_none(), "{json}");
@@ -768,6 +834,7 @@ mod tests {
             status: BTreeMap::new(),
             acting: None,
             capabilities: [(a, Capabilities::of(6)), (b, Capabilities::of(5))].into(),
+            accounts: Vec::new(),
         };
         assert_round_trip(&state);
         let json = serde_json::to_value(&state).unwrap();
@@ -795,6 +862,7 @@ mod tests {
             status: BTreeMap::new(),
             acting: None,
             capabilities: BTreeMap::new(),
+            accounts: Vec::new(),
         };
         let json = serde_json::to_value(&empty).unwrap();
         assert!(json.get("held").is_none() && json.get("protocols").is_none());
@@ -829,6 +897,7 @@ mod tests {
             protocols: [(a, 7), (b, 5)].into(),
             capabilities: [(a, Capabilities::of(7)), (b, Capabilities::of(5))].into(),
             status: BTreeMap::new(),
+            accounts: Vec::new(),
             acting: None,
         };
         assert_round_trip(&state);
@@ -854,6 +923,7 @@ mod tests {
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
             capabilities: BTreeMap::new(),
+            accounts: Vec::new(),
             status: BTreeMap::new(),
             acting: None,
         };
@@ -872,6 +942,7 @@ mod tests {
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
             capabilities: BTreeMap::new(),
+            accounts: Vec::new(),
             status: [(a, MachineStatus::Online), (b, MachineStatus::Offline)].into(),
             acting: Some(a),
         };
@@ -1123,6 +1194,7 @@ mod tests {
                     status: BTreeMap::new(),
                     acting: None,
                     capabilities: BTreeMap::new(),
+                    accounts: Vec::new(),
                 },
             ),
             (

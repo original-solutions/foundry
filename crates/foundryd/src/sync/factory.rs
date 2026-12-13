@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ACCOUNTS_SINCE, FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -130,10 +130,11 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const HELD_BACK: [(&str, u16); 3] = [
+const HELD_BACK: [(&str, u16); 4] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
+    ("account", ACCOUNTS_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1400,6 +1401,7 @@ mod tests {
                 host_run(2).body,
                 host_session(3).body,
                 host_workspace(4).body,
+                super::accounts::account(5).body,
             ];
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
@@ -1523,6 +1525,181 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+    }
+    mod accounts {
+        use foundry_proto::factory::{AccountRecord, AccountStatus, IdentityKey, Plan, Provider};
+        use foundry_proto::ids::AccountId;
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+
+        use super::*;
+
+        pub(super) fn account(version: u64) -> FactoryRecord {
+            let owner = MachineId::random();
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::Account(AccountRecord {
+                    id: AccountId::random(),
+                    owner,
+                    provider: Provider::Claude,
+                    identity: IdentityKey::new("org-1", "tom@example.com"),
+                    email: "tom@example.com".into(),
+                    plan: Plan::default(),
+                    directory: "/home/tom/.foundry/accounts/a".into(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                }),
+            }
+        }
+
+        fn owned_by(owner: MachineId, record: FactoryRecord) -> FactoryRecord {
+            let body = match record.body {
+                FactoryBody::Account(account) => {
+                    FactoryBody::Account(AccountRecord { owner, ..account })
+                }
+                body => body,
+            };
+            FactoryRecord {
+                owner,
+                body,
+                ..record
+            }
+        }
+
+        fn same_key(of: &FactoryRecord, version: u64) -> FactoryRecord {
+            FactoryRecord {
+                version,
+                ..of.clone()
+            }
+        }
+
+        fn held(peers: &Peers, peer: MachineId) -> Vec<u64> {
+            lock(&peers.inner.store)
+                .factory_since(peer, 0, BATCH)
+                .unwrap()
+                .iter()
+                .map(|record| record.version)
+                .collect()
+        }
+
+        fn mine(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records {
+                let record = owned_by(me, record);
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        #[tokio::test]
+        async fn an_account_is_taken_from_its_owner_when_newer_and_a_newer_one_replaces_it() {
+            let (_data, peers) = mine(vec![]);
+            let peer = MachineId::random();
+            let first = owned_by(peer, account(2));
+            take(&peers.inner, peer, ACCOUNTS_SINCE, vec![first.clone()])
+                .await
+                .unwrap();
+            assert_eq!(held(&peers, peer), vec![2]);
+            take(
+                &peers.inner,
+                peer,
+                ACCOUNTS_SINCE,
+                vec![same_key(&first, 5)],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(&peers, peer), vec![5]);
+            let stored = lock(&peers.inner.store).accounts().unwrap();
+            assert_eq!(stored.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn an_account_relayed_by_a_peer_that_does_not_own_it_is_not_taken() {
+            let (_data, peers) = mine(vec![]);
+            let (peer, owner) = (MachineId::random(), MachineId::random());
+            let naming_another = FactoryRecord {
+                owner: peer,
+                ..owned_by(owner, account(1))
+            };
+            take(
+                &peers.inner,
+                peer,
+                ACCOUNTS_SINCE,
+                vec![owned_by(owner, account(2)), naming_another],
+            )
+            .await
+            .unwrap();
+            assert!(
+                lock(&peers.inner.store)
+                    .factory_versions()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+
+        #[tokio::test]
+        async fn an_account_older_than_the_version_held_is_refused() {
+            let (_data, peers) = mine(vec![]);
+            let peer = MachineId::random();
+            let newer = owned_by(peer, account(7));
+            take(&peers.inner, peer, ACCOUNTS_SINCE, vec![newer.clone()])
+                .await
+                .unwrap();
+            take(
+                &peers.inner,
+                peer,
+                ACCOUNTS_SINCE,
+                vec![same_key(&newer, 3)],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(&peers, peer), vec![7]);
+            let stored = lock(&peers.inner.store).accounts().unwrap();
+            assert_eq!(stored.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_link_below_accounts_since_is_sent_no_account_record_but_the_others_and_the_cursor_moves_past()
+         {
+            let (_data, peers) = mine(vec![event(1, 10), account(2), event(3, 10)]);
+            assert_eq!(sent_to(&peers, ACCOUNTS_SINCE - 1).await, (vec![1, 3], 3));
+            assert_eq!(sent_to(&peers, ACCOUNTS_SINCE).await, (vec![1, 2, 3], 3));
+        }
+
+        #[tokio::test]
+        async fn an_account_that_arrives_on_a_link_below_accounts_since_is_dropped() {
+            let (_data, peers) = mine(vec![]);
+            let peer = MachineId::random();
+            take(
+                &peers.inner,
+                peer,
+                ACCOUNTS_SINCE - 1,
+                vec![
+                    owned_by(peer, account(1)),
+                    FactoryRecord {
+                        owner: peer,
+                        ..event(2, 10)
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(&peers, peer), vec![2]);
+            take(
+                &peers.inner,
+                peer,
+                ACCOUNTS_SINCE,
+                vec![owned_by(peer, account(3))],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(&peers, peer), vec![2, 3]);
         }
     }
 }

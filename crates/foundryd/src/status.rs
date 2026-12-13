@@ -534,6 +534,7 @@ mod tests {
             status: BTreeMap::new(),
             acting: None,
             capabilities: BTreeMap::new(),
+            accounts: Vec::new(),
         };
 
         let heard = state_text(state(Some(vec![me]))).unwrap();
