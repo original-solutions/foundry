@@ -187,6 +187,23 @@ The daemon keeps what the request asked about: `Tool:` and the tool's name, then
 
 Until it runs, two things this section relies on come from Claude Code's hooks reference (code.claude.com/docs/en/hooks), not from a run: that a `decision` with `behavior` `deny` and a `message` refuses the call with no dialog, and that a call's `PreToolUse` comes before its `PermissionRequest` ("PreToolUse hooks run before every tool call, whether or not it needs permission. PermissionRequest hooks run only when Claude Code is about to ask you for permission"). The order only decides what the contract test expects: the daemon keeps the request through its own call's `PreToolUse` in either order, and the unit tests play both. If a run shows that the deny shows a dialog after all, the session waits as before this change, and its question names the call.
 
+## Account directories
+
+`docs/specs/ai-accounts.md` keeps each Claude account a machine signs in to in its own `CLAUDE_CONFIG_DIR`. It names the account by what `claude auth status --json` reports there (A3), and it treats each directory as its own home (A17). The tests in `mod account_directories` check what it relies on. Each runs `claude auth status --json` with `CLAUDE_CONFIG_DIR` set and with `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` removed:
+
+- `a_signed_in_account_directory_reports_logged_in_with_an_email_and_an_org_id`: the directory `FOUNDRY_CONTRACT_ACCOUNT_A` names reports `loggedIn: true`, an `email` and an `orgId`.
+- `two_account_directories_on_one_machine_report_two_identities`: the directories `FOUNDRY_CONTRACT_ACCOUNT_A` and `FOUNDRY_CONTRACT_ACCOUNT_B` name, signed in to two different accounts, report two different `email`/`orgId` pairs. On macOS this covers the keychain.
+- `a_directory_with_no_sign_in_reports_logged_out_with_no_identity`: a fresh directory reports `loggedIn: false`, with no email and no orgId.
+
+```text
+FOUNDRY_CONTRACT=1 FOUNDRY_CONTRACT_ACCOUNT_A=<dir-a> FOUNDRY_CONTRACT_ACCOUNT_B=<dir-b> \
+  cargo test -p foundryd --test claude_contract account_directories -- --ignored --nocapture --test-threads=1
+```
+
+To sign a directory in, run `CLAUDE_CONFIG_DIR=<dir> claude` and then `/login`. A test whose variable is unset prints why and passes without checking anything. The tests read only `loggedIn`, `email` and `orgId`. They print no token, never print the raw answer, and print each email as `***@<domain>`.
+
+These tests have not been run yet. A build machine has no two signed-in accounts, so the pull request that added them uses `Refs #1413`, not `Closes`. A person runs them, records the result here, and closes #1413. The account code (#1417) waits for that run. If the two-directory test fails, the spec's account model is wrong. With Claude Code 2.1.332 on Linux, the fresh-directory test passed.
+
 ## Field lessons
 
 A session with delivered skills gets `LESSONS_PROMPT` (`lessons.rs`) through `--append-system-prompt`, with its skills folder filled in. Its writable lessons file is `<skills folder>/lessons/<name>.md`, outside the plugin (P6 §1). The settings file puts `<skills folder>/lessons` in `permissions.additionalDirectories`, beside P5's `<skills folder>/foundry`, and adds one entry to `permissions.allow`:
