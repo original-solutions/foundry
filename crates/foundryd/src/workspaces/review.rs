@@ -5743,4 +5743,281 @@ exit 0
             }
         }
     }
+
+    mod review_progress {
+        use foundryd::factory::config::Limits;
+        use foundryd::factory::gate_spend::{Event, Open, Stuck, Tally};
+        use foundryd::factory::review::{self as reader, Outcome, Round};
+
+        use super::*;
+
+        const HEAD: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
+
+        fn limits() -> Limits {
+            Limits {
+                minutes: 180,
+                gate_retries: 2,
+                checks_minutes: 30,
+                interruption_resumes: 2,
+                review_rounds: 10,
+                stuck_rounds: 0,
+                stuck_window_hours: 24,
+            }
+        }
+
+        fn finding(id: &str, severity: &str, status: &str, title: &str) -> Value {
+            json!({
+                "id": id,
+                "severity": severity,
+                "status": status,
+                "title": title,
+                "fix": "fix it",
+                "sites": [{"file": "crates/foundryd/src/lib.rs", "line": 7}],
+            })
+        }
+
+        fn opened(round: u64, findings: Value) -> Open {
+            let state: State = serde_json::from_value(json!({
+                "round": round,
+                "head": HEAD,
+                "findings": findings,
+                "score": 4,
+                "status": "open",
+                "comment": URL,
+            }))
+            .unwrap();
+            let posted = saved_summary(&state).unwrap();
+            assert_eq!(posted.code, OPEN);
+            let text = Ended {
+                code: posted.code,
+                state: None,
+                findings: posted.findings,
+                last: Some(posted.last),
+            }
+            .render(HEAD);
+            let round = Round {
+                gated: HEAD,
+                head: HEAD,
+                state_must_name: None,
+            };
+            match reader::verdict(text.as_bytes(), &round) {
+                Some(Outcome::Findings { saved, .. }) => saved.open,
+                other => panic!("{other:?} from {text}"),
+            }
+        }
+
+        fn second_round(first: Value, second: Value) -> Option<Stuck> {
+            let mut tally = Tally::default();
+            let limits = limits();
+            assert_eq!(
+                tally
+                    .spend(Event::ReviewOpen(opened(1, first)), &limits)
+                    .stuck,
+                None
+            );
+            tally
+                .spend(Event::ReviewOpen(opened(2, second)), &limits)
+                .stuck
+        }
+
+        #[test]
+        fn a_finding_review_gate_rewords_keeps_its_id_and_a_new_one_takes_the_next() {
+            let first = opened(
+                1,
+                json!([
+                    finding(
+                        "f1",
+                        "action",
+                        "open",
+                        "Orphaned wind-up records session ended and finishes the run without ending an unlisted…"
+                    ),
+                    finding(
+                        "f2",
+                        "nit",
+                        "open",
+                        "A cut-short orphan wind-up leaves reconcile-session-ended that a later stop of the run…"
+                    ),
+                ]),
+            );
+            let second = opened(
+                2,
+                json!([
+                    finding(
+                        "f1",
+                        "action",
+                        "open",
+                        "Session still recorded as ended with no end call when the fleet doesn't list it yet"
+                    ),
+                    finding(
+                        "f2",
+                        "action",
+                        "open",
+                        "Stale reconcile-session-ended marker skips ending a later session after the run resumes"
+                    ),
+                    finding(
+                        "f3",
+                        "action",
+                        "open",
+                        "No test reaches machine_gone on the unlisted-workspace wind-up branch"
+                    ),
+                ]),
+            );
+            assert_eq!(first.ids, ["f1"]);
+            assert_eq!(second.ids, ["f1", "f2", "f3"]);
+        }
+
+        #[test]
+        fn real_second_rounds_that_fixed_findings_and_raised_as_many_new_ones_are_sent_back() {
+            let pr_1431 = second_round(
+                json!([
+                    finding(
+                        "f1",
+                        "action",
+                        "open",
+                        "One unreadable account row fails the whole /api/state and closes every events socket"
+                    ),
+                    finding(
+                        "f2",
+                        "action",
+                        "open",
+                        "AccountStatus and Provider have no #[serde(other)] fallback, and no test reads a later…"
+                    ),
+                    finding(
+                        "f3",
+                        "nit",
+                        "open",
+                        "Accounts are re-read and decoded on every uncached store revision, not when factory_at…"
+                    ),
+                    finding(
+                        "f4",
+                        "nit",
+                        "open",
+                        "Spec's account record field list leaves out owner, default_login and at_limit"
+                    ),
+                ]),
+                json!([
+                    finding(
+                        "f1",
+                        "action",
+                        "fixed",
+                        "One unreadable account row fails the whole /api/state and closes every events socket"
+                    ),
+                    finding(
+                        "f2",
+                        "action",
+                        "fixed",
+                        "AccountStatus and Provider have no #[serde(other)] fallback, and no test reads a later…"
+                    ),
+                    finding(
+                        "f3",
+                        "nit",
+                        "fixed",
+                        "Accounts are re-read and decoded on every uncached store revision, not when factory_at…"
+                    ),
+                    finding(
+                        "f4",
+                        "nit",
+                        "fixed",
+                        "Spec's account record field list leaves out owner, default_login and at_limit"
+                    ),
+                    finding(
+                        "f5",
+                        "action",
+                        "open",
+                        "An incoming account's unknown status/provider is stored as \"unknown\", and the real value…"
+                    ),
+                    finding(
+                        "f6",
+                        "action",
+                        "open",
+                        "accounts() writes the warn memo while its SELECT is still stepping, which the store…"
+                    ),
+                    finding(
+                        "f7",
+                        "nit",
+                        "open",
+                        "warn_unreadable_account copies warn_unreadable_host_run except for the table name and text"
+                    ),
+                ]),
+            );
+            let pr_1409 = second_round(
+                json!([
+                    finding(
+                        "f1",
+                        "action",
+                        "open",
+                        "With no GitHub App, the posted-5/5 check trusts any comment by the project login the…"
+                    ),
+                    finding(
+                        "f2",
+                        "nit",
+                        "open",
+                        "Pass check uses the poster named at settle time, not the one that posted the round"
+                    ),
+                    finding(
+                        "f4",
+                        "action",
+                        "open",
+                        "Spec still says ready comes from three artifacts and 'the result file only', yet adds a…"
+                    ),
+                ]),
+                json!([
+                    finding(
+                        "f1",
+                        "action",
+                        "open",
+                        "With a login poster, a same-user process can post the comment that confirms a forged 5/5"
+                    ),
+                    finding(
+                        "f2",
+                        "action",
+                        "open",
+                        "Expected poster is resolved at settle time, not taken from the round that posted"
+                    ),
+                    finding(
+                        "f4",
+                        "action",
+                        "fixed",
+                        "Spec still says ready comes from three artifacts and 'the result file only', yet adds a…"
+                    ),
+                ]),
+            );
+            assert_eq!((pr_1431, pr_1409), (None, None));
+        }
+
+        #[test]
+        fn the_same_findings_raised_again_in_new_words_stick_for_no_progress() {
+            let stuck = second_round(
+                json!([
+                    finding(
+                        "f1",
+                        "action",
+                        "open",
+                        "With no GitHub App, the posted-5/5 check trusts any comment by the project login the…"
+                    ),
+                    finding(
+                        "f2",
+                        "action",
+                        "open",
+                        "Pass check uses the poster named at settle time, not the one that posted the round"
+                    ),
+                ]),
+                json!([
+                    finding(
+                        "f2",
+                        "action",
+                        "open",
+                        "Expected poster is resolved at settle time, not taken from the round that posted"
+                    ),
+                    finding(
+                        "f1",
+                        "action",
+                        "open",
+                        "With a login poster, a same-user process can post the comment that confirms a forged 5/5"
+                    ),
+                ]),
+            );
+            assert_eq!(stuck, Some(Stuck::ReviewNoProgress));
+        }
+    }
 }
