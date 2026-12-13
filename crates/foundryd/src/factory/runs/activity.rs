@@ -119,6 +119,8 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::BuildArchiving
         | Step::GateArchiveWaiting { .. }
         | Step::GateArchiveFailed { .. }
+        | Step::GateEndRefused { .. }
+        | Step::ReviewDropped { .. }
         | Step::BuildArchiveWaiting { .. }
         | Step::BuildArchiveFailed => Some(RunActivity::Archiving),
         Step::ReconcileSessionEnded
@@ -433,6 +435,8 @@ mod truthful_activities {
                 Step::GateArchiveFailed { k: 1 },
                 Some(RunActivity::Archiving),
             ),
+            (Step::GateEndRefused { k: 1 }, Some(RunActivity::Archiving)),
+            (Step::ReviewDropped { k: 2 }, Some(RunActivity::Archiving)),
             (
                 Step::BuildArchiveWaiting {
                     generation: 2,

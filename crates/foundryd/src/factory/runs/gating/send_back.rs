@@ -12,7 +12,8 @@ use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
-    self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, prepare_output_tail,
+    self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE,
+    prepare_output_tail,
 };
 use crate::factory::runs::progress::Seen;
 use crate::factory::runs::{ActionPayload, RunError, SendPayload, Stop, apply_actions, resume};
@@ -349,16 +350,33 @@ impl Gate<'_, '_> {
     pub(super) fn owed_after_a_send(
         &self,
         attempt: u32,
-        sent_under: u32,
+        sent_under: Option<u32>,
     ) -> Result<GateStep, RunError> {
         let events = self.ctx.ledger.read(self.run)?;
         if interrupted_since_failing(&events, attempt) {
             return Ok(GateStep::NotReady);
         }
         match resume::gate_failure_owed_after_a_send(self.ctx, self.run, attempt)? {
-            None => self.taken_before_the_end(attempt, sent_under),
+            None => match sent_under {
+                Some(sent_under) => self.taken_before_the_end(attempt, sent_under),
+                None => Ok(GateStep::NotReady),
+            },
             Some(step) => resumed(attempt, step),
         }
+    }
+
+    fn mark_failing(&self, log: &Log, attempt: u32, kind: Kind) -> Result<(), RunError> {
+        if log.failing.contains_key(&attempt) {
+            return Ok(());
+        }
+        self.write(
+            &Step::GateFailing {
+                attempt,
+                kind: kind.name().to_owned(),
+            },
+            "gate-failing",
+            Some(attempt),
+        )
     }
 
     pub(super) fn send_back(
@@ -373,19 +391,17 @@ impl Gate<'_, '_> {
         }
         let state = self.ctx.view.session_state(self.session);
         if let Some(state) = state.filter(|state| state.is_ended()) {
-            if !log.failing.contains_key(&attempt) {
-                self.write(
-                    &Step::GateFailing {
-                        attempt,
-                        kind: kind.name().to_owned(),
-                    },
-                    "gate-failing",
-                    Some(attempt),
-                )?;
-            }
+            self.mark_failing(&log, attempt, kind)?;
             return self.owed_to_ended(attempt, state);
         }
-        if !state.is_some_and(can_take_a_message) {
+        let Some(state) = state else {
+            return self.stuck("session-gone", Stop::new(SESSION_GONE));
+        };
+        if self.builder_out_of_reach(&seen, state)? {
+            self.mark_failing(&log, attempt, kind)?;
+            return self.owed_after_a_send(attempt, None);
+        }
+        if !can_take_a_message(state) {
             return Ok(GateStep::NotReady);
         }
         let ordinal = match seen.sending {

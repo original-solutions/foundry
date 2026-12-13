@@ -144,6 +144,12 @@ pub enum Step {
     GateArchiveFailed {
         k: u32,
     },
+    GateEndRefused {
+        k: u32,
+    },
+    ReviewDropped {
+        k: u32,
+    },
     GateLeft {
         k: u32,
         workspace: String,
@@ -806,6 +812,8 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("gate-archiving", Some(rest)) => Some(Step::GateArchiving { k: lenient(rest)? }),
         ("gate-archived", Some(rest)) => Some(Step::GateArchived { k: lenient(rest)? }),
         ("gate-archive-failed", Some(rest)) => Some(Step::GateArchiveFailed { k: lenient(rest)? }),
+        ("gate-end-refused", Some(rest)) => Some(Step::GateEndRefused { k: lenient(rest)? }),
+        ("review-dropped", Some(rest)) => Some(Step::ReviewDropped { k: lenient(rest)? }),
         ("gate-archive-waiting", Some(rest)) => {
             let (k, since) = rest.split_once(' ')?;
             let (generation, ms) = since.split_once(' ')?;
@@ -1138,6 +1146,8 @@ impl fmt::Display for Step {
                 write!(f, "gate-archive-waiting {k} {generation} {ms}")
             }
             Step::GateArchiveFailed { k } => write!(f, "gate-archive-failed {k}"),
+            Step::GateEndRefused { k } => write!(f, "gate-end-refused {k}"),
+            Step::ReviewDropped { k } => write!(f, "review-dropped {k}"),
             Step::GateLeft { k, workspace, why } => write!(f, "gate-left {k} {workspace} {why}"),
             Step::ReviewRequested {
                 attempt,
@@ -1440,6 +1450,8 @@ mod tests {
                 Step::GateArchived { .. } => "GateArchived",
                 Step::GateArchiveWaiting { .. } => "GateArchiveWaiting",
                 Step::GateArchiveFailed { .. } => "GateArchiveFailed",
+                Step::GateEndRefused { .. } => "GateEndRefused",
+                Step::ReviewDropped { .. } => "ReviewDropped",
                 Step::GateLeft { .. } => "GateLeft",
                 Step::ReviewRequested { .. } => "ReviewRequested",
                 Step::ReviewSessionRequested { .. } => "ReviewSessionRequested",
@@ -1525,7 +1537,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 104);
+            assert_eq!(distinct.len(), 106);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1895,6 +1907,8 @@ mod tests {
                     ms: 5000,
                 },
                 Step::GateArchiveFailed { k: 2 },
+                Step::GateEndRefused { k: 2 },
+                Step::ReviewDropped { k: 3 },
                 Step::GateLeft {
                     k: 2,
                     workspace: "00000000-0000-0000-0000-000000000b02".into(),
@@ -2032,7 +2046,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 104);
+            assert_eq!(named.len(), 106);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2626,6 +2640,8 @@ pub(crate) mod end_forms {
         "GateArchived",
         "GateArchiveWaiting",
         "GateArchiveFailed",
+        "GateEndRefused",
+        "ReviewDropped",
         "GateLeft",
         "BuildSessionEnded",
         "BuildSessionWaiting",
@@ -2707,6 +2723,10 @@ pub(crate) mod end_forms {
         ("GateArchiveFailed", "gate-archive-failed 1"),
         ("GateArchiveFailed", "gate-archive-failed 0"),
         ("GateArchiveFailed", "gate-archive-failed 4294967295"),
+        ("GateEndRefused", "gate-end-refused 2"),
+        ("GateEndRefused", "gate-end-refused 0"),
+        ("ReviewDropped", "review-dropped 2"),
+        ("ReviewDropped", "review-dropped 0"),
         (
             "GateLeft",
             "gate-left 1 00000000-0000-0000-0000-000000000b01 ",
@@ -2807,6 +2827,8 @@ pub(crate) mod end_forms {
         ("GateArchiveWaiting", "gate-archive-waiting 2 01 +5"),
         ("GateArchiveFailed", "gate-archive-failed 02"),
         ("GateArchiveFailed", "gate-archive-failed +2"),
+        ("GateEndRefused", "gate-end-refused 02"),
+        ("ReviewDropped", "review-dropped +2"),
         ("GateLeft", "gate-left 2"),
         ("GateLeft", "gate-left 2 ws"),
         ("GateLeft", "gate-left 02 - why"),
@@ -2900,6 +2922,12 @@ pub(crate) mod end_forms {
         ("GateArchiveFailed", "gate-archive-failed 2 3"),
         ("GateArchiveFailed", "gate-archive-failed 4294967296"),
         ("GateArchiveFailed", "gate-archive-failedx 2"),
+        ("GateEndRefused", "gate-end-refused"),
+        ("GateEndRefused", "gate-end-refused x"),
+        ("GateEndRefused", "gate-end-refused 2 3"),
+        ("ReviewDropped", "review-dropped"),
+        ("ReviewDropped", "review-dropped -1"),
+        ("ReviewDropped", "review-dropped 3 4"),
         ("GateLeft", "gate-left"),
         ("GateLeft", "gate-left "),
         ("GateLeft", "gate-left x"),
@@ -2971,9 +2999,8 @@ pub(crate) mod end_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_four_names_and_every_name_has_an_accepted_form()
-    {
-        assert_eq!(NAMES.len(), 24);
+    fn every_form_is_tagged_with_one_of_the_twenty_six_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 26);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
