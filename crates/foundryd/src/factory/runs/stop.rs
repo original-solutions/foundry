@@ -185,14 +185,13 @@ use foundry_proto::state::SessionState;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE, live_workspaces, parse_machine,
+    Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, live_workspaces,
     pending_relaunch, read_progress, step_text, watched_text_stop,
 };
-use super::round::unreachable_long;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
-    issue_detail, moved_on_by_closing, progress_from, recorded_decision, session_id,
+    issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_decision, session_id,
     without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
@@ -879,9 +878,9 @@ pub(super) fn wind_up(
         let at = progress_from(run, step, seen, State::Triage);
         let session = at.thread_id.is_some() || at.launch_sent;
         if let (true, Some(id)) = (session, own_workspace_id(&at)) {
-            let asked = match live.iter().find(|live| live.id == id) {
+            let asked = match own_workspace(&at, &live) {
                 Some(own) => end_sessions_in(ctx, own)?,
-                None => end_unlisted(ctx, id, &at, no_record)?,
+                None => end_unlisted(ctx, id, &at, events, no_record)?,
             };
             if asked == EndAsked::Waiting {
                 return Ok(Wound::Waiting(vec![id]));
@@ -941,19 +940,19 @@ fn end_unlisted(
     ctx: &RunContext<'_>,
     id: WorkspaceId,
     at: &Progress,
+    events: &[RunEvent],
     no_record: NoRecord,
 ) -> Result<EndAsked, RunError> {
+    let machine = at.machine.as_deref();
     let gone = match ctx.view.session_of(id) {
-        Some(session) => session.body.state.is_ended() || unreachable_long(ctx, session.owner),
+        Some(session) => session.body.state.is_ended() || machine_gone(ctx, id, machine),
         None => match no_record {
             NoRecord::CountEnded => true,
             NoRecord::AskItsMachine => {
                 ctx.view.archived(id)
-                    || at
-                        .machine
-                        .as_deref()
-                        .and_then(parse_machine)
-                        .is_none_or(|machine| unreachable_long(ctx, machine))
+                    || Target::claimed_host(machine).is_some()
+                    || machine_gone(ctx, id, machine)
+                    || record_overdue(ctx, events, id)
             }
         },
     };
@@ -961,6 +960,26 @@ fn end_unlisted(
         return Ok(EndAsked::Done);
     }
     ask_end_sessions(ctx, id)
+}
+
+fn record_overdue(ctx: &RunContext<'_>, events: &[RunEvent], id: WorkspaceId) -> bool {
+    let names_it = |event: &&RunEvent| {
+        let named = match Event::from_parts(&event.event, &event.data) {
+            Some(Event::StepChanged { step }) => match Step::parse(&step) {
+                Step::WorkspaceCreated { workspace } => Some(workspace),
+                _ => None,
+            },
+            Some(Event::SessionLaunched { worktree, .. }) => worktree,
+            _ => None,
+        };
+        named.is_some_and(|named| workspace_id(&named).ok() == Some(id))
+    };
+    let overdue = u64::try_from(UNREACHABLE_FOR.as_millis()).unwrap_or(u64::MAX);
+    events
+        .iter()
+        .rev()
+        .find(names_it)
+        .is_some_and(|named| ctx.ledger.now_ms() >= named.ms.saturating_add(overdue))
 }
 
 fn ask_end_sessions(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<EndAsked, RunError> {
@@ -2997,6 +3016,25 @@ mod tests {
                     )));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert!(calls(&rig).is_empty(), "{:?}", calls(&rig));
+                assert!(rig.finished(&run));
+            }
+
+            #[test]
+            fn a_merged_pull_request_ends_a_live_session_whose_workspace_the_fleet_does_not_list_yet()
+             {
+                let (mut rig, run) = pr_open_run();
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .session(session_record(
+                        rig.machine,
+                        foundry_proto::ids::SessionId(uuid::Uuid::parse_str(SESSION).unwrap()),
+                        ws(),
+                        foundry_proto::state::SessionState::Idle,
+                    ))
+                    .build();
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
                 assert!(rig.finished(&run));
             }
 

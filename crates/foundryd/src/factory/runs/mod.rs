@@ -6149,10 +6149,37 @@ mod tests {
         }
 
         #[test]
-        fn an_unlisted_workspace_with_no_record_on_a_reachable_machine_is_asked_to_end_its_sessions()
+        fn an_unlisted_workspace_with_no_record_is_asked_until_its_record_is_overdue_then_counted_ended()
          {
             let (mut rig, run) = orphaned_in_triage();
             rig.view = StoreView::builder().online(machine()).build();
+            let created = rig
+                .ledger
+                .read(&run)
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|event| {
+                    progress::step_text(event)
+                        .is_some_and(|step| step.starts_with("workspace-created"))
+                })
+                .unwrap()
+                .ms;
+            let overdue = u64::try_from(progress::UNREACHABLE_FOR.as_millis()).unwrap();
+            let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(created + overdue - 1));
+            let read = now.clone();
+            rig.ledger = rig.ledger.clone().with_wall(std::sync::Arc::new(move || {
+                read.load(std::sync::atomic::Ordering::SeqCst)
+            }));
+            rig.worker.on_end_sessions(Err(WorkerError::Unreachable(
+                "its owner is not known; nothing was sent".into(),
+            )));
+            assert!(matches!(
+                wind_up(&rig, &run),
+                Err(RunError::Worker(WorkerError::Unreachable(_)))
+            ));
+            assert!(!rig.finished(&run));
+            now.store(created + overdue, std::sync::atomic::Ordering::SeqCst);
             wind_up(&rig, &run).unwrap();
             assert_eq!(rig.worker.calls(), vec![ended()]);
             assert!(
