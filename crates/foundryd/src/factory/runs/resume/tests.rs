@@ -7017,3 +7017,104 @@ mod resume_recovery_gaps {
         assert_eq!(host_creates(&rig).len(), 1, "{:?}", create_calls(&rig));
     }
 }
+
+mod a_claim_placed_away_from_its_archived_workspace {
+    use super::foundry::claimed_not_built;
+    use super::*;
+
+    fn m3() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x4))
+    }
+
+    fn fresh3() -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xc33))
+    }
+
+    fn avoiding(avoid: Vec<MachineId>) -> ResumeStep {
+        ResumeStep::NeedsMachine(Placing::MovedClaim { avoid })
+    }
+
+    fn created_on_m1() -> (Rig, RunId) {
+        let rig = Rig::new();
+        let run = run_id(1);
+        claimed_not_built(&rig, &run);
+        rig.step(&run, &format!("workspace-created {OLD}"));
+        (rig, run)
+    }
+
+    #[test]
+    fn the_machine_that_archived_the_workspace_is_named_to_avoid() {
+        let (mut rig, run) = created_on_m1();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), BRANCH).gone())
+            .build();
+        assert_eq!(pass(&rig, &run), avoiding(vec![m1()]));
+    }
+
+    #[test]
+    fn a_placer_that_ignores_the_machine_to_avoid_still_creates_nothing() {
+        let (mut rig, run) = created_on_m1();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), BRANCH).gone())
+            .build();
+        let ResumeStep::Skipped { reason } = placed_on(&rig, &run, m1()) else {
+            panic!("a skip");
+        };
+        assert!(
+            reason.contains(&format!("waits for a machine other than {}", m1())),
+            "{reason}"
+        );
+        assert!(create_calls(&rig).is_empty());
+        assert!(resume_steps(&rig, &run).is_empty());
+    }
+
+    #[test]
+    fn a_claim_whose_workspace_is_lost_but_not_archived_avoids_no_machine() {
+        let (mut rig, run) = created_on_m1();
+        rig.view = StoreView::builder()
+            .online(m2())
+            .unreachable(m1(), secs(15 * 60))
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .build();
+        assert_eq!(pass(&rig, &run), avoiding(Vec::new()));
+    }
+
+    #[test]
+    fn every_machine_that_keeps_an_archived_workspace_of_the_claim_is_named() {
+        let (mut rig, run) = created_on_m1();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .online(m3())
+            .workspace(workspace_record(m1(), old(), BRANCH).gone())
+            .build();
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(
+            placed_on(&rig, &run, m2()),
+            ResumeStep::Moved {
+                machine: m2(),
+                workspace: fresh()
+            }
+        );
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .online(m3())
+            .workspace(workspace_record(m1(), old(), BRANCH).gone())
+            .workspace(workspace_record(m2(), fresh(), BRANCH).gone())
+            .build();
+        assert_eq!(pass(&rig, &run), avoiding(vec![m1(), m2()]));
+        rig.worker.on_create(Ok(fresh3()));
+        assert_eq!(
+            placed_on(&rig, &run, m3()),
+            ResumeStep::Moved {
+                machine: m3(),
+                workspace: fresh3()
+            }
+        );
+    }
+}

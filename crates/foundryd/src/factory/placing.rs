@@ -2417,4 +2417,112 @@ mod tests {
             assert_eq!(refused.reasons, vec!["vps: sessions 0 at limit 0"]);
         }
     }
+
+    mod a_claim_placed_away_from_its_archived_workspace {
+        use super::*;
+
+        const KEEPS: &str = "mac: keeps the claim's archived workspace";
+
+        fn both(mac: MachineId, vps: MachineId) -> StoreView {
+            StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 2, 0.5))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, holds(&[LOGIN], true))
+                .online(mac)
+                .online(vps)
+                .build()
+        }
+
+        #[test]
+        fn the_machine_that_keeps_the_archived_workspace_is_passed_over_though_it_ranks_first() {
+            let (mac, vps, settings) = two();
+            let view = both(mac, vps);
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(mac))
+            );
+            let mut reserved = Reserved::default();
+            assert_eq!(
+                place_moved_claim(&view, &settings, LOGIN, &mut reserved, &[mac]),
+                Ok(Target::Machine(vps))
+            );
+            let mut expected = Reserved::default();
+            expected.hold(vps);
+            assert_eq!(reserved, expected);
+        }
+
+        #[test]
+        fn with_no_other_machine_the_refusal_names_it_and_reserves_nothing() {
+            let (mac, _, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, holds(&[LOGIN], true))
+                .online(mac)
+                .build();
+            let mut reserved = Reserved::default();
+            assert_eq!(
+                place_moved_claim(&view, &settings, LOGIN, &mut reserved, &[mac]),
+                Err(vec![KEEPS.to_owned()])
+            );
+            assert_eq!(reserved, Reserved::default());
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut reserved),
+                Ok(Target::Machine(mac))
+            );
+        }
+
+        #[test]
+        fn the_reason_is_given_before_any_limit_or_token_is_looked_at() {
+            let (mac, vps, settings) = two();
+            let full = StoreView::builder()
+                .sample(sample(mac, 4, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, holds(&["someone-else"], true))
+                .online(mac)
+                .online(vps)
+                .build();
+            assert_eq!(
+                place_moved_claim(&full, &settings, LOGIN, &mut Reserved::default(), &[mac]),
+                Err(vec![
+                    KEEPS.to_owned(),
+                    "vps: no token for rawphp".to_owned()
+                ])
+            );
+            let tokenless = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, holds(&["someone-else"], true))
+                .online(mac)
+                .build();
+            assert_eq!(
+                place_moved_claim(
+                    &tokenless,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    &[mac]
+                ),
+                Err(vec![KEEPS.to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_refusal_holds_nothing_and_an_empty_avoid_list_holds_the_pick() {
+            let (mac, _, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, holds(&[LOGIN], true))
+                .online(mac)
+                .build();
+            let mut one = Reserved::default();
+            assert!(place_moved_claim(&view, &settings, LOGIN, &mut one, &[mac]).is_err());
+            assert_eq!(one.on(mac), 0);
+            assert_eq!(
+                place_moved_claim(&view, &settings, LOGIN, &mut one, &[]),
+                Ok(Target::Machine(mac))
+            );
+            assert_eq!(one.on(mac), 1);
+        }
+    }
 }
