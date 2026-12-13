@@ -6371,7 +6371,7 @@ mod the_book {
         let fleet = fleet();
         let shared = SharedSettings::default();
         let mut reserved = Reserved::sharing(&booking);
-        assert!(placing::place_claim(&fleet, &shared, LOGIN, &mut reserved, &[]).is_ok());
+        assert!(placing::place_claim(&fleet, &shared, LOGIN, &mut reserved, &[], &[]).is_ok());
         book.claimed(ticket, &RunId::new(REPO, 5, 1).unwrap());
         assert!(
             book.lock().counted(&fleet).is_empty(),
@@ -13882,8 +13882,15 @@ mod which_step_acts {
     fn a_gate_session_the_time_limit_stops_gives_back_its_gate_slot() {
         let mut rig = Rig::new();
         let run = two_hours_ago(&mut rig, gate_session_open);
-        let gates =
-            |rig: &Rig| Pass::holding(&known_of(&rig.ledger, REPO).unwrap(), None, None).gates;
+        let gates = |rig: &Rig| {
+            Pass::holding(
+                &known_of(&rig.ledger, REPO).unwrap(),
+                project_id(),
+                None,
+                None,
+            )
+            .gates
+        };
         assert_eq!(gates(&rig), 1);
         acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
         assert_eq!(gates(&rig), 0);
@@ -14702,6 +14709,7 @@ mod gate_queue {
             LOGIN,
             &mut Reserved::sharing(&booking),
             &[],
+            &[],
         )
     }
 
@@ -15075,6 +15083,7 @@ mod gate_queue {
             &settings(1),
             LOGIN,
             &mut Reserved::sharing(&booking),
+            &[],
             &[],
         )
         .unwrap_err();
@@ -17015,5 +17024,47 @@ mod a_claim_placed_away_from_its_archived_workspace {
         let said = said_of(&report, &run);
         let claim = RunId::new(REPO, 6, 1).unwrap();
         assert_eq!(report.claimed, vec![claim], "{said}: {report:?}");
+    }
+
+    #[test]
+    fn a_claim_moved_off_the_builder_keeps_its_slot_on_the_machine_it_moved_to() {
+        let mut rig = Rig::new();
+        rig.shared.machines.push(Machine {
+            id: second(),
+            name: "second".into(),
+            address: String::new(),
+            key: Hex::default(),
+        });
+        rig.shared.limits.insert(builder_machine(), limits(0));
+        rig.shared.limits.insert(second(), limits(1));
+        let run = claimed_with_its_workspace_archived_on_the_builder(&mut rig);
+        rig.ledger
+            .write(
+                &run,
+                &Event::StepChanged {
+                    step: format!("claim-moved {}", second()),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .online(second())
+            .sample(sample(builder_machine(), 0))
+            .sample(sample(second(), 0))
+            .held(builder_machine(), holding())
+            .held(second(), holding())
+            .workspace(workspace_record(builder_machine(), archived(), "fac/5-1").gone())
+            .build();
+        seed(&rig.book, &rig.ledger, project_id(), REPO, LOGIN).unwrap();
+        let on_second = |rig: &Rig| rig.book.lock().counted(&rig.view).get(&second()).copied();
+        assert_eq!(on_second(&rig), Some(1));
+        rig.hub.ready(6);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert_eq!(report.claimed, Vec::<RunId>::new(), "{said}: {report:?}");
+        assert_eq!(on_second(&rig), Some(1), "{said}");
     }
 }
