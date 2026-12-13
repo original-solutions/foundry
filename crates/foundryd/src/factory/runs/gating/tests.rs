@@ -15039,7 +15039,7 @@ mod review_session {
                 &flow,
                 &step,
                 "review-no-progress",
-                "a review-gate round did not improve on the round before it",
+                "a review-gate round left exactly the same findings open as the round before it",
             );
             let ids = format!(" 1 1 0 {COMMENT} f2,f1");
             assert!(

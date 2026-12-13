@@ -24,7 +24,9 @@ use crate::workspaces::{ReviewSetup, review_result};
 fn words(stuck: Stuck) -> &'static str {
     match stuck {
         Stuck::RoundsSpent => "review-gate still had open findings when the review rounds ran out",
-        Stuck::NoProgress => "a review-gate round did not improve on the round before it",
+        Stuck::NoProgress => {
+            "a review-gate round left exactly the same findings open as the round before it"
+        }
         Stuck::NoChange => {
             "review-gate was asked to review a head it already reviewed with findings still open"
         }
