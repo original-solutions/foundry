@@ -4,7 +4,7 @@ import { changesQuery } from "./changesRead";
 import type { Located } from "./fleet";
 import { nextSteps, type NextStep } from "./next";
 import { keepGone, pollEvery } from "./poll";
-import { CHECKS_EVERY, shippingQuery } from "./shippingRead";
+import { checksPending, CHECKS_EVERY, shippingQuery } from "./shippingRead";
 
 export function offersNext(located: Located | undefined, here: string | undefined): boolean {
   return !!located?.session && located.glyph === "ready" && here !== undefined && located.machine.id === here;
@@ -33,7 +33,7 @@ export function NextSteps({ workspace, name, send, look }: { workspace: string; 
     ...keepGone(client, shippingQuery(workspace).queryKey),
     staleTime: 0,
     retry: false,
-    refetchInterval: (query) => pollEvery(CHECKS_EVERY, query.state.data?.pr?.state === "open" && query.state.data.pr.checks === "pending")(query),
+    refetchInterval: (query) => pollEvery(CHECKS_EVERY, checksPending(query.state.data))(query),
   });
   const steps = changes ? nextSteps(changes, shipping) : [];
   return <StepChips steps={steps} name={name} send={send} look={look} />;

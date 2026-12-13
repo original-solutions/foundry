@@ -1251,7 +1251,7 @@ fn look_by_key(
     let found = vims
         .operations_by_key(key)?
         .into_iter()
-        .find(|operation| !operation.id.starts_with("wsp_"));
+        .find(|operation| !operation.is_workspace());
     let Some(operation) = found else {
         return Ok(Looked::Never);
     };

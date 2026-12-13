@@ -274,10 +274,10 @@ fn factory_env(
             .and_then(|(_, value)| value)
             .map(|value| value.to_string_lossy().into_owned())
     };
-    let (Some(askpass), Some(token), Some(protocol)) = (
+    let (Some(askpass), Some(token), Some(protocols)) = (
         get("GIT_ASKPASS"),
         get(git_auth::TOKEN_VAR),
-        get("GIT_ALLOW_PROTOCOL"),
+        git_auth::allowed_protocols(&git),
     ) else {
         return Err(SessionError::NoAskpass);
     };
@@ -289,7 +289,7 @@ fn factory_env(
         ("GIT_CONFIG_KEY_0".into(), "credential.helper".into()),
         ("GIT_CONFIG_VALUE_0".into(), String::new()),
         ("GIT_CONFIG_PARAMETERS".into(), String::new()),
-        ("GIT_ALLOW_PROTOCOL".into(), protocol),
+        protocols,
     ];
     env.extend(
         git_auth::helpers_off_env()

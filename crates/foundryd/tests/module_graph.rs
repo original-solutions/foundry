@@ -1367,3 +1367,113 @@ mod session_credentials {
         );
     }
 }
+
+mod one_owner_round {
+    use super::*;
+
+    #[test]
+    fn only_git_auth_names_the_allowed_git_transports() {
+        for needle in ["ALLOW_PROTOCOL", "https:file"] {
+            assert_eq!(
+                files_with_string(needle),
+                set(&["git_auth.rs"]),
+                "{needle}: widen a git call's transports through git_auth::allow_local_remote, and read them through git_auth::allowed_protocols"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_vims_answer_reads_a_workspace_id_by_its_shape() {
+        assert_eq!(
+            files_with_string("wsp_"),
+            set(&["factory/vims/answer.rs"]),
+            "ask Operation::is_workspace whether a Vims entry is a workspace"
+        );
+    }
+
+    const HOOK_NAMES: [&str; 9] = [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Notification",
+        "Stop",
+        "StopFailure",
+        "SessionEnd",
+        "PermissionRequest",
+    ];
+
+    const IDLE_NOTICE: [&str; 2] = ["idle_prompt", "Claude is waiting for your input"];
+
+    const HOOK_NAME_SPELLERS: &[(&str, usize, &str)] = &[
+        (
+            "factory/vims/relay/hook.rs",
+            7,
+            "the Python hook a Vims host runs reads each event by name; it runs on the host, outside the binary",
+        ),
+        (
+            "factory/vims/relay/scripts.rs",
+            10,
+            "the Python journal_state copy a Vims host runs; it has no StopFailure branch where Hook::from_payload has one, a question on the round's PR",
+        ),
+        (
+            "sessions/state.rs",
+            11,
+            "Hook's one table of event names, IDLE_KIND and IDLE_MESSAGE",
+        ),
+    ];
+
+    fn spellings(text: &str, needles: &[&str]) -> usize {
+        needles
+            .iter()
+            .map(|needle| {
+                usize::from(text == *needle)
+                    + ["\"", "'"]
+                        .iter()
+                        .map(|quote| text.matches(&format!("{quote}{needle}{quote}")).count())
+                        .sum::<usize>()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn only_the_session_state_spells_a_hook_event_or_the_idle_notice() {
+        let needles: Vec<&str> = HOOK_NAMES.iter().chain(&IDLE_NOTICE).copied().collect();
+        let found: BTreeMap<String, usize> = production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                let n = production_strings(&source)
+                    .iter()
+                    .map(|text| spellings(text, &needles))
+                    .sum();
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        let pinned: BTreeMap<String, usize> = HOOK_NAME_SPELLERS
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            found, pinned,
+            "name a Claude Code hook event through Hook::from_name and Hook::name in sessions/state.rs"
+        );
+    }
+
+    #[test]
+    fn a_hook_event_is_spelled_whole_or_quoted_inside_a_script() {
+        assert_eq!(spellings("Stop", &HOOK_NAMES), 1);
+        assert_eq!(spellings("    elif hook == \"Stop\":\n", &HOOK_NAMES), 1);
+        assert_eq!(
+            spellings(
+                "elif hook in (\"PreToolUse\", \"PostToolUse\"):",
+                &HOOK_NAMES
+            ),
+            2
+        );
+        assert_eq!(spellings("if name == 'StopFailure':", &HOOK_NAMES), 1);
+        assert_eq!(spellings("Stopped", &HOOK_NAMES), 0);
+        assert_eq!(spellings("the session's Stop hook", &HOOK_NAMES), 0);
+    }
+}

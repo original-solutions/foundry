@@ -13,7 +13,7 @@ use crate::placement::Want;
 use crate::secrets::redact;
 use crate::sessions::Unsettled;
 use crate::sync::call::CallError;
-use crate::workspaces::WorkspaceError;
+use crate::workspaces::{Restored, WorkspaceError};
 
 use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
 
@@ -570,14 +570,24 @@ pub(super) async fn unsettle_session(
     let (sessions, workspaces) = (Arc::clone(&api.sessions), api.workspaces.clone());
     let unsettled = tokio::spawn(async move {
         let starting = Arc::clone(&sessions);
+        let restoring = workspaces.clone();
         sessions
-            .unsettle(id, move |resume| async move {
-                workspaces
-                    .start_in(resume.workspace, move |worktree| async move {
-                        Ok::<_, ApiError>(starting.start_resumed(&worktree, &resume).await?)
+            .unsettle(
+                id,
+                move |workspace, folder| async move {
+                    Ok::<_, ApiError>(match restoring.restore(workspace, folder).await? {
+                        Restored::Ready => Ok(()),
+                        Restored::Refused(refusal) => Err(refusal.to_string()),
                     })
-                    .await
-            })
+                },
+                move |resume| async move {
+                    workspaces
+                        .start_in(resume.workspace, move |worktree| async move {
+                            Ok::<_, ApiError>(starting.start_resumed(&worktree, &resume).await?)
+                        })
+                        .await
+                },
+            )
             .await
     })
     .await
@@ -591,10 +601,7 @@ pub(super) async fn unsettle_session(
             StatusCode::GONE,
             "The conversation is gone".into(),
         )),
-        Unsettled::Archived => Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            "The workspace was archived".into(),
-        )),
+        Unsettled::Unrestored(reason) => Err(ApiError::Rejected(StatusCode::CONFLICT, reason)),
     }
 }
 

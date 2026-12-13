@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useId, useRef, useState, type FC } from "react";
-import type { MachineView } from "./fleet";
+import { rankedMachines, type MachineView } from "./fleet";
 import { addMachine, movePriority } from "./machineApi";
 import { button, field, Modal, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsRow";
@@ -27,7 +27,7 @@ function swapped(order: string[], from: number, to: number): string[] {
 }
 
 function CoordinatorOrder({ machines }: { machines: MachineView[] }) {
-  const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
+  const ranked = rankedMachines(machines);
   const order = ranked.map((m) => m.id);
   const [posted, setPosted] = useState<{ from: string }>();
   const shown = order.join(",");

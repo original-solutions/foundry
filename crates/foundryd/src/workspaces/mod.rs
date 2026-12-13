@@ -126,6 +126,7 @@ mod changes;
 mod create;
 mod git;
 mod pr;
+mod restore;
 mod sweep;
 #[cfg(test)]
 mod tests;
@@ -133,6 +134,7 @@ pub mod tidy;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
+pub use restore::{Refusal, Restored};
 
 pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
 
@@ -974,6 +976,16 @@ impl Workspaces {
         }
     }
 
+    pub async fn restore(
+        &self,
+        id: WorkspaceId,
+        folder: Option<String>,
+    ) -> Result<Restored, WorkspaceError> {
+        let inner = self.inner.clone();
+        self.locked(id, async move { inner.restore(id, folder).await })
+            .await
+    }
+
     /// Closes the workspace's terminals, removes its worktree and its files folder
     /// ([`Workspaces::keep_file`]) and keeps its branch. Unless
     /// `force`, refuses with [`WorkspaceError::Dirty`] while there is uncommitted or unpushed
@@ -1461,12 +1473,7 @@ impl Inner {
         let project = body.project;
         let written = self
             .with_store(move |store| {
-                if !store
-                    .settings_shared()?
-                    .projects
-                    .iter()
-                    .any(|p| p.id == project)
-                {
+                if !holds_project(store, project)? {
                     return Ok(false);
                 }
                 store.write_own(|version| {
@@ -1485,6 +1492,20 @@ impl Inner {
         } else {
             Err(WorkspaceError::UnknownProject(project))
         }
+    }
+
+    async fn live_branches(&self, project: ProjectId) -> Result<Vec<String>, WorkspaceError> {
+        let me = self.me;
+        self.with_store(move |store| {
+            Ok(store
+                .live_workspaces()?
+                .into_iter()
+                .filter(|r| r.owner == me && r.body.project == project)
+                .map(|r| r.body.branch)
+                .filter(|branch| !branch.is_empty())
+                .collect())
+        })
+        .await
     }
 
     async fn write(&self, body: Workspace, deleted: bool) -> Result<(), WorkspaceError> {
@@ -1648,6 +1669,29 @@ impl Inner {
     fn removing(&self, id: WorkspaceId) -> bool {
         lock(&self.removing).contains(&id)
     }
+}
+
+const ONE_WORKER_PER_CORE: &str = "checkout.workers=0";
+
+fn as_worktree(error: WorkspaceError) -> WorkspaceError {
+    match error {
+        WorkspaceError::Git {
+            command: "-c",
+            stderr,
+        } => WorkspaceError::Git {
+            command: "worktree",
+            stderr,
+        },
+        error => error,
+    }
+}
+
+fn holds_project(store: &mut Store, project: ProjectId) -> Result<bool, StoreError> {
+    Ok(store
+        .settings_shared()?
+        .projects
+        .iter()
+        .any(|p| p.id == project))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
