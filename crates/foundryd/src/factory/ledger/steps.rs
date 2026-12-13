@@ -20,6 +20,17 @@ fn lenient<T: FromStr>(text: &str) -> Option<T> {
     text.parse().ok()
 }
 
+fn review_ids(text: &str) -> Option<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in text.split(',') {
+        if id.is_empty() || ids.iter().any(|seen| seen == id) {
+            return None;
+        }
+        ids.push(id.to_owned());
+    }
+    Some(ids)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     GateRequested {
@@ -191,6 +202,7 @@ pub enum Step {
         actions: u64,
         settled: u64,
         comment: String,
+        ids: Vec<String>,
     },
     ReviewPassed {
         k: u32,
@@ -882,7 +894,11 @@ fn parse_gate(text: &str) -> Option<Step> {
             failures: rest.to_owned(),
         }),
         ("review-saved", Some(rest)) => {
-            let part: Vec<&str> = rest.split(' ').collect();
+            let mut part: Vec<&str> = rest.split(' ').collect();
+            let ids = match part.len() {
+                10 => review_ids(part.pop()?)?,
+                _ => Vec::new(),
+            };
             let [
                 k,
                 status,
@@ -910,6 +926,7 @@ fn parse_gate(text: &str) -> Option<Step> {
                 actions: canonical(actions)?,
                 settled: canonical(settled)?,
                 comment: comment.to_owned(),
+                ids,
             })
         }
         ("review-passed", Some(rest)) => Some(Step::ReviewPassed {
@@ -1193,10 +1210,18 @@ impl fmt::Display for Step {
                 actions,
                 settled,
                 comment,
-            } => write!(
-                f,
-                "review-saved {k} {status} {round} {score} {head} {blockers} {actions} {settled} {comment}"
-            ),
+                ids,
+            } => {
+                write!(
+                    f,
+                    "review-saved {k} {status} {round} {score} {head} {blockers} {actions} {settled} {comment}"
+                )?;
+                if ids.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, " {}", ids.join(","))
+                }
+            }
             Step::ReviewPassed { k } => write!(f, "review-passed {k}"),
             Step::BuildSessionEnded => f.write_str("build-session-ended"),
             Step::BuildSessionWaiting { generation, ms } => {
@@ -1958,6 +1983,7 @@ mod tests {
                     actions: 2,
                     settled: 3,
                     comment: "https://github.com/o/r/pull/7#issuecomment-99".into(),
+                    ids: vec!["F1".into(), "F2".into(), "F3".into()],
                 },
                 Step::ReviewPassed { k: 4 },
                 Step::BuildSessionEnded,
@@ -2328,6 +2354,14 @@ pub(crate) mod gate_forms {
             "ReviewSaved",
             "review-saved 4 done 3 5 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 0 0 https://github.com/o/r/pull/7#issuecomment-100",
         ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 3 https://github.com/o/r/pull/7#issuecomment-99 F2,F1,rg-7",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 1 0 https://github.com/o/r/pull/7#issuecomment-99 F1",
+        ),
         ("ReviewPassed", "review-passed 4"),
     ];
 
@@ -2419,7 +2453,23 @@ pub(crate) mod gate_forms {
         ),
         (
             "ReviewSaved",
-            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x more",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x F1,F2 more",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x F1,,F2",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x F1,F2,",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x F1,F1",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x ",
         ),
         ("ReviewPassed", "review-passed"),
         ("ReviewPassed", "review-passed 04"),

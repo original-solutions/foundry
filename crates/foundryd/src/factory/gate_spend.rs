@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::factory::config::Limits;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,16 +31,18 @@ impl Stuck {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Open {
     pub blockers: u64,
     pub actions: u64,
+    pub ids: Vec<String>,
 }
 
 impl Open {
-    pub fn improves_on(self, last: Open) -> bool {
-        self.blockers < last.blockers
-            || (self.blockers == last.blockers && self.actions < last.actions)
+    pub fn same_findings_as(&self, last: &Open) -> bool {
+        !self.ids.is_empty()
+            && !last.ids.is_empty()
+            && self.ids.iter().collect::<BTreeSet<_>>() == last.ids.iter().collect::<BTreeSet<_>>()
     }
 }
 
@@ -48,7 +52,7 @@ pub enum Suite {
     Setup,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     SuiteRed(Suite),
     ReceiptFailed,
@@ -67,7 +71,7 @@ pub struct Spend {
     pub stuck: Option<Stuck>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Tally {
     pub gate_retries: u64,
     pub review_rounds: u64,
@@ -108,7 +112,11 @@ impl Tally {
                 self.review_rounds += 1;
                 let stuck = if self.review_rounds >= limits.review_rounds {
                     Some(Stuck::ReviewRoundsSpent)
-                } else if self.last_review.is_some_and(|last| !open.improves_on(last)) {
+                } else if self
+                    .last_review
+                    .as_ref()
+                    .is_some_and(|last| open.same_findings_as(last))
+                {
                     Some(Stuck::ReviewNoProgress)
                 } else {
                     None
@@ -154,8 +162,12 @@ mod tests {
         limits_with(2, 5)
     }
 
-    fn open(blockers: u64, actions: u64) -> Open {
-        Open { blockers, actions }
+    fn open(ids: &[&str]) -> Open {
+        Open {
+            blockers: 0,
+            actions: u64::try_from(ids.len()).unwrap(),
+            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+        }
     }
 
     fn gate(stuck: Option<Stuck>) -> Spend {
@@ -228,18 +240,18 @@ mod tests {
     fn review_open_spends_one_review_round_and_no_gate_retry() {
         let mut t = Tally::default();
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 2)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits()),
             review(None)
         );
         assert_eq!((t.gate_retries, t.review_rounds), (0, 1));
-        assert_eq!(t.last_review, Some(open(1, 2)));
+        assert_eq!(t.last_review, Some(open(&["f1", "f2"])));
     }
 
     #[test]
     fn the_builders_new_commit_spends_nothing() {
         let mut t = Tally::default();
         t.spend(Event::ReceiptFailed, &limits());
-        let before = t;
+        let before = t.clone();
         assert_eq!(t.spend(Event::Pushed, &limits()), nothing());
         assert_eq!(t, before);
     }
@@ -286,7 +298,7 @@ mod tests {
     fn a_failing_setup_exit_on_the_moved_commit_spends_nothing_more() {
         let mut t = Tally::default();
         t.spend(Event::HeadMoved, &limits());
-        let after_move = t;
+        let after_move = t.clone();
         assert_eq!(
             t.spend(Event::SetupFailedOnMovedCommit, &limits()),
             nothing()
@@ -299,7 +311,7 @@ mod tests {
     fn a_check_after_a_recorded_receipt_failure_spends_nothing() {
         let mut t = Tally::default();
         t.spend(Event::ReceiptFailed, &limits());
-        let before = t;
+        let before = t.clone();
         assert_eq!(
             t.spend(Event::CheckAfterReceiptFailed, &limits()),
             nothing()
@@ -324,11 +336,11 @@ mod tests {
     fn receipt_failures_and_open_reviews_share_the_five_rounds() {
         let mut t = Tally::default();
         t.spend(Event::ReceiptFailed, &limits());
-        t.spend(Event::ReviewOpen(open(3, 3)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits());
         t.spend(Event::ReceiptFailed, &limits());
-        t.spend(Event::ReviewOpen(open(2, 3)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f3"])), &limits());
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 3)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f4"])), &limits()),
             review(Some(Stuck::ReviewRoundsSpent))
         );
     }
@@ -339,9 +351,9 @@ mod tests {
         for _ in 0..4 {
             t.spend(Event::ReceiptFailed, &limits());
         }
-        t.last_review = Some(open(1, 1));
+        t.last_review = Some(open(&["f1"]));
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 1)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f1"])), &limits()),
             review(Some(Stuck::ReviewRoundsSpent))
         );
     }
@@ -350,70 +362,115 @@ mod tests {
     fn the_first_review_is_never_no_progress() {
         let mut t = Tally::default();
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(5, 5)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits()),
             review(None)
         );
     }
 
     #[test]
-    fn the_same_counts_are_no_progress() {
+    fn the_same_open_ids_are_no_progress() {
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(1, 2)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits());
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 2)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits()),
             review(Some(Stuck::ReviewNoProgress))
         );
     }
 
     #[test]
-    fn fewer_blockers_is_progress() {
+    fn the_same_open_ids_in_another_order_are_no_progress() {
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(2, 0)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits());
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 9)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f2", "f1"])), &limits()),
+            review(Some(Stuck::ReviewNoProgress))
+        );
+    }
+
+    #[test]
+    fn different_open_ids_are_sent_back() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits());
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(&["f5", "f6"])), &limits()),
             review(None)
         );
-        assert_eq!(t.last_review, Some(open(1, 9)));
+        assert_eq!(t.last_review, Some(open(&["f5", "f6"])));
     }
 
     #[test]
-    fn the_same_blockers_and_fewer_actions_is_progress() {
+    fn fewer_open_ids_are_sent_back() {
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(1, 3)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f1", "f2"])), &limits());
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 2)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f2"])), &limits()),
             review(None)
         );
     }
 
     #[test]
-    fn the_same_blockers_and_more_actions_is_no_progress() {
+    fn open_ids_added_to_the_earlier_set_are_sent_back() {
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(1, 2)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f1"])), &limits());
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 3)), &limits()),
-            review(Some(Stuck::ReviewNoProgress))
+            t.spend(Event::ReviewOpen(open(&["f1", "f3"])), &limits()),
+            review(None)
         );
     }
 
     #[test]
-    fn a_blocker_where_there_was_none_is_no_progress() {
+    fn a_blocker_where_there_was_none_is_sent_back_when_its_id_is_new() {
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(0, 4)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f1"])), &limits());
+        let blocker = Open {
+            blockers: 1,
+            actions: 0,
+            ids: vec!["f4".to_owned()],
+        };
+        assert_eq!(t.spend(Event::ReviewOpen(blocker), &limits()), review(None));
+    }
+
+    #[test]
+    fn a_round_with_no_ids_recorded_is_never_no_progress() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(&[])), &limits());
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 0)), &limits()),
-            review(Some(Stuck::ReviewNoProgress))
+            t.spend(Event::ReviewOpen(open(&["f1"])), &limits()),
+            review(None)
+        );
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(&[])), &limits()),
+            review(None)
+        );
+        let mut t = Tally {
+            last_review: Some(Open {
+                blockers: 1,
+                actions: 2,
+                ids: Vec::new(),
+            }),
+            ..Tally::default()
+        };
+        assert_eq!(
+            t.spend(
+                Event::ReviewOpen(Open {
+                    blockers: 1,
+                    actions: 2,
+                    ids: Vec::new(),
+                }),
+                &limits()
+            ),
+            review(None)
         );
     }
 
     #[test]
     fn a_receipt_failure_between_two_equal_reviews_does_not_hide_no_progress() {
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(1, 1)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f1"])), &limits());
         t.spend(Event::ReceiptFailed, &limits());
-        assert_eq!(t.last_review, Some(open(1, 1)));
+        assert_eq!(t.last_review, Some(open(&["f1"])));
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 1)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f1"])), &limits()),
             review(Some(Stuck::ReviewNoProgress))
         );
     }
@@ -421,9 +478,9 @@ mod tests {
     #[test]
     fn a_receipt_failure_after_the_first_review_creates_no_comparison() {
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(1, 1)), &limits());
+        t.spend(Event::ReviewOpen(open(&["f1"])), &limits());
         assert_eq!(t.spend(Event::ReceiptFailed, &limits()), review(None));
-        assert_eq!(t.last_review, Some(open(1, 1)));
+        assert_eq!(t.last_review, Some(open(&["f1"])));
     }
 
     #[test]
@@ -431,7 +488,7 @@ mod tests {
         let mut t = Tally::default();
         t.spend(Event::ReceiptFailed, &limits());
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(9, 9)), &limits()),
+            t.spend(Event::ReviewOpen(open(&["f1"])), &limits()),
             review(None)
         );
     }
@@ -440,7 +497,7 @@ mod tests {
     fn done_again_after_a_failed_receipt_is_gate_no_change() {
         let mut t = Tally::default();
         t.spend(Event::ReceiptFailed, &limits());
-        let before = t;
+        let before = t.clone();
         assert_eq!(t.spend(Event::DoneAgain, &limits()), no_change());
         assert_eq!(t, before);
     }
@@ -449,7 +506,7 @@ mod tests {
     fn done_again_after_a_red_suite_is_gate_no_change() {
         let mut t = Tally::default();
         t.spend(Event::SuiteRed(Suite::Ci), &limits());
-        let before = t;
+        let before = t.clone();
         assert_eq!(t.spend(Event::DoneAgain, &limits()), no_change());
         assert_eq!(t, before);
     }
@@ -457,8 +514,8 @@ mod tests {
     #[test]
     fn done_again_after_open_findings_is_gate_no_change() {
         let mut t = Tally::default();
-        t.spend(Event::ReviewOpen(open(1, 1)), &limits());
-        let before = t;
+        t.spend(Event::ReviewOpen(open(&["f1"])), &limits());
+        let before = t.clone();
         assert_eq!(t.spend(Event::DoneAgain, &limits()), no_change());
         assert_eq!(t, before);
     }
@@ -561,7 +618,7 @@ mod tests {
     fn one_review_round_makes_the_first_open_review_review_rounds_spent() {
         let mut t = Tally::default();
         assert_eq!(
-            t.spend(Event::ReviewOpen(open(1, 1)), &limits_with(2, 1)),
+            t.spend(Event::ReviewOpen(open(&["f1"])), &limits_with(2, 1)),
             review(Some(Stuck::ReviewRoundsSpent))
         );
     }

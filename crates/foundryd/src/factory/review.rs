@@ -120,7 +120,11 @@ pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
         lines.next();
     }
     let last = match lines.next() {
-        Some(line) => Some(saved(line.strip_prefix(LAST_LINE)?)?),
+        Some(line) => {
+            let mut last = saved(line.strip_prefix(LAST_LINE)?)?;
+            last.open.ids = open_ids(&findings);
+            Some(last)
+        }
         None => None,
     };
     if lines.next().is_some() {
@@ -133,6 +137,25 @@ pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
         findings,
         last,
     })
+}
+
+const FIELD: &str = " | ";
+const MISSING_ID: &str = "null";
+
+fn open_ids(findings: &[String]) -> Vec<String> {
+    let mut ids = Vec::with_capacity(findings.len());
+    for finding in findings {
+        let id = finding.split(FIELD).next().unwrap_or_default().trim();
+        if id.is_empty()
+            || id == MISSING_ID
+            || id.contains(|c: char| c.is_whitespace() || c == ',')
+            || ids.iter().any(|seen| seen == id)
+        {
+            return Vec::new();
+        }
+        ids.push(id.to_string());
+    }
+    ids
 }
 
 fn nonempty(text: &str) -> Option<&str> {
@@ -193,6 +216,7 @@ fn saved(value: &str) -> Option<Saved> {
                 open: Open {
                     blockers: blockers.parse().ok()?,
                     actions: actions.parse().ok()?,
+                    ids: Vec::new(),
                 },
                 settled,
                 comment: nonempty(comment)?.to_string(),
@@ -251,10 +275,6 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
         Some(NO_CHANGE) => Outcome::NoChange,
         _ => Outcome::CouldNotRun { saved: file.last },
     })
-}
-
-pub fn progress(last_saved: Option<Open>, now: Open) -> bool {
-    last_saved.is_none_or(|last| now.improves_on(last))
 }
 
 pub const POSTED_MARKER: &str = "<!-- review-gate-v2:comment -->";
@@ -361,6 +381,10 @@ mod tests {
     }
 
     fn saved(status: &str, round: u64, open: (u64, u64)) -> Saved {
+        saved_with(status, round, open, &[])
+    }
+
+    fn saved_with(status: &str, round: u64, open: (u64, u64), ids: &[&str]) -> Saved {
         Saved {
             status: status.to_string(),
             round,
@@ -369,6 +393,7 @@ mod tests {
             open: Open {
                 blockers: open.0,
                 actions: open.1,
+                ids: ids.iter().map(|id| (*id).to_string()).collect(),
             },
             settled: 0,
             comment: URL.to_string(),
@@ -429,7 +454,7 @@ mod tests {
                         "F1 | blocker | src/a.rs:12 | two lines | fix: do this".to_string(),
                         "F2 | action | - | no site | fix: add one".to_string(),
                     ],
-                    last: Some(saved("open", 3, (1, 1))),
+                    last: Some(saved_with("open", 3, (1, 1), &["F1", "F2"])),
                 })
             );
         }
@@ -592,7 +617,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(parsed.findings, vec![finding]);
-            assert_eq!(parsed.last, Some(saved("open", 2, (0, 1))));
+            assert_eq!(parsed.last, Some(saved_with("open", 2, (0, 1), &["F1"])));
         }
 
         #[test]
@@ -634,7 +659,7 @@ mod tests {
                     Some(&last("open", 2, (1, 1)))
                 )),
                 Some(Outcome::Findings {
-                    saved: saved("open", 2, (1, 1)),
+                    saved: saved_with("open", 2, (1, 1), &["F1", "F2"]),
                     findings: findings.map(str::to_string).to_vec(),
                 })
             );
@@ -708,7 +733,7 @@ mod tests {
                     Some(&last("open", 2, (0, 1)))
                 )),
                 Some(Outcome::CouldNotRun {
-                    saved: Some(saved("open", 2, (0, 1)))
+                    saved: Some(saved_with("open", 2, (0, 1), &["F1"]))
                 })
             );
         }
@@ -764,7 +789,7 @@ mod tests {
             assert_eq!(
                 verdict(posted.as_bytes(), &round),
                 Some(Outcome::HeadMoved {
-                    saved: Some(saved("open", 2, (0, 1)))
+                    saved: Some(saved_with("open", 2, (0, 1), &["F1"]))
                 })
             );
             for text in [
@@ -1011,52 +1036,105 @@ mod tests {
         }
     }
 
-    mod progress_rule {
+    mod open_ids {
         use super::*;
 
-        fn open(blockers: u64, actions: u64) -> Open {
-            Open { blockers, actions }
+        fn ids_of(findings: &[&str]) -> Vec<String> {
+            parse(file(10, Some("none"), findings, Some(&last("open", 2, (1, 1)))).as_bytes())
+                .unwrap()
+                .last
+                .unwrap()
+                .open
+                .ids
+        }
+
+        fn open(ids: &[&str]) -> Open {
+            Open {
+                blockers: 1,
+                actions: 1,
+                ids: ids.iter().map(|id| (*id).to_string()).collect(),
+            }
         }
 
         #[test]
-        fn fewer_open_blockers_improves() {
-            assert!(progress(Some(open(2, 0)), open(1, 5)));
-            assert!(progress(Some(open(1, 3)), open(0, 9)));
+        fn each_id_is_the_first_field_of_its_finding_line() {
+            assert_eq!(
+                ids_of(&[
+                    "F1 | blocker | src/a.rs:12 | two lines | fix: do this",
+                    "rg-7 | action | - | no site | fix: add one",
+                ]),
+                vec!["F1".to_string(), "rg-7".to_string()]
+            );
         }
 
         #[test]
-        fn the_same_blockers_and_fewer_actions_improves() {
-            assert!(progress(Some(open(1, 3)), open(1, 2)));
-            assert!(progress(Some(open(0, 1)), open(0, 0)));
+        fn a_finding_line_with_no_separator_is_its_own_id() {
+            assert_eq!(ids_of(&["F1"]), vec!["F1".to_string()]);
         }
 
         #[test]
-        fn the_same_or_more_does_not_improve() {
-            assert!(!progress(Some(open(1, 2)), open(1, 2)));
-            assert!(!progress(Some(open(1, 2)), open(1, 3)));
-            assert!(!progress(Some(open(1, 0)), open(2, 0)));
+        fn a_round_with_no_finding_lines_records_no_ids() {
+            assert_eq!(ids_of(&[]), Vec::<String>::new());
         }
 
         #[test]
-        fn a_blocker_where_there_was_none_is_never_progress() {
-            assert!(!progress(Some(open(0, 5)), open(1, 0)));
-            assert!(!progress(Some(open(0, 0)), open(1, 0)));
+        fn a_round_with_an_empty_spaced_missing_or_repeated_id_records_no_ids() {
+            for findings in [
+                &[
+                    " | blocker | - | t | fix: f",
+                    "F2 | action | - | u | fix: g",
+                ][..],
+                &["F 1 | blocker | - | t | fix: f"][..],
+                &["F1,F2 | blocker | - | t | fix: f"][..],
+                &["null | blocker | - | t | fix: f"][..],
+                &[
+                    "F1 | blocker | - | t | fix: f",
+                    "F1 | action | - | u | fix: g",
+                ][..],
+            ] {
+                assert_eq!(ids_of(findings), Vec::<String>::new(), "{findings:?}");
+            }
         }
 
         #[test]
-        fn a_first_saved_round_has_nothing_to_compare() {
-            assert!(progress(None, open(3, 4)));
+        fn the_same_ids_in_any_order_are_the_same_findings() {
+            assert!(open(&["f1", "f2"]).same_findings_as(&open(&["f1", "f2"])));
+            assert!(open(&["f2", "f1"]).same_findings_as(&open(&["f1", "f2"])));
         }
 
         #[test]
-        fn a_saved_rounds_open_pair_is_what_is_compared() {
-            let earlier =
-                parse(file(10, Some("none"), &["F1"], Some(&last("open", 1, (1, 2)))).as_bytes())
-                    .unwrap()
-                    .last
-                    .unwrap();
-            assert!(progress(Some(earlier.open), open(1, 1)));
-            assert!(!progress(Some(earlier.open), open(1, 2)));
+        fn different_fewer_or_added_ids_are_not_the_same_findings() {
+            assert!(!open(&["f5", "f6"]).same_findings_as(&open(&["f1", "f2"])));
+            assert!(!open(&["f2"]).same_findings_as(&open(&["f1", "f2"])));
+            assert!(!open(&["f1", "f3"]).same_findings_as(&open(&["f1"])));
+        }
+
+        #[test]
+        fn a_round_with_no_ids_is_never_the_same_findings() {
+            assert!(!open(&[]).same_findings_as(&open(&[])));
+            assert!(!open(&["f1"]).same_findings_as(&open(&[])));
+            assert!(!open(&[]).same_findings_as(&open(&["f1"])));
+        }
+
+        #[test]
+        fn a_saved_rounds_ids_are_what_is_compared() {
+            let earlier = parse(
+                file(
+                    10,
+                    Some("none"),
+                    &[
+                        "F1 | blocker | - | t | fix: f",
+                        "F2 | action | - | u | fix: g",
+                    ],
+                    Some(&last("open", 1, (1, 1))),
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+            .last
+            .unwrap();
+            assert!(open(&["F2", "F1"]).same_findings_as(&earlier.open));
+            assert!(!open(&["F2"]).same_findings_as(&earlier.open));
         }
     }
 
@@ -1126,7 +1204,7 @@ mod tests {
                     Some(&last("open", 2, (1, 0)))
                 )),
                 Some(Outcome::Findings {
-                    saved: saved("open", 2, (1, 0)),
+                    saved: saved_with("open", 2, (1, 0), &["F1"]),
                     findings: vec!["F1".to_string()],
                 })
             );
