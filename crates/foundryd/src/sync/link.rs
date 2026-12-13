@@ -1290,6 +1290,125 @@ mod tests {
         drop(recv);
         assert!(!beat(&send, &open), "a closed queue did not end the link");
     }
+
+    mod arrived_as_sent {
+        use foundry_proto::factory::{
+            AccountRecord, AccountStatus, FactoryBody, FactoryRecord, IdentityKey, Plan, Provider,
+        };
+        use foundry_proto::ids::{AccountId, ProjectId, WorkspaceId};
+        use foundry_proto::record::{Record, Workspace};
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        fn account(owner: MachineId) -> Value {
+            let mut record = serde_json::to_value(FactoryRecord {
+                owner,
+                version: 1,
+                body: FactoryBody::Account(AccountRecord {
+                    id: AccountId::random(),
+                    owner,
+                    provider: Provider::Claude,
+                    identity: IdentityKey::new("org-1", "tom@example.com"),
+                    email: "tom@example.com".into(),
+                    plan: Plan::default(),
+                    directory: "/home/tom/.foundry/accounts/a".into(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                }),
+            })
+            .unwrap();
+            record["body"]["status"] = json!("disabled");
+            record
+        }
+
+        fn frame(records: Vec<Value>) -> String {
+            json!({"type": "factory_records", "protocol": PROTOCOL, "records": records}).to_string()
+        }
+
+        fn stored(link: &Dialed, table: &str) -> Vec<String> {
+            let conn = rusqlite::Connection::open(link._data.path().join("foundry.db")).unwrap();
+            let mut rows = conn
+                .prepare(&format!("SELECT record FROM {table}"))
+                .unwrap();
+            rows.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_factory_message_a_peer_sends_is_stored_as_its_records_arrived() {
+            let peer = MachineId::random();
+            let mut link = Dialed::new(|me| vec![me], peer).await;
+            assert!(link.accepted().await, "the link was refused");
+            let record = account(peer);
+
+            link.theirs
+                .send
+                .send(frame(vec![record.clone()]))
+                .await
+                .unwrap();
+
+            until("the account was not stored", || {
+                !stored(&link, "factory_records").is_empty()
+            })
+            .await;
+            let raw = stored(&link, "factory_records");
+            assert_eq!(raw.len(), 1);
+            assert_eq!(serde_json::from_str::<Value>(&raw[0]).unwrap(), record);
+            assert!(raw[0].contains(r#""status":"disabled""#), "{}", raw[0]);
+        }
+
+        #[tokio::test]
+        async fn a_factory_message_this_build_cannot_read_stops_only_the_factory_records() {
+            let peer = MachineId::random();
+            let mut link = Dialed::new(|me| vec![me], peer).await;
+            assert!(link.accepted().await, "the link was refused");
+            let later = json!({"owner": peer, "version": 1, "kind": "later_kind", "body": {}});
+            let workspace = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: vec![AnyRecord::Workspace(Record {
+                    owner: peer,
+                    version: 1,
+                    deleted: false,
+                    body: Workspace {
+                        id: WorkspaceId::random(),
+                        project: ProjectId(uuid::Uuid::from_u128(1)),
+                        name: "fix login".into(),
+                        branch: "fix-login".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })],
+            };
+
+            for text in [
+                frame(vec![later]),
+                frame(vec![account(peer)]),
+                serde_json::to_string(&workspace).unwrap(),
+            ] {
+                link.theirs.send.send(text).await.unwrap();
+            }
+
+            until(
+                "the records after the factory message were not taken",
+                || !stored(&link, "records").is_empty(),
+            )
+            .await;
+            assert!(
+                stored(&link, "factory_records").is_empty(),
+                "a factory record was taken after one that could not be read"
+            );
+            assert!(
+                link.next().await.is_some(),
+                "the link closed instead of sending"
+            );
+            assert!(!link.accepting.is_finished());
+        }
+    }
 }
 
 #[cfg(test)]
