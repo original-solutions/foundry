@@ -3289,6 +3289,7 @@ async fn ui_router(
             ),
             machine_settings: machine_settings::bare(&api, reader),
             machine_priority: machine_priority::router(coordinator.clone(), store.clone()),
+            accounts: accounts::router(coordinator.clone(), store.clone()),
             factory: factory::view_router(factory::View {
                 store: store.clone(),
                 peers,

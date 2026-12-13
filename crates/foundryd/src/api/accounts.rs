@@ -1,12 +1,174 @@
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use foundry_proto::factory::{IdentityKey, Provider};
+use foundry_proto::settings::{Edit, SessionDefaults};
+use serde::Deserialize;
 
+use super::{ApiError, Body, edit_status, on_store};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
-pub fn router(_coordinator: Arc<Coordinator>, _store: Arc<Mutex<Store>>) -> Router {
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+struct Accounts {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
+        .route("/api/accounts/order", post(order))
+        .route("/api/accounts/disable", post(disable))
+        .route("/api/accounts/enable", post(enable))
+        .route("/api/accounts/remove", post(remove))
+        .route("/api/accounts/defaults", post(defaults))
+        .with_state(Arc::new(Accounts { coordinator, store }))
+}
+
+#[derive(Deserialize)]
+struct Order {
+    provider: Provider,
+    order: Vec<IdentityKey>,
+}
+
+#[derive(Deserialize)]
+struct One {
+    provider: Provider,
+    identity: IdentityKey,
+}
+
+fn bad(message: String) -> ApiError {
+    ApiError::Rejected(StatusCode::BAD_REQUEST, message)
+}
+
+fn known(provider: Provider) -> Result<Provider, ApiError> {
+    if provider == Provider::Unknown {
+        return Err(bad("no provider this build knows is named".to_owned()));
+    }
+    Ok(provider)
+}
+
+fn done() -> Response {
+    StatusCode::OK.into_response()
+}
+
+impl Accounts {
+    async fn send(&self, edit: Edit) -> Result<(), ApiError> {
+        self.coordinator
+            .edit(edit)
+            .await
+            .map(|_| ())
+            .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))
+    }
+
+    async fn disabled(&self, provider: Provider, identity: &IdentityKey) -> Result<bool, ApiError> {
+        let identity = identity.clone();
+        Ok(on_store(&self.store, move |store| {
+            Ok(store
+                .settings()?
+                .accounts
+                .providers
+                .get(&provider)
+                .is_some_and(|held| held.disabled.contains(&identity)))
+        })
+        .await?)
+    }
+}
+
+async fn order(
+    State(accounts): State<Arc<Accounts>>,
+    Body(wanted): Body<Order>,
+) -> Result<Response, ApiError> {
+    let provider = known(wanted.provider)?;
+    for (at, identity) in wanted.order.iter().enumerate() {
+        if wanted.order[..at].contains(identity) {
+            return Err(bad(format!("{} is in the order twice", identity.as_str())));
+        }
+    }
+    accounts
+        .send(Edit::SetAccountOrder {
+            provider,
+            order: wanted.order,
+        })
+        .await?;
+    Ok(done())
+}
+
+async fn disable(
+    State(accounts): State<Arc<Accounts>>,
+    Body(wanted): Body<One>,
+) -> Result<Response, ApiError> {
+    accounts
+        .send(Edit::DisableAccount {
+            provider: known(wanted.provider)?,
+            identity: wanted.identity,
+            disabled: true,
+        })
+        .await?;
+    Ok(done())
+}
+
+async fn enable(
+    State(accounts): State<Arc<Accounts>>,
+    Body(wanted): Body<One>,
+) -> Result<Response, ApiError> {
+    let provider = known(wanted.provider)?;
+    if accounts.disabled(provider, &wanted.identity).await? {
+        accounts
+            .send(Edit::DisableAccount {
+                provider,
+                identity: wanted.identity,
+                disabled: false,
+            })
+            .await?;
+    }
+    Ok(done())
+}
+
+async fn remove(
+    State(accounts): State<Arc<Accounts>>,
+    Body(wanted): Body<One>,
+) -> Result<Response, ApiError> {
+    let provider = known(wanted.provider)?;
+    accounts
+        .send(Edit::RemoveAccount {
+            provider,
+            identity: wanted.identity.clone(),
+            removed: true,
+        })
+        .await?;
+    if accounts.disabled(provider, &wanted.identity).await? {
+        accounts
+            .send(Edit::DisableAccount {
+                provider,
+                identity: wanted.identity,
+                disabled: false,
+            })
+            .await?;
+    }
+    Ok(done())
+}
+
+async fn defaults(
+    State(accounts): State<Arc<Accounts>>,
+    Body(wanted): Body<SessionDefaults>,
+) -> Result<Response, ApiError> {
+    known(wanted.known_provider().unwrap_or(Provider::Unknown))?;
+    if wanted.model.trim().is_empty() {
+        return Err(bad("the model is empty".to_owned()));
+    }
+    if !EFFORTS.contains(&wanted.effort.as_str()) {
+        return Err(bad(format!("the effort is none of {}", EFFORTS.join(", "))));
+    }
+    accounts
+        .send(Edit::SetAccountDefaults { defaults: wanted })
+        .await?;
+    Ok(done())
 }
 
 #[cfg(test)]
