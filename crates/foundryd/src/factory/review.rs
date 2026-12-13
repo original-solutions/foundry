@@ -262,6 +262,26 @@ const POSTED_STATE: &str = "<!-- review-gate-v2:state ";
 const POSTED_STATE_END: &str = " -->";
 const POSTED_HANDED_OFF: &str = "<!-- review-gate-v2:handed-off -->";
 
+#[cfg(test)]
+pub(crate) fn posted_state_block(state: &serde_json::Value) -> String {
+    format!(
+        "{POSTED_STATE}{}{POSTED_STATE_END}\n",
+        crate::base64::encode(state.to_string().as_bytes())
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn posted_round_state(status: &str, score: i64, head: &str) -> serde_json::Value {
+    serde_json::json!({
+        "round": 2,
+        "head": head,
+        "tool_version": "2.0",
+        "findings": [],
+        "score": score,
+        "status": status,
+    })
+}
+
 fn last_state_block(body: &str) -> Option<&str> {
     let mut last = None;
     let mut rest = body;
@@ -1145,28 +1165,11 @@ mod tests {
 
     mod posted_round {
         use super::*;
+        use super::{posted_round_state as round, posted_state_block as block};
         use crate::factory::github::IssueComment;
         use serde_json::json;
 
         const POSTER: &str = "softfac-app[bot]";
-
-        fn block(state: &serde_json::Value) -> String {
-            format!(
-                "<!-- review-gate-v2:state {} -->\n",
-                crate::base64::encode(state.to_string().as_bytes())
-            )
-        }
-
-        fn round(status: &str, score: i64, head: &str) -> serde_json::Value {
-            json!({
-                "round": 2,
-                "head": head,
-                "tool_version": "2.0",
-                "findings": [],
-                "score": score,
-                "status": status,
-            })
-        }
 
         fn report(blocks: &[serde_json::Value]) -> String {
             let mut body = format!(

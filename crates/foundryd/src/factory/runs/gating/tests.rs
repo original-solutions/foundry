@@ -12818,18 +12818,12 @@ mod review_session {
         }
 
         pub(super) fn posts_round(&mut self, author: &str, status: &str, score: i64, head: &str) {
-            let state = json!({
-                "round": 1,
-                "head": head,
-                "tool_version": "2.0",
-                "findings": [],
-                "score": score,
-                "status": status,
-            });
             let body = format!(
-                "{}\nscore **{score}/5** · {status}\n\n<!-- review-gate-v2:state {} -->\n",
+                "{}\nscore **{score}/5** · {status}\n\n{}",
                 crate::factory::review::POSTED_MARKER,
-                crate::base64::encode(state.to_string().as_bytes())
+                crate::factory::review::posted_state_block(
+                    &crate::factory::review::posted_round_state(status, score, head)
+                )
             );
             match self.posted.filter(|_| author == BOT) {
                 Some(id) => self.rig.sim.edit_comment(id, &body),
@@ -15838,8 +15832,13 @@ mod gate_session_review {
         assert!(try_go(&flow.rig, &flow.run).is_err());
         assert_eq!(check_reads(&flow.hub), before + 1);
         assert!(!ready(&flow));
+        assert!(has_step(&flow.rig, &flow.run, "review-passed"));
+        let head = flow.head.clone();
+        flow.posts_round("softfac-app[bot]", "open", 4, &head);
         assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
         assert_eq!(check_reads(&flow.hub), before + 2);
+        assert!(!has_step(&flow.rig, &flow.run, "gate-unseen"));
+        assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
     }
 
     #[test]
