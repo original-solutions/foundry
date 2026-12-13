@@ -38,6 +38,8 @@ use crate::secrets::{self, Secrets, SecretsError};
 /// The variable the askpass script reads the token from. It is set on one child only.
 pub const TOKEN_VAR: &str = "FOUNDRY_GIT_TOKEN";
 
+pub const GH_TOKEN_VAR: &str = "GH_TOKEN";
+
 const PROTOCOL_VAR: &str = "GIT_ALLOW_PROTOCOL";
 
 const LOCAL_REMOTE_PROTOCOLS: &str = "https:file";
@@ -386,7 +388,7 @@ pub fn helpers_off_env() -> Vec<(String, String)> {
         ("GIT_CONFIG_PARAMETERS", ""),
         ("GIT_ASKPASS", ""),
         ("SSH_ASKPASS", ""),
-        ("GH_TOKEN", ""),
+        (GH_TOKEN_VAR, ""),
         ("GITHUB_TOKEN", ""),
         ("GH_ENTERPRISE_TOKEN", ""),
         ("GITHUB_ENTERPRISE_TOKEN", ""),

@@ -1491,4 +1491,37 @@ mod git_auth_owners {
             );
         }
     }
+
+    const GH_TOKEN_SPELLERS: &[(&str, usize, &str)] = &[
+        (
+            "factory/messages.rs",
+            2,
+            "the factory brief's sentences tell the agent Foundry set the variable and never to set it",
+        ),
+        ("git_auth.rs", 1, "GH_TOKEN_VAR"),
+    ];
+
+    #[test]
+    fn only_git_auth_names_the_gh_token_variable() {
+        let found: BTreeMap<String, usize> = production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                let n = production_strings(&source)
+                    .iter()
+                    .filter(|text| text.contains("GH_TOKEN"))
+                    .count();
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        let pinned: BTreeMap<String, usize> = GH_TOKEN_SPELLERS
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            found, pinned,
+            "name the variable gh reads its token from with git_auth::GH_TOKEN_VAR"
+        );
+    }
 }

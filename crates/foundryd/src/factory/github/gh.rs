@@ -887,7 +887,7 @@ impl GhCli {
         let mut command = Command::new(&self.program);
         command
             .args(args)
-            .env("GH_TOKEN", &self.token)
+            .env(crate::git_auth::GH_TOKEN_VAR, &self.token)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             // Another host or token in the daemon's environment would act as someone else.
