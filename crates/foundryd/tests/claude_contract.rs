@@ -2151,7 +2151,7 @@ mod optional_gateway {
         "ANTHROPIC_API_KEY",
     ];
 
-    fn contract() -> bool {
+    pub(super) fn contract() -> bool {
         let on = std::env::var("FOUNDRY_CONTRACT").as_deref() == Ok("1");
         if !on {
             eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
@@ -2159,7 +2159,7 @@ mod optional_gateway {
         on
     }
 
-    fn auth_status(config: Option<&Path>) -> (Value, Option<i32>) {
+    pub(super) fn auth_status(config: Option<&Path>) -> (Value, Option<i32>) {
         let mut command = Command::new("claude");
         command
             .args(["auth", "status", "--json"])
@@ -2240,6 +2240,137 @@ mod optional_gateway {
         };
 
         run.wait_for(0, "SessionStart", STARTUP);
+    }
+}
+
+mod account_directories {
+    use super::optional_gateway::{auth_status, contract};
+    use super::*;
+
+    const ACCOUNT_A: &str = "FOUNDRY_CONTRACT_ACCOUNT_A";
+    const ACCOUNT_B: &str = "FOUNDRY_CONTRACT_ACCOUNT_B";
+
+    struct Identity {
+        email: String,
+        org_id: String,
+    }
+
+    fn masked(email: &str) -> String {
+        match email.rsplit_once('@') {
+            Some((_, domain)) => format!("***@{domain}"),
+            None => "***".to_string(),
+        }
+    }
+
+    fn account(variable: &str) -> Option<PathBuf> {
+        match std::env::var_os(variable) {
+            Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+            _ => {
+                eprintln!(
+                    "claude_contract: skipped, {variable} does not name a signed-in Claude Code config directory"
+                );
+                None
+            }
+        }
+    }
+
+    fn field(answer: &Value, name: &str) -> Option<String> {
+        answer
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
+    fn signed_in(variable: &str, dir: &Path) -> Identity {
+        assert!(dir.is_dir(), "{variable} does not name a directory");
+        let (answer, _) = auth_status(Some(dir));
+        assert_eq!(
+            answer.get("loggedIn"),
+            Some(&Value::Bool(true)),
+            "{variable}: loggedIn is {:?}",
+            answer.get("loggedIn")
+        );
+        let email = field(&answer, "email")
+            .unwrap_or_else(|| panic!("{variable}: `auth status --json` reports no email"));
+        let org_id = field(&answer, "orgId").unwrap_or_else(|| {
+            panic!(
+                "{variable}: `auth status --json` reports no orgId for {}",
+                masked(&email)
+            )
+        });
+        eprintln!(
+            "claude_contract: {variable} is signed in as {}",
+            masked(&email)
+        );
+        Identity { email, org_id }
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1, FOUNDRY_CONTRACT_ACCOUNT_A and --ignored"]
+    fn a_signed_in_account_directory_reports_logged_in_with_an_email_and_an_org_id() {
+        if !contract() {
+            return;
+        }
+        let Some(a) = account(ACCOUNT_A) else {
+            return;
+        };
+        signed_in(ACCOUNT_A, &a);
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1, both FOUNDRY_CONTRACT_ACCOUNT_ variables and --ignored"]
+    fn two_account_directories_on_one_machine_report_two_identities() {
+        if !contract() {
+            return;
+        }
+        let (a, b) = (account(ACCOUNT_A), account(ACCOUNT_B));
+        let (Some(a), Some(b)) = (a, b) else {
+            return;
+        };
+        assert_ne!(
+            a.canonicalize().unwrap_or_else(|_| a.clone()),
+            b.canonicalize().unwrap_or_else(|_| b.clone()),
+            "{ACCOUNT_A} and {ACCOUNT_B} name one directory"
+        );
+        let first = signed_in(ACCOUNT_A, &a);
+        let second = signed_in(ACCOUNT_B, &b);
+        assert!(
+            first.email != second.email || first.org_id != second.org_id,
+            "both directories report one identity: {} in one organisation",
+            masked(&first.email)
+        );
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_directory_with_no_sign_in_reports_logged_out_with_no_identity() {
+        if !contract() {
+            return;
+        }
+        let fresh = tempfile::tempdir().unwrap();
+        let (answer, _) = auth_status(Some(fresh.path()));
+        assert_eq!(
+            answer.get("loggedIn"),
+            Some(&Value::Bool(false)),
+            "loggedIn is {:?}",
+            answer.get("loggedIn")
+        );
+        if let Some(email) = field(&answer, "email") {
+            panic!("a fresh directory reports the email {}", masked(&email));
+        }
+        assert!(
+            field(&answer, "orgId").is_none(),
+            "a fresh directory reports an orgId"
+        );
+    }
+
+    #[test]
+    fn the_printed_email_hides_its_local_part() {
+        assert_eq!(masked("jane.doe@example.com"), "***@example.com");
+        assert_eq!(masked("a@b@example.com"), "***@example.com");
+        assert_eq!(masked("no-at-sign"), "***");
+        assert_eq!(masked(""), "***");
     }
 }
 
