@@ -151,6 +151,7 @@ use crate::terminals::Terminals;
 use crate::workspaces::WorkspaceError;
 use crate::workspaces::Workspaces;
 
+pub mod accounts;
 mod actions;
 pub mod assets;
 pub mod attention;

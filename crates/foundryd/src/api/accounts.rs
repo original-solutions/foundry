@@ -1,0 +1,515 @@
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+
+use crate::coordinator::Coordinator;
+use crate::store::Store;
+
+pub fn router(_coordinator: Arc<Coordinator>, _store: Arc<Mutex<Store>>) -> Router {
+    Router::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::io;
+    use std::time::Duration;
+
+    use foundry_proto::factory::{IdentityKey, Provider};
+    use foundry_proto::hex::Hex;
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL, PeerMessage};
+    use foundry_proto::settings::{Machine, ProviderAccounts, SessionDefaults, SharedSettings};
+    use futures::future::BoxFuture;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+    use crate::sync::{Conn, Dialer, Peers};
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+            Box::pin(async { Err(io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    struct Served {
+        _data: tempfile::TempDir,
+        store: Arc<Mutex<Store>>,
+        peers: Peers,
+        coordinator: Arc<Coordinator>,
+        addr: std::net::SocketAddr,
+        _server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Served {
+        async fn new(settings: impl FnOnce(MachineId, &mut SharedSettings)) -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.machines.push(machine(me, "studio", "100.64.0.1"));
+            settings(me, &mut held);
+            store.apply_settings(held).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            peers.coordinate(coordinator.clone());
+            let app = router(coordinator.clone(), store.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self {
+                _data: data,
+                store,
+                peers,
+                coordinator,
+                addr,
+                _server: server,
+            }
+        }
+
+        fn settings(&self) -> SharedSettings {
+            self.store.lock().unwrap().settings().unwrap()
+        }
+
+        fn claude(&self) -> ProviderAccounts {
+            self.settings()
+                .accounts
+                .providers
+                .get(&Provider::Claude)
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        async fn hear(&self, peer: MachineId) {
+            let (ours, theirs) = Conn::pair();
+            let accepting = tokio::spawn({
+                let peers = self.peers.clone();
+                async move { peers.accept(ours).await }
+            });
+            let hello = PeerMessage::Hello {
+                protocol: PROTOCOL,
+                machine: peer,
+                versions: BTreeMap::new(),
+                factory_versions: BTreeMap::new(),
+            };
+            let nothing = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: Vec::new(),
+            };
+            for message in [hello, nothing] {
+                theirs
+                    .send
+                    .send(serde_json::to_string(&message).unwrap())
+                    .await
+                    .unwrap();
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !self.peers.online().contains(&peer) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the peer was not heard"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            drop(theirs);
+            accepting.await.unwrap();
+        }
+
+        async fn post(&self, path: &str, body: &Value) -> (u16, String) {
+            let body = body.to_string();
+            let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                self.addr,
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                .await
+                .expect("the route answers in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            (
+                head.split(' ').nth(1).unwrap().parse().unwrap(),
+                body.to_owned(),
+            )
+        }
+    }
+
+    fn machine(id: MachineId, name: &str, address: &str) -> Machine {
+        Machine {
+            id,
+            name: name.into(),
+            address: address.into(),
+            key: Hex::default(),
+        }
+    }
+
+    fn who(n: u8) -> IdentityKey {
+        IdentityKey::new("acme", &format!("dev{n}@acme.dev"))
+    }
+
+    fn set_of(ns: &[u8]) -> BTreeSet<IdentityKey> {
+        ns.iter().map(|n| who(*n)).collect()
+    }
+
+    fn holding(accounts: ProviderAccounts) -> impl FnOnce(MachineId, &mut SharedSettings) {
+        move |_, settings| {
+            settings
+                .accounts
+                .providers
+                .insert(Provider::Claude, accounts);
+        }
+    }
+
+    fn one(n: u8) -> Value {
+        json!({ "provider": "claude", "identity": who(n) })
+    }
+
+    fn error_of(body: &str) -> String {
+        let json: Value = serde_json::from_str(body).unwrap();
+        json["error"].as_str().unwrap().to_owned()
+    }
+
+    mod order {
+        use super::*;
+
+        #[tokio::test]
+        async fn an_order_replaces_the_held_one_and_answers_200() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1), who(2)],
+                ..ProviderAccounts::default()
+            }))
+            .await;
+            let seq = served.settings().seq;
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/order",
+                    &json!({ "provider": "claude", "order": [who(3), who(1)] }),
+                )
+                .await;
+
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(served.claude().order, vec![who(3), who(1)]);
+            assert!(served.settings().seq > seq);
+        }
+
+        #[tokio::test]
+        async fn an_identity_listed_twice_is_400_and_nothing_is_sent() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1)],
+                ..ProviderAccounts::default()
+            }))
+            .await;
+            let before = served.settings();
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/order",
+                    &json!({ "provider": "claude", "order": [who(2), who(1), who(2)] }),
+                )
+                .await;
+
+            assert_eq!(status, 400, "{body}");
+            assert!(error_of(&body).contains(who(2).as_str()), "{body}");
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
+        async fn a_provider_this_build_does_not_know_is_400_and_nothing_is_sent() {
+            let served = Served::new(|_, _| {}).await;
+            let before = served.settings();
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/order",
+                    &json!({ "provider": "codex", "order": [who(1)] }),
+                )
+                .await;
+
+            assert_eq!(status, 400, "{body}");
+            assert_eq!(served.settings(), before);
+        }
+    }
+
+    mod sets {
+        use super::*;
+
+        #[tokio::test]
+        async fn disable_adds_the_identity_to_disabled_and_answers_200() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1), who(2)],
+                disabled: set_of(&[1]),
+                ..ProviderAccounts::default()
+            }))
+            .await;
+
+            let (status, body) = served.post("/api/accounts/disable", &one(2)).await;
+
+            assert_eq!(status, 200, "{body}");
+            let held = served.claude();
+            assert_eq!(held.disabled, set_of(&[1, 2]));
+            assert_eq!(held.order, vec![who(1), who(2)]);
+            assert!(held.removed.is_empty());
+        }
+
+        #[tokio::test]
+        async fn enable_takes_the_identity_out_of_disabled_and_answers_200() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1), who(2)],
+                disabled: set_of(&[1, 2]),
+                ..ProviderAccounts::default()
+            }))
+            .await;
+
+            let (status, body) = served.post("/api/accounts/enable", &one(1)).await;
+
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(served.claude().disabled, set_of(&[2]));
+        }
+
+        #[tokio::test]
+        async fn enable_of_an_identity_that_is_not_disabled_is_a_no_op_answered_200() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1), who(2)],
+                disabled: set_of(&[2]),
+                ..ProviderAccounts::default()
+            }))
+            .await;
+            let before = served.settings();
+
+            for n in [1, 9] {
+                let (status, body) = served.post("/api/accounts/enable", &one(n)).await;
+                assert_eq!(status, 200, "{n}: {body}");
+            }
+
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
+        async fn remove_adds_the_identity_to_removed_and_takes_it_out_of_disabled() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1), who(2)],
+                disabled: set_of(&[1, 2]),
+                ..ProviderAccounts::default()
+            }))
+            .await;
+
+            let (status, body) = served.post("/api/accounts/remove", &one(1)).await;
+
+            assert_eq!(status, 200, "{body}");
+            let held = served.claude();
+            assert_eq!(held.removed, set_of(&[1]));
+            assert_eq!(held.disabled, set_of(&[2]));
+        }
+
+        #[tokio::test]
+        async fn remove_of_an_identity_that_is_not_disabled_adds_it_to_removed() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1)],
+                removed: set_of(&[3]),
+                ..ProviderAccounts::default()
+            }))
+            .await;
+
+            let (status, body) = served.post("/api/accounts/remove", &one(1)).await;
+
+            assert_eq!(status, 200, "{body}");
+            let held = served.claude();
+            assert_eq!(held.removed, set_of(&[1, 3]));
+            assert!(held.disabled.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_provider_this_build_does_not_know_is_400_on_each_and_nothing_is_sent() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1)],
+                disabled: set_of(&[1]),
+                ..ProviderAccounts::default()
+            }))
+            .await;
+            let before = served.settings();
+
+            for path in [
+                "/api/accounts/disable",
+                "/api/accounts/enable",
+                "/api/accounts/remove",
+            ] {
+                let (status, body) = served
+                    .post(path, &json!({ "provider": "codex", "identity": who(1) }))
+                    .await;
+                assert_eq!(status, 400, "{path}: {body}");
+            }
+
+            assert_eq!(served.settings(), before);
+        }
+    }
+
+    mod defaults {
+        use super::*;
+
+        fn wanted(provider: &str, model: &str, effort: &str) -> Value {
+            json!({ "provider": provider, "model": model, "effort": effort })
+        }
+
+        #[tokio::test]
+        async fn defaults_are_set_with_any_model_text_and_answer_200() {
+            let served = Served::new(|_, _| {}).await;
+
+            for effort in ["low", "medium", "high", "xhigh", "max"] {
+                let (status, body) = served
+                    .post(
+                        "/api/accounts/defaults",
+                        &wanted("claude", "claude-sonnet-5-5[1m]", effort),
+                    )
+                    .await;
+                assert_eq!(status, 200, "{effort}: {body}");
+                assert_eq!(
+                    served.settings().accounts.defaults,
+                    Some(SessionDefaults {
+                        provider: "claude".into(),
+                        model: "claude-sonnet-5-5[1m]".into(),
+                        effort: effort.into(),
+                    })
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn an_effort_outside_the_five_is_400_and_nothing_is_sent() {
+            let served = Served::new(|_, _| {}).await;
+            let before = served.settings();
+
+            for effort in ["", "High", "ultra", " high"] {
+                let (status, body) = served
+                    .post("/api/accounts/defaults", &wanted("claude", "opus", effort))
+                    .await;
+                assert_eq!(status, 400, "{effort:?}: {body}");
+            }
+
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
+        async fn an_empty_model_is_400_and_nothing_is_sent() {
+            let served = Served::new(|_, _| {}).await;
+            let before = served.settings();
+
+            for model in ["", "   "] {
+                let (status, body) = served
+                    .post("/api/accounts/defaults", &wanted("claude", model, "high"))
+                    .await;
+                assert_eq!(status, 400, "{model:?}: {body}");
+            }
+
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
+        async fn a_provider_this_build_does_not_know_is_400_and_nothing_is_sent() {
+            let served = Served::new(|_, _| {}).await;
+            let before = served.settings();
+
+            let (status, body) = served
+                .post("/api/accounts/defaults", &wanted("codex", "opus", "high"))
+                .await;
+
+            assert_eq!(status, 400, "{body}");
+            assert_eq!(served.settings(), before);
+        }
+    }
+
+    mod coordinator {
+        use super::*;
+
+        fn every_route() -> Vec<(&'static str, Value)> {
+            vec![
+                (
+                    "/api/accounts/order",
+                    json!({ "provider": "claude", "order": [who(2), who(1)] }),
+                ),
+                ("/api/accounts/disable", one(2)),
+                ("/api/accounts/enable", one(1)),
+                ("/api/accounts/remove", one(1)),
+                (
+                    "/api/accounts/defaults",
+                    json!({ "provider": "claude", "model": "opus", "effort": "max" }),
+                ),
+            ]
+        }
+
+        async fn acted_by(peer: MachineId) -> Served {
+            Served::new(move |me, settings| {
+                settings
+                    .machines
+                    .push(machine(peer, "trilogy-mac", "100.64.0.2"));
+                settings.priority = vec![peer, me];
+                settings.accounts.providers.insert(
+                    Provider::Claude,
+                    ProviderAccounts {
+                        order: vec![who(1), who(2)],
+                        disabled: set_of(&[1]),
+                        ..ProviderAccounts::default()
+                    },
+                );
+            })
+            .await
+        }
+
+        #[tokio::test]
+        async fn each_route_answers_503_when_the_acting_machine_is_older_and_stores_nothing() {
+            let peer = MachineId::random();
+            let served = acted_by(peer).await;
+            served.hear(peer).await;
+            served
+                .coordinator
+                .take_settings(peer, ACCOUNTS_SINCE - 1, served.settings())
+                .await
+                .unwrap();
+            let before = served.settings();
+
+            for (path, request) in every_route() {
+                let (status, body) = served.post(path, &request).await;
+                assert_eq!(status, 503, "{path}: {body}");
+                let error = error_of(&body);
+                assert!(error.contains(&peer.to_string()), "{path}: {error}");
+                assert!(
+                    error.contains(&format!("protocol {}", ACCOUNTS_SINCE - 1)),
+                    "{path}: {error}"
+                );
+            }
+
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
+        async fn each_route_answers_503_when_the_acting_machine_is_unreachable() {
+            let peer = MachineId::random();
+            let served = acted_by(peer).await;
+            served.hear(peer).await;
+            let before = served.settings();
+
+            for (path, request) in every_route() {
+                let (status, body) = served.post(path, &request).await;
+                assert_eq!(status, 503, "{path}: {body}");
+                assert!(
+                    error_of(&body).contains(&peer.to_string()),
+                    "{path}: {body}"
+                );
+            }
+
+            assert_eq!(served.settings(), before);
+        }
+    }
+}
