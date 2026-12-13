@@ -395,6 +395,26 @@ test("a test whose page makes a request the fixture does not answer fails when i
   await page.evaluate((api) => fetch(api).catch(() => undefined), `${appUrl()}/api/not-in-the-fixture`);
 });
 
+test("the fixture's terminal bytes draw the reference's live tail, line for line and colour for colour", () => {
+  const html = readFileSync(path.join(references, "peek-v1.html"), "utf8");
+  const tail = [...html.matchAll(/data-pencil-name="Tail Line"\s+style='[^']*?color: (#[0-9A-Fa-f]{6});[^']*'\s*>\s*([^<]*?)\s*</g)].map(([, color, text]) => ({ color: color.toLowerCase(), text }));
+  const css = readFileSync(path.resolve(import.meta.dirname, "../src/flow/flow.css"), "utf8");
+  const plain = /--flow-term-text: (#[0-9A-Fa-f]{6});/.exec(css)?.[1].toLowerCase();
+  const esc = String.fromCharCode(27);
+  const lines = fixture.terminal.bytes
+    .replace(`${esc}[?25l`, "")
+    .split("\r\n")
+    .map((line) => {
+      if (!line.startsWith(`${esc}[38;2;`)) return { color: plain, text: line };
+      const [sgr, text] = line.slice(`${esc}[38;2;`.length).split("m", 2);
+      expect(line.endsWith(`${esc}[0m`), `the colour on ${JSON.stringify(text)} ends at its line`).toBe(true);
+      const hex = sgr.split(";").map((n) => Number(n).toString(16).padStart(2, "0"));
+      return { color: `#${hex.join("")}`, text: line.slice(`${esc}[38;2;${sgr}m`.length, -`${esc}[0m`.length) };
+    });
+  expect(tail, "the reference's Tail Line rows").toHaveLength(4);
+  expect(lines, "the fixture's terminal lines, with the colour each draws in").toEqual(tail);
+});
+
 test("the factory read answers each project's status from the one copy the events socket sends", async ({ page }) => {
   const board = structuredClone(fixture);
   board.factory[0].typical_minutes = 999;

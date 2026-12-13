@@ -293,6 +293,15 @@ describe("flow peek workspace", () => {
     expect(shell.querySelector("[data-icon=square-terminal]")).not.toBeNull();
   });
 
+  it("draws every row's name in flow-text, a shell's included, with no state dot, as the export's peek does", async () => {
+    await peek(placed());
+    const [session, shell] = rows();
+    expect(within(session).getByText("claude").className).toContain("text-(--flow-text)");
+    expect(within(shell).getByText("shell").className).toContain("text-(--flow-text)");
+    expect(within(shell).getByText("shell").className).not.toContain("text-(--flow-muted)");
+    expect(shell.querySelector("[data-dot]")).toBeNull();
+  });
+
   it("starts with the most urgent row expanded on the live terminal in Flow type, with Attach", async () => {
     const waiting = sessionRow("waiting_for_you", { terminal: "t3", session: "s3" });
     await peek(placed({ terminals: [sessionRow("working"), shellRow("running"), waiting], lead: waiting }));
@@ -431,6 +440,13 @@ describe("flow peek footer", () => {
     const { drawer } = await peek(placed());
     expect(within(drawer).getByRole("link", { name: "Open workspace" }).getAttribute("href")).toBe("/terminals/t1");
     expect(within(drawer).getByText("space peek · ↵ open · J/K next card")).toBeDefined();
+  });
+
+  it("sets the key hint in the flow hint font token", async () => {
+    const { drawer } = await peek(placed());
+    const hint = within(drawer).getByText("space peek · ↵ open · J/K next card");
+    expect(hint.className.split(/\s+/)).toContain("font-flow-hint");
+    expect(hint.className).not.toContain("JetBrains_Mono");
   });
 
   it("shows Stop with today's confirm for a live run", async () => {

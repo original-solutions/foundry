@@ -326,6 +326,21 @@ describe("need you strokes", () => {
     expect(card.className).toContain("outline-(--flow-border)");
     expect(card.className).not.toContain("outline-(--flow-err-line)");
   });
+
+  it("draws a selected err card with the 1.5 px accent stroke in place of the err line, and keeps its reason err", async () => {
+    fakeDaemon({});
+    await renderApp(
+      <Shell.Provider value={noShell}>
+        <FlowCard card={sessionCard("stuck", [])} now={NOW} projects={projects} machines={[]} typical={undefined} selected />
+      </Shell.Provider>,
+      "/flow",
+    );
+    const card = screen.getByRole("article");
+    expect(card.className).toContain("outline-[1.5px]");
+    expect(card.className).toContain("outline-(--flow-accent)");
+    expect(card.className).not.toContain("outline-(--flow-err-line)");
+    expect(reasonOf(card)?.className).toContain("text-(--flow-err)");
+  });
 });
 
 describe("need you actions", () => {

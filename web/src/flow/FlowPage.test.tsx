@@ -195,6 +195,13 @@ describe("flow page", () => {
     expect(screen.getByText("↵ start")).toBeDefined();
   });
 
+  it("sets the New task box's start hint in the flow hint font token", async () => {
+    await showFlow(fleet({ factory: busy }));
+    const hint = screen.getByText("↵ start");
+    expect(hint.className.split(/\s+/)).toContain("font-flow-hint");
+    expect(hint.className).not.toContain("JetBrains_Mono");
+  });
+
   it("keeps the New task box in the flow palette while it is open, with its options and skills", async () => {
     const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
     const other = { ...skill, id: "tidy-up", name: "tidy-up", description: "Tidy the repo." };
