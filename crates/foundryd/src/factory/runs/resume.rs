@@ -423,10 +423,10 @@ pub enum Wait {
 }
 
 /// What the pass places a run for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Placing {
     Resume { resumes: u32 },
-    MovedClaim,
+    MovedClaim { avoid: Vec<MachineId> },
 }
 
 /// One pass over `run`, which builds or is claimed. See the module's words.
@@ -853,6 +853,78 @@ fn created_on(events: &[RunEvent], workspace: &str) -> (Option<MachineId>, bool)
         }
     }
     (created, moved_since)
+}
+
+pub(crate) fn claim_avoids(
+    view: &dyn FleetView,
+    project: ProjectId,
+    events: &[RunEvent],
+    seen: &Seen,
+) -> Vec<MachineId> {
+    match waiting_claim(view, project, events, seen) {
+        Ok(Ok(WaitingClaim {
+            avoid: Some(avoid), ..
+        })) => avoid,
+        _ => Vec::new(),
+    }
+}
+
+struct WaitingClaim {
+    name: String,
+    claimed_on: MachineId,
+    moved: Option<MachineId>,
+    gave_up: Vec<MachineId>,
+    avoid: Option<Vec<MachineId>>,
+}
+
+fn waiting_claim(
+    view: &dyn FleetView,
+    project: ProjectId,
+    events: &[RunEvent],
+    seen: &Seen,
+) -> Result<Result<WaitingClaim, &'static str>, RunError> {
+    if seen.state != Some(State::Triage) {
+        return Ok(Err("is not claimed and waiting for its workspace"));
+    }
+    // `start` decides first, and writes its decision before it asks.
+    let Some(name) = seen.workspace_requested.clone() else {
+        return Ok(Err("has no decision of start's to carry out"));
+    };
+    let Some(claimed_on) = seen.machine.as_deref().and_then(parse_machine) else {
+        return Ok(Err("names no machine"));
+    };
+    let (mut moved, gave_up) = moved_to(events);
+    let avoid = match seen.workspace.as_deref() {
+        None => None,
+        Some(text) => {
+            let workspace = workspace_id(text)?;
+            let (made_on, moved_since) = created_on(events, text);
+            let made_on = made_on.unwrap_or(claimed_on);
+            let owner = view
+                .workspaces_named(project, &name)
+                .iter()
+                .find(|record| record.body.id == workspace)
+                .map_or(made_on, |record| record.owner);
+            let archived = view.archived(workspace);
+            let lost = archived
+                || view.unreachable_for(Target::Machine(owner)) >= UNREACHABLE_FOR
+                || (moved.is_some() && moved_since);
+            if seen.thread_id.is_some() || seen.launch_sent || !lost {
+                return Ok(Err("has its build workspace"));
+            }
+            if archived && moved == Some(owner) {
+                moved = None;
+            }
+            Some(kept_branches(view, events, claimed_on))
+        }
+    };
+    Ok(Ok(WaitingClaim {
+        name,
+        claimed_on,
+        moved,
+        gave_up,
+        avoid,
+    }))
 }
 
 fn kept_branches(
@@ -2164,41 +2236,21 @@ fn moved_claim(
     let issue = run.issue();
     // Placement puts a claim on the fleet: a host is refused as the fleet worker refuses it.
     let placed = placed.map(worker::fleet_machine).transpose()?;
-    if seen.state != Some(State::Triage) {
-        return skipped(run, "is not claimed and waiting for its workspace");
-    }
-    // `start` decides first, and writes its decision before it asks.
-    let Some(name) = seen.workspace_requested.clone() else {
-        return skipped(run, "has no decision of start's to carry out");
+    let WaitingClaim {
+        name,
+        claimed_on,
+        moved,
+        gave_up,
+        avoid,
+    } = match waiting_claim(ctx.view, ctx.project.id, events, seen)? {
+        Ok(waiting) => waiting,
+        Err(reason) => return skipped(run, reason),
     };
-    let Some(claimed_on) = seen.machine.as_deref().and_then(parse_machine) else {
-        return skipped(run, "names no machine");
-    };
-    let (mut moved, gave_up) = moved_to(events);
-    let (rescued, kept) = match seen.workspace.as_deref() {
-        None => (false, Vec::new()),
-        Some(text) => {
-            let workspace = workspace_id(text)?;
-            let (made_on, moved_since) = created_on(events, text);
-            let made_on = made_on.unwrap_or(claimed_on);
-            let owner = ctx
-                .view
-                .workspaces_named(ctx.project.id, &name)
-                .iter()
-                .find(|record| record.body.id == workspace)
-                .map_or(made_on, |record| record.owner);
-            let archived = ctx.view.archived(workspace);
-            let lost = archived || unreachable_long(ctx, owner) || (moved.is_some() && moved_since);
-            if seen.thread_id.is_some() || seen.launch_sent || !lost {
-                return skipped(run, "has its build workspace");
-            }
-            if archived && moved == Some(owner) {
-                moved = None;
-            }
-            (true, kept_branches(ctx.view, events, claimed_on))
-        }
-    };
-    let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim);
+    let rescued = avoid.is_some();
+    let kept = avoid.unwrap_or_default();
+    let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim {
+        avoid: kept.clone(),
+    });
     if moved.is_none() && !rescued {
         if ctx
             .view

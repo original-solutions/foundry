@@ -265,7 +265,7 @@ pub fn place_run(
     login: &str,
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
-    place_claim(view, settings, login, reserved, &[]).map_err(|refused| refused.reasons)
+    place_claim(view, settings, login, reserved, &[], &[]).map_err(|refused| refused.reasons)
 }
 
 /// A machine kept for a stronger waiting project: the login it acts as and the project's name.
@@ -304,6 +304,7 @@ pub fn place_claim(
     login: &str,
     reserved: &mut Reserved<'_>,
     kept: &[Kept],
+    avoid: &[MachineId],
 ) -> Result<Target, Refused> {
     let machine = reserved.choose(view, |on, for_gates| {
         pick(
@@ -313,6 +314,7 @@ pub fn place_claim(
             on,
             &settings.limits,
             kept,
+            avoid,
             for_gates,
             Need::Run,
         )
@@ -389,7 +391,7 @@ pub fn place_check(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, on, &limits, &[], kept, need)
+    pick(view, settings, login, on, &limits, &[], &[], kept, need)
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -414,6 +416,7 @@ fn pick(
     on: &Count<'_>,
     limits: &BTreeMap<MachineId, Limits>,
     kept: &[Kept],
+    avoid: &[MachineId],
     for_gates: &ForGates,
     need: Need,
 ) -> Result<MachineId, Refused> {
@@ -426,6 +429,16 @@ fn pick(
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
+        if avoid.contains(&machine) {
+            refused.insert(
+                machine,
+                format!(
+                    "{}: keeps the claim's archived workspace",
+                    name(settings, machine)
+                ),
+            );
+            continue;
+        }
         // An offline machine is left to `place`, which says so: what it last said it holds may
         // be out of date.
         let online = view.online(target);
@@ -1234,7 +1247,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]),
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[]),
             Ok(Target::Machine(vps))
         );
 
@@ -1249,7 +1262,7 @@ mod tests {
             Err(vec!["mac: sessions 0 at limit 0".to_owned()])
         );
         assert_eq!(
-            place_claim(&alone, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
+            place_claim(&alone, &settings, LOGIN, &mut reserved, &[], &[]).map_err(|r| r.reasons),
             Err(vec!["mac: sessions 0 at limit 0".to_owned()])
         );
         assert_eq!(reserved, Reserved::default());
@@ -1706,7 +1719,7 @@ mod tests {
         let keep = [kept("other", "alpha")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
+            place_claim(&view, &settings, LOGIN, &mut reserved, &keep, &[]).map_err(|r| r.reasons),
             Ok(Target::Machine(vps))
         );
         // Both kept: each is refused with the project it is kept for, in the samples' order.
@@ -1721,7 +1734,7 @@ mod tests {
         let keep = [kept("other", "alpha"), kept("third", "beta")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
+            place_claim(&both, &settings, LOGIN, &mut reserved, &keep, &[]).map_err(|r| r.reasons),
             Err(vec![
                 "mac: kept for alpha, beta".to_owned(),
                 "vps: kept for alpha".to_owned()
@@ -1730,7 +1743,7 @@ mod tests {
         assert_eq!(reserved, Reserved::default());
         // Nothing kept is today's pick.
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
+            place_claim(&both, &settings, LOGIN, &mut reserved, &[], &[]).map_err(|r| r.reasons),
             place_run(&both, &settings, LOGIN, &mut Reserved::default())
         );
     }
@@ -1747,8 +1760,15 @@ mod tests {
             .online(vps)
             .build();
         let keep = [kept("other", "alpha")];
-        let refused =
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
+        let refused = place_claim(
+            &view,
+            &settings,
+            LOGIN,
+            &mut Reserved::default(),
+            &keep,
+            &[],
+        )
+        .unwrap_err();
         assert_eq!(
             refused.reasons,
             vec![
@@ -1773,8 +1793,15 @@ mod tests {
             .online(vps)
             .build();
         let keep = [kept("other", "alpha")];
-        let refused =
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
+        let refused = place_claim(
+            &view,
+            &settings,
+            LOGIN,
+            &mut Reserved::default(),
+            &keep,
+            &[],
+        )
+        .unwrap_err();
         assert_eq!(
             refused.reasons,
             vec![
@@ -1791,12 +1818,12 @@ mod tests {
         let (mac, _, settings) = two();
         let view = StoreView::builder().sample(sample(mac, 0, 0.1)).build();
         let refused =
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[]).unwrap_err();
         assert!(refused.kept_for.is_empty());
         assert!(!refused.all_kept);
         let none = StoreView::builder().build();
         let refused =
-            place_claim(&none, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+            place_claim(&none, &settings, LOGIN, &mut Reserved::default(), &[], &[]).unwrap_err();
         assert!(refused.reasons.is_empty());
         assert!(
             !refused.all_kept,
@@ -2053,8 +2080,8 @@ mod tests {
         fn a_machine_at_its_session_limit_is_only_busy_for_a_claim() {
             let vps = MachineId::random();
             let (view, settings) = one(sample(vps, 4, 0.1), reviewing(), true);
-            let refused =
-                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                .unwrap_err();
             assert!(refused.busy);
             assert_eq!(refused.reasons, vec!["vps: sessions 4 at limit 4"]);
             assert_eq!(
@@ -2081,8 +2108,8 @@ mod tests {
         fn a_machine_at_its_session_and_load_limits_is_only_busy() {
             let vps = MachineId::random();
             let (view, settings) = one(sample(vps, 4, 1.5), reviewing(), true);
-            let refused =
-                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                .unwrap_err();
             assert!(refused.busy);
             assert_eq!(
                 refused.reasons,
@@ -2109,8 +2136,8 @@ mod tests {
         fn a_machine_at_its_session_limit_and_over_its_disk_limit_is_not_busy() {
             let vps = MachineId::random();
             let (view, settings) = one(short_of_disk(vps, 4), reviewing(), true);
-            let refused =
-                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                .unwrap_err();
             assert!(!refused.busy);
             assert!(refused.reasons[0].starts_with("vps: sessions 4 at limit 4, "));
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
@@ -2327,8 +2354,8 @@ mod tests {
                 place_run(&full, &settings, LOGIN, &mut Reserved::default()),
                 Err(sessions.clone())
             );
-            let refused =
-                place_claim(&full, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+            let refused = place_claim(&full, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                .unwrap_err();
             assert_eq!(refused.reasons, sessions);
             assert!(refused.busy);
         }
@@ -2344,7 +2371,7 @@ mod tests {
                 Ok(Target::Machine(vps))
             );
             assert_eq!(
-                place_claim(&empty, &settings, LOGIN, &mut reserved, &[])
+                place_claim(&empty, &settings, LOGIN, &mut reserved, &[], &[])
                     .map_err(|refused| refused.reasons),
                 Err(vec!["vps: sessions 1 at limit 1".to_owned()])
             );
@@ -2415,6 +2442,127 @@ mod tests {
             let refused = gate_session(&idle, &settings).unwrap_err();
             assert!(!refused.busy);
             assert_eq!(refused.reasons, vec!["vps: sessions 0 at limit 0"]);
+        }
+    }
+
+    mod a_claim_placed_away_from_its_archived_workspace {
+        use super::*;
+
+        const KEEPS: &str = "mac: keeps the claim's archived workspace";
+
+        fn both(mac: MachineId, vps: MachineId) -> StoreView {
+            StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 2, 0.5))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, holds(&[LOGIN], true))
+                .online(mac)
+                .online(vps)
+                .build()
+        }
+
+        #[test]
+        fn the_machine_that_keeps_the_archived_workspace_is_passed_over_though_it_ranks_first() {
+            let (mac, vps, settings) = two();
+            let view = both(mac, vps);
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(mac))
+            );
+            let mut reserved = Reserved::default();
+            assert_eq!(
+                place_claim(&view, &settings, LOGIN, &mut reserved, &[], &[mac])
+                    .map_err(|refused| refused.reasons),
+                Ok(Target::Machine(vps))
+            );
+            let mut expected = Reserved::default();
+            expected.hold(vps);
+            assert_eq!(reserved, expected);
+        }
+
+        #[test]
+        fn with_no_other_machine_the_refusal_names_it_and_reserves_nothing() {
+            let (mac, _, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, holds(&[LOGIN], true))
+                .online(mac)
+                .build();
+            let mut reserved = Reserved::default();
+            assert_eq!(
+                place_claim(&view, &settings, LOGIN, &mut reserved, &[], &[mac])
+                    .map_err(|refused| refused.reasons),
+                Err(vec![KEEPS.to_owned()])
+            );
+            assert_eq!(reserved, Reserved::default());
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut reserved),
+                Ok(Target::Machine(mac))
+            );
+        }
+
+        #[test]
+        fn the_reason_is_given_before_any_limit_or_token_is_looked_at() {
+            let (mac, vps, settings) = two();
+            let full = StoreView::builder()
+                .sample(sample(mac, 4, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, holds(&["someone-else"], true))
+                .online(mac)
+                .online(vps)
+                .build();
+            assert_eq!(
+                place_claim(
+                    &full,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    &[],
+                    &[mac]
+                )
+                .map_err(|refused| refused.reasons),
+                Err(vec![
+                    KEEPS.to_owned(),
+                    "vps: no token for rawphp".to_owned()
+                ])
+            );
+            let tokenless = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, holds(&["someone-else"], true))
+                .online(mac)
+                .build();
+            assert_eq!(
+                place_claim(
+                    &tokenless,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    &[],
+                    &[mac]
+                )
+                .map_err(|refused| refused.reasons),
+                Err(vec![KEEPS.to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_refusal_holds_nothing_and_an_empty_avoid_list_holds_the_pick() {
+            let (mac, _, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, holds(&[LOGIN], true))
+                .online(mac)
+                .build();
+            let mut one = Reserved::default();
+            assert!(place_claim(&view, &settings, LOGIN, &mut one, &[], &[mac]).is_err());
+            assert_eq!(one.on(mac), 0);
+            assert_eq!(
+                place_claim(&view, &settings, LOGIN, &mut one, &[], &[])
+                    .map_err(|refused| refused.reasons),
+                Ok(Target::Machine(mac))
+            );
+            assert_eq!(one.on(mac), 1);
         }
     }
 }

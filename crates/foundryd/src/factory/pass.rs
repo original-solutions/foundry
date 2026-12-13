@@ -564,7 +564,12 @@ fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
     match known_of(world.ledger, &world.project.repo) {
         Ok(known) => world.book.finish(
             ticket,
-            Pass::holding(&known, Some(world.view), Some(world.worker)),
+            Pass::holding(
+                &known,
+                world.project.id,
+                Some(world.view),
+                Some(world.worker),
+            ),
         ),
         Err(error) => tracing::warn!(
             project = %world.project.id,
@@ -711,7 +716,12 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             if let Ok(known) = one.known() {
                 world.book.finish(
                     ticket,
-                    Pass::holding(&known, Some(world.view), Some(world.worker)),
+                    Pass::holding(
+                        &known,
+                        world.project.id,
+                        Some(world.view),
+                        Some(world.worker),
+                    ),
                 );
             }
             let mut report = one.report;
@@ -726,7 +736,12 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             if let Ok(known) = one.known() {
                 world.book.finish(
                     ticket,
-                    Pass::holding(&known, Some(world.view), Some(world.worker)),
+                    Pass::holding(
+                        &known,
+                        world.project.id,
+                        Some(world.view),
+                        Some(world.worker),
+                    ),
                 );
             }
             let Pass { report, memo, .. } = one;
@@ -1018,7 +1033,7 @@ pub fn seed(
     login: &str,
 ) -> Result<(), StoreError> {
     let known = known_of(ledger, repo)?;
-    let mut held = Pass::holding(&known, None, None);
+    let mut held = Pass::holding(&known, project, None, None);
     held.queued = known
         .iter()
         .filter(|k| k.info.state == Some(State::Building))
@@ -1108,7 +1123,12 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// until its machine's samples count that session.
     fn recount(&mut self) -> Result<(), Ended> {
         let known = self.known()?;
-        let held = Self::holding(&known, Some(self.world.view), Some(self.world.worker));
+        let held = Self::holding(
+            &known,
+            self.world.project.id,
+            Some(self.world.view),
+            Some(self.world.worker),
+        );
         self.world.book.update(self.ticket, held);
         Ok(())
     }
@@ -1131,7 +1151,12 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     /// What this project's unfinished runs hold of the fleet, by their events and the session
     /// records `view` shows: a finished run, stuck included, holds no slot (`known_of`).
-    fn holding(known: &[Known], view: Option<&dyn FleetView>, worker: Option<&dyn Worker>) -> Held {
+    fn holding(
+        known: &[Known],
+        project: ProjectId,
+        view: Option<&dyn FleetView>,
+        worker: Option<&dyn Worker>,
+    ) -> Held {
         let place = |k: &Known| worker.and_then(|worker| worker.host()?.host_place(&k.info.id));
         Held {
             runs: count(
@@ -1155,6 +1180,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                         let record = view.session_of(workspace)?;
                         (record.body.id == id).then_some((record.owner, record.version))
                     });
+                    let placed = Self::placed(k, waiting);
+                    let left = placed.filter(|machine| {
+                        waiting.is_some_and(|(_, claim)| claim)
+                            && view.is_some_and(|view| {
+                                resume::claim_avoids(view, project, &k.events, &k.seen)
+                                    .contains(machine)
+                            })
+                    });
                     Placing {
                         run: k.info.id.clone(),
                         launches,
@@ -1163,7 +1196,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         state: k.info.state,
                         placements,
                         given_up,
-                        placed: Self::placed(k, waiting),
+                        placed: placed.filter(|_| left.is_none()),
+                        left,
                         gate: gating::gate_session_workspace(&k.info.id, &k.events),
                     }
                 })
@@ -1177,7 +1211,12 @@ impl<'a, 'w> Pass<'a, 'w> {
         let known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
-        let held = Self::holding(&known, Some(world.view), Some(world.worker));
+        let held = Self::holding(
+            &known,
+            world.project.id,
+            Some(world.view),
+            Some(world.worker),
+        );
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
         // book holds of every project's runs, and is held there, under the book's lock, in the
@@ -1311,7 +1350,12 @@ impl<'a, 'w> Pass<'a, 'w> {
         let after = self.results_of()?;
         world.book.finish(
             ticket,
-            Self::holding(&after, Some(world.view), Some(world.worker)),
+            Self::holding(
+                &after,
+                world.project.id,
+                Some(world.view),
+                Some(world.worker),
+            ),
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
         world.book.passed(ticket);
@@ -1587,7 +1631,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {}
                 ResumeStep::NeedsMachine(placing) => {
                     if let (Some(kind), resume::Placing::Resume { .. }) =
-                        (world.project.host, placing)
+                        (world.project.host, &placing)
                         && k.seen.machine.as_deref().and_then(|m| m.parse().ok())
                             == Some(Target::Host(kind))
                     {
@@ -1599,12 +1643,24 @@ impl<'a, 'w> Pass<'a, 'w> {
                         let target = Target::Host(kind);
                         return Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?));
                     }
-                    return match placing::place_run(
-                        world.view,
-                        world.shared,
-                        &world.project.login,
-                        reserved,
-                    ) {
+                    let placed = match &placing {
+                        resume::Placing::MovedClaim { avoid } => placing::place_claim(
+                            world.view,
+                            world.shared,
+                            &world.project.login,
+                            reserved,
+                            &[],
+                            avoid,
+                        )
+                        .map_err(|refused| refused.reasons),
+                        resume::Placing::Resume { .. } => placing::place_run(
+                            world.view,
+                            world.shared,
+                            &world.project.login,
+                            reserved,
+                        ),
+                    };
+                    return match placed {
                         // Its machine is reserved now, whatever the ledger shows of it later.
                         Ok(target) => {
                             Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?))
@@ -2039,6 +2095,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     &world.project.login,
                     reserved,
                     &kept,
+                    &[],
                 ),
             };
             let target = match placed {
