@@ -718,7 +718,7 @@ pub(super) fn live_creates() -> Option<HashSet<String>> {
 fn made_in(found: &[Operation]) -> Option<String> {
     found
         .iter()
-        .find(|entry| entry.id.starts_with("wsp_"))
+        .find(|entry| entry.is_workspace())
         .map(|entry| entry.id.clone())
 }
 
@@ -793,7 +793,7 @@ pub(crate) fn refusal_state(operation: &Operation) -> bool {
 pub(crate) fn taken(found: Vec<Operation>) -> Vec<Operation> {
     found
         .into_iter()
-        .filter(|operation| !operation.id.starts_with("wsp_"))
+        .filter(|operation| !operation.is_workspace())
         .collect()
 }
 

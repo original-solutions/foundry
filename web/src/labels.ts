@@ -50,6 +50,8 @@ export function terminalGlyph(state: TerminalState, exitCode: number | null): Gl
   return exitCode ? "failed" : "done";
 }
 
+export const quietGlyph = (glyph: Glyph): boolean => glyph === "done" || glyph === "away";
+
 export const urgency: Glyph[] = ["waiting", "stuck", "failed", "working", "starting", "ready", "done", "away"];
 
 export const needsYou: Glyph[] = ["waiting", "stuck", "failed"];

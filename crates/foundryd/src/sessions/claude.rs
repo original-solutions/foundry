@@ -16,21 +16,22 @@ use serde_json::{Map, Value, json};
 use crate::file_stamp::FileStamp;
 
 use super::SessionError;
+use super::state::Hook;
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
-const EVENTS: [&str; 8] = [
-    "SessionStart",
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PostToolUse",
-    "Notification",
-    "Stop",
-    "StopFailure",
-    "SessionEnd",
+const EVENTS: [Hook; 8] = [
+    Hook::SessionStart,
+    Hook::UserPromptSubmit,
+    Hook::PreToolUse,
+    Hook::PostToolUse,
+    Hook::Notification,
+    Hook::Stop,
+    Hook::StopFailure,
+    Hook::SessionEnd,
 ];
 
 /// The events that take a tool matcher.
-const TOOL_EVENTS: [&str; 2] = ["PreToolUse", "PostToolUse"];
+const TOOL_EVENTS: [Hook; 2] = [Hook::PreToolUse, Hook::PostToolUse];
 
 /// What Claude Code writes once its screen takes keys: it turns bracketed paste on. The input
 /// box turns it on just after `SessionStart`, but a screen before the session starts, such as
@@ -218,6 +219,10 @@ pub fn settings_json(curl_config: &Path) -> Value {
     settings_around(&post_command(curl_config))
 }
 
+fn event_name(hook: Hook) -> &'static str {
+    hook.name().unwrap_or_default()
+}
+
 pub fn settings_around(command: &str) -> Value {
     let hooks: Map<String, Value> = EVENTS
         .iter()
@@ -226,7 +231,7 @@ pub fn settings_around(command: &str) -> Value {
             if TOOL_EVENTS.contains(event) {
                 entry["matcher"] = json!("*");
             }
-            ((*event).to_string(), json!([entry]))
+            (event_name(*event).to_owned(), json!([entry]))
         })
         .collect();
     json!({ "hooks": hooks, "enableAllProjectMcpServers": true })
@@ -279,14 +284,14 @@ pub fn factory_settings_around(command: &str) -> Value {
     settings["skipDangerousModePermissionPrompt"] = json!(true);
     settings["attribution"] = json!({"commit": "", "pr": "", "sessionUrl": false});
     let refusal = json!({"hookSpecificOutput": {
-        "hookEventName": "PermissionRequest",
+        "hookEventName": event_name(Hook::PermissionRequest),
         "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
     }});
     let command = format!(
         "{command}; printf '%s' {}",
         shell_quote(&refusal.to_string())
     );
-    settings["hooks"]["PermissionRequest"] =
+    settings["hooks"][event_name(Hook::PermissionRequest)] =
         json!([{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]);
     settings
 }
@@ -965,7 +970,7 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0]["type"], "command");
         // Every other event is registered as for a plain session.
-        for event in EVENTS {
+        for event in EVENTS.map(event_name) {
             assert_eq!(factory["hooks"][event], plain["hooks"][event], "{event}");
         }
     }
@@ -1713,6 +1718,17 @@ mod tests {
         );
         assert_eq!(claude_json(None, None), None);
         assert_eq!(claude_json(os(""), os("")), None);
+    }
+
+    mod hook_names {
+        use super::*;
+
+        #[test]
+        fn every_registered_event_has_its_own_name() {
+            for hook in EVENTS.iter().chain(&TOOL_EVENTS) {
+                assert!(hook.name().is_some_and(|name| !name.is_empty()), "{hook:?}");
+            }
+        }
     }
 }
 

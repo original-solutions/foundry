@@ -1,5 +1,6 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useFleetView } from "../FleetView";
+import { offlineCount } from "../fleet";
 import { useShell } from "../pages";
 import { markWords, releaseWaiting } from "../TopBar";
 import { useFlowAttention } from "./attention";
@@ -13,7 +14,7 @@ export function FlowTopBar() {
   const { machines } = useFleetView();
   const { openJump, openCreate } = useShell();
   const path = useRouterState({ select: (s) => s.location.pathname });
-  const offline = machines.filter((m) => m.status === "offline").length;
+  const offline = offlineCount(machines);
   const release = releaseWaiting(machines);
   const needs = useFlowBoard().columns.need.length;
   const unread = useFlowAttention().error !== null;
