@@ -3022,7 +3022,7 @@ mod tests {
                 for (k, wake) in wakes(30 * MINUTE).into_iter().enumerate() {
                     let reminded_only = held_then(
                         hold.clone(),
-                        plus(&[wake.clone()], reminded(33 * MINUTE, 5)),
+                        plus(std::slice::from_ref(&wake), reminded(33 * MINUTE, 5)),
                     );
                     assert_eq!(reminded_only.worked_ms, 12 * MINUTE, "wake {k}");
                     assert_eq!(reminded_only.working_since, Some(30 * MINUTE), "wake {k}");
