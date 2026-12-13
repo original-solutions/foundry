@@ -51,6 +51,7 @@ export const sameMachineHead = sameBy<MachineView>({
   status: true,
   sample: true,
   workspaces: false,
+  settled: false,
 });
 
 export const sameCard = sameBy<Card>({ workspace: sameWorkspaceHead, machine: sameMachineHead, rows: true, lead: true });
