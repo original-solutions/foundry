@@ -202,6 +202,8 @@ FOUNDRY_CONTRACT=1 FOUNDRY_CONTRACT_ACCOUNT_A=<dir-a> FOUNDRY_CONTRACT_ACCOUNT_B
 
 To sign a directory in, run `CLAUDE_CONFIG_DIR=<dir> claude` and then `/login`. A test whose variable is unset prints why and passes without checking anything. The tests read only `loggedIn`, `email` and `orgId`. They print no token, never print the raw answer, and print each email as `***@<domain>`.
 
+An acceptance receipt cites every criterion about these tests as `test: verified crates/foundryd/tests/claude_contract.rs`. That covers what they assert or print, and that they compile and stay ignored under `cargo nextest run`, even when the criterion names a suite command. The suite result proves the suite passes. A suite test path in this file is always rejected as "ignored or skipped", because the file holds `#[ignore]` tests (see "Running it").
+
 These tests have not been run yet. A build machine has no two signed-in accounts, so the pull request that added them uses `Refs #1413`, not `Closes`. A person runs them, records the result here, and closes #1413. The account code (#1417) waits for that run. If the two-directory test fails, the spec's account model is wrong. With Claude Code 2.1.332 on Linux, the fresh-directory test passed.
 
 ## Field lessons
