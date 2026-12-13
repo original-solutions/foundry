@@ -2015,7 +2015,8 @@ mod flow_board_fields {
         }
 
         #[test]
-        fn a_confirmed_stuck_run_is_held_since_its_newest_stuck_and_named_by_its_issue() {
+        fn a_confirmed_stuck_run_the_pass_cannot_finish_is_held_since_its_newest_stuck_and_named_by_its_issue()
+         {
             let mut rig = Rig::new();
             let stuck = Event::Stuck {
                 reason: "no".into(),
@@ -2030,7 +2031,29 @@ mod flow_board_fields {
                     step: format!("approved {LABELED_AT}"),
                 },
             );
-            let held = held_of(&mut rig, &run);
+            rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER no_finish BEFORE INSERT ON factory_records \
+                     WHEN NEW.kind = 'run_event' AND NEW.record LIKE '%finished%' \
+                     BEGIN SELECT RAISE(ABORT, 'the write failed'); END;",
+                )
+                .unwrap();
+            let report = rig.pass();
+            let held = rig
+                .status()
+                .held_up
+                .into_iter()
+                .find(|h| h.run == run)
+                .unwrap_or_else(|| panic!("{run} is not held up: {report:?}"));
+            assert!(
+                rig.ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .all(|e| e.event != "finished"),
+                "{report:?}"
+            );
             assert_eq!(held.held_since, Some(newest), "{held:?}");
             assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
         }
