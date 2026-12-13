@@ -15059,6 +15059,54 @@ mod review_session {
             assert!(sends(&flow.rig).is_empty());
         }
 
+        mod a_posted_round_never_read {
+            use super::*;
+
+            fn retried(flow: &mut Flow, first: &str) -> GateStep {
+                let step = flow.finishes(ReviewState::Done, Some(first.to_owned()));
+                assert_eq!(step, GateStep::BackingOff { passes_left: 1 });
+                begin(flow);
+                let head = flow.head.clone();
+                let state = format!("review-gate-state: round 1 head {head} settled 0\n");
+                flow.finishes(
+                    ReviewState::Done,
+                    Some(tail(&head, 14, "open", 1, (1, 0), &state)),
+                )
+            }
+
+            #[test]
+            fn exit_14_on_a_head_whose_posted_round_the_run_never_saved_sends_its_findings_back() {
+                let mut flow = Flow::ci();
+                flow.started();
+                let head = flow.head.clone();
+                flow.posts_round(BOT, "open", 3, &head);
+                let step = retried(&mut flow, &bare(9));
+                assert_eq!(step, sent_back_at(1));
+                assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
+                assert!(has_step(&flow.rig, &flow.run, "review-saved 3 open 1 3 "));
+                assert_eq!(sends(&flow.rig), vec![sent(1, found(1, (1, 0)))]);
+                assert_eq!(flow.rounds(), 1);
+                assert!(!flow.rig.sim.labels().contains(&"factory:stuck".to_string()));
+                assert!(flow.hub.lock().pulls[&12].draft);
+            }
+
+            #[test]
+            fn exit_14_on_a_head_the_run_already_saved_a_round_for_stays_review_no_change() {
+                let mut flow = Flow::ci();
+                flow.started();
+                let head = flow.head.clone();
+                let step = retried(&mut flow, &tail(&head, 15, "open", 1, (1, 0), ""));
+                stuck_with(
+                    &flow,
+                    &step,
+                    "review-no-change",
+                    "review-gate was asked to review a head it already reviewed with findings still open",
+                );
+                assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
+                assert!(sends(&flow.rig).is_empty());
+            }
+        }
+
         #[test]
         fn a_review_exit_12_13_or_14_makes_the_run_stuck_with_its_reason() {
             for (code, reason, public) in [
