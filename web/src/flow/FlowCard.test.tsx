@@ -75,7 +75,7 @@ const noShell: ShellValue = {
 
 async function showNeed(card: Placed, opts: { machines?: MachineView[]; wrap?: (ui: ReactNode) => ReactNode } = {}) {
   const ui = <FlowCard card={card} now={NOW} projects={projects} machines={opts.machines ?? [studio]} typical={undefined} />;
-  await renderApp(<Shell.Provider value={noShell}>{opts.wrap ? opts.wrap(ui) : ui}</Shell.Provider>, "/flow");
+  await renderApp(<Shell.Provider value={noShell}>{opts.wrap ? opts.wrap(ui) : ui}</Shell.Provider>, "/");
   return screen.getByRole("article");
 }
 

@@ -1,23 +1,19 @@
-import { createRootRoute, createRoute, createRouter, Link, Outlet, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Outlet, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { lensOf } from "./Board";
 import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
 import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
 import { FlowRoute } from "./flow/FlowPage";
-import { FlowTopBar } from "./flow/FlowTopBar";
+import { FlowTopBar, useFlowNeeds } from "./flow/FlowTopBar";
 import { LinkBanner, Unreachable } from "./Connection";
-import { showsLaunchpad, useCreateWorkspace } from "./Composer";
 import { JumpPalette } from "./JumpPalette";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
-import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
 import { NewTask } from "./NewTask";
-import { rootSearch } from "./routing";
+import { rootSearch, useOnFlow } from "./routing";
 import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
-import { SessionList, useSessionsList } from "./SessionList";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { usePanes } from "./panes";
 import { TerminalHeader } from "./TerminalHeader";
@@ -29,17 +25,13 @@ import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
 import { Away } from "./Away";
 import { Toasts } from "./Toasts";
-import { onPlace, TopBar } from "./TopBar";
 import { PhoneNav } from "./PhoneNav";
-import { FleetViewProvider, useFleetView } from "./FleetView";
-import { MD, useMediaQuery } from "./media";
-import { FleetAlerts, useFleetAlerts, type FleetAlertsSummary } from "./attention/AttentionList";
 import { WaitingList } from "./placement/WaitingList";
+import { FleetViewProvider, useFleetView } from "./FleetView";
 import { upNext } from "./needing";
-import { NextUp, useOpenStanding } from "./NextUp";
 import { SplitEnded } from "./SplitTasks";
 import type { ProjectFactory } from "./api";
-import { BoardRoute, FactoryRoute, MachinesRoute, SettingsRoute, Shell } from "./pages";
+import { MachinesRoute, SettingsRoute, Shell } from "./pages";
 
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
@@ -48,28 +40,19 @@ function Layout() {
   const { terminalId } = useParams({ strict: false });
   const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
-  const narrow = useNarrow();
-  const sessionsButton = useRef<HTMLButtonElement>(null);
-  const list = useSessionsList(terminalId, sessionsButton);
   const [jump, setJump] = useState<"jump" | "beside">();
   const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string }>({ open: false, task: "", machine: undefined });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [finding, setFinding] = useState(0);
   const [changesOf, setChangesOf] = useState<{ workspace: string; file?: string }>();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const flow = pathname === "/flow";
-  const lens = lensOf(pathname);
   const [changesAt, setChangesAt] = useState(pathname);
   if (changesAt !== pathname) {
     setChangesAt(pathname);
     if (changesOf) setChangesOf(undefined);
   }
-  const [pageAt, setPageAt] = useState<string>();
-  if (pageAt !== undefined && pageAt !== pathname) setPageAt(undefined);
-  const sessionsPage = narrow && pageAt === pathname;
   const [sessionIn, setSessionIn] = useState<{ id: string; name: string }>();
   const [taskWarning, setTaskWarning] = useState<string>();
-  const launch = useCreateWorkspace();
   const navigate = useNavigate();
   const located = terminalId ? locate(machines, terminalId, state.hostSessions, state.hostWorkspaces) : undefined;
   const stepsOf: StepsOf | undefined = !located
@@ -132,27 +115,13 @@ function Layout() {
       live = false;
     };
   }, [shared, navigate]);
-  const openSessionsPage = () => {
-    if (terminalId || flow) void navigate({ to: "/" }).then(() => setPageAt("/"));
-    else setPageAt(pathname);
-  };
-  const toggleSessions = flow
-    ? undefined
-    : () => {
-        if (!narrow) list.toggle();
-        else if (sessionsPage) setPageAt(undefined);
-        else openSessionsPage();
-      };
-
   useShortcut("k", () => setJump((open) => (open ? undefined : "jump")));
-  useShortcut("b", toggleSessions);
   useSettingsKey(() => void navigate({ to: "/settings" }));
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
-  const fleetAlerts = useFleetAlerts();
-  const alerts: FleetAlertsSummary = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null, present: fleetAlerts.present };
   const next = upNext(machines, terminalId);
-  const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
+  const needs = useFlowNeeds();
+  const onFlow = useOnFlow();
   const [noneNext, setNoneNext] = useState(0);
   useEffect(() => {
     if (!noneNext) return;
@@ -161,20 +130,17 @@ function Layout() {
   }, [noneNext]);
   useShortcut("j", () => (next ? show(next.next.terminal) : setNoneNext((n) => n + 1)));
   const commands = useCommands({
-    screen: terminalId ? "terminal" : onPlace("/machines", pathname) ? "machines" : onPlace("/factory", pathname) ? "factory" : pathname.startsWith("/settings") ? "settings" : lens && lens !== "lanes" ? lens : "board",
+    screen: terminalId ? "terminal" : onFlow ? "board" : pathname.startsWith("/machines") ? "machines" : "settings",
     next,
     onNext: show,
     onCreate: () => openCreate(),
     onKeys: () => setKeysOpen(true),
-    onSessions: toggleSessions,
     changes: terminalId && located ? { workspace: located.workspace.name, open: () => openChanges(located.workspace.id) } : undefined,
   });
 
   if (!state.synced && link.lostAt !== undefined) return <Unreachable link={link} />;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
   const workspaces = machines.flatMap((m) => m.workspaces);
-  const firstRun = lens !== undefined && state.synced && showsLaunchpad({ workspaces, hostWorkspaces: state.hostWorkspaces, factory: state.factory }, launch);
-  const lanesShown = lens === "lanes" && !firstRun && !sessionsPage;
 
   return (
     <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? EMPTY_FACTORY) : undefined}>
@@ -194,51 +160,12 @@ function Layout() {
           >
             <div className="flex h-dvh flex-col overflow-hidden bg-neutral-950 text-neutral-100">
               <div {...frozen} className="flex shrink-0 flex-col">
-                {flow ? (
-                  <Shell.Provider value={shellValue}>
-                    <FlowTopBar />
-                  </Shell.Provider>
-                ) : (
-                  <TopBar
-                    machines={machines}
-                    factory={state.factory}
-                    alerts={alerts}
-                    sessionsOpen={list.open}
-                    sessionsButton={sessionsButton}
-                    onSessions={list.toggle}
-                    onJump={openJump}
-                    onCreate={() => openCreate()}
-                  />
-                )}
+                <Shell.Provider value={shellValue}>
+                  <FlowTopBar needs={needs} />
+                </Shell.Provider>
               </div>
               <div className="relative flex min-h-0 flex-1">
-                {!flow && !narrow && list.open && (
-                  <div {...frozen} className={`${list.docked ? "" : "absolute inset-y-0 left-0 z-30"} flex shrink-0`}>
-                    <SessionList machines={machines} selected={terminalId} docked={list.docked} focus={list.asked} onDock={list.dock} onPick={list.pick} />
-                  </div>
-                )}
                 <main className="flex min-w-0 flex-1 flex-col">
-                  {!flow && (
-                    <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
-                      {!lanesShown && next && <NextUp next={next.next} others={next.others} open={standing} />}
-                      {!next && noneNext > 0 && (
-                        <p role="status" className="flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-300 shadow-lg shadow-black/50">
-                          {located && needsYouIn(located.glyph, located.workspace.factory) ? "Nothing else needs you" : "Nothing needs you"}
-                        </p>
-                      )}
-                      {firstRun && <WaitingList />}
-                      {firstRun && fleetAlerts.present && (
-                        <div className="pointer-events-auto basis-full">
-                          <FleetAlerts {...fleetAlerts} />
-                        </div>
-                      )}
-                      {!lanesShown && !firstRun && fleetAlerts.present && (
-                        <Link to="/" className="pointer-events-auto flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm font-medium text-neutral-300 shadow-lg shadow-black/50 hover:bg-neutral-800">
-                          {alerts.failed ? "Alerts unread" : `${alerts.count} ${alerts.count === 1 ? "alert" : "alerts"}`}
-                        </Link>
-                      )}
-                    </div>
-                  )}
                   {terminalId && (
                     <div {...frozen} className="flex shrink-0">
                       {(pair ? [pair.left, pair.right] : [terminalId]).map((id) => (
@@ -246,7 +173,6 @@ function Layout() {
                           <TerminalHeader
                             id={id}
                             located={id === terminalId ? located : locate(machines, id, state.hostSessions, state.hostWorkspaces)}
-                            onSessions={openSessionsPage}
                             onJump={openJump}
                             onChanges={openChanges}
                             onSteps={id === terminalId ? () => setStepsOpen(!stepsOpen) : undefined}
@@ -288,17 +214,21 @@ function Layout() {
                       );
                     })}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
-                      {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onPick={() => setPageAt(undefined)} />}
-                      {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} settings={state.settings} held={here ? state.held[here] : undefined} />}
-                      {!sessionsPage && !firstRun && (
-                        <Shell.Provider value={shellValue}>
-                          <Outlet />
-                        </Shell.Provider>
+                      <Shell.Provider value={shellValue}>
+                        <Outlet />
+                      </Shell.Provider>
+                    </div>
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap content-end items-end justify-end gap-2 p-2 empty:hidden">
+                      {!next && noneNext > 0 && (
+                        <p role="status" className="flex-none rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-300 shadow-lg shadow-black/50">
+                          {located && needsYouIn(located.glyph, located.workspace.factory) ? "Nothing else needs you" : "Nothing needs you"}
+                        </p>
                       )}
+                      {onFlow && <WaitingList />}
                     </div>
                   </div>
                   {!terminalId && (
-                    <PhoneNav machines={machines} factory={state.factory} stale={stale} sessions={sessionsPage} onSessions={openSessionsPage} onPage={() => setPageAt(undefined)} />
+                    <PhoneNav needs={needs} />
                   )}
                 </main>
                 {stepsOpen && stepsOf && (
@@ -369,13 +299,9 @@ function Layout() {
   );
 }
 
-function useNarrow(): boolean {
-  return !useMediaQuery(MD, true);
-}
-
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
-  notFoundComponent: BoardRoute,
+  notFoundComponent: FlowRoute,
   component: () => (
     <ComposerDraftsProvider>
       <FleetViewProvider>
@@ -384,14 +310,9 @@ const rootRoute = createRootRoute({
     </ComposerDraftsProvider>
   ),
 });
-const boardRoute = createRoute({ getParentRoute: () => rootRoute, id: "board", component: BoardRoute });
-const indexRoute = createRoute({ getParentRoute: () => boardRoute, path: "/" });
-const shippingRoute = createRoute({ getParentRoute: () => boardRoute, path: "/shipping" });
-const timelineRoute = createRoute({ getParentRoute: () => boardRoute, path: "/timeline" });
+const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: FlowRoute });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
 const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines", component: MachinesRoute });
-const flowRoute = createRoute({ getParentRoute: () => rootRoute, path: "/flow", component: FlowRoute });
-const factoryRoute = createRoute({ getParentRoute: () => rootRoute, path: "/factory", component: FactoryRoute });
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute });
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/" });
 const settingsCategoryRoute = createRoute({ getParentRoute: () => settingsRoute, path: "$category" });
@@ -399,11 +320,9 @@ const settingsMachineRoute = createRoute({ getParentRoute: () => settingsRoute, 
 const settingsIntegrationRoute = createRoute({ getParentRoute: () => settingsRoute, path: "integrations/$integration" });
 
 export const routeTree = rootRoute.addChildren([
-  boardRoute.addChildren([indexRoute, shippingRoute, timelineRoute]),
+  indexRoute,
   terminalRoute,
   machinesRoute,
-  flowRoute,
-  factoryRoute,
   settingsRoute.addChildren([settingsIndexRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute]),
 ]);
 export const router = createRouter({ routeTree });

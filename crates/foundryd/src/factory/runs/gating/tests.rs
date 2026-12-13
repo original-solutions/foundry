@@ -12855,11 +12855,15 @@ mod review_session {
         }
     }
 
+    pub(super) fn finding_of(round: u64) -> String {
+        FINDING.replacen("F1", &format!("F{round}"), 1)
+    }
+
     pub(super) fn result(code: i32, status: &str, round: u64, open: (u64, u64)) -> String {
         let score = if status == "done" { 5 } else { 3 };
         let mut text = format!("commit: {HEAD}\nexit: {code}\n");
         if status == "open" {
-            text.push_str(&format!("finding: {FINDING}\n"));
+            text.push_str(&format!("finding: {}\n", finding_of(round)));
         }
         text.push_str(&format!(
             "last: review-gate: {status} round {round} score {score}/5 head {HEAD} open {}/{} comment {COMMENT}\n",
@@ -12877,6 +12881,7 @@ mod review_session {
             open: Open {
                 blockers: open.0,
                 actions: open.1,
+                ids: vec!["F1".into()],
             },
             settled: 0,
             comment: COMMENT.into(),
@@ -14790,7 +14795,7 @@ mod review_session {
             let score = if status == "done" { 5 } else { 3 };
             let mut text = format!("commit: {head}\nexit: {code}\n{state}");
             if status == "open" {
-                text.push_str(&format!("finding: {FINDING}\n"));
+                text.push_str(&format!("finding: {}\n", finding_of(round)));
             }
             text.push_str(&format!(
                 "last: review-gate: {status} round {round} score {score}/5 head {head} open {}/{} comment {COMMENT}\n",
@@ -14991,24 +14996,103 @@ mod review_session {
                 .unwrap();
             assert!(
                 comment.contains(&format!(
-                    "[review-gate: round 5, 3/5]({COMMENT}), open findings F1"
+                    "[review-gate: round 5, 3/5]({COMMENT}), open findings F5"
                 )),
                 "{comment}"
             );
             assert_eq!(step_count(&flow.rig, &flow.run, "gate-receipt-passed "), 5);
         }
 
+        fn with_ids(round: u64, open_now: (u64, u64), ids: &[&str]) -> String {
+            let mut text = format!("commit: {HEAD}\nexit: 10\n");
+            for id in ids {
+                text.push_str(&format!(
+                    "finding: {id} | blocker | src/a.rs:1 | t | fix: f\n"
+                ));
+            }
+            text.push_str(&format!(
+                "last: review-gate: open round {round} score 3/5 head {HEAD} open {}/{} comment {COMMENT}\n",
+                open_now.0, open_now.1
+            ));
+            text
+        }
+
+        fn found_with_ids(
+            flow: &mut Flow,
+            round: u64,
+            open_now: (u64, u64),
+            ids: &[&str],
+        ) -> GateStep {
+            begun(flow, round);
+            flow.finishes(ReviewState::Done, Some(with_ids(round, open_now, ids)))
+        }
+
         #[test]
-        fn a_round_that_does_not_improve_on_the_one_before_is_stuck_as_no_progress() {
+        fn a_round_with_the_same_open_ids_as_the_one_before_is_stuck_as_no_progress() {
             let mut flow = Flow::ci();
-            assert_eq!(found_round(&mut flow, 1, (1, 2)), sent_back_at(1));
-            let step = found_round(&mut flow, 2, (1, 2));
+            assert_eq!(
+                found_with_ids(&mut flow, 1, (1, 1), &["f1", "f2"]),
+                sent_back_at(1)
+            );
+            let step = found_with_ids(&mut flow, 2, (1, 1), &["f2", "f1"]);
             stuck_with(
                 &flow,
                 &step,
                 "review-no-progress",
-                "a review-gate round did not improve on the round before it",
+                "a review-gate round left exactly the same findings open as the round before it",
             );
+            let ids = format!(" 1 1 0 {COMMENT} f2,f1");
+            assert!(
+                flow.rig
+                    .events(&flow.run)
+                    .iter()
+                    .filter(|event| event.event == "step_changed")
+                    .filter_map(|event| event.data["step"].as_str())
+                    .any(
+                        |step| step.starts_with("review-saved 4 open 2 3 ") && step.ends_with(&ids)
+                    )
+            );
+        }
+
+        #[test]
+        fn a_round_with_other_fewer_or_added_open_ids_is_sent_back() {
+            let mut flow = Flow::ci();
+            assert_eq!(
+                found_with_ids(&mut flow, 1, (1, 1), &["f1", "f2"]),
+                sent_back_at(1)
+            );
+            assert_eq!(
+                found_with_ids(&mut flow, 2, (1, 1), &["f5", "f6"]),
+                sent_back_at(2)
+            );
+            assert_eq!(
+                found_with_ids(&mut flow, 3, (1, 0), &["f6"]),
+                sent_back_at(3)
+            );
+            assert_eq!(
+                found_with_ids(&mut flow, 4, (2, 1), &["f6", "f7", "f8"]),
+                sent_back_at(4)
+            );
+        }
+
+        #[test]
+        fn a_blocker_where_there_was_none_is_sent_back_when_its_id_is_new() {
+            let mut flow = Flow::ci();
+            assert_eq!(
+                found_with_ids(&mut flow, 1, (0, 1), &["f1"]),
+                sent_back_at(1)
+            );
+            assert_eq!(
+                found_with_ids(&mut flow, 2, (1, 0), &["f4"]),
+                sent_back_at(2)
+            );
+        }
+
+        #[test]
+        fn a_round_after_one_saved_with_no_ids_is_not_stuck_for_no_progress() {
+            let mut flow = Flow::ci();
+            assert_eq!(found_with_ids(&mut flow, 1, (1, 2), &[]), sent_back_at(1));
+            assert_eq!(found_with_ids(&mut flow, 2, (1, 2), &[]), sent_back_at(2));
         }
 
         #[test]
@@ -15017,8 +15101,12 @@ mod review_session {
             let spent = flow.rig.config.limits.review_rounds - 1;
             fed_back_after(&mut flow, spent);
             let round = spent + 2;
+            let last_before_pr_open = format!("F{spent}");
             assert_eq!(
-                flow.finishes(ReviewState::Done, Some(open(round, (1, 0)))),
+                flow.finishes(
+                    ReviewState::Done,
+                    Some(with_ids(round, (1, 0), &[&last_before_pr_open]))
+                ),
                 sent_back_at(round)
             );
         }
@@ -18003,5 +18091,90 @@ mod review_posted_on_github {
         assert!(flow.hub.lock().pulls[&12].draft);
         assert!(!has_step(&flow.rig, &flow.run, "review-passed "));
         assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
+    }
+}
+
+mod review_progress_baseline {
+    use foundry_proto::factory::RunEvent;
+    use serde_json::json;
+
+    use super::super::Log;
+    use crate::factory::config::Limits;
+    use crate::factory::gate_spend::{Event, Open, Stuck};
+    use crate::factory::ledger::testing::run;
+
+    const MACHINE: &str = "00000000-0000-0000-0000-000000000002";
+    const FIRST: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+    const MOVED: &str = "5a2b3c4d5e6f708192a3b4c5d6e7f80912345678";
+    const COMMENT: &str = "https://github.com/o/r/pull/7#issuecomment-99";
+
+    fn limits() -> Limits {
+        Limits {
+            minutes: 60,
+            gate_retries: 3,
+            checks_minutes: 30,
+            interruption_resumes: 3,
+            review_rounds: 10,
+            stuck_rounds: 3,
+            stuck_window_hours: 24,
+        }
+    }
+
+    fn log(steps: &[String]) -> Log {
+        let events: Vec<RunEvent> = steps
+            .iter()
+            .map(|step| RunEvent {
+                run: run(8),
+                generation: 1,
+                ts: String::new(),
+                ms: 0,
+                event: "step_changed".into(),
+                data: json!({ "step": step }),
+                cause: None,
+            })
+            .collect();
+        Log::read(&events)
+    }
+
+    fn rounds_then_second(second_ending: &str) -> Vec<String> {
+        let mut steps = vec![
+            format!("review-requested 1 1 {FIRST} {MACHINE}"),
+            format!("review-saved 1 open 1 3 {FIRST} 1 0 0 {COMMENT} f1"),
+            "gate-failing 1 review".to_string(),
+            format!("review-requested 2 2 {MOVED} {MACHINE}"),
+            format!("review-saved 2 open 2 3 {MOVED} 1 0 0 {COMMENT} f2"),
+        ];
+        steps.push(second_ending.to_string());
+        steps
+    }
+
+    fn third_round_opens_f2(steps: &[String]) -> Option<Stuck> {
+        let mut tally = log(steps).tally(3);
+        tally
+            .spend(
+                Event::ReviewOpen(Open {
+                    blockers: 1,
+                    actions: 0,
+                    ids: vec!["f2".into()],
+                }),
+                &limits(),
+            )
+            .stuck
+    }
+
+    #[test]
+    fn a_round_saved_then_dropped_for_a_moved_head_is_not_the_next_rounds_baseline() {
+        let steps = rounds_then_second("review-dropped 2");
+        assert_eq!(
+            log(&steps).tally(3).last_review.map(|open| open.ids),
+            Some(vec!["f1".to_string()])
+        );
+        assert_eq!(third_round_opens_f2(&steps), None);
+    }
+
+    #[test]
+    fn a_round_saved_and_sent_back_is_the_next_rounds_baseline() {
+        let steps = rounds_then_second("gate-failing 2 review");
+        assert_eq!(third_round_opens_f2(&steps), Some(Stuck::ReviewNoProgress));
     }
 }

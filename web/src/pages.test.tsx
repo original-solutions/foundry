@@ -3,11 +3,11 @@ import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/rea
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { machineQuery, type FactoryOverview, type UiMessage } from "./api";
+import { machineQuery, type UiMessage } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { routeTree } from "./App";
-import { FactoryRoute, MachinesRoute, SettingsRoute, Shell, useShell, type ShellValue } from "./pages";
-import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { MachinesRoute, SettingsRoute, Shell, useShell, type ShellValue } from "./pages";
+import { ME, OTHER, sample, settings, terminal, workspace } from "./test-fixtures";
 import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
 afterEach(() => {
@@ -37,11 +37,6 @@ function shell(): ShellValue {
 
 const inShell = (ui: ReactNode, value: ShellValue) => <Shell.Provider value={value}>{ui}</Shell.Provider>;
 
-const overview: FactoryOverview = {
-  settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
-  projects: [{ id: "p1", name: "foundry", factory: { on: true, logins: ["bot"], paused: false, priority: "normal" }, writer: null, status: null }],
-};
-
 describe("MachinesRoute", () => {
   it("shows the fleet view's machines, and starts a task on one through the shell", async () => {
     mockFetch();
@@ -58,25 +53,6 @@ describe("MachinesRoute", () => {
     mockFetch();
     await renderApp(withFleet(inShell(<MachinesRoute />, shell()), { machines, here: ME, state: { ...emptyState, synced: false } }));
     expect(screen.getByRole("article", { name: "studio" })).toBeDefined();
-  });
-});
-
-describe("FactoryRoute", () => {
-  it("shows the fleet view's held-up run, and opens its workspace's changes through the shell", async () => {
-    mockFetch(json(200, overview));
-    const value = shell();
-    const factory = factoryStatus("p1", {}, { "acme__foundry__170__1": { kind: "stuck", workspaces: ["w1"] } });
-    await renderApp(withFleet(inShell(<FactoryRoute />, value), { machines, here: ME, state: { ...emptyState, synced: true, settings: shared, factory } }));
-    expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
-    expect(await screen.findByRole("region", { name: "foundry" })).toBeDefined();
-    fireEvent.click(await screen.findByRole("button", { name: "Changes in fix login" }));
-    expect(value.openChanges).toHaveBeenLastCalledWith("w1");
-  });
-
-  it("shows nothing until the fleet's state is synced", async () => {
-    mockFetch(json(200, overview));
-    await renderApp(withFleet(inShell(<FactoryRoute />, shell()), { machines, here: ME, state: { ...emptyState, synced: false, settings: shared } }));
-    expect(screen.queryByRole("heading", { name: "Factory" })).toBeNull();
   });
 });
 
@@ -136,11 +112,10 @@ describe("a path the app does not route", () => {
     expect(screen.queryByText(/not found/i)).toBeNull();
   });
 
-  it("shows the board, not the Launchpad, on a first-run fleet, since the Launchpad shows only on a lens route", async () => {
+  it("shows the Flow page, first-run box included, on a first-run fleet", async () => {
     stubFleetFetch();
     await openApp("/foo", firstRun);
-    expect(await screen.findByRole("textbox", { name: "New task" })).toBeDefined();
-    expect(screen.queryByLabelText("What should Claude work on?")).toBeNull();
+    expect(await screen.findByLabelText("What should Claude work on?")).toBeDefined();
     expect(screen.queryByText(/not found/i)).toBeNull();
   });
 });
@@ -155,24 +130,6 @@ describe("the settings route", () => {
       await waitFor(() => expect(app.state.location.pathname).toBe(`/settings/${category}`));
       expect(screen.getByRole("navigation", { name: "Settings" })).toBe(nav);
     }
-  });
-});
-
-describe("the first-run page", () => {
-  it("keeps the next that needs you over the Launchpad while its task is still starting", async () => {
-    const posts: string[] = [];
-    stubFleetFetch(posts);
-    const { events } = await openApp("/", firstRun);
-
-    fireEvent.change(await screen.findByLabelText("What should Claude work on?"), { target: { value: "Add search." } });
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(posts).toHaveLength(1));
-    for (const record of [workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "waiting_for_you", { model: "sonnet" })]) {
-      act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record })));
-    }
-
-    expect(screen.getByLabelText("What should Claude work on?")).toBeDefined();
-    expect(await screen.findByRole("link", { name: /^Next that needs you: fix login \/ sonnet/ })).toBeDefined();
   });
 });
 

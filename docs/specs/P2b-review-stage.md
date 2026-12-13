@@ -56,7 +56,7 @@ Out:
 |---|---|---|
 | R1 | Where the round runs | In Foundry, after the gate passes, in its own workspace on a fleet machine. `gate-session.md` G1 replaces that workspace: the round runs as the review session in the gate workspace, after a passing receipt and a green suite. The GitHub Action was ruled out: it lives in a private Trilogy-Care repo that `original-solutions` repos cannot call, its job stays green when findings are open, and it skips drafts. Factory pull requests are drafts until they reach `pr-open` |
 | R2 | Who settles a finding the session disputes | A person. Neither the build session, nor the gate session, nor the review session, nor Foundry, settles a finding. A finding the build session disagrees with, or cannot fix without more information, ends the run `FACTORY-STOP: stuck` with the finding ids and its reasons. A person settles them on the pull request and readies the issue again |
-| R3 | How many rounds a run may spend | At most `limits.review_rounds` (5 by default) rounds per round of the run. When the last allowed round ends `open`, the run is stuck. A round that does not improve on the last round of the same run round that went back to the build session also ends it stuck |
+| R3 | How many rounds a run may spend | At most `limits.review_rounds` (10 when absent) rounds per round of the run. When the last allowed round ends `open`, the run is stuck. A round whose open finding ids are exactly those of the last round of the same run round that went back to the build session also ends it stuck |
 | R4 | What the reviewers see | The pull request's title, and its body followed by the issue's body under `## Issue #<N>`, so findings that the issue already decided are not raised. Plus the repo's `.review.md`, which review-gate reads from the reviewed head, so a pull request that changes it is not reviewed by the factory (see Stops) |
 | R5 | Which model reviews | The review session's model is the fleet model. Foundry still passes no `--maker-model` to review-gate. The reviewers stay on review-gate's default. Passing the fleet model (`opus`) would move the reviewers to `sonnet` (`runner.py`, `pick_model`) and make the factory's review weaker than the one a person runs |
 | R6 | What a review machine needs | The review-gate checkout behind `~/.claude/skills/review-gate`, at a version with `--poster`, and Python 3.11 or later. This copies the `factory-build` install check (`MachineHeld.skill`). The CLI is not part of Foundry's binary, and its checkout is a private repo the factory login cannot fetch. It is the second exception to "One binary per machine, with no runtime to install", beside V2, and `AGENTS.md` says so |
@@ -75,7 +75,7 @@ With `review_gate` on, `gate-session.md` changes this spec. Its G1 replaces the 
 ```yaml
 factory:
   review_gate: true            # optional, false when absent
-  limits: { review_rounds: 5 } # optional, 5 when absent, at least 1
+  limits: { review_rounds: 10 } # optional, 10 when absent, at least 1
 ```
 
 The coordinator reads both from the default branch's `.dw/config.yml`, like every other key, so a pull request cannot turn the stage off. Without `review_gate` nothing changes. With it, every launch message (a new run, a resume and a feedback round) gains this line, and the session reads that line, not the worktree's config:
@@ -145,7 +145,7 @@ It takes the gate failure's path, interruptions and resumes included. A head the
 Each stop makes the run stuck. When a saved round exists, the stuck comment names its open finding ids and links review-gate's comment.
 
 - **Rounds spent.** The `review_rounds`-th round of this run round ends `open`: `review-rounds-spent`.
-- **No progress.** A saved round that does not improve on the last round of the same run round that went back to the build session: `review-no-progress`. A round saved for a head that moved never reached the session, so it is no baseline. A round improves when it has fewer open blockers, or the same open blockers and fewer open actions. A blocker where there was none is never progress.
+- **No progress.** A saved round whose set of open finding ids is exactly the set of the last round of the same run round that went back to the build session: `review-no-progress`. Order does not matter. A round with other ids, fewer ids or ids added to the earlier set is sent back, a new blocker included. A round's ids are the first ` | ` field of each `finding: ` line in its result, and its `review-saved` step records them. When either round has no ids recorded, such as a `review-saved` step written before ids were recorded, the round is not stuck for no progress; `review-rounds-spent` still bounds it. A round saved for a head that moved never reached the session, so it is no baseline. The comparison rests on review-gate's ids being stable: across the rounds of one pull request it keeps a finding's id when it rewords the title or changes its severity, marks a fixed finding `fixed` so it leaves the open set, and numbers a new finding after the highest id it has used. The posted state of pull requests 1390, 1409 and 1431 shows each of these, and `workspaces/review.rs` tests the comparison on their rounds.
 - **Unchanged head** with open findings: `review-no-change`, unless it is a posted round the run never read (exit 14 above). A round on a head already reviewed can mark open findings fixed that nobody fixed (`review.py` warns of it), so none runs.
 - **`.review.md` changed**: `review-file-changed`, before any round. Its reviewers would read the session's own instructions to them. A person reviews it.
 - **Review state changed under the run**: `review-state-changed`.
@@ -208,13 +208,13 @@ In `Trilogy-Care/tc-review-gate`, one issue: `--poster`, as above.
 
 Unit tests in `factory::config`:
 
-- `review_gate` absent or false loads as today. `review_rounds` absent is 5, and 0 does not load.
+- `review_gate` absent or false loads as today. `review_rounds` absent is 10, and 0 does not load.
 
 Unit tests in `factory::review`:
 
 - Exit 0, 10, 11, 12, 13, 14, 15 and others map to their outcomes. A terminal that has not exited gives no verdict.
 - Only the tail's last line is read as the verdict. A `review-gate:` line above the findings, as an echoed title could write, is ignored.
-- Progress: fewer blockers improves; the same blockers and fewer actions improves; a first blocker never does.
+- Progress: the same open ids in any order are no progress; other, fewer or added ids are sent back, a new blocker included; a round with no ids recorded is never no progress; a `review-saved` line without ids still parses.
 - The body is the pull request's body, then `## Issue #<N>` and the issue's body.
 
 Tests of `review-round`, against a stub CLI that records its argument vectors and prints canned output:
@@ -240,8 +240,8 @@ Gating tests, through the fake tracker:
 - A passed gate starts the review on the gated head in its gate workspace, holding that workspace's gate slot. No other workspace is created for it.
 - Exit 0 marks the pull request ready and moves it to `pr-open`, and the results comment has the review line.
 - Exit 10 sends the findings back once and spends one review round. The gate after the session's push spends no gate retry.
-- The fifth round ending `open` is stuck with `review-rounds-spent`.
-- A round that does not improve on the run round's last one sent back is stuck with `review-no-progress`, and a round dropped for a moved head is not compared with. A feedback round's first open round is not compared with the round before `pr-open`.
+- With the default, the tenth round ending `open` is stuck with `review-rounds-spent`, and the ninth is sent back.
+- A round whose open ids are exactly those of the run round's last one sent back is stuck with `review-no-progress`, and a round dropped for a moved head is not compared with. A feedback round's first open round is not compared with the round before `pr-open`.
 - Exit 11 backs off 1, 2, 4 and 8 passes, and the fifth is stuck with `review-could-not-run`. So is a review whose gate machine is gone or speaks below `REVIEW_SESSION_SINCE` five times. Neither spends a gate retry.
 - Exits 12, 13 and 14 are stuck with their reasons.
 - A review that exits 9 after review-gate posted an `open` round, then exits 14 on the same head with that round's findings and last line, sends the findings back and is not stuck, and so does a new run's first exit 14 on that head after a stop. A send-back held up after the round is saved (the gate workspace not yet archived) still sends it on the next pass. When that is the run's last review round, the run is stuck as `review-rounds-spent` and sends nothing. Exit 14 on a head the run already saved a round for stays `review-no-change`.

@@ -24,7 +24,9 @@ use crate::workspaces::{ReviewSetup, review_result};
 fn words(stuck: Stuck) -> &'static str {
     match stuck {
         Stuck::RoundsSpent => "review-gate still had open findings when the review rounds ran out",
-        Stuck::NoProgress => "a review-gate round did not improve on the round before it",
+        Stuck::NoProgress => {
+            "a review-gate round left exactly the same findings open as the round before it"
+        }
         Stuck::NoChange => {
             "review-gate was asked to review a head it already reviewed with findings still open"
         }
@@ -692,7 +694,7 @@ impl Gate<'_, '_> {
             Some(Outcome::Findings { saved, findings }) => {
                 self.save_round(&log, &req, &saved)?;
                 let spend = log.tally(req.attempt).spend(
-                    gate_spend::Event::ReviewOpen(saved.open),
+                    gate_spend::Event::ReviewOpen(saved.open.clone()),
                     &self.ctx.config.limits,
                 );
                 match spend.stuck {
@@ -745,6 +747,7 @@ impl Gate<'_, '_> {
                 actions: saved.open.actions,
                 settled: saved.settled,
                 comment: saved.comment.clone(),
+                ids: saved.open.ids.clone(),
             },
             "review-saved",
             Some(req.attempt),

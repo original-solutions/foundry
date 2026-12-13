@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 function ThemeCommandTitle() {
-  const commands = useCommands({ screen: "settings", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn(), onSessions: vi.fn() });
+  const commands = useCommands({ screen: "settings", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
   return <output aria-label="theme command">{commands.find((c) => c.key === "theme")?.title}</output>;
 }
 

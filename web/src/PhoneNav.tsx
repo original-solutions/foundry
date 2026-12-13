@@ -1,45 +1,44 @@
 import { createLink, useRouterState } from "@tanstack/react-router";
 import type { AnchorHTMLAttributes, ReactNode, Ref } from "react";
-import type { FactoryStatus } from "./api";
+import { type FlowNeeds, needsMark } from "./flow/FlowTopBar";
+import { offlineCount } from "./fleet";
+import { useFleetView } from "./FleetView";
 import { BoardIcon, MachinesIcon } from "./icons";
-import { FactoryIcon } from "./FactoryMark";
-import type { MachineView } from "./fleet";
-import { SessionsIcon } from "./SessionList";
-import { markTone, markWords, navMarks, type PlaceMark, type PlacePath, places } from "./TopBar";
-
-const icons: Record<PlacePath, ReactNode> = { "/": <BoardIcon />, "/factory": <FactoryIcon className="size-3.5" />, "/machines": <MachinesIcon /> };
+import { useOnFlow } from "./routing";
+import { SettingsIcon } from "./ThemeButton";
 
 const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors";
 
-export function PhoneNav({
-  machines,
-  factory,
-  stale,
-  sessions,
-  onSessions,
-  onPage,
-}: {
-  machines: MachineView[];
-  factory: Record<string, FactoryStatus> | undefined;
-  stale?: boolean;
-  sessions: boolean;
-  onSessions: () => void;
-  onPage: () => void;
-}) {
+export function PhoneNav({ needs }: { needs: FlowNeeds }) {
+  const { machines, stale } = useFleetView();
   const path = useRouterState({ select: (s) => s.location.pathname });
-  const marks = navMarks(machines, factory);
+  const onFlow = useOnFlow();
+  const offline = offlineCount(machines);
   return (
-    <nav aria-label="Home" data-fleet data-stale={stale || undefined} className="grid shrink-0 grid-cols-4 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
-      {places.map((place) => (
-        <Tab key={place.to} to={place.to} name={place.name} on={!sessions && place.current(path)} icon={icons[place.to]} mark={place.mark} n={marks[place.mark]} onTap={onPage} />
-      ))}
-      <button type="button" aria-current={sessions ? "page" : undefined} onClick={onSessions} className={`${item} ${sessions ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
-        {sessions && <Underline />}
-        <span className="[&>svg]:size-5">
-          <SessionsIcon />
-        </span>
-        <span>Sessions</span>
-      </button>
+    <nav aria-label="Home" data-fleet data-stale={stale || undefined} className="grid shrink-0 grid-cols-3 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
+      <Tab
+        to="/"
+        name="Flow"
+        on={onFlow}
+        icon={<BoardIcon />}
+        words={needs.words}
+        mark={
+          needs.words && (
+            <span aria-hidden="true" className={`absolute -top-1.5 -right-3 ${needsMark}`}>
+              {needs.unread ? "!" : needs.count}
+            </span>
+          )
+        }
+      />
+      <Tab
+        to="/machines"
+        name="Machines"
+        on={!onFlow && path.startsWith("/machines")}
+        icon={<MachinesIcon />}
+        words={offline > 0 ? `${offline} offline` : undefined}
+        mark={offline > 0 && <span aria-hidden="true" className="absolute -top-0.5 -right-1.5 size-2 rounded-full bg-red-400" />}
+      />
+      <Tab to="/settings" name="Settings" on={!onFlow && path.startsWith("/settings")} icon={<SettingsIcon />} />
     </nav>
   );
 }
@@ -54,22 +53,17 @@ function TabAnchor({ current, ref, ...props }: AnchorHTMLAttributes<HTMLAnchorEl
 
 const TabLink = createLink(TabAnchor);
 
-function Tab({ to, name, on, icon, mark, n, onTap }: { to: PlacePath; name: string; on: boolean; icon: ReactNode; mark: PlaceMark; n: number; onTap: () => void }) {
+function Tab({ to, name, on, icon, words, mark }: { to: "/" | "/machines" | "/settings"; name: string; on: boolean; icon: ReactNode; words?: string; mark?: ReactNode }) {
   return (
-    <TabLink to={to} current={on} onClick={onTap} className={`${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
+    <TabLink to={to} current={on} className={`${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
       {on && <Underline />}
       <span className="relative [&>svg]:size-5">
         {icon}
-        {n > 0 && mark !== "offline" && (
-          <span aria-hidden="true" className={`absolute -top-1.5 -right-3 min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums ${markTone[mark]}`}>
-            {n}
-          </span>
-        )}
-        {n > 0 && mark === "offline" && <span aria-hidden="true" className={`absolute -top-0.5 -right-1.5 size-2 rounded-full ${markTone.offline}`} />}
+        {mark}
       </span>
       <span>
         {name}
-        {n > 0 && <span className="sr-only">, {markWords(mark, n)}</span>}
+        {words && <span className="sr-only">, {words}</span>}
       </span>
     </TabLink>
   );

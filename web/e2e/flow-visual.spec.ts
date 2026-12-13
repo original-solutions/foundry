@@ -223,7 +223,7 @@ async function referenceShot(page: Page, guard: Guard, frame: Frame, clipped = f
 }
 
 async function appShot(page: Page, guard: Guard, frame: Frame): Promise<Buffer> {
-  await page.goto(`${appUrl()}/flow`);
+  await page.goto(`${appUrl()}/`);
   await page.addStyleTag({ content: TEST_CSS });
   const card = page.getByRole("article", { name: fixture.peek, exact: true });
   await expect(card).toBeVisible();
@@ -365,7 +365,7 @@ test.beforeEach(async ({ page }) => {
 
 test("a request or socket the fixture does not answer fails the test with its URL", async ({ page }) => {
   const guard = await own(page);
-  await page.goto(`${appUrl()}/flow`);
+  await page.goto(`${appUrl()}/`);
   await expect(page.getByRole("article", { name: fixture.peek, exact: true })).toBeVisible();
   const api = `${appUrl()}/api/not-in-the-fixture`;
   const elsewhere = "https://elsewhere.invalid/script.js";
@@ -390,7 +390,7 @@ test("a request or socket the fixture does not answer fails the test with its UR
 test("a test whose page makes a request the fixture does not answer fails when it ends", async ({ page, guard }) => {
   test.fail();
   expect(guard.check).not.toThrow();
-  await page.goto(`${appUrl()}/flow`);
+  await page.goto(`${appUrl()}/`);
   await expect(page.getByRole("article", { name: fixture.peek, exact: true })).toBeVisible();
   await page.evaluate((api) => fetch(api).catch(() => undefined), `${appUrl()}/api/not-in-the-fixture`);
 });
@@ -419,7 +419,7 @@ test("the factory read answers each project's status from the one copy the event
   const board = structuredClone(fixture);
   board.factory[0].typical_minutes = 999;
   const guard = await own(page, board);
-  await page.goto(`${appUrl()}/flow`);
+  await page.goto(`${appUrl()}/`);
   await expect(page.getByRole("article", { name: board.peek, exact: true })).toBeVisible();
   const overview = (await page.evaluate(async (url) => (await fetch(url)).json(), `${appUrl()}/api/factory`)) as {
     settings: unknown;

@@ -8,16 +8,17 @@ import { fakeDaemon, FakeSocket, json } from "./test-utils";
 
 const seen = vi.hoisted(() => ({ shell: [] as unknown[], factory: [] as unknown[] }));
 
-vi.mock("./pages", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./pages")>();
+vi.mock("./flow/FlowPage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./flow/FlowPage")>();
   const { useContext } = await import("react");
   const { FactoryContext } = await import("./factory");
+  const { Shell } = await import("./pages");
   return {
     ...actual,
-    BoardRoute: () => {
-      seen.shell.push(useContext(actual.Shell));
+    FlowRoute: () => {
+      seen.shell.push(useContext(Shell));
       seen.factory.push(useContext(FactoryContext));
-      return actual.BoardRoute();
+      return actual.FlowRoute();
     },
   };
 });

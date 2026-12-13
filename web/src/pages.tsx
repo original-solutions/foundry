@@ -1,6 +1,4 @@
 import { createContext, useContext, useMemo } from "react";
-import { Board } from "./Board";
-import { FactoryView } from "./FactoryView";
 import { liveMachines } from "./fleet";
 import { useFleetView, useTelemetry } from "./FleetView";
 import { MachinesPage } from "./Machines";
@@ -25,28 +23,6 @@ export function useShell(): ShellValue {
   return value;
 }
 
-export function BoardRoute() {
-  const { state, machines, stale, here } = useFleetView();
-  const { openJump, started, openChanges, openSteps } = useShell();
-  if (!state.synced) return null;
-  return (
-    <Board
-      machines={machines}
-      projects={state.settings.projects}
-      factory={state.factory}
-      onJump={openJump}
-      onCreated={started}
-      onChanges={openChanges}
-      stale={stale}
-      hostSessions={state.hostSessions}
-      hostWorkspaces={state.hostWorkspaces}
-      settings={state.settings}
-      held={here ? state.held[here] : undefined}
-      onSteps={openSteps}
-    />
-  );
-}
-
 const NO_HISTORY: History = {};
 
 export function MachinesRoute() {
@@ -67,13 +43,6 @@ export function MachinesRoute() {
       hostSessions={state.hostSessions}
     />
   );
-}
-
-export function FactoryRoute() {
-  const { sent, state, machines } = useFleetView();
-  const { openChanges } = useShell();
-  if (!state.synced) return null;
-  return <FactoryView statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={sent.synced} />;
 }
 
 export function SettingsRoute() {

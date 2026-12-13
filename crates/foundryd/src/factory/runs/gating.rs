@@ -1272,7 +1272,7 @@ impl Log {
                             .get(&round.attempt)
                             .is_some_and(|kind| Kind::of(kind) == Some(Kind::Review))
                 })
-                .map(|round| round.saved.open),
+                .map(|round| round.saved.open.clone()),
         }
     }
 
@@ -1650,6 +1650,7 @@ impl Log {
                 actions,
                 settled,
                 comment,
+                ids,
             } => {
                 let attempt = self
                     .reviews
@@ -1665,7 +1666,11 @@ impl Log {
                         round,
                         score,
                         head,
-                        open: Open { blockers, actions },
+                        open: Open {
+                            blockers,
+                            actions,
+                            ids,
+                        },
                         settled,
                         comment,
                     },

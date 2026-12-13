@@ -428,7 +428,7 @@ function MachineChip({ machine, lens }: { machine: MachineView; lens: Lens }) {
       <button
         type="button"
         aria-label="Show every machine"
-        onClick={() => void navigate({ to, search: {} })}
+        onClick={() => void navigate({ to: to as "/", search: {} })}
         className="grid size-5 place-items-center rounded-full text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100"
       >
         <span aria-hidden="true">×</span>
@@ -441,7 +441,7 @@ function LensLinks({ lens }: { lens: Lens }) {
   return (
     <nav aria-label="View" className="ml-auto flex shrink-0 gap-0.5 rounded-lg border border-neutral-800 bg-neutral-900 p-0.5 text-xs">
       {lenses.map((l) => (
-        <Link key={l.lens} to={l.to} search={true} aria-current={lens === l.lens ? "page" : undefined} className={`flex items-center rounded-md px-2.5 py-1 font-medium transition-colors ${lens === l.lens ? viewLook.on : viewLook.off}`}>
+        <Link key={l.lens} to={l.to as "/"} search={true} aria-current={lens === l.lens ? "page" : undefined} className={`flex items-center rounded-md px-2.5 py-1 font-medium transition-colors ${lens === l.lens ? viewLook.on : viewLook.off}`}>
           {l.name}
         </Link>
       ))}
