@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { describe, expect, it } from "vitest";
 import type { AnyRecord } from "./generated/wire";
 import { locate, type MachineView } from "./fleet";
+import { useSettledNow } from "./FleetView";
 import { usePanes } from "./panes";
 import { ATTACHED_MAX } from "./tabs";
 import { renderApp } from "./test-utils";
@@ -49,7 +50,7 @@ function Probe() {
     [live, started, exited],
   );
   const located = terminalId ? locate(machines, terminalId) : undefined;
-  const panes = usePanes({ terminalId, machines, records, located });
+  const panes = usePanes({ terminalId, machines, records, located, now: Date.now() });
   const go = (id: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } });
   return (
     <div>
@@ -266,7 +267,7 @@ describe("usePanes and a settled session", () => {
     body: { id, workspace: "w1", terminal, model: "opus", state, name: null, since, conversation: extra.conversation ?? `c-${id}` },
   });
 
-  function SettledProbe({ initial }: { initial: AnyRecord[] }) {
+  function SettledProbe({ initial, at }: { initial: AnyRecord[]; at?: number }) {
     const { terminalId } = useParams({ strict: false });
     const pathname = useRouterState({ select: (s) => s.location.pathname });
     const navigate = useNavigate();
@@ -287,7 +288,8 @@ describe("usePanes and a settled session", () => {
       [],
     );
     const located = terminalId ? locate(machines, terminalId) : undefined;
-    const panes = usePanes({ terminalId, machines, records, located });
+    const clock = useSettledNow(records);
+    const panes = usePanes({ terminalId, machines, records, located, now: at ?? clock });
     const keyOf = (r: AnyRecord) => (r.kind === "machine_sample" ? r.owner : `${r.kind}:${r.body.id}`);
     const put = (next: AnyRecord) => setRecords((all) => [...all.filter((r) => keyOf(r) !== keyOf(next)), next]);
     return (
@@ -351,6 +353,14 @@ describe("usePanes and a settled session", () => {
     await settle();
     expect(read().pathname).toBe("/terminals/t1");
     await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
+  });
+
+  it("reads the clock it is handed to decide whether a settled session's 7 days have run out", async () => {
+    const since = Date.now() - 8 * DAY;
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "failed", since), terminalRecord("t1")]} at={since + DAY} />, "/terminals/t1");
+    await settle();
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(read().attached).toEqual(["t1"]);
   });
 
   it("leaves a settled session's terminal once its record is deleted", async () => {
