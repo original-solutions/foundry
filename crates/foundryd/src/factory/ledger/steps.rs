@@ -1958,6 +1958,7 @@ mod tests {
                     actions: 2,
                     settled: 3,
                     comment: "https://github.com/o/r/pull/7#issuecomment-99".into(),
+                    ids: vec!["F1".into(), "F2".into(), "F3".into()],
                 },
                 Step::ReviewPassed { k: 4 },
                 Step::BuildSessionEnded,
@@ -2328,6 +2329,14 @@ pub(crate) mod gate_forms {
             "ReviewSaved",
             "review-saved 4 done 3 5 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 0 0 https://github.com/o/r/pull/7#issuecomment-100",
         ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 3 https://github.com/o/r/pull/7#issuecomment-99 F2,F1,rg-7",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 1 0 https://github.com/o/r/pull/7#issuecomment-99 F1",
+        ),
         ("ReviewPassed", "review-passed 4"),
     ];
 
@@ -2419,7 +2428,23 @@ pub(crate) mod gate_forms {
         ),
         (
             "ReviewSaved",
-            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x more",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x F1,F2 more",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x F1,,F2",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x F1,F2,",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x F1,F1",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x ",
         ),
         ("ReviewPassed", "review-passed"),
         ("ReviewPassed", "review-passed 04"),

@@ -2277,6 +2277,7 @@ mod tests {
                 open: Open {
                     blockers: 1,
                     actions: 1,
+                    ids: vec!["F1".into(), "F2".into()],
                 },
                 settled: 0,
                 comment: comment.to_string(),

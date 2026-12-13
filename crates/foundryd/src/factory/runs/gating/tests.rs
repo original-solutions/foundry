@@ -12855,11 +12855,15 @@ mod review_session {
         }
     }
 
+    pub(super) fn finding_of(round: u64) -> String {
+        FINDING.replacen("F1", &format!("F{round}"), 1)
+    }
+
     pub(super) fn result(code: i32, status: &str, round: u64, open: (u64, u64)) -> String {
         let score = if status == "done" { 5 } else { 3 };
         let mut text = format!("commit: {HEAD}\nexit: {code}\n");
         if status == "open" {
-            text.push_str(&format!("finding: {FINDING}\n"));
+            text.push_str(&format!("finding: {}\n", finding_of(round)));
         }
         text.push_str(&format!(
             "last: review-gate: {status} round {round} score {score}/5 head {HEAD} open {}/{} comment {COMMENT}\n",
@@ -12877,6 +12881,7 @@ mod review_session {
             open: Open {
                 blockers: open.0,
                 actions: open.1,
+                ids: vec!["F1".into()],
             },
             settled: 0,
             comment: COMMENT.into(),
@@ -14790,7 +14795,7 @@ mod review_session {
             let score = if status == "done" { 5 } else { 3 };
             let mut text = format!("commit: {head}\nexit: {code}\n{state}");
             if status == "open" {
-                text.push_str(&format!("finding: {FINDING}\n"));
+                text.push_str(&format!("finding: {}\n", finding_of(round)));
             }
             text.push_str(&format!(
                 "last: review-gate: {status} round {round} score {score}/5 head {head} open {}/{} comment {COMMENT}\n",
@@ -14991,24 +14996,86 @@ mod review_session {
                 .unwrap();
             assert!(
                 comment.contains(&format!(
-                    "[review-gate: round 5, 3/5]({COMMENT}), open findings F1"
+                    "[review-gate: round 5, 3/5]({COMMENT}), open findings F5"
                 )),
                 "{comment}"
             );
             assert_eq!(step_count(&flow.rig, &flow.run, "gate-receipt-passed "), 5);
         }
 
+        fn with_ids(round: u64, open_now: (u64, u64), ids: &[&str]) -> String {
+            let mut text = format!("commit: {HEAD}\nexit: 10\n");
+            for id in ids {
+                text.push_str(&format!("finding: {id} | blocker | src/a.rs:1 | t | fix: f\n"));
+            }
+            text.push_str(&format!(
+                "last: review-gate: open round {round} score 3/5 head {HEAD} open {}/{} comment {COMMENT}\n",
+                open_now.0, open_now.1
+            ));
+            text
+        }
+
+        fn found_with_ids(
+            flow: &mut Flow,
+            round: u64,
+            open_now: (u64, u64),
+            ids: &[&str],
+        ) -> GateStep {
+            begun(flow, round);
+            flow.finishes(ReviewState::Done, Some(with_ids(round, open_now, ids)))
+        }
+
         #[test]
-        fn a_round_that_does_not_improve_on_the_one_before_is_stuck_as_no_progress() {
+        fn a_round_with_the_same_open_ids_as_the_one_before_is_stuck_as_no_progress() {
             let mut flow = Flow::ci();
-            assert_eq!(found_round(&mut flow, 1, (1, 2)), sent_back_at(1));
-            let step = found_round(&mut flow, 2, (1, 2));
+            assert_eq!(
+                found_with_ids(&mut flow, 1, (1, 1), &["f1", "f2"]),
+                sent_back_at(1)
+            );
+            let step = found_with_ids(&mut flow, 2, (1, 1), &["f2", "f1"]);
             stuck_with(
                 &flow,
                 &step,
                 "review-no-progress",
                 "a review-gate round did not improve on the round before it",
             );
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("review-saved 4 open 2 3 {HEAD} 1 1 0 {COMMENT} f2,f1")
+            ));
+        }
+
+        #[test]
+        fn a_round_with_other_fewer_or_added_open_ids_is_sent_back() {
+            let mut flow = Flow::ci();
+            assert_eq!(
+                found_with_ids(&mut flow, 1, (1, 1), &["f1", "f2"]),
+                sent_back_at(1)
+            );
+            assert_eq!(
+                found_with_ids(&mut flow, 2, (1, 1), &["f5", "f6"]),
+                sent_back_at(2)
+            );
+            assert_eq!(found_with_ids(&mut flow, 3, (1, 0), &["f6"]), sent_back_at(3));
+            assert_eq!(
+                found_with_ids(&mut flow, 4, (2, 1), &["f6", "f7", "f8"]),
+                sent_back_at(4)
+            );
+        }
+
+        #[test]
+        fn a_blocker_where_there_was_none_is_sent_back_when_its_id_is_new() {
+            let mut flow = Flow::ci();
+            assert_eq!(found_with_ids(&mut flow, 1, (0, 1), &["f1"]), sent_back_at(1));
+            assert_eq!(found_with_ids(&mut flow, 2, (1, 0), &["f4"]), sent_back_at(2));
+        }
+
+        #[test]
+        fn a_round_after_one_saved_with_no_ids_is_not_stuck_for_no_progress() {
+            let mut flow = Flow::ci();
+            assert_eq!(found_with_ids(&mut flow, 1, (1, 2), &[]), sent_back_at(1));
+            assert_eq!(found_with_ids(&mut flow, 2, (1, 2), &[]), sent_back_at(2));
         }
 
         #[test]

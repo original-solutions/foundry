@@ -5551,7 +5551,7 @@ exit 0
             summary(&verdict, OPEN, URL)
         }
 
-        fn saved(status: &str, score: &str, open: (u64, u64)) -> Saved {
+        fn saved(status: &str, score: &str, open: (u64, u64), ids: &[&str]) -> Saved {
             Saved {
                 status: status.to_string(),
                 round: 3,
@@ -5560,6 +5560,7 @@ exit 0
                 open: Open {
                     blockers: open.0,
                     actions: open.1,
+                    ids: ids.iter().map(|id| (*id).to_string()).collect(),
                 },
                 settled: 1,
                 comment: URL.to_string(),
@@ -5578,8 +5579,8 @@ exit 0
 
         fn expected(code: u8, round: Option<&str>, findings: &[String]) -> Option<Outcome> {
             let last = match round {
-                Some("done") => Some(saved("done", "5", (0, 0))),
-                Some(_) => Some(saved("open", "3", (1, 1))),
+                Some("done") => Some(saved("done", "5", (0, 0), &[])),
+                Some(_) => Some(saved("open", "3", (1, 1), &["F1", "F2"])),
                 None => None,
             };
             match code {

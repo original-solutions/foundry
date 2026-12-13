@@ -573,7 +573,7 @@ factory:
                         gate_retries: 2,
                         checks_minutes: 30,
                         interruption_resumes: 2,
-                        review_rounds: 5,
+                        review_rounds: 10,
                         stuck_rounds: 0,
                         stuck_window_hours: 24,
                     }
@@ -808,8 +808,29 @@ factory:
             }
 
             #[test]
-            fn review_rounds_default_to_5() {
-                assert_eq!(project(PROJECT).limits.review_rounds, 5);
+            fn review_rounds_default_to_10() {
+                assert_eq!(project(PROJECT).limits.review_rounds, 10);
+            }
+
+            #[test]
+            fn with_the_default_the_tenth_open_round_is_rounds_spent_and_the_ninth_is_sent_back() {
+                use crate::factory::gate_spend::{Event, Open, Stuck, Tally};
+                let limits = project(PROJECT).limits;
+                let mut tally = Tally::default();
+                let round = |n: u64| {
+                    Event::ReviewOpen(Open {
+                        blockers: 1,
+                        actions: 0,
+                        ids: vec![format!("f{n}")],
+                    })
+                };
+                for n in 1..=9 {
+                    assert_eq!(tally.spend(round(n), &limits).stuck, None, "round {n}");
+                }
+                assert_eq!(
+                    tally.spend(round(10), &limits).stuck,
+                    Some(Stuck::ReviewRoundsSpent)
+                );
             }
 
             #[test]
