@@ -652,11 +652,15 @@ impl Round<'_> {
         let state = self.gate()?;
         let line = state_line(state.as_ref());
         let lost = |code| Ended::after(line.clone(), Err(code));
-        self.unchanged(state.as_ref()).map_err(lost)?;
-        if let Some(saved) = state.as_ref().and_then(|state| self.settled_on_head(state)) {
+        if let Some(saved) = self.step_one(state.as_ref()).map_err(lost)? {
             return Err(Ended::after(line, Ok(saved)));
         }
         self.make_branch(&self.branch()).map_err(lost)
+    }
+
+    fn step_one(&self, state: Option<&State>) -> Result<Option<Posted>, u8> {
+        self.unchanged(state)?;
+        Ok(state.and_then(|state| self.settled_on_head(state)))
     }
 
     fn on_head(&self, head: &str) -> bool {
@@ -762,8 +766,7 @@ impl Round<'_> {
     }
 
     fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
-        self.unchanged(state)?;
-        if let Some(saved) = state.and_then(|state| self.settled_on_head(state)) {
+        if let Some(saved) = self.step_one(state)? {
             return Ok(saved);
         }
         let branch = self.branch();
