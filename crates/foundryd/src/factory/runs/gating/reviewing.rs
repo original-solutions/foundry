@@ -677,7 +677,7 @@ impl Gate<'_, '_> {
             Some(Outcome::Findings { saved, findings }) => {
                 self.save_round(&log, &req, &saved)?;
                 let spend = log.tally(req.attempt).spend(
-                    gate_spend::Event::ReviewOpen(saved.open),
+                    gate_spend::Event::ReviewOpen(saved.open.clone()),
                     &self.ctx.config.limits,
                 );
                 match spend.stuck {
@@ -730,6 +730,7 @@ impl Gate<'_, '_> {
                 actions: saved.open.actions,
                 settled: saved.settled,
                 comment: saved.comment.clone(),
+                ids: saved.open.ids.clone(),
             },
             "review-saved",
             Some(req.attempt),

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::factory::config::Limits;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,16 +31,18 @@ impl Stuck {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Open {
     pub blockers: u64,
     pub actions: u64,
+    pub ids: Vec<String>,
 }
 
 impl Open {
-    pub fn improves_on(self, last: Open) -> bool {
-        self.blockers < last.blockers
-            || (self.blockers == last.blockers && self.actions < last.actions)
+    pub fn same_findings_as(&self, last: &Open) -> bool {
+        !self.ids.is_empty()
+            && !last.ids.is_empty()
+            && self.ids.iter().collect::<BTreeSet<_>>() == last.ids.iter().collect::<BTreeSet<_>>()
     }
 }
 
@@ -48,7 +52,7 @@ pub enum Suite {
     Setup,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     SuiteRed(Suite),
     ReceiptFailed,
@@ -67,7 +71,7 @@ pub struct Spend {
     pub stuck: Option<Stuck>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Tally {
     pub gate_retries: u64,
     pub review_rounds: u64,
@@ -108,7 +112,11 @@ impl Tally {
                 self.review_rounds += 1;
                 let stuck = if self.review_rounds >= limits.review_rounds {
                     Some(Stuck::ReviewRoundsSpent)
-                } else if self.last_review.is_some_and(|last| !open.improves_on(last)) {
+                } else if self
+                    .last_review
+                    .as_ref()
+                    .is_some_and(|last| open.same_findings_as(last))
+                {
                     Some(Stuck::ReviewNoProgress)
                 } else {
                     None

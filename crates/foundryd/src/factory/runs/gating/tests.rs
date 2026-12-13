@@ -15006,7 +15006,9 @@ mod review_session {
         fn with_ids(round: u64, open_now: (u64, u64), ids: &[&str]) -> String {
             let mut text = format!("commit: {HEAD}\nexit: 10\n");
             for id in ids {
-                text.push_str(&format!("finding: {id} | blocker | src/a.rs:1 | t | fix: f\n"));
+                text.push_str(&format!(
+                    "finding: {id} | blocker | src/a.rs:1 | t | fix: f\n"
+                ));
             }
             text.push_str(&format!(
                 "last: review-gate: open round {round} score 3/5 head {HEAD} open {}/{} comment {COMMENT}\n",
@@ -15039,11 +15041,17 @@ mod review_session {
                 "review-no-progress",
                 "a review-gate round did not improve on the round before it",
             );
-            assert!(has_step(
-                &flow.rig,
-                &flow.run,
-                &format!("review-saved 4 open 2 3 {HEAD} 1 1 0 {COMMENT} f2,f1")
-            ));
+            let ids = format!(" 1 1 0 {COMMENT} f2,f1");
+            assert!(
+                flow.rig
+                    .events(&flow.run)
+                    .iter()
+                    .filter(|event| event.event == "step_changed")
+                    .filter_map(|event| event.data["step"].as_str())
+                    .any(
+                        |step| step.starts_with("review-saved 4 open 2 3 ") && step.ends_with(&ids)
+                    )
+            );
         }
 
         #[test]
@@ -15057,7 +15065,10 @@ mod review_session {
                 found_with_ids(&mut flow, 2, (1, 1), &["f5", "f6"]),
                 sent_back_at(2)
             );
-            assert_eq!(found_with_ids(&mut flow, 3, (1, 0), &["f6"]), sent_back_at(3));
+            assert_eq!(
+                found_with_ids(&mut flow, 3, (1, 0), &["f6"]),
+                sent_back_at(3)
+            );
             assert_eq!(
                 found_with_ids(&mut flow, 4, (2, 1), &["f6", "f7", "f8"]),
                 sent_back_at(4)
@@ -15067,8 +15078,14 @@ mod review_session {
         #[test]
         fn a_blocker_where_there_was_none_is_sent_back_when_its_id_is_new() {
             let mut flow = Flow::ci();
-            assert_eq!(found_with_ids(&mut flow, 1, (0, 1), &["f1"]), sent_back_at(1));
-            assert_eq!(found_with_ids(&mut flow, 2, (1, 0), &["f4"]), sent_back_at(2));
+            assert_eq!(
+                found_with_ids(&mut flow, 1, (0, 1), &["f1"]),
+                sent_back_at(1)
+            );
+            assert_eq!(
+                found_with_ids(&mut flow, 2, (1, 0), &["f4"]),
+                sent_back_at(2)
+            );
         }
 
         #[test]

@@ -12,7 +12,7 @@ pub const PATH: &str = ".dw/config.yml";
 const DEFAULT_MINUTES: u64 = 180;
 const DEFAULT_CHECKS_MINUTES: u64 = 30;
 const DEFAULT_INTERRUPTION_RESUMES: u64 = 2;
-const DEFAULT_REVIEW_ROUNDS: u64 = 5;
+const DEFAULT_REVIEW_ROUNDS: u64 = 10;
 const DEFAULT_STUCK_ROUNDS: u64 = 0;
 const DEFAULT_STUCK_WINDOW_HOURS: u64 = 24;
 
@@ -874,7 +874,7 @@ factory:
             fn the_defaults_written_out_load_as_a_config_without_either_key() {
                 let c = project(&edit(PROJECT, |t| {
                     set(t, FLAG, "false");
-                    set(t, ROUNDS, "5");
+                    set(t, ROUNDS, "10");
                 }));
                 assert_eq!(c, project(PROJECT));
             }

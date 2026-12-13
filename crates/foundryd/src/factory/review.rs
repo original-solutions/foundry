@@ -120,7 +120,11 @@ pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
         lines.next();
     }
     let last = match lines.next() {
-        Some(line) => Some(saved(line.strip_prefix(LAST_LINE)?)?),
+        Some(line) => {
+            let mut last = saved(line.strip_prefix(LAST_LINE)?)?;
+            last.open.ids = open_ids(&findings);
+            Some(last)
+        }
         None => None,
     };
     if lines.next().is_some() {
@@ -133,6 +137,25 @@ pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
         findings,
         last,
     })
+}
+
+const FIELD: &str = " | ";
+const MISSING_ID: &str = "null";
+
+fn open_ids(findings: &[String]) -> Vec<String> {
+    let mut ids = Vec::with_capacity(findings.len());
+    for finding in findings {
+        let id = finding.split(FIELD).next().unwrap_or_default().trim();
+        if id.is_empty()
+            || id == MISSING_ID
+            || id.contains(|c: char| c.is_whitespace() || c == ',')
+            || ids.iter().any(|seen| seen == id)
+        {
+            return Vec::new();
+        }
+        ids.push(id.to_string());
+    }
+    ids
 }
 
 fn nonempty(text: &str) -> Option<&str> {
@@ -193,6 +216,7 @@ fn saved(value: &str) -> Option<Saved> {
                 open: Open {
                     blockers: blockers.parse().ok()?,
                     actions: actions.parse().ok()?,
+                    ids: Vec::new(),
                 },
                 settled,
                 comment: nonempty(comment)?.to_string(),
@@ -251,10 +275,6 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
         Some(NO_CHANGE) => Outcome::NoChange,
         _ => Outcome::CouldNotRun { saved: file.last },
     })
-}
-
-pub fn progress(last_saved: Option<Open>, now: Open) -> bool {
-    last_saved.is_none_or(|last| now.improves_on(last))
 }
 
 pub const POSTED_MARKER: &str = "<!-- review-gate-v2:comment -->";
@@ -713,7 +733,7 @@ mod tests {
                     Some(&last("open", 2, (0, 1)))
                 )),
                 Some(Outcome::CouldNotRun {
-                    saved: Some(saved("open", 2, (0, 1)))
+                    saved: Some(saved_with("open", 2, (0, 1), &["F1"]))
                 })
             );
         }
@@ -769,7 +789,7 @@ mod tests {
             assert_eq!(
                 verdict(posted.as_bytes(), &round),
                 Some(Outcome::HeadMoved {
-                    saved: Some(saved("open", 2, (0, 1)))
+                    saved: Some(saved_with("open", 2, (0, 1), &["F1"]))
                 })
             );
             for text in [
@@ -1060,11 +1080,17 @@ mod tests {
         #[test]
         fn a_round_with_an_empty_spaced_missing_or_repeated_id_records_no_ids() {
             for findings in [
-                &[" | blocker | - | t | fix: f", "F2 | action | - | u | fix: g"][..],
+                &[
+                    " | blocker | - | t | fix: f",
+                    "F2 | action | - | u | fix: g",
+                ][..],
                 &["F 1 | blocker | - | t | fix: f"][..],
                 &["F1,F2 | blocker | - | t | fix: f"][..],
                 &["null | blocker | - | t | fix: f"][..],
-                &["F1 | blocker | - | t | fix: f", "F1 | action | - | u | fix: g"][..],
+                &[
+                    "F1 | blocker | - | t | fix: f",
+                    "F1 | action | - | u | fix: g",
+                ][..],
             ] {
                 assert_eq!(ids_of(findings), Vec::<String>::new(), "{findings:?}");
             }
@@ -1096,7 +1122,10 @@ mod tests {
                 file(
                     10,
                     Some("none"),
-                    &["F1 | blocker | - | t | fix: f", "F2 | action | - | u | fix: g"],
+                    &[
+                        "F1 | blocker | - | t | fix: f",
+                        "F2 | action | - | u | fix: g",
+                    ],
                     Some(&last("open", 1, (1, 1))),
                 )
                 .as_bytes(),

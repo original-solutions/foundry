@@ -20,6 +20,17 @@ fn lenient<T: FromStr>(text: &str) -> Option<T> {
     text.parse().ok()
 }
 
+fn review_ids(text: &str) -> Option<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in text.split(',') {
+        if id.is_empty() || ids.iter().any(|seen| seen == id) {
+            return None;
+        }
+        ids.push(id.to_owned());
+    }
+    Some(ids)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     GateRequested {
@@ -191,6 +202,7 @@ pub enum Step {
         actions: u64,
         settled: u64,
         comment: String,
+        ids: Vec<String>,
     },
     ReviewPassed {
         k: u32,
@@ -882,7 +894,11 @@ fn parse_gate(text: &str) -> Option<Step> {
             failures: rest.to_owned(),
         }),
         ("review-saved", Some(rest)) => {
-            let part: Vec<&str> = rest.split(' ').collect();
+            let mut part: Vec<&str> = rest.split(' ').collect();
+            let ids = match part.len() {
+                10 => review_ids(part.pop()?)?,
+                _ => Vec::new(),
+            };
             let [
                 k,
                 status,
@@ -910,6 +926,7 @@ fn parse_gate(text: &str) -> Option<Step> {
                 actions: canonical(actions)?,
                 settled: canonical(settled)?,
                 comment: comment.to_owned(),
+                ids,
             })
         }
         ("review-passed", Some(rest)) => Some(Step::ReviewPassed {
@@ -1193,10 +1210,18 @@ impl fmt::Display for Step {
                 actions,
                 settled,
                 comment,
-            } => write!(
-                f,
-                "review-saved {k} {status} {round} {score} {head} {blockers} {actions} {settled} {comment}"
-            ),
+                ids,
+            } => {
+                write!(
+                    f,
+                    "review-saved {k} {status} {round} {score} {head} {blockers} {actions} {settled} {comment}"
+                )?;
+                if ids.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, " {}", ids.join(","))
+                }
+            }
             Step::ReviewPassed { k } => write!(f, "review-passed {k}"),
             Step::BuildSessionEnded => f.write_str("build-session-ended"),
             Step::BuildSessionWaiting { generation, ms } => {
