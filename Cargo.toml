@@ -46,6 +46,14 @@ unicase = "2.10.0"
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "json"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
+# Line tables keep file:line in panics and backtraces. Full debug info made one foundryd compile
+# take 5-7 GB, and a debugger is rarely attached. Dependencies carry none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # codegen-units stays at its default of 16. With 1, foundryd compiled on one thread: a release
 # build took four times as long, for a binary 14% smaller. LTO is off: thin LTO added about 30s to
 # each release build for a binary about 12% smaller, which no machine needs, since daemons download
