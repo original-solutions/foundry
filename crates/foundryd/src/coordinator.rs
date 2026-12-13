@@ -277,9 +277,13 @@ impl WallClock for SystemWall {
 fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> String {
     let family = setting.family().unwrap_or(Family::Factory);
     let (what, needs) = (family.name(), family.since());
+    let article = match family {
+        Family::Account => "an",
+        Family::Factory | Family::Host | Family::Schedule | Family::Skill | Family::Lesson => "a",
+    };
     format!(
-        "cannot pass a {what} setting on to {acting}, the acting coordinator, which speaks \
-         protocol {speaks}: {what} settings need protocol {needs}"
+        "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
+         speaks protocol {speaks}: {what} settings need protocol {needs}"
     )
 }
 
@@ -1156,9 +1160,9 @@ impl Coordinator {
     }
 
     /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] (factory, host,
-    /// schedule, skill or lesson) and `acting` is older than that family's [`Family::since`],
-    /// which such a machine cannot read: the edit is not sent to it. `None` when the edit may go,
-    /// as a plain setting may on any link that answers edits.
+    /// schedule, skill, lesson or account) and `acting` is older than that family's
+    /// [`Family::since`], which such a machine cannot read: the edit is not sent to it. `None`
+    /// when the edit may go, as a plain setting may on any link that answers edits.
     ///
     /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
     /// [`crate::sync::Peers::send_edit`] will choose, which checks only [`ANSWERS_SINCE`]. So in

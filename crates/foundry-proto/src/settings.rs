@@ -139,11 +139,14 @@ impl AccountSettings {
     }
 
     pub fn session_defaults(&self) -> SessionDefaults {
-        self.defaults.clone().unwrap_or_else(|| SessionDefaults {
-            provider: Provider::Claude,
-            model: "opus".into(),
-            effort: "high".into(),
-        })
+        self.defaults
+            .clone()
+            .filter(|held| held.provider != Provider::Unknown)
+            .unwrap_or_else(|| SessionDefaults {
+                provider: Provider::Claude,
+                model: "opus".into(),
+                effort: "high".into(),
+            })
     }
 }
 
@@ -611,9 +614,11 @@ impl FromStr for SettingKey {
 }
 
 fn known_provider(text: &str) -> Option<Provider> {
-    [Provider::Claude]
-        .into_iter()
-        .find(|provider| provider.as_str() == text)
+    match serde_json::from_value(serde_json::Value::String(text.into())) {
+        Ok(Provider::Unknown) | Err(_) => None,
+        Ok(provider) if provider.as_str() == text => Some(provider),
+        Ok(_) => None,
+    }
 }
 
 impl fmt::Display for StampKey {
@@ -5376,11 +5381,10 @@ pub(crate) mod tests {
 
         #[test]
         fn a_provider_in_a_setting_key_is_read_by_its_wire_name() {
-            for provider in [Provider::Claude] {
-                let wire = serde_json::to_value(provider).unwrap();
-                assert_eq!(wire, provider.as_str());
-                assert_eq!(known_provider(provider.as_str()), Some(provider));
-            }
+            let provider = Provider::Claude;
+            let wire = serde_json::to_value(provider).unwrap();
+            assert_eq!(wire, provider.as_str());
+            assert_eq!(known_provider(provider.as_str()), Some(provider));
             for text in ["unknown", "codex", "Claude", ""] {
                 assert_eq!(known_provider(text), None, "{text}");
             }
