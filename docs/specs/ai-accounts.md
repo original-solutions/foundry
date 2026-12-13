@@ -22,7 +22,7 @@ Exit criterion: on a fleet of two machines with no gateway, a person:
 - disables the first account, and sees a new session on the second machine refused because no enabled account is signed in there;
 - resumes the earlier session and sees it run on the account it started on.
 
-No file Foundry writes, and no record, log line or API response, holds a token.
+No file Foundry writes, and no record, log line or API response, holds a token. Every view this spec adds matches its design under the pixel test, in both themes (see Targets and Pixel test).
 
 ## Scope
 
@@ -42,6 +42,24 @@ Out:
 - Deleting an account's directory from the UI.
 - A per-project default account or model.
 - Any change to what is behind a gateway.
+
+## Targets
+
+The designs live in `~/Documents/foundry-ai-accounts.pen` (pen.dev), a copy of `foundry-board.pen` with ten frames added below the board. They are exported into [ai-accounts/](ai-accounts/) so a factory machine can read them. Each frame is 1440 × 1024, in a dark and a light version:
+
+| View | Frame in the .pen | Look (PNG) | Reference for the test (HTML) | Elements the pixel test compares |
+|------|-------------------|------------|-------------------------------|----------------------------------|
+| AI accounts page | `Settings · AI accounts (dark)` / `(light)` | `accounts-{dark,light}.png` | `accounts-{dark,light}.html` | `Settings Main`, `AI accounts Nav Item` |
+| Add account | `Settings · AI accounts · Add account (dark)` / `(light)` | `add-account-{dark,light}.png` | `add-account-{dark,light}.html` | `Add Claude account Modal`, `Signed in Modal`, `Already signed in Modal` |
+| New session picker | `New session · Account and model picker (dark)` / `(light)` | `new-session-{dark,light}.png` | `new-session-{dark,light}.html` | `New Session Dialog`, `Model Picker Popover`, `Account Menu` |
+| Start refused | `New session · Start refused (dark)` / `(light)` | `start-refused-{dark,light}.png` | `start-refused-{dark,light}.html` | `New Session Dialog`, `Signed out Notice` |
+| Machine gateway | `Settings · Machine foundry-w4 · Model gateway (dark)` / `(light)` | `machine-gateway-{dark,light}.png` | `machine-gateway-{dark,light}.html` | `Model gateway Section` |
+
+The HTML files are pen.dev's `html-css` export of the same frames, with each element's layer name as `data-pencil-name`. They hold every box, colour, padding, gap, radius, font size, weight and line height. The PNGs are for people.
+
+The test compares elements, not whole frames. The frames show states side by side that the app shows one at a time: three modal states in one frame, and the account menu in a callout beside the dialog. The backdrops (the Flow board behind the dialogs, the rest of the machine page) are context and are not compared. In the "Start refused" frame, the at-limit notice is inside `New Session Dialog`, and the signed-out variant is compared on its own as `Signed out Notice`.
+
+Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it. Each visible string in a compared element is the reference's string, filled from the fixture.
 
 ## Terms this rests on
 
@@ -136,6 +154,45 @@ Claude Code's status line input has `rate_limits.five_hour` and `rate_limits.sev
 - A new ADR, with the next free number on `main`, named `foundry-never-holds-a-model-credential`, records A2, A6 and A10 and quotes the terms they rest on.
 - `docs/feature-map/`: a new area file for AI accounts, written from a driven build.
 
+## Pixel test
+
+`web/e2e/accounts-visual.spec.ts` with `web/e2e/fixtures/ai-accounts.json`. It follows `web/e2e/flow-visual.spec.ts`, and reuses its helpers where they fit.
+
+**Isolation.** The test serves the built app and owns every request. `page.route("**/api/**")` answers each read from the fixture, and `page.routeWebSocket` answers `/api/events` with the fixture's snapshot. Any request or socket the fixture does not answer fails the test and names the URL.
+
+**Determinism.** Viewport 1440 × 1024, `deviceScaleFactor: 1`, `timezoneId: "Australia/Brisbane"`, `locale: "en-AU"`, and `page.clock.setFixedTime` at the fixture's `now`. Scrollbars are hidden by a test-only stylesheet. Before each shot the test waits for `document.fonts.ready`, asserts that `document.fonts.check` passes for every face the reference uses, and moves the mouse to (0, 0). Screenshots use `animations: "disabled"` and `caret: "hide"`. The theme is set through `setTheme` in `web/src/theme.ts`, once for dark and once for light.
+
+**Fixture.** It holds exactly the references' data:
+- three identities in this order: `alex@acme.dev` (Max), signed in on foundry-w4, foundry-w5 and personal-mac, all Ready; `alex.personal@gmail.com` (Max), At limit on foundry-w4 after session `fix-login-redirect` and Ready on personal-mac; `ci@acme.dev` (Pro), Signed out on foundry-w5;
+- `old@example.com` (Pro), disabled;
+- the defaults `Claude`, `opus`, `high`;
+- the machines foundry-w4, foundry-w5 and personal-mac online and foundry-vps-1 offline;
+- the New Session workspace `acme-web · main · foundry-w4` and the prompt text the reference shows;
+- foundry-w4 with the gateway on and its URL set;
+- the nav summaries the references show for every Settings item.
+
+**Reference render.** The test loads each HTML reference from `docs/specs/ai-accounts/` in the same browser and context. It removes the Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and takes an element screenshot of each compared element (Targets table), found by its `data-pencil-name`. Any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
+
+**App states.** Each compared element is shot in the app state it shows:
+- `Settings Main` and `AI accounts Nav Item`: `/settings/accounts`.
+- `Add Claude account Modal`: that page after "Add Claude account", with foundry-w5 selected.
+- `Signed in Modal` and `Already signed in Modal`: the modal after a sign-in the fixture answers as signed in, and as a duplicate.
+- `New Session Dialog`, `Model Picker Popover` and `Account Menu`: New Session on foundry-w4 with the picker open, then with the account menu open.
+- `New Session Dialog` with the notice: the start refused for `alex.personal@gmail.com` at its limit. `Signed out Notice`: the start refused for `ci@acme.dev`.
+- `Model gateway Section`: foundry-w4's page under `/settings/machines/` with the gateway on.
+
+**Match.** Each app element is located by a `data-testid` named after the reference's layer name in kebab case (`settings-main`, `model-picker-popover`, and so on). The test writes each reference element shot to the snapshot path (under `web/test-results/accounts-visual/`, never committed), and then calls `expect(locator).toHaveScreenshot(name, { threshold: 0.1, maxDiffPixels: N })` on the app's element. It first checks the two images have exactly the same width and height, and fails with both sizes when they do not. N is measured in the first pixel-test pull request: half the diff pixel count of the smallest negative control below. That pull request records N here, and N may not exceed 100. As a second check, the whitespace-normalised `innerText` lines of each app element equal those of its reference element. On a mismatch, the actual image, the reference and the diff are written under `web/test-results/`, which CI uploads on failure.
+
+**Negative controls.** Each case changes one thing on the rendered app and asserts that the comparison fails:
+- the account row border colour set to the accent colour;
+- the first account row's padding raised by 4 px;
+- `At limit` changed to `Ready` on the second identity's foundry-w4 chip;
+- the gateway warning's text one word longer.
+
+**Platform.** CI's Linux Chrome is the judge. Both sides render in the same browser. The spec sets `updateSnapshots: "none"` for itself.
+
+A builder iterates until the test passes. It does not loosen the thresholds, edit the HTML references, change `updateSnapshots` or skip the negative controls.
+
 ## Testing
 
 Tests come first.
@@ -148,7 +205,7 @@ Tests come first.
 - Environment (sessions, fake agent): a start on an account directory gives the child that `CLAUDE_CONFIG_DIR`, and a start on the default login gives none. A gateway machine is unchanged. No session file, record or log line holds a value from the fixture's token field.
 - Mixed versions (unit): a start with an explicit account sent to a machine below `ACCOUNTS_SINCE` is refused.
 - Wire: every new field round-trips, is skipped when empty, and parses from a copy written before the change.
-- Web: the picker starts on the defaults; the Account line lists only identities signed in on the session's machine; a refused start shows its sentence with "Pick another account", and "Try again" for At limit; there are no empty provider sections.
+- Web: every compared element passes the pixel test in both themes. The picker starts on the defaults; the Account line lists only identities signed in on the session's machine; a refused start shows its sentence with "Pick another account", and "Try again" for At limit; there are no empty provider sections.
 - Contract (`crates/foundryd/tests/claude_contract.rs`, `#[ignore]`, `FOUNDRY_CONTRACT=1`), written and run before the code: `claude auth status --json` under a fresh `CLAUDE_CONFIG_DIR` after a sign-in reports the fields A3 needs, and two directories on one machine (macOS keychain included) report two separate identities. If either fails, the build stops and asks on the issue.
 
 ## Cut
@@ -160,6 +217,11 @@ Each line is one issue. The first comes first. The others can run side by side o
 | 1 | Contract test (A3, A17). Proto: `AccountRecord`, `SharedSettings.accounts`, `ACCOUNTS_SINCE`, `wire.ts` | none |
 | 2 | Daemon: sign-in session, the per-directory check, records, sweep, A14 to A16 | 1 |
 | 3 | Daemon: selection at start (A6 to A11), refusals, the factory pause, resume binding | 1 |
-| 4 | Daemon and web: `gateway-url`, the machine's gateway switch and warning (A12, A13) | 1 |
-| 5 | Web: Settings › AI accounts and the New Session picker | 2, 3 |
-| 6 | Docs: AGENTS.md, P1, optional-gateway, P3, install, the ADR, the feature-map area | 2, 3, 4 |
+| 4 | Daemon: `gateway-url` and the machine's gateway mode (A12, A13) | 1 |
+| 5 | Web: Settings › AI accounts page and its nav item, with the pixel-test harness, fixture and the page's cases | 2 |
+| 6 | Web: the Add account modal and its two result states, with their pixel cases | 5 |
+| 7 | Web: the New Session picker, account menu and refused notices, with their pixel cases | 3, 6 |
+| 8 | Web: the machine page's Model gateway section, with its pixel case | 4, 7 |
+| 9 | Docs: AGENTS.md, P1, optional-gateway, P3, install, the ADR, the feature-map area | 2, 3, 4 |
+
+Issues 5 to 8 each add cases to the same test file and fixture, so they run one after another.
