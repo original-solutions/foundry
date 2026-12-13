@@ -2128,7 +2128,7 @@ mod bundle_cache_bytes {
     static SERIAL: Mutex<()> = Mutex::new(());
 
     fn stamp() -> FileStamp {
-        FileStamp::of(&std::fs::metadata(std::env::temp_dir()).unwrap())
+        FileStamp::of(&std::fs::metadata(std::env::current_exe().unwrap()).unwrap())
     }
 
     fn entries(len: usize) -> Arc<Vec<VerifiedEntry>> {
