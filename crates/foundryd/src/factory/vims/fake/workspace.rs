@@ -458,7 +458,10 @@ impl KeptSession {
             .map_or(0, |at| at + 1)];
         let launched = self.launch_offset.unwrap_or(0) as usize;
         let prompts = events(whole)
-            .filter(|line| line["hook_event_name"] == "UserPromptSubmit")
+            .filter(|line| {
+                line["hook_event_name"].as_str().map(Hook::from_name)
+                    == Some(Hook::UserPromptSubmit)
+            })
             .count() as u64;
         let state = events(whole.get(launched..).unwrap_or_default())
             .filter_map(|line| Hook::from_payload(&line))

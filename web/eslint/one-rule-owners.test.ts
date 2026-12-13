@@ -175,6 +175,58 @@ tester.run("one-rule-owners: Up next and blocked", rule, {
   ],
 });
 
+const machinesView = "/repo/web/src/Machines.tsx";
+
+tester.run("one-rule-owners: fleet-wide machine rules", rule, {
+  valid: [
+    { code: "const n = offlineCount(machines); const r = rankedMachines(machines); const w = waitingReleases(machines);", filename: machinesView },
+    { code: "const away = status === 'offline';", filename: machinesView },
+    { code: "const off = machines.some((m) => m.status === 'offline');", filename: machinesView },
+    { code: "const said = rooms.filter((r) => r.kind !== 'offline');", filename: machinesView },
+    { code: "const s = list.sort((a, b) => a.name.localeCompare(b.name));", filename: machinesView },
+    { code: "const ok = m.listed && m.status === 'online';", filename: machinesView },
+    { code: "const some = m.listed && items.some((i) => i.update_ready);", filename: machinesView },
+    { code: "const s = groups.sort((a, b) => a.items.filter((i) => i.rank).length - b.items.length);", filename: machinesView },
+    { code: "const tag = machine.sample?.update_ready ?? undefined;", filename: machinesView },
+    { code: "export const offlineCount = (ms) => ms.filter((m) => m.status === 'offline').length; export const rankedMachines = (ms) => ms.filter((m) => m.rank !== undefined).sort((a, b) => a.rank - b.rank); export const waitingReleases = (ms) => ms.flatMap((m) => (m.listed && m.sample?.update_ready ? [m] : []));", filename: "/repo/web/src/fleet.ts" },
+  ],
+  invalid: [
+    { code: "const offline = machines.filter((m) => m.status === \"offline\").length;", filename: machinesView, errors: [{ messageId: "offline" }] },
+    { code: "const offline = input.machines.filter(({ status }) => 'offline' == status).length;", filename: machinesView, errors: [{ messageId: "offline" }] },
+    { code: "const on = machines.filter(function (m) { return m.status !== `offline`; });", filename: machinesView, errors: [{ messageId: "offline" }] },
+    { code: "const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);", filename: machinesView, errors: [{ messageId: "ranked" }] },
+    { code: "const ranked = [...machines].sort((a, b) => (a['rank'] ?? 0) - (b['rank'] ?? 0));", filename: machinesView, errors: [{ messageId: "ranked" }] },
+    { code: "const ranked = machines.toSorted((a, b) => a.rank - b.rank);", filename: machinesView, errors: [{ messageId: "ranked" }] },
+    { code: "const waiting = machines.some((m) => m.listed && m.sample?.update_ready);", filename: machinesView, errors: [{ messageId: "releases" }] },
+    { code: "const w = machines.flatMap((m) => (m.listed && m.sample?.update_ready ? [{ machine: m, tag: m.sample.update_ready }] : []));", filename: machinesView, errors: [{ messageId: "releases" }] },
+    { code: "const w = ok && m.sample!.update_ready && m.listed;", filename: machinesView, errors: [{ messageId: "releases" }] },
+    { code: "const offline = machines.filter((m) => m.status === 'offline').length;", filename: "/repo/web/src/fleet.test.ts", errors: [{ messageId: "offline" }] },
+  ],
+});
+
+const card = "/repo/web/src/WorkspaceCard.tsx";
+
+tester.run("one-rule-owners: checks pending and quiet rows", rule, {
+  valid: [
+    { code: "const poll = checksPending(query.state.data); const q = quietGlyph(row.glyph);", filename: card },
+    { code: "if (pr.checks === 'pending') return 'Checks running';", filename: card },
+    { code: "const open = s.pr.state === 'open' && s.pr.checks === 'failing';", filename: card },
+    { code: "const quiet = glyph === 'done' || other === 'away';", filename: card },
+    { code: "const end = glyph === 'done' || glyph === 'failed' ? 'clear' : 'end';", filename: card },
+    { code: "export const checksPending = (s) => s?.pr?.state === 'open' && s.pr.checks === 'pending';", filename: "/repo/web/src/shippingRead.ts" },
+    { code: "export const quietGlyph = (glyph) => glyph === 'done' || glyph === 'away';", filename: "/repo/web/src/labels.ts" },
+  ],
+  invalid: [
+    { code: "const pending = (s) => s?.pr?.state === \"open\" && s.pr.checks === \"pending\";", filename: card, errors: [{ messageId: "checksPending" }] },
+    { code: "const p = query.state.data?.pr?.state === 'open' && query.state.data.pr.checks === 'pending';", filename: card, errors: [{ messageId: "checksPending" }] },
+    { code: "const p = 'pending' === pr.checks && 'open' === pr.state && on;", filename: card, errors: [{ messageId: "checksPending" }] },
+    { code: "const quiet = row.glyph === \"done\" || row.glyph === \"away\";", filename: card, errors: [{ messageId: "quietGlyph" }] },
+    { code: "const c = `${r.glyph === 'away' || r.glyph === 'done' ? 'dim' : ''}`;", filename: card, errors: [{ messageId: "quietGlyph" }] },
+    { code: "const q = ['done', 'away'].includes(glyph);", filename: card, errors: [{ messageId: "quietGlyph" }] },
+    { code: "const quiet = glyph === 'done' || glyph === 'away';", filename: "/repo/web/src/labels.test.ts", errors: [{ messageId: "quietGlyph" }] },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

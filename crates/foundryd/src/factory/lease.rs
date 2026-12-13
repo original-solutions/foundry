@@ -947,9 +947,7 @@ impl Lease {
                 .env("GIT_COMMON_DIR", &self.dir)
                 .current_dir(&self.dir);
         }
-        if self.url.starts_with('/') || self.url.starts_with("file://") {
-            command.env("GIT_ALLOW_PROTOCOL", "https:file");
-        }
+        crate::git_auth::allow_local_remote(&mut command, &self.url);
         command
             .args(args)
             .env("GIT_AUTHOR_NAME", "foundryd")

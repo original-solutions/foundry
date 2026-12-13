@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useEffectEvent, useId, useRef, useState, 
 import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { sameBy, sameRow, sameWorkspaceHead } from "./same";
 import { TerminalLink, useOpenTerminal, useShownTerminal } from "./TerminalLink";
-import type { Glyph } from "./labels";
+import { quietGlyph, type Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
 import { inlineField } from "./Modal";
 import { Named } from "./Now";
@@ -409,7 +409,7 @@ const SessionRow = memo(function SessionRow({
   onOpenTerminal,
 }: SessionRowProps) {
   const name = `${workspace.name} / ${row.name}: ${row.fullLabel}`;
-  const quiet = row.glyph === "done" || row.glyph === "away";
+  const quiet = quietGlyph(row.glyph);
   const issue = workspace.factory?.issue;
   const factoryRow = issue !== undefined;
   return (

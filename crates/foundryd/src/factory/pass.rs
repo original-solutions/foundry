@@ -1298,6 +1298,16 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             let pending = feedback::round_pending(&k.events);
             if pending || k.info.state == Some(State::PrOpen) {
+                if !pending && gating::pr_open_unfinished(&k.events) {
+                    let config = run_config(self.config, k.info.base.as_deref());
+                    let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
+                    let said = match self.gate(&ctx, run, false) {
+                        Ok(said) => said,
+                        Err(error) => ending(error)?,
+                    };
+                    self.note(run, said);
+                    continue;
+                }
                 later.push(k);
                 continue;
             }

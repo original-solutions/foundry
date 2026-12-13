@@ -6,9 +6,9 @@ use foundry_proto::ids::{ProjectId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
 use super::{
-    Branched, Checkout, FactoryTag, Inner, Marker, Plan, ReviewSetup, SETUP_LIMITED, Setup,
-    WorkspaceError, branch_refused, carried_logins, fold, is_commit_id, legacy_able, lock,
-    marker_of, safe_branch, setup, sh, worktrees_in,
+    Branched, Checkout, FactoryTag, Inner, Marker, ONE_WORKER_PER_CORE, Plan, ReviewSetup,
+    SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused, carried_logins, fold,
+    is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh, worktrees_in,
 };
 
 impl Inner {
@@ -116,19 +116,6 @@ impl Inner {
                 landed_refs.as_ref(),
             )
             .await?;
-        const ONE_WORKER_PER_CORE: &str = "checkout.workers=0";
-        fn as_worktree(error: WorkspaceError) -> WorkspaceError {
-            match error {
-                WorkspaceError::Git {
-                    command: "-c",
-                    stderr,
-                } => WorkspaceError::Git {
-                    command: "worktree",
-                    stderr,
-                },
-                error => error,
-            }
-        }
         let mut branched = None;
         let made = async {
             let (branch, base) = match &plan {
@@ -519,20 +506,6 @@ impl Inner {
                 Ok(Plan::Detached { sha: sha.clone() })
             }
         }
-    }
-
-    async fn live_branches(&self, project: ProjectId) -> Result<Vec<String>, WorkspaceError> {
-        let me = self.me;
-        self.with_store(move |store| {
-            Ok(store
-                .live_workspaces()?
-                .into_iter()
-                .filter(|r| r.owner == me && r.body.project == project)
-                .map(|r| r.body.branch)
-                .filter(|branch| !branch.is_empty())
-                .collect())
-        })
-        .await
     }
 
     async fn mark(

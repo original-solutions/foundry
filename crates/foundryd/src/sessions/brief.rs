@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 
 use serde::Serialize;
 
+use super::state::Hook;
 use crate::secrets::redact;
 
 /// The longest text kept, in characters, before an ellipsis.
@@ -110,15 +111,15 @@ impl Brief {
                 tool: None,
             })
         };
-        let taken = match field("hook_event_name").unwrap_or_default() {
+        let taken = match Hook::from_name(field("hook_event_name").unwrap_or_default()) {
             // `/clear` and `/resume` both put another conversation in the same session.
-            "SessionStart" if matches!(field("source"), Some("clear" | "resume")) => {
+            Hook::SessionStart if matches!(field("source"), Some("clear" | "resume")) => {
                 self.title = None;
                 self.now = None;
                 self.said = None;
                 None
             }
-            "UserPromptSubmit" => {
+            Hook::UserPromptSubmit => {
                 let prompt = field("prompt").unwrap_or_default();
                 if self.title.is_none() && !prompt.trim_start().starts_with('/') {
                     self.title = step(StepKind::Prompt, prompt).map(|s| s.text);
@@ -127,21 +128,21 @@ impl Brief {
                 self.said = None;
                 self.now.clone()
             }
-            "PreToolUse" => {
+            Hook::PreToolUse => {
                 self.now = step(StepKind::Tool, &tool(payload)).map(|s| Step {
                     tool: field("tool_name").map(str::to_owned),
                     ..s
                 });
                 self.now.clone()
             }
-            "Notification" => match field("message") {
+            Hook::Notification => match field("message") {
                 Some(message) => {
                     self.now = step(StepKind::Ask, message);
                     self.now.clone()
                 }
                 None => None,
             },
-            "Stop" | "StopFailure" => {
+            Hook::Stop | Hook::StopFailure => {
                 self.now = None;
                 self.said = field("last_assistant_message").and_then(|text| said(text, secrets));
                 Some(Step {
@@ -150,7 +151,7 @@ impl Brief {
                     tool: None,
                 })
             }
-            "SessionEnd" => {
+            Hook::SessionEnd => {
                 self.now = None;
                 None
             }

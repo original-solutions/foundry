@@ -5,7 +5,7 @@ import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
 import type { Card } from "./lanes";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
-import { CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
+import { checksPending, CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
 import { stageIndex, stageOf, stages, type Stage } from "./stage";
 
 export type ShipLane = Stage | "none" | "unread";
@@ -15,8 +15,6 @@ export const shipLanes: { lane: ShipLane; name: string; hint: string; tone: stri
   { lane: "none", name: "No changes yet", hint: "No edits or commits since it left its base branch", tone: "text-neutral-400" },
   { lane: "unread", name: "Not read from here", hint: "Another machine's workspace, or one whose changes could not be read", tone: "text-neutral-500" },
 ];
-
-const pending = (s: Shipping | undefined) => s?.pr?.state === "open" && s.pr.checks === "pending";
 
 export interface Staged {
   lanes: { lane: ShipLane; cards: Card[] }[];
@@ -42,7 +40,7 @@ export function useStaged(cards: Card[], here: string | undefined, on: boolean, 
       enabled: !leaving.has(c.workspace.id),
       staleTime: SHIPPING_STALE,
       retry: false,
-      refetchInterval: (query: { state: { data: Shipping | undefined; status: string; error: Error | null } }) => pollEvery(CHECKS_EVERY, pending(query.state.data))(query),
+      refetchInterval: (query: { state: { data: Shipping | undefined; status: string; error: Error | null } }) => pollEvery(CHECKS_EVERY, checksPending(query.state.data))(query),
     })),
   });
 
