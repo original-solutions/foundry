@@ -192,7 +192,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 7. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time. A run that waits for a gate slot has no bar.
 8. **Actions** (Need you only). Per the Need you table, styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`.
 
-The Need you column has the `flow-accent-wash` fill and a `flow-accent-line` stroke. A card in it whose reason is `flow-err` takes a `flow-err-line` stroke.
+The Need you column has the `flow-accent-wash` fill and a `flow-accent-line` stroke. A card in it whose reason is `flow-err` takes a `flow-err-line` stroke. An alert card keeps the `flow-border` stroke.
 
 The right-click card menu stays as today: Changes in, New session in, New shell in, Archive, plus `Stop` for a live, unheld factory run at its building step, gating or not, which is today's stop with its confirm. A run at any other step has no `Stop`, as the daemon refuses to stop it.
 
@@ -242,9 +242,9 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
 2. **Stage track** (factory runs only). It reads `Claimed {HH:MM}` → `Built {HH:MM}` → `Gate {HH:MM | now}` → `Merge`. The current Gate stage reads `now` in place of its time.
    - A reached stage has a filled dot: `flow-ok`, or `flow-warn` for the current one. It shows its time in the browser's local time zone.
    - A stage not yet reached has a hollow dot and no time.
-   - The line into the current stage is dashed `flow-warn`.
+   - The line out of the current stage, toward the next one, is dashed `flow-warn` and 2 px. Every other line is 1 px `flow-border`.
    - Times come from `claimed_at`, `built_at` and `gate_at`. A missing value shows the dot with no time.
-3. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger.
+3. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
    - The most urgent row starts expanded, showing today's peek terminal for it and an `Attach` button that opens it. In the peek only, the terminal:
      - uses the bundled JetBrains Mono at 11 px on `flow-term`, with 10 px × 12 px padding;
      - takes its box size from the export's `Live Tail`, with as many rows as the session's visible lines, capped at 12;
