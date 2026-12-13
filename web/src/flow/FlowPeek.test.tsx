@@ -114,7 +114,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("flow peek drawer", () => {
   it("is a 540 px drawer on the right over the page with a flow-border left edge and the flow-shadow shadow", async () => {
     const { drawer } = await peek(placed());
-    for (const c of ["absolute", "right-0", "w-[540px]", "border-l", "border-(--flow-border)", "shadow-2xl", "shadow-(color:--flow-shadow)"]) expect(drawer.className).toContain(c);
+    for (const c of ["absolute", "right-0", "w-[540px]", "border-l", "border-(--flow-border)", "shadow-[-12px_0_40px_var(--flow-shadow)]"]) expect(drawer.className).toContain(c);
   });
 });
 
@@ -209,17 +209,25 @@ describe("flow peek stage track", () => {
         expect(stage(name).dataset.state).toBe("current");
       } else {
         expect(dot.className).not.toMatch(/bg-\(--flow-(ok|warn)\)/);
-        expect(dot.className).toContain("border-(--flow-dim)");
+        expect(dot.className).toContain("outline-(--flow-dim)");
         expect(stage(name).dataset.state).toBe("todo");
         expect(stageTime(name)).toBeNull();
       }
     });
-    const line = stageLine(current);
-    if (at > 0) {
-      expect(line?.className).toContain("border-dashed");
-      expect(line?.className).toContain("border-(--flow-warn)");
-    }
-    for (const name of order.slice(1, at)) expect(stageLine(name)?.className).not.toContain("border-dashed");
+    expect(stageLine("Claimed")).toBeNull();
+    order.slice(1).forEach((name, i) => {
+      const line = stageLine(name)?.className ?? "";
+      if (i === at) {
+        expect(line).toContain("border-dashed");
+        expect(line).toContain("border-t-2");
+        expect(line).toContain("border-(--flow-warn)");
+      } else {
+        expect(line).not.toContain("border-dashed");
+        expect(line).not.toContain("flow-warn");
+        expect(line).toContain("h-px");
+        expect(line).toContain("bg-(--flow-border)");
+      }
+    });
   });
 
   it("reads Claimed → Built → Gate → Merge with HH:MM times in the browser's zone", async () => {
@@ -285,6 +293,15 @@ describe("flow peek workspace", () => {
     expect(shell.querySelector("[data-icon=square-terminal]")).not.toBeNull();
   });
 
+  it("draws every row's name in flow-text, a shell's included, with no state dot, as the export's peek does", async () => {
+    await peek(placed());
+    const [session, shell] = rows();
+    expect(within(session).getByText("claude").className).toContain("text-(--flow-text)");
+    expect(within(shell).getByText("shell").className).toContain("text-(--flow-text)");
+    expect(within(shell).getByText("shell").className).not.toContain("text-(--flow-muted)");
+    expect(shell.querySelector("[data-dot]")).toBeNull();
+  });
+
   it("starts with the most urgent row expanded on the live terminal in Flow type, with Attach", async () => {
     const waiting = sessionRow("waiting_for_you", { terminal: "t3", session: "s3" });
     await peek(placed({ terminals: [sessionRow("working"), shellRow("running"), waiting], lead: waiting }));
@@ -326,13 +343,16 @@ describe("flow peek workspace", () => {
     expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/t2");
   });
 
-  it("spins a busy row's loader as the card's activity does, so reduced motion stills it", async () => {
+  it("draws every session row's loader still, busy or idle", async () => {
     const idle = sessionRow("idle", { terminal: "t3", session: "s3" });
-    await peek(placed({ terminals: [sessionRow("working"), idle], lead: idle }));
-    const spin = (row: HTMLElement) => row.querySelector("[data-icon=loader] svg")?.getAttribute("class") ?? "";
-    expect(spin(rows()[0])).toContain("flow-activity-spin");
-    expect(spin(rows()[0])).not.toContain("animate-spin");
-    expect(spin(rows()[1])).not.toContain("flow-activity-spin");
+    await peek(placed({ terminals: [sessionRow("working"), sessionRow("starting", { terminal: "t4", session: "s4" }), idle], lead: idle }));
+    const loaders = rows().map((row) => row.querySelector("[data-icon=loader] svg"));
+    expect(loaders).toHaveLength(3);
+    for (const svg of loaders) {
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("class") ?? "").not.toContain("flow-activity-spin");
+      expect(svg?.getAttribute("class") ?? "").not.toContain("animate-spin");
+    }
   });
 
   it("follows the card's terminals: a row that appears expands, and a row that leaves gives way to the most urgent", async () => {
@@ -420,6 +440,13 @@ describe("flow peek footer", () => {
     const { drawer } = await peek(placed());
     expect(within(drawer).getByRole("link", { name: "Open workspace" }).getAttribute("href")).toBe("/terminals/t1");
     expect(within(drawer).getByText("space peek · ↵ open · J/K next card")).toBeDefined();
+  });
+
+  it("sets the key hint in the flow hint font token", async () => {
+    const { drawer } = await peek(placed());
+    const hint = within(drawer).getByText("space peek · ↵ open · J/K next card");
+    expect(hint.className.split(/\s+/)).toContain("font-flow-hint");
+    expect(hint.className).not.toContain("JetBrains_Mono");
   });
 
   it("shows Stop with today's confirm for a live run", async () => {

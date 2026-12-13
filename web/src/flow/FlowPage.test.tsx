@@ -183,7 +183,7 @@ describe("flow page", () => {
     await showFlow(fleet({ factory: busy }));
     const need = screen.getByRole("region", { name: "Need you" });
     expect(need.className).toContain("bg-(--flow-accent-wash)");
-    expect(need.className).toContain("border-(--flow-accent-line)");
+    expect(need.className).toContain("outline-(--flow-accent-line)");
     expect(screen.getByRole("region", { name: "Up next" }).className).not.toContain("bg-(--flow-accent-wash)");
   });
 
@@ -193,6 +193,13 @@ describe("flow page", () => {
     expect(box.id).toBe("flow-task");
     expect(box.getAttribute("placeholder")).toBe("Give Claude a new task…");
     expect(screen.getByText("↵ start")).toBeDefined();
+  });
+
+  it("sets the New task box's start hint in the flow hint font token", async () => {
+    await showFlow(fleet({ factory: busy }));
+    const hint = screen.getByText("↵ start");
+    expect(hint.className.split(/\s+/)).toContain("font-flow-hint");
+    expect(hint.className).not.toContain("JetBrains_Mono");
   });
 
   it("keeps the New task box in the flow palette while it is open, with its options and skills", async () => {
@@ -722,7 +729,7 @@ describe("flow cards", () => {
     await showFlow(fleet({ factory }));
     expect(cards("Up next")).toHaveLength(5);
     const more = within(column("Up next")).getByRole("button", { name: "3 more ready · 3 blocked" });
-    expect(more.className).toContain("border-dashed");
+    expect(more.className).toContain("outline-dashed");
     fireEvent.click(more);
     expect(cards("Up next")).toHaveLength(11);
     expect(within(column("Up next")).queryByRole("button", { name: /more/ })).toBeNull();

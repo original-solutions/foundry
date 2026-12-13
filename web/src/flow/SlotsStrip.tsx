@@ -40,6 +40,8 @@ function Bars({ n }: { n: number }) {
   );
 }
 
+const bars = (n: number) => (n > 0 ? <Bars n={n} /> : null);
+
 export function SlotsStrip({
   factory,
   machines,
@@ -63,13 +65,13 @@ export function SlotsStrip({
   const qualifier = [...readyParts(statuses), ...pauseParts(settings, paused), ...poolParts(statuses, pool)].join(" · ");
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
   return (
-    <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-3.5 font-flow">
-      <div className="flex items-baseline gap-3">
+    <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-[13.5px] font-flow leading-[normal]">
+      <div className="flex items-center gap-3">
         <span className={`font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
-        <span className={`font-flow-mono text-xl font-medium ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
+        <span className={`font-flow-mono text-xl leading-5 font-medium ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
           {max === undefined ? `${taken}` : `${taken}/${max}`}
         </span>
-        {qualifier && <span className="text-xs text-(--flow-dim)">{qualifier}</span>}
+        {qualifier && <span className="text-xs leading-[normal] text-(--flow-dim)">{qualifier}</span>}
       </div>
       <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5">
         {machines.map((m) => {
@@ -78,7 +80,7 @@ export function SlotsStrip({
           return (
             <li key={m.id} className="flex items-center gap-1.25" title={m.name}>
               <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{stripLabel(m.name)}</span>
-              <Bars n={holding.filter((run) => run.machine === m.id && !run.host).length} />
+              {bars(holding.filter((run) => run.machine === m.id && !run.host).length)}
               {(off || stopped) && <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
             </li>
           );

@@ -38,13 +38,13 @@ export const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.r
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
-    <li className="flex min-w-0 items-center gap-2 text-xs">
+    <li className="flex min-w-0 items-center gap-1.5 py-[3px] text-xs leading-[normal]">
       <span data-dot aria-hidden className={`size-1.5 shrink-0 rounded-full ${dot}`} />
       <span className={nameLook}>{name}</span>
-      {model && <span className="font-flow-mono text-[10px] text-(--flow-dim) @max-[200px]:hidden">{model}</span>}
+      {model && <span className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim) @max-[200px]:hidden">{model}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        <span className={labelLook}>{label}</span>
-        {age && <span className="font-flow-mono text-[10px] text-(--flow-dim)">{age}</span>}
+        <span className={`text-[11px] ${labelLook}`}>{label}</span>
+        {age && <span className="font-flow-mono text-[11px] text-(--flow-muted)">{age}</span>}
       </span>
     </li>
   );
@@ -98,7 +98,7 @@ function Activity({ card, now }: { card: Placed; now: number }) {
     </>
   );
   return (
-    <div role="status" aria-label={age === undefined ? text : `${text}, ${age}`} className="flex min-w-0 items-center gap-1.5 text-xs">
+    <div role="status" aria-label={age === undefined ? text : `${text}, ${age}`} className="flex min-w-0 items-center gap-1.5 text-xs leading-[normal]">
       {checks && live.pr_url ? (
         <a href={`${live.pr_url}/checks`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1.5 text-(--flow-muted) hover:underline">
           {parts}
@@ -150,7 +150,7 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
       {(right !== null || card.dead) && (
         <span className="ml-auto flex items-center gap-1.5">
           {card.dead && <span className="text-(--flow-err)">dead</span>}
-          {right !== null && <span className={`font-flow-mono ${dim}`}>{right}</span>}
+          {right !== null && <span className="font-flow-mono text-(--flow-muted)">{right}</span>}
         </span>
       )}
     </div>
@@ -159,7 +159,7 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
 
 function Progress({ card, typical }: { card: Placed; typical: number | undefined }) {
   const live = liveOf(card);
-  if (!live || typical === undefined || typical <= 0 || (card.column !== "building" && card.column !== "gate")) return null;
+  if (!live || card.waitsForGateSlot || typical === undefined || typical <= 0 || (card.column !== "building" && card.column !== "gate")) return null;
   const share = Math.min(live.minutes_used / typical, 1);
   const warn = card.column === "gate" || live.minutes_used > typical;
   return (
@@ -198,18 +198,19 @@ export function titleOf(card: Placed): string {
   return card.title;
 }
 
-export function Head({ card, projects }: { card: Placed; projects: Project[] }) {
+export function Head({ card, projects, peek = false }: { card: Placed; projects: Project[]; peek?: boolean }) {
   const at = projects.findIndex((p) => p.id === card.project);
   const project = at < 0 ? undefined : projects[at];
   const issue = issueOf(card, projects);
   const pr = card.kind === "run" ? prNumber(card.prUrl) : undefined;
-  const link = "font-flow-mono text-[11px] hover:underline";
-  const chip = project && <span className={`rounded px-1 font-flow-mono text-[10px] font-medium ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
+  const size = peek ? "text-[12px]" : "text-[11px]";
+  const link = `font-flow-mono ${size} hover:underline`;
+  const chip = project && <span className={`rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
   const alert = card.kind === "alert" ? card.items[0] : undefined;
   if (alert) return <AlertHead item={alert} projectChip={chip} />;
   const gate = card.kind === "run" ? newestGate(card.workspaces.map((w) => w.workspace.name)) : undefined;
   return (
-    <div className="flex items-center gap-2">
+    <div className={`flex items-center leading-[normal] ${peek ? "gap-2" : "gap-1.5"}`}>
       {chip}
       {issue &&
         (issue.url ? (
@@ -217,7 +218,7 @@ export function Head({ card, projects }: { card: Placed; projects: Project[] }) 
             #{issue.issue}
           </a>
         ) : (
-          <span className="font-flow-mono text-[11px] text-(--flow-muted)">#{issue.issue}</span>
+          <span className={`font-flow-mono ${size} text-(--flow-muted)`}>#{issue.issue}</span>
         ))}
       {pr !== undefined && card.prUrl && (
         <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
@@ -280,10 +281,10 @@ export function FlowCard({
         aria-label={title}
         onContextMenu={onContextMenu}
         onClick={onClick}
-        className={`flex cursor-pointer flex-col gap-2 rounded-lg border ${need?.tone === "err" ? "border-(--flow-err-line)" : "border-(--flow-border)"} bg-(--flow-card) p-3 ${selected ? "outline-[1.5px] outline-(--flow-accent)" : "outline-none"}`}
+        className={`flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
       >
         <Head card={card} projects={projects} />
-        <h3 className="text-[13px] leading-[18px] font-medium text-(--flow-text)">{title}</h3>
+        <h3 className="text-[13px] leading-[18px] font-normal text-(--flow-text)">{title}</h3>
         {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
           <p data-ready-reason className="text-xs leading-[17px] text-(--flow-muted)">
             {card.ready.reason}
@@ -295,7 +296,7 @@ export function FlowCard({
           </p>
         )}
         {card.kind !== "alert" && card.terminals.length > 0 && (
-          <ul className="flex flex-col gap-1">
+          <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">
             {card.terminals.map((t) => (
               <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
             ))}
