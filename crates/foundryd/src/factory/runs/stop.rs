@@ -945,7 +945,11 @@ fn end_unlisted(
 ) -> Result<EndAsked, RunError> {
     let machine = at.machine.as_deref();
     let gone = match ctx.view.session_of(id) {
-        Some(session) => session.body.state.is_ended() || machine_gone(ctx, id, machine),
+        Some(session) => {
+            session.body.state.is_ended()
+                || machine_gone(ctx, id, machine)
+                || record_overdue(ctx, events, id)
+        }
         None => match no_record {
             NoRecord::CountEnded => true,
             NoRecord::AskItsMachine => {
@@ -3033,6 +3037,54 @@ mod tests {
                     ))
                     .build();
                 rig.fake.set_pull(REPO, pull(PullState::Merged));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
+                assert!(rig.finished(&run));
+            }
+
+            #[test]
+            fn a_live_session_whose_workspace_record_is_overdue_is_counted_ended_when_its_end_is_refused()
+             {
+                let (mut rig, run) = pr_open_run();
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .session(session_record(
+                        rig.machine,
+                        foundry_proto::ids::SessionId(uuid::Uuid::parse_str(SESSION).unwrap()),
+                        ws(),
+                        foundry_proto::state::SessionState::Idle,
+                    ))
+                    .build();
+                let last = rig
+                    .ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .filter(|e| {
+                        e.event == "session_launched"
+                            || step_text(e)
+                                .is_some_and(|step| step.starts_with("workspace-created"))
+                    })
+                    .map(|e| e.ms)
+                    .max()
+                    .unwrap();
+                let overdue =
+                    u64::try_from(crate::factory::runs::progress::UNREACHABLE_FOR.as_millis())
+                        .unwrap();
+                let now = Arc::new(AtomicU64::new(last + overdue - 1));
+                let read = now.clone();
+                rig.ledger = rig
+                    .ledger
+                    .clone()
+                    .with_wall(Arc::new(move || read.load(AtomicOrdering::SeqCst)));
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "its owner is not known; nothing was sent".into(),
+                    )));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Waiting { .. }));
+                assert!(!rig.finished(&run));
+                now.store(last + overdue, AtomicOrdering::SeqCst);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
                 assert!(rig.finished(&run));
