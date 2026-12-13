@@ -244,7 +244,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - A stage not yet reached has a hollow dot and no time.
    - The line out of the current stage, toward the next one, is dashed `flow-warn` and 2 px. Every other line is 1 px `flow-border`.
    - Times come from `claimed_at`, `built_at` and `gate_at`. A missing value shows the dot with no time.
-3. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
+3. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger. Every row's name is `flow-text`, a shell's included, as the export's peek draws it, and a row has no state dot. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
    - The most urgent row starts expanded, showing today's peek terminal for it and an `Attach` button that opens it. In the peek only, the terminal:
      - uses the bundled JetBrains Mono at 11 px on `flow-term`, with 10 px × 12 px padding;
      - takes its box size from the export's `Live Tail`, with as many rows as the session's visible lines, capped at 12;
@@ -350,6 +350,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 - Scrollbars are hidden by a test-only stylesheet.
 - The terminal renders through xterm's DOM renderer. `--disable-webgl` is already set.
   - The fixture's terminal bytes are exactly the reference's 4 lines, joined with `\r\n` and with no trailing newline.
+  - The bytes follow `peek-v1.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
   - They start with `ESC[?25l` to hide the cursor, because xterm's inactive-cursor outline is not covered by `caret: "hide"`.
   - The dim and ok lines use 24-bit SGR for `#6B717B` and `#6FD39B`.
   - The test asserts that a `.xterm-rows > div` is 18 px tall.
@@ -366,11 +367,11 @@ A workspace with a finished or idle session is never archived by this rule. It s
 - 3 Ready for merge runs.
 - `max_runs` 16, and the 16 Building runs split across the machines as the strip shows. `personal` is held.
 - The references' bar fills and ages are drawn from the fixture by this spec's rules: each Progress fill is `minutes_used / typical_minutes` of its 243.2 px track, to the nearest 0.1 %, and each meta age is the run's `minutes_used`.
-- The terminal bytes for `#2406`'s claude session.
+- The terminal bytes for `#2406`'s claude session, as Determinism sets them out.
 
 **Reference render.** In the same browser and context, the test loads `pipeline-v1.html` and `peek-v1.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
 
-**References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds. The `Peek Drawer`'s `box-shadow` is removed for these two shots only, since it darkens the board left of the drawer. No pixel may differ.
+**References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds. The `Peek Drawer`'s `box-shadow` is removed for these two shots only, since it darkens the board left of the drawer. At most N pixels may differ, the same N as Match below, so every comparison in the spec holds one bound. The two references agree with 0 differing pixels today.
 
 **Match.** The test writes each reference render to the snapshot path (a `snapshotPathTemplate` under `web/test-results/flow-visual/`, never committed), then calls `expect(page).toHaveScreenshot(name, { threshold: 0.1, maxDiffPixels: N })` on the app. N is 8: half the diff pixel count of the smallest negative control below, which is 16, capped at 150. As a second check, the whitespace-normalised lines of `document.body.innerText` on the app equal those of the reference page. The text check treats an empty `input` or `textarea` as its `placeholder` text, at that element's place in the DOM, and normalises nothing else. The comparison also checks both images are exactly 1440 × 1420 and fails with the sizes when they are not. On a mismatch, the actual image, the reference and the diff are written under `web/test-results/`, which CI already uploads on failure.
 
@@ -382,9 +383,9 @@ A workspace with a finished or idle session is never archived by this rule. It s
 
 **Platform.** CI's Linux Chrome is the judge. Both sides render in the same browser, so the result is the same on a factory Mac.
 
-The spec sets `updateSnapshots: "none"` for itself, so `--update-snapshots` cannot overwrite a baseline with the app's own render.
+The spec sets `updateSnapshots: "none"` for itself, so `--update-snapshots` cannot overwrite a baseline with the app's own render. Playwright reads `updateSnapshots` only from the top of the config, so it is set there and the spec asserts it. The `snapshotPathTemplate` belongs to a `flow-visual` project that runs only this spec, and the other specs run in their own project without it.
 
-A builder iterates until the test passes, and changes app code only. It never changes the thresholds, the HTML references, `updateSnapshots` or the negative controls.
+A builder iterates until the test passes, and changes app code only, apart from the fixture's terminal bytes when the reference's tail changes. It never changes the thresholds, the HTML references, `updateSnapshots` or the negative controls.
 
 ## Out of scope
 
