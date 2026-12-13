@@ -1,6 +1,6 @@
 import { createLink, useRouterState } from "@tanstack/react-router";
 import type { AnchorHTMLAttributes, ReactNode, Ref } from "react";
-import { useFlowNeeds } from "./flow/FlowTopBar";
+import { type FlowNeeds, needsMark } from "./flow/FlowTopBar";
 import { offlineCount } from "./fleet";
 import { useFleetView } from "./FleetView";
 import { BoardIcon, MachinesIcon } from "./icons";
@@ -8,10 +8,9 @@ import { SettingsIcon } from "./ThemeButton";
 
 const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors";
 
-export function PhoneNav() {
+export function PhoneNav({ needs }: { needs: FlowNeeds }) {
   const { machines, stale } = useFleetView();
   const path = useRouterState({ select: (s) => s.location.pathname });
-  const needs = useFlowNeeds();
   const offline = offlineCount(machines);
   return (
     <nav aria-label="Home" data-fleet data-stale={stale || undefined} className="grid shrink-0 grid-cols-3 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
@@ -23,7 +22,7 @@ export function PhoneNav() {
         words={needs.words}
         mark={
           needs.words && (
-            <span aria-hidden="true" className="absolute -top-1.5 -right-3 min-w-4 rounded-full bg-amber-400 px-1 text-center text-[10px] leading-4 font-semibold text-neutral-950 tabular-nums">
+            <span aria-hidden="true" className={`absolute -top-1.5 -right-3 ${needsMark}`}>
               {needs.unread ? "!" : needs.count}
             </span>
           )

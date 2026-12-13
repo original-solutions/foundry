@@ -9,7 +9,9 @@ import { useFlowBoard } from "./useFlowBoard";
 
 export const needsMark = "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums bg-amber-400 text-neutral-950";
 
-export function useFlowNeeds(): { count: number; unread: boolean; words: string | undefined } {
+export type FlowNeeds = { count: number; unread: boolean; words: string | undefined };
+
+export function useFlowNeeds(): FlowNeeds {
   const count = useFlowBoard().columns.need.length;
   const unread = useFlowAttention().error !== null;
   return { count, unread, words: unread ? "could not read what needs you" : count > 0 ? markWords("needs", count) : undefined };
@@ -18,13 +20,12 @@ export function useFlowNeeds(): { count: number; unread: boolean; words: string 
 const link = (on: boolean) =>
   `relative flex items-center gap-1.5 rounded text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
 
-export function FlowTopBar() {
+export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
   const { machines } = useFleetView();
   const { openJump, openCreate } = useShell();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const offline = offlineCount(machines);
   const release = releaseWaiting(machines);
-  const needs = useFlowNeeds();
   const onFlow = path === "/";
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow leading-[normal] text-(--flow-text)">
@@ -50,7 +51,7 @@ export function FlowTopBar() {
             </>
           )}
         </Link>
-        <Link to="/settings" aria-label={release ? "Settings, release waiting" : "Settings"} className={link(path.startsWith("/settings"))}>
+        <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(path.startsWith("/settings"))}>
           Settings
           {release && <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />}
         </Link>

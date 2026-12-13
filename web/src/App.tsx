@@ -5,7 +5,7 @@ import { Keyboards } from "./HostRunCard";
 import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
 import { FlowRoute } from "./flow/FlowPage";
-import { FlowTopBar } from "./flow/FlowTopBar";
+import { FlowTopBar, useFlowNeeds } from "./flow/FlowTopBar";
 import { LinkBanner, Unreachable } from "./Connection";
 import { JumpPalette } from "./JumpPalette";
 import { ComposerDraftsProvider } from "./composerDraft";
@@ -19,13 +19,14 @@ import { usePanes } from "./panes";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
-import { locate, terminalRunning } from "./fleet";
+import { locate, needsYouIn, terminalRunning } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
 import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
 import { Away } from "./Away";
 import { Toasts } from "./Toasts";
 import { PhoneNav } from "./PhoneNav";
+import { WaitingList } from "./placement/WaitingList";
 import { FleetViewProvider, useFleetView } from "./FleetView";
 import { upNext } from "./needing";
 import { SplitEnded } from "./SplitTasks";
@@ -119,7 +120,14 @@ function Layout() {
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
   const next = upNext(machines, terminalId);
-  useShortcut("j", next ? () => show(next.next.terminal) : undefined);
+  const needs = useFlowNeeds();
+  const [noneNext, setNoneNext] = useState(0);
+  useEffect(() => {
+    if (!noneNext) return;
+    const timer = setTimeout(() => setNoneNext(0), 2500);
+    return () => clearTimeout(timer);
+  }, [noneNext]);
+  useShortcut("j", () => (next ? show(next.next.terminal) : setNoneNext((n) => n + 1)));
   const commands = useCommands({
     screen: terminalId ? "terminal" : pathname.startsWith("/machines") ? "machines" : pathname.startsWith("/settings") ? "settings" : "board",
     next,
@@ -152,7 +160,7 @@ function Layout() {
             <div className="flex h-dvh flex-col overflow-hidden bg-neutral-950 text-neutral-100">
               <div {...frozen} className="flex shrink-0 flex-col">
                 <Shell.Provider value={shellValue}>
-                  <FlowTopBar />
+                  <FlowTopBar needs={needs} />
                 </Shell.Provider>
               </div>
               <div className="relative flex min-h-0 flex-1">
@@ -209,9 +217,17 @@ function Layout() {
                         <Outlet />
                       </Shell.Provider>
                     </div>
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap content-end items-end justify-end gap-2 p-2 empty:hidden">
+                      {!next && noneNext > 0 && (
+                        <p role="status" className="flex-none rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-300 shadow-lg shadow-black/50">
+                          {located && needsYouIn(located.glyph, located.workspace.factory) ? "Nothing else needs you" : "Nothing needs you"}
+                        </p>
+                      )}
+                      {pathname === "/" && <WaitingList />}
+                    </div>
                   </div>
                   {!terminalId && (
-                    <PhoneNav />
+                    <PhoneNav needs={needs} />
                   )}
                 </main>
                 {stepsOpen && stepsOf && (
