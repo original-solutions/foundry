@@ -655,6 +655,21 @@ impl Gate<'_, '_> {
                     _ => Outcome::CouldNotRun { saved: Some(saved) },
                 }
             }
+            Outcome::NoChange => match file.as_ref().and_then(|file| file.last.clone()) {
+                Some(saved)
+                    if saved.status == "open"
+                        && saved.head.eq_ignore_ascii_case(&req.sha)
+                        && !log.saved.iter().any(|round| {
+                            round.k != req.k && round.saved.head.eq_ignore_ascii_case(&req.sha)
+                        }) =>
+                {
+                    Outcome::Findings {
+                        saved,
+                        findings: findings.to_vec(),
+                    }
+                }
+                _ => Outcome::NoChange,
+            },
             outcome => outcome,
         });
         match outcome {
