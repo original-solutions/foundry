@@ -26,13 +26,14 @@ describe("KeySheet", () => {
     fireEvent.keyDown(document.body, { key: "?" });
 
     const sheet = screen.getByRole("dialog", { name: "Keyboard" });
-    for (const what of ["Jump to a terminal, a view or an action, or give Claude a new task", "Go to the next terminal that needs you", "Find in the open terminal", "Move through the Sessions list", "Next file"]) {
+    for (const what of ["Jump to a terminal, a view or an action, or give Claude a new task", "Go to the next terminal that needs you", "Find in the open terminal", "Next file"]) {
       expect(sheet.textContent).toContain(what);
     }
-    expect(screen.getByRole("heading", { name: "The Sessions list" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "The Sessions list" })).toBeNull();
+    expect(sheet.textContent).not.toContain("Sessions list");
   });
 
-  it("lists the keys of the task box, the palette's actions, find, a commit, a comment, a reply and the Sessions list", () => {
+  it("lists the keys of the task box, the palette's actions, find, a commit, a comment, and a reply", () => {
     render(<Harness />);
     fireEvent.keyDown(document.body, { key: "?" });
 
@@ -48,7 +49,6 @@ describe("KeySheet", () => {
       "Drop the comment being written",
       "Send the reply",
       "Close the reply box",
-      "Move through the Sessions list",
       "Close what is on top: a dialog, sheet or card",
     ]) {
       expect(sheet.textContent).toContain(what);
@@ -66,9 +66,10 @@ describe("KeySheet", () => {
 });
 
 describe("keyGroups", () => {
-  it("says ⌘B opens or closes the Sessions list, and keeps no key of the sidebar's tree", () => {
+  it("keeps no ⌘B row and no key of the sidebar's tree", () => {
     const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
-    expect(anywhere.keys.find(([keys]) => keys.at(-1) === "B")?.[1]).toBe("Open or close the Sessions list");
+    expect(anywhere.keys.find(([keys]) => keys.at(-1) === "B")).toBeUndefined();
+    expect(keyGroups.some((g) => g.where === "The Sessions list")).toBe(false);
     const text = keyGroups.flatMap((g) => g.keys.map(([, what]) => what)).join("\n");
     for (const gone of ["rail", "drawer", "Unfold", "fold the workspace", "workspaces list", "Collapse"]) expect(text).not.toContain(gone);
     expect(keyGroups.some((g) => g.where === "The workspaces list")).toBe(false);

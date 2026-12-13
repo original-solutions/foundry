@@ -166,7 +166,7 @@ async function showFlow(over: Partial<FleetViewValue>, answer: () => Response = 
       </Shell.Provider>,
       over,
     ),
-    "/flow",
+    "/",
   );
   return { ...shown, daemon };
 }
@@ -276,7 +276,7 @@ describe("flow top bar marks", () => {
         </Shell.Provider>,
         { machines },
       ),
-      "/flow",
+      "/",
     );
   }
 
@@ -501,7 +501,7 @@ describe("flow launchpad", () => {
     const routes = { "POST /api/workspaces": () => json(201, { id: "w9" }), "POST /api/workspaces/:id/sessions": sessionReply };
     const before = fleet({});
     const after = fleet({}, { machines: [machine(ME, "studio", { workspaces: [workspaceView()] })] });
-    await renderApp(<Arriving before={before} after={after} routes={routes} />, "/flow");
+    await renderApp(<Arriving before={before} after={after} routes={routes} />, "/");
     fireEvent.click(screen.getByRole("button", { name: "Launch first" }));
     await waitFor(() => expect(launchpads.seen.at(-1)!.launch).toHaveProperty("name", "first"));
     fireEvent.click(screen.getByRole("button", { name: "Workspace arrives" }));
@@ -554,96 +554,95 @@ describe("flow in the layout", () => {
   }
 
   it("renders one header, the flow top bar, with no Sessions button and no Board link", async () => {
-    await open("/flow");
+    await open("/");
     const headers = document.querySelectorAll("header");
     expect(headers).toHaveLength(1);
     const bar = within(headers[0] as HTMLElement);
     expect(bar.getByRole("navigation", { name: "Foundry" })).toBeDefined();
     expect(bar.queryByRole("button", { name: /Sessions/ })).toBeNull();
     expect(bar.queryByRole("link", { name: "Board" })).toBeNull();
-    expect(bar.getByRole("link", { name: "Flow, 1 needs you" }).getAttribute("href")).toBe("/flow");
+    expect(bar.getByRole("link", { name: "Flow, 1 needs you" }).getAttribute("href")).toBe("/");
+    expect(bar.getByRole("link", { name: "Foundry" }).getAttribute("href")).toBe("/");
     expect(bar.getByRole("link", { name: "Machines" }).getAttribute("href")).toBe("/machines");
     expect(bar.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
     expect(bar.getByRole("button", { name: "Jump to" }).textContent).toContain("Jump to anything");
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["NEED YOU", "UP NEXT", "BUILDING", "GATE", "READY FOR MERGE"]);
   });
 
-  it("hides the next-up strip on /flow that other pages show", async () => {
-    await open("/machines");
-    expect(screen.getByRole("link", { name: /Next that needs you/ })).toBeDefined();
-    document.body.innerHTML = "";
-    await open("/flow");
+  it.each(["/", "/machines", "/settings"])("renders the flow top bar, and no next-up strip or Sessions list, on %s", async (path) => {
+    localStorage.setItem("foundry.sessions", "docked");
+    await open(path);
+    expect(screen.getAllByRole("navigation", { name: "Foundry" })).toHaveLength(1);
+    expect(topBar().getByRole("link", { name: /^Flow/ })).toBeDefined();
     expect(screen.queryByRole("link", { name: /Next that needs you/ })).toBeNull();
-  });
-
-  it("hides a docked sessions list on /flow that other pages keep", async () => {
-    localStorage.setItem("foundry.sessions", "docked");
-    await open("/machines");
-    expect(screen.getByRole("region", { name: "Sessions" })).toBeDefined();
-    document.body.innerHTML = "";
-    await open("/flow");
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
+    expect(screen.queryByText("Nothing needs you")).toBeNull();
   });
 
-  it("leaves Cmd+B alone on /flow, so a docked sessions list is still open on the next page", async () => {
+  it("renders the board for a path no route knows, such as an old /factory link", async () => {
+    const router = await open("/factory");
+    expect(router.state.location.pathname).toBe("/factory");
+    expect(await screen.findByRole("heading", { name: "NEED YOU" })).toBeDefined();
+    expect(document.querySelectorAll("header")).toHaveLength(1);
+  });
+
+  it("opens no Sessions list on Cmd+B", async () => {
     localStorage.setItem("foundry.sessions", "docked");
-    const router = await open("/flow");
+    const router = await open("/");
     fireEvent.keyDown(window, { key: "b", metaKey: true });
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
     await act(() => router.navigate({ to: "/machines" }));
-    expect(screen.getByRole("region", { name: "Sessions" })).toBeDefined();
-  });
-
-  it("leaves the palette's Sessions command out on /flow, where the sessions list is hidden", async () => {
-    const sessionsCommand = async () => {
-      fireEvent.keyDown(window, { key: "k", metaKey: true });
-      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
-      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "Sessions" } });
-      return within(dialog)
-        .queryAllByRole("option")
-        .filter((o) => o.textContent?.includes("Every terminal in the fleet by state"));
-    };
-    await open("/machines");
-    expect(await sessionsCommand()).toHaveLength(1);
-    document.body.innerHTML = "";
-    await open("/flow");
-    expect(await sessionsCommand()).toHaveLength(0);
-  });
-
-  it("on a phone, shows no sessions page on /flow and takes the Sessions tab to the one on /", async () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: false }));
-    const router = await open("/flow");
     fireEvent.keyDown(window, { key: "b", metaKey: true });
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
-    expect(router.state.location.pathname).toBe("/flow");
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Home" })).getByRole("button", { name: "Sessions" }));
+  });
+
+  it("offers no Sessions command in the palette", async () => {
+    await open("/machines");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "Sessions" } });
+    expect(
+      within(dialog)
+        .queryAllByRole("option")
+        .filter((o) => o.textContent?.includes("Every terminal in the fleet by state")),
+    ).toHaveLength(0);
+  });
+
+  it("on a phone, shows the Flow, Machines and Settings tabs and no Sessions tab", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    const router = await open("/machines");
+    const nav = within(screen.getByRole("navigation", { name: "Home" }));
+    expect(nav.queryByRole("button", { name: "Sessions" })).toBeNull();
+    fireEvent.click(nav.getByRole("link", { name: /^Flow/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(await screen.findByRole("region", { name: "Sessions" })).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
   });
 
   it("follows the top bar's links", async () => {
-    const router = await open("/flow");
+    const router = await open("/");
     const bar = within(document.querySelector("header") as HTMLElement);
     fireEvent.click(bar.getByRole("link", { name: "Machines" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
     expect(screen.getAllByRole("navigation", { name: "Foundry" })).toHaveLength(1);
-    expect(topBar().getByRole("link", { name: /^Board/ })).toBeDefined();
+    expect(topBar().getByRole("link", { name: /^Flow/ })).toBeDefined();
+    expect(topBar().queryByRole("link", { name: /^Board/ })).toBeNull();
   });
 
-  it("goes to settings and back to /flow from the top bar", async () => {
-    const router = await open("/flow");
+  it("goes to settings and back to / from the top bar", async () => {
+    const router = await open("/");
     fireEvent.click(topBar().getByRole("link", { name: "Settings" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings"));
-    await router.navigate({ to: "/flow" });
     fireEvent.click(topBar().getByRole("link", { name: "Foundry" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/flow"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    fireEvent.click(topBar().getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings"));
     fireEvent.click(topBar().getByRole("link", { name: "Flow, 1 needs you" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/flow"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(topBar().getByRole("link", { name: "Flow, 1 needs you" })).toBeDefined();
   });
 
   it("opens Jump to and New task from the top bar", async () => {
-    await open("/flow");
+    await open("/");
     const bar = within(document.querySelector("header") as HTMLElement);
     fireEvent.click(bar.getByRole("button", { name: "Jump to" }));
     expect(await screen.findByRole("dialog", { name: "Jump to" })).toBeDefined();
@@ -653,21 +652,10 @@ describe("flow in the layout", () => {
     expect(await screen.findByRole("dialog", { name: "New task" })).toBeDefined();
   });
 
-  it("shows the disconnected notice once on /flow", async () => {
-    await open("/flow");
+  it("shows the disconnected notice once on /", async () => {
+    await open("/");
     act(() => sockets("/api/events").at(-1)!.end(1006));
     expect(screen.getAllByText(/Lost the daemon/)).toHaveLength(1);
-  });
-
-  it("still renders today's Board and TopBar on /", async () => {
-    await open("/");
-    expect(screen.getAllByRole("navigation", { name: "Foundry" })).toHaveLength(1);
-    const bar = topBar();
-    expect(bar.getByRole("link", { name: /^Board/ })).toBeDefined();
-    expect(bar.getByRole("button", { name: /Sessions/ })).toBeDefined();
-    expect(screen.queryByText("SLOTS")).toBeNull();
-    expect(screen.queryByText("↵ start")).toBeNull();
-    expect(screen.getAllByText("fix login").length).toBeGreaterThan(0);
   });
 });
 
@@ -835,7 +823,7 @@ describe("flow PR reads", () => {
   it("reads a manual workspace's PR once for every caller, and again only when its records' version changes", async () => {
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
-    await renderApp(<Harness />, "/flow");
+    await renderApp(<Harness />, "/");
     await waitFor(() => expect(reads("w1")).toBe(1));
     fireEvent.click(screen.getByRole("button", { name: "Rerender" }));
     fireEvent.click(screen.getByRole("button", { name: "Mount" }));
@@ -867,7 +855,7 @@ describe("flow PR reads", () => {
         </Shell.Provider>,
         fleet({ factory: busy }, { machines }),
       ),
-      "/flow",
+      "/",
     );
     await waitFor(() => expect(reads("w1")).toBe(1));
     await new Promise((r) => setTimeout(r, 20));
@@ -890,7 +878,7 @@ describe("flow PR reads", () => {
         </Shell.Provider>,
         fleet({ factory: undefined, settings: on }, { machines }),
       ),
-      "/flow",
+      "/",
     );
     await waitFor(() => expect(reads("w1")).toBe(1));
     await new Promise((r) => setTimeout(r, 20));
@@ -915,7 +903,7 @@ describe("flow PR reads", () => {
         </Shell.Provider>,
         fleet({ factory: {}, settings: on }, { machines }),
       ),
-      "/flow",
+      "/",
     );
     await waitFor(() => expect(reads("w6")).toBe(1));
     screen.getByText("by hand");
@@ -933,7 +921,7 @@ describe("flow PR reads", () => {
         </Shell.Provider>,
         fleet({ factory: busy, settings: on }, { machines }),
       ),
-      "/flow",
+      "/",
     );
     await waitFor(() => expect(reads("w4")).toBe(1));
     screen.getByText("fac/12-1");
@@ -945,7 +933,7 @@ describe("flow PR reads", () => {
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => (answers++ === 0 ? json(503, { error: "offline" }) : json(200, shipping())) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     const column = (name: string) => screen.getByRole("region", { name });
-    await renderApp(<Harness />, "/flow");
+    await renderApp(<Harness />, "/");
     await waitFor(() => expect(reads("w1")).toBe(1));
     const failing = await within(column("Need you")).findByRole("article", { name: "first" });
     await waitFor(() => expect(within(failing).getByText("PR read failed").className).toContain("text-(--flow-warn)"));
@@ -971,7 +959,7 @@ describe("flow PR reads", () => {
     let answers = 0;
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => (answers++ === 0 ? json(503, { error: "offline" }) : new Promise<Response>(() => {})) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
-    await renderApp(<Harness />, "/flow");
+    await renderApp(<Harness />, "/");
     const failing = await within(screen.getByRole("region", { name: "Need you" })).findByRole("article", { name: "first" });
     await waitFor(() => expect(within(failing).getByText("PR read failed")).toBeDefined());
     await act(async () => {
@@ -986,7 +974,7 @@ describe("flow PR reads", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(503, { error: "offline" }) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
-    await renderApp(<Harness />, "/flow");
+    await renderApp(<Harness />, "/");
     await waitFor(() => expect(reads("w1")).toBe(1));
     await act(async () => {
       vi.advanceTimersByTime(60_000);
@@ -1003,7 +991,7 @@ describe("flow PR reads", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(status, { error: "no such workspace" }) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
-    await renderApp(<Harness />, "/flow");
+    await renderApp(<Harness />, "/");
     await waitFor(() => expect(reads("w1")).toBe(1));
     await waitFor(() => expect(screen.getByText("PR read failed")).toBeDefined());
     await act(async () => {
@@ -1018,7 +1006,7 @@ describe("flow PR reads", () => {
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => (answers++ === 1 ? json(503, { error: "offline" }) : json(200, shipping())) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     const column = (name: string) => screen.getByRole("region", { name });
-    await renderApp(<Harness />, "/flow");
+    await renderApp(<Harness />, "/");
     expect(await within(column("Ready for merge")).findByRole("article", { name: "first" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Bump" }));
     await waitFor(() => expect(reads("w1")).toBe(2));
@@ -1040,7 +1028,7 @@ describe("flow PR reads", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
-    await renderApp(<Harness />, "/flow");
+    await renderApp(<Harness />, "/");
     await waitFor(() => expect(reads("w1")).toBe(1));
     await act(async () => {
       vi.advanceTimersByTime(60_000);
@@ -1051,7 +1039,7 @@ describe("flow PR reads", () => {
 
   it("shows no PR read failed while the read is pending", async () => {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => new Promise<Response>(() => {}) });
-    await renderApp(<Harness />, "/flow");
+    await renderApp(<Harness />, "/");
     expect(await within(screen.getByRole("region", { name: "Need you" })).findByRole("article", { name: "first" })).toBeDefined();
     expect(screen.queryByText("PR read failed")).toBeNull();
   });
@@ -1082,7 +1070,7 @@ describe("flow PR reads", () => {
         </Shell.Provider>,
         state,
       ),
-      "/flow",
+      "/",
     );
     await waitFor(() => expect(reads("h1")).toBe(1));
     await new Promise((r) => setTimeout(r, 20));
@@ -1304,7 +1292,7 @@ describe("selecting a card and the peek", () => {
     }
     expect(peeked()).toBe("o__r__1__1");
     expect(selected()).toEqual(["one"]);
-    expect(router.state.location.pathname).toBe("/flow");
+    expect(router.state.location.pathname).toBe("/");
   });
 
   it("keeps the selection when the peek closes", async () => {
@@ -1335,7 +1323,7 @@ describe("selecting a card and the peek", () => {
       );
     }
     fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
-    await renderApp(<Leaving />, "/flow");
+    await renderApp(<Leaving />, "/");
     fireEvent.click(card("one"));
     expect(peeked()).toBe("o__r__1__1");
     fireEvent.click(screen.getByRole("button", { name: "Run ends" }));

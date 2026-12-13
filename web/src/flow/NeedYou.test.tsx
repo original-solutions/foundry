@@ -86,7 +86,7 @@ async function showCard(card: Placed, shell: Partial<ShellValue> = {}) {
     <Shell.Provider value={{ ...noShell, ...shell }}>
       <FlowCard card={card} now={NOW} projects={projects} machines={[]} typical={undefined} />
     </Shell.Provider>,
-    "/flow",
+    "/",
   );
   return screen.getByRole("article");
 }
@@ -333,7 +333,7 @@ describe("need you strokes", () => {
       <Shell.Provider value={noShell}>
         <FlowCard card={sessionCard("stuck", [])} now={NOW} projects={projects} machines={[]} typical={undefined} selected />
       </Shell.Provider>,
-      "/flow",
+      "/",
     );
     const card = screen.getByRole("article");
     expect(card.className).toContain("outline-[1.5px]");
@@ -405,7 +405,7 @@ async function showFlow(machines: MachineView[], attention: () => Response) {
       </Shell.Provider>,
       fleet(machines),
     ),
-    "/flow",
+    "/",
   );
 }
 
@@ -438,7 +438,7 @@ describe("flow link name", () => {
         </Shell.Provider>,
         fleet(machines),
       ),
-      "/flow",
+      "/",
     );
   }
 
@@ -463,6 +463,69 @@ describe("flow link name", () => {
     await showBar([machineWith([idleWorkspace("w1")])], () => json(500, { error: "down" }));
     const link = await screen.findByRole("link", { name: "Flow, could not read what needs you" });
     expect(link.textContent).toBe("Flow");
+  });
+});
+
+describe("flow link badge off the board", () => {
+  const needsMark = "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums bg-amber-400 text-neutral-950".split(" ");
+
+  async function showBarAt(path: string, machines: MachineView[], attention: () => Response = () => json(200, { items: [] })) {
+    fakeDaemon({ "/api/attention": attention });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowTopBar />
+        </Shell.Provider>,
+        fleet(machines),
+      ),
+      path,
+    );
+  }
+
+  const badgeOf = (link: HTMLElement) => link.querySelector("[aria-hidden]") as HTMLElement | null;
+
+  it.each(["/machines", "/settings", "/terminals/t1"])("shows the count in the needs mark on %s", async (path) => {
+    await showBarAt(path, [machineWith([idleWorkspace("w1"), idleWorkspace("w2")])]);
+    const link = await screen.findByRole("link", { name: "Flow, 2 need you" });
+    const badge = badgeOf(link);
+    expect(badge?.textContent).toBe("2");
+    expect(badge?.className.split(/\s+/)).toEqual(expect.arrayContaining(needsMark));
+    expect(link.textContent).toBe("Flow2");
+  });
+
+  it("names one card in the singular beside its badge", async () => {
+    await showBarAt("/machines", [machineWith([idleWorkspace("w1")])]);
+    const link = await screen.findByRole("link", { name: "Flow, 1 needs you" });
+    expect(badgeOf(link)?.textContent).toBe("1");
+  });
+
+  it("shows ! when the attention read failed", async () => {
+    await showBarAt("/machines", [machineWith([idleWorkspace("w1")])], () => json(500, { error: "down" }));
+    const link = await screen.findByRole("link", { name: "Flow, could not read what needs you" });
+    expect(badgeOf(link)?.textContent).toBe("!");
+    expect(badgeOf(link)?.className.split(/\s+/)).toEqual(expect.arrayContaining(needsMark));
+  });
+
+  it("shows no badge when nothing needs you", async () => {
+    await showBarAt("/machines", [machineWith([])]);
+    await waitFor(() => expect(screen.getByRole("link", { name: "Flow" })).toBeDefined());
+    const link = screen.getByRole("link", { name: "Flow" });
+    expect(badgeOf(link)).toBeNull();
+    expect(link.textContent).toBe("Flow");
+  });
+
+  it("shows no badge on the board itself", async () => {
+    await showBarAt("/", [machineWith([idleWorkspace("w1"), idleWorkspace("w2")])]);
+    const link = await screen.findByRole("link", { name: "Flow, 2 need you" });
+    expect(badgeOf(link)).toBeNull();
+    expect(link.textContent).toBe("Flow");
+  });
+
+  it("takes the Flow link and the Foundry mark to /", async () => {
+    await showBarAt("/machines", [machineWith([])]);
+    await waitFor(() => expect(screen.getByRole("link", { name: "Flow" })).toBeDefined());
+    expect(screen.getByRole("link", { name: "Flow" }).getAttribute("href")).toBe("/");
+    expect(screen.getByRole("link", { name: "Foundry" }).getAttribute("href")).toBe("/");
   });
 });
 
@@ -529,7 +592,7 @@ describe("need you review fixes", () => {
       <Shell.Provider value={noShell}>
         <FlowCard card={alertCard(item("setting_overwritten", { id: "d1" }))} now={NOW} projects={projects} machines={[]} typical={undefined} />
       </Shell.Provider>,
-      "/flow",
+      "/",
     );
     client.setQueryData(["attention"], []);
     fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Dismiss" }));
@@ -599,7 +662,7 @@ describe("need you review fixes", () => {
         </Shell.Provider>,
         fleet([machineWith([idleWorkspace("w1")])]),
       ),
-      "/flow",
+      "/",
     );
     await screen.findByRole("link", { name: "Flow, 1 needs you" });
     await waitFor(() => expect(calls).toBeGreaterThan(1), { timeout: 5000 });

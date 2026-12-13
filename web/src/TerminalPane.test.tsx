@@ -928,7 +928,7 @@ describe("relay session terminal", () => {
         "fetch",
         vi.fn(async (url: string) => (url === "/api/machine" ? json(200, { id: "m1" }) : json(200, { base: "main", commits: [], files: [] }))),
       );
-      await renderApp(<TerminalHeader id="s1" located={located} onSessions={() => {}} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} />);
+      await renderApp(<TerminalHeader id="s1" located={located} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} />);
       return screen.findByRole("banner", { name: "Open terminal" });
     };
 

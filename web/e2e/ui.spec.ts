@@ -1,16 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 import { sessionLabel } from "../src/labels";
 
-const idle = new RegExp(`^e2e work / opus: ${sessionLabel.idle}$`);
+const idle = new RegExp(`^e2e work / opus\\b.*${sessionLabel.idle}`);
 
-const boardShows = (page: Page) => expect(page.getByText(/\b1 machine\b/).or(page.getByRole("heading", { name: "What should Claude work on?" }))).toBeVisible();
+const boardShows = (page: Page) => expect(page.getByRole("region", { name: "Need you" }).or(page.getByRole("heading", { name: "What should Claude work on?" }))).toBeVisible();
 
 async function sessions(page: Page) {
-  const button = page.getByRole("button", { name: "Sessions" });
-  if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
-  const list = page.getByRole("region", { name: "Sessions", exact: true });
-  await expect(list).toBeVisible();
-  return list;
+  const dialog = page.getByRole("dialog", { name: "Jump to" });
+  if (!(await dialog.isVisible())) await page.getByRole("button", { name: "Jump to", exact: true }).first().click();
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 
 test("start a task, use its workspace's shell, and see the same screen after a reload", async ({ page }) => {
@@ -24,9 +23,9 @@ test("start a task, use its workspace's shell, and see the same screen after a r
   await dialog.getByRole("button", { name: "Start" }).click();
 
   await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
-  await page.getByRole("navigation", { name: "Foundry" }).getByRole("link", { name: /^Board/ }).click();
+  await page.getByRole("navigation", { name: "Foundry" }).getByRole("link", { name: /^Flow/ }).click();
   await expect(page.getByRole("article", { name: "e2e work", exact: true })).toBeVisible();
-  const session = (await sessions(page)).getByRole("link", { name: idle });
+  const session = (await sessions(page)).getByRole("option", { name: idle });
   await expect(session).toBeVisible({ timeout: 60_000 });
   await session.click();
   await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
@@ -37,7 +36,7 @@ test("start a task, use its workspace's shell, and see the same screen after a r
   await page.getByRole("menuitem", { name: "New shell" }).click();
   await expect(page).not.toHaveURL(sessionUrl);
   await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
-  await (await sessions(page)).getByRole("link", { name: /^e2e work \/ shell/ }).click();
+  await (await sessions(page)).getByRole("option", { name: /^e2e work \/ shell/ }).click();
   const url = page.url();
   const pane = page.getByTestId(`pane-${url.split("/").at(-1)}`);
 
@@ -53,15 +52,14 @@ test("start a task, use its workspace's shell, and see the same screen after a r
 
   await expect(page).toHaveURL(url);
   const again = await sessions(page);
-  await expect(again.getByRole("link", { name: idle })).toBeVisible();
-  await expect(again.getByRole("link", { name: /^e2e work \/ shell/ })).toBeVisible();
+  await expect(again.getByRole("option", { name: idle })).toBeVisible();
+  await expect(again.getByRole("option", { name: /^e2e work \/ shell/ })).toBeVisible();
   await expect(rows).toContainText("e2e-42");
 });
 
-test("the Factory view on a daemon with no factory project shows each project's factory off", async ({ page }) => {
-  await page.goto(`${process.env.FOUNDRY_E2E_URL}/factory`);
-  await expect(page.getByRole("heading", { name: "Factory" })).toBeVisible();
-  const demo = page.getByRole("region", { name: "demo" });
+test("Settings · Factory on a daemon with no factory project shows each project's factory off in its status", async ({ page }) => {
+  await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/factory`);
+  const demo = page.getByRole("region", { name: "Status" }).getByRole("region", { name: "demo" });
   await expect(demo).toContainText("Factory off");
   await expect(demo.getByRole("button", { name: /^Stop/ })).toHaveCount(0);
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);

@@ -8,6 +8,10 @@ import { renderApp } from "./test-utils";
 
 const fullPaths = (routes: Record<string, { fullPath: string }>) => Object.values(routes).map((route) => (route.fullPath === "/" ? "/" : route.fullPath.replace(/\/$/, "")));
 
+it("routes none of the removed pages", () => {
+  for (const gone of ["/shipping", "/timeline", "/flow", "/factory"]) expect(paths as readonly string[]).not.toContain(gone);
+});
+
 it("lists every full path the app's router routes, and no other", () => {
   const routed = fullPaths(router.routesByPath);
   expect(new Set(routed)).toEqual(new Set(paths));
@@ -26,33 +30,35 @@ it("gives renderApp's router every listed path, and no other", async () => {
 
 describe("rootSearch", () => {
   it("reads a number as text", () => {
-    expect(rootSearch({ machine: 123, share: 42 })).toEqual({ machine: "123", share: "42" });
+    expect(rootSearch({ share: 42 })).toEqual({ share: "42" });
   });
 
   it("keeps a string as it is", () => {
-    expect(rootSearch({ machine: "m1", share: "abc" })).toEqual({ machine: "m1", share: "abc" });
+    expect(rootSearch({ share: "abc" })).toEqual({ share: "abc" });
+  });
+
+  it("no longer reads the machine filter", () => {
+    expect(rootSearch({ machine: "m1", share: "abc" })).toEqual({ share: "abc" });
   });
 
   it("leaves an absent key undefined", () => {
-    const search = rootSearch({ lens: "shipping" });
-    expect(search.machine).toBeUndefined();
-    expect(search.share).toBeUndefined();
+    expect(rootSearch({ lens: "shipping" }).share).toBeUndefined();
   });
 });
 
 describe("the root route's search", () => {
-  it("reads share and machine as text in the app's router", async () => {
+  it("reads share as text in the app's router", async () => {
     const app = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/?machine=123&share=42"] }) });
     await app.load();
-    expect(app.state.matches[0].search).toMatchObject({ machine: "123", share: "42" });
+    expect(app.state.matches[0].search).toMatchObject({ share: "42" });
   });
 
-  it("reads share and machine as text in renderApp's router", async () => {
+  it("reads share as text in renderApp's router", async () => {
     function Searched() {
       return createElement("output", null, JSON.stringify(useSearch({ from: "__root__" })));
     }
     await renderApp(createElement(Searched), "/?machine=123&share=42");
-    expect(JSON.parse(screen.getByRole("status").textContent ?? "")).toMatchObject({ machine: "123", share: "42" });
+    expect(JSON.parse(screen.getByRole("status").textContent ?? "")).toMatchObject({ share: "42" });
   });
 });
 
