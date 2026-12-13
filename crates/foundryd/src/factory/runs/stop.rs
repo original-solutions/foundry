@@ -192,7 +192,7 @@ use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
     issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_decision, session_id,
-    without_session, workspace_id,
+    without_session, workspace_id, workspace_owner,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -945,25 +945,33 @@ fn end_unlisted(
 ) -> Result<EndAsked, RunError> {
     let machine = at.machine.as_deref();
     let gone = match ctx.view.session_of(id) {
-        Some(session) => {
-            session.body.state.is_ended()
-                || machine_gone(ctx, id, machine)
-                || record_overdue(ctx, events, id)
-        }
+        Some(session) => session.body.state.is_ended() || machine_gone(ctx, id, machine),
         None => match no_record {
             NoRecord::CountEnded => true,
             NoRecord::AskItsMachine => {
                 ctx.view.archived(id)
                     || Target::claimed_host(machine).is_some()
                     || machine_gone(ctx, id, machine)
-                    || record_overdue(ctx, events, id)
             }
         },
     };
     if gone {
         return Ok(EndAsked::Done);
     }
-    ask_end_sessions(ctx, id)
+    match ask_end_sessions(ctx, id)? {
+        EndAsked::Waiting if unroutable_for_good(ctx, events, id, machine) => Ok(EndAsked::Done),
+        asked => Ok(asked),
+    }
+}
+
+fn unroutable_for_good(
+    ctx: &RunContext<'_>,
+    events: &[RunEvent],
+    id: WorkspaceId,
+    machine: Option<&str>,
+) -> bool {
+    workspace_owner(ctx, id, machine).is_some_and(|owner| ctx.view.online(Target::Machine(owner)))
+        && record_overdue(ctx, events, id)
 }
 
 fn record_overdue(ctx: &RunContext<'_>, events: &[RunEvent], id: WorkspaceId) -> bool {
@@ -3085,9 +3093,78 @@ mod tests {
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Waiting { .. }));
                 assert!(!rig.finished(&run));
                 now.store(last + overdue, AtomicOrdering::SeqCst);
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "its owner is not known; nothing was sent".into(),
+                    )));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert_eq!(
+                    calls(&rig),
+                    vec![
+                        Call::EndSessions { workspace: ws() },
+                        Call::EndSessions { workspace: ws() }
+                    ]
+                );
+                assert!(rig.finished(&run));
+            }
+
+            fn unlisted_with_live_session_long_after_its_workspace(online: bool) -> (Rig, RunId) {
+                let (mut rig, run) = pr_open_run();
+                let session = session_record(
+                    rig.machine,
+                    foundry_proto::ids::SessionId(uuid::Uuid::parse_str(SESSION).unwrap()),
+                    ws(),
+                    foundry_proto::state::SessionState::Idle,
+                );
+                rig.view = if online {
+                    StoreView::builder()
+                        .online(rig.machine)
+                        .session(session)
+                        .build()
+                } else {
+                    StoreView::builder()
+                        .unreachable(rig.machine, Duration::from_secs(60))
+                        .session(session)
+                        .build()
+                };
+                let latest = rig
+                    .ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .map(|e| e.ms)
+                    .max()
+                    .unwrap();
+                let later = latest
+                    + 3 * u64::try_from(
+                        crate::factory::runs::progress::UNREACHABLE_FOR.as_millis(),
+                    )
+                    .unwrap();
+                rig.ledger = rig.ledger.clone().with_wall(Arc::new(move || later));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                (rig, run)
+            }
+
+            #[test]
+            fn a_live_session_in_a_workspace_made_long_ago_that_the_fleet_does_not_list_is_still_asked_to_end()
+             {
+                let (rig, run) = unlisted_with_live_session_long_after_its_workspace(true);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
                 assert!(rig.finished(&run));
+            }
+
+            #[test]
+            fn a_live_session_on_a_machine_that_has_just_gone_offline_is_waited_for_though_its_record_is_overdue()
+             {
+                let (rig, run) = unlisted_with_live_session_long_after_its_workspace(false);
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "the link is down".into(),
+                    )));
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Waiting { .. }));
+                assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
+                assert!(!rig.finished(&run));
             }
 
             #[test]

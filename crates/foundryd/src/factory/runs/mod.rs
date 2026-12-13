@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId, TurnMode};
-use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::Machine;
 
 use super::config::ProjectConfig;
@@ -1137,11 +1137,19 @@ pub(super) fn machine_gone(
     workspace: WorkspaceId,
     machine: Option<&str>,
 ) -> bool {
+    workspace_owner(ctx, workspace, machine)
+        .is_some_and(|machine| round::unreachable_long(ctx, machine))
+}
+
+pub(super) fn workspace_owner(
+    ctx: &RunContext<'_>,
+    workspace: WorkspaceId,
+    machine: Option<&str>,
+) -> Option<MachineId> {
     ctx.view
         .session_of(workspace)
         .map(|session| session.owner)
         .or_else(|| machine.and_then(progress::parse_machine))
-        .is_some_and(|machine| round::unreachable_long(ctx, machine))
 }
 
 /// Why a run goes stuck. `reason` is the public one: a fixed factory line, the only text that
@@ -6180,8 +6188,11 @@ mod tests {
             ));
             assert!(!rig.finished(&run));
             now.store(created + overdue, std::sync::atomic::Ordering::SeqCst);
+            rig.worker.on_end_sessions(Err(WorkerError::Unreachable(
+                "its owner is not known; nothing was sent".into(),
+            )));
             wind_up(&rig, &run).unwrap();
-            assert_eq!(rig.worker.calls(), vec![ended()]);
+            assert_eq!(rig.worker.calls(), vec![ended(), ended()]);
             assert!(
                 rig.steps(&run)
                     .contains(&"reconcile-session-ended".to_string())
