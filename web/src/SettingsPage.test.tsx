@@ -17,10 +17,10 @@ async function at(path: string, host?: { vims?: { kind: "vims"; login: string; v
 const nav = () => screen.getByRole("navigation", { name: "Settings" });
 
 describe("SettingsPage integrations", () => {
-  it("lists Integrations in the Fleet group after Machines, with Vims and its summary under it", async () => {
+  it("lists Integrations in the Fleet group after AI accounts, with Vims and its summary under it", async () => {
     await at("/settings/integrations", { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } });
     const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
-    expect(links.indexOf("/settings/integrations")).toBe(links.indexOf("/settings/machines") + 1);
+    expect(links.indexOf("/settings/integrations")).toBe(links.indexOf("/settings/accounts") + 1);
     expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBe("page");
     const vims = within(nav()).getByRole("link", { name: /Vims/ });
     expect(vims.getAttribute("href")).toBe("/settings/integrations/vims");
@@ -39,6 +39,27 @@ describe("SettingsPage integrations", () => {
     expect(screen.getByLabelText("Login")).toBeDefined();
     expect(within(nav()).getByRole("link", { name: /Vims/ }).getAttribute("aria-current")).toBe("page");
     expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBeNull();
+  });
+});
+
+describe("SettingsPage AI accounts", () => {
+  it("lists AI accounts in the Fleet group directly after Machines, summarised from the account records, and shows its page at /settings/accounts", async () => {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview));
+    const accounts = [
+      { id: "a1", owner: "machine-1", provider: "claude" as const, identity: "org/alex@acme.dev", email: "alex@acme.dev", directory: "/h/a1", status: "ready" as const },
+      { id: "a2", owner: "machine-1", provider: "claude" as const, identity: "org/ci@acme.dev", email: "ci@acme.dev", directory: "/h/a2", status: "at_limit" as const, at_limit: { session: "s1", name: "fix-login-redirect" } },
+    ];
+    const state = { ...emptyState, synced: true, accounts, settings: settings() };
+    await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/accounts");
+
+    const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
+    expect(links.indexOf("/settings/accounts")).toBe(links.indexOf("/settings/machines") + 1);
+    const entry = within(nav()).getByRole("link", { name: /^AI accounts/ });
+    expect(entry.getAttribute("aria-current")).toBe("page");
+    expect(entry.getAttribute("data-testid")).toBe("ai-accounts-nav-item");
+    expect(entry.textContent).toContain("Claude · 2 accounts · 1 at limit");
+    expect(screen.getByRole("heading", { name: "AI accounts" })).toBeDefined();
+    expect(screen.getByTestId("settings-main").textContent).toContain("alex@acme.dev");
   });
 });
 
