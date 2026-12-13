@@ -15091,6 +15091,56 @@ mod review_session {
             }
 
             #[test]
+            fn a_new_run_after_a_stop_on_the_same_head_sends_the_open_round_back_once() {
+                let mut flow = Flow::ci();
+                let head = flow.head.clone();
+                flow.posts_round(BOT, "open", 3, &head);
+                flow.started();
+                let state = format!("review-gate-state: round 1 head {head} settled 0\n");
+                let step = flow.finishes(
+                    ReviewState::Done,
+                    Some(tail(&head, 14, "open", 1, (1, 0), &state)),
+                );
+                assert_eq!(step, sent_back_at(1));
+                assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
+                assert_eq!(sends(&flow.rig), vec![sent(1, found(1, (1, 0)))]);
+                assert_eq!(flow.rounds(), 1);
+                assert!(!flow.rig.sim.labels().contains(&"factory:stuck".to_string()));
+            }
+
+            #[test]
+            fn exit_14_on_a_posted_round_never_read_that_spends_the_last_round_is_stuck_as_review_rounds_spent()
+             {
+                let mut flow = Flow::ci();
+                flow.rig.config.limits.review_rounds = 1;
+                flow.started();
+                let head = flow.head.clone();
+                flow.posts_round(BOT, "open", 3, &head);
+                let step = retried(&mut flow, &bare(9));
+                stuck_with(
+                    &flow,
+                    &step,
+                    "review-rounds-spent",
+                    "review-gate still had open findings when the review rounds ran out",
+                );
+                assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
+                assert!(sends(&flow.rig).is_empty());
+                let comment = flow
+                    .rig
+                    .sim
+                    .comments()
+                    .into_iter()
+                    .find(|comment| comment.contains("could not finish"))
+                    .unwrap();
+                assert!(
+                    comment.contains(&format!(
+                        "[review-gate: round 1, 3/5]({COMMENT}), open findings F1"
+                    )),
+                    "{comment}"
+                );
+            }
+
+            #[test]
             fn exit_14_on_a_head_the_run_already_saved_a_round_for_stays_review_no_change() {
                 let mut flow = Flow::ci();
                 flow.started();
