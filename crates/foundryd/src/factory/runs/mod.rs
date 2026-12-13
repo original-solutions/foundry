@@ -2053,6 +2053,13 @@ pub(crate) mod testing {
             id
         }
 
+        pub fn edit_comment(&self, id: u64, body: &str) {
+            let mut state = self.lock();
+            if let Some(row) = state.comments.iter_mut().find(|row| row.0 == id) {
+                row.2 = body.to_string();
+            }
+        }
+
         /// The next `times` calls whose arguments hold `needle` take effect, and answer an
         /// error all the same: a timeout or a 5xx after GitHub applied the change.
         pub fn lose(&self, needle: &str, times: usize) {

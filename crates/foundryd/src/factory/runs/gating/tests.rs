@@ -12641,7 +12641,9 @@ mod review_session {
         gate: u32,
         local: bool,
         turn: u64,
-        head: String,
+        pub(super) head: String,
+        posts: bool,
+        posted: Option<u64>,
     }
 
     impl Flow {
@@ -12659,6 +12661,8 @@ mod review_session {
                 local: false,
                 turn: 1,
                 head: HEAD.into(),
+                posts: true,
+                posted: None,
             }
         }
 
@@ -12673,6 +12677,8 @@ mod review_session {
                 local: true,
                 turn: 1,
                 head: HEAD.into(),
+                posts: true,
+                posted: None,
             }
         }
 
@@ -12775,6 +12781,13 @@ mod review_session {
             self.show(SessionState::Finished);
             self.rig.worker.on_review_state(Ok(state));
             if let Some(text) = text {
+                if self.posts
+                    && let Some(last) =
+                        crate::factory::review::parse(text.as_bytes()).and_then(|file| file.last)
+                {
+                    let score = last.score.parse().unwrap_or(0);
+                    self.posts_round(BOT, &last.status, score, &last.head);
+                }
                 self.rig.worker.on_factory_file(Ok(FileRead {
                     head: self.head.clone(),
                     ..file(&text)
@@ -12793,6 +12806,34 @@ mod review_session {
             Log::read(&self.rig.events(&self.run))
                 .tally(2)
                 .review_rounds
+        }
+
+        pub(super) fn posts_pass(&mut self) {
+            let head = self.head.clone();
+            self.posts_round(BOT, "done", 5, &head);
+        }
+
+        pub(super) fn forges(&mut self) {
+            self.posts = false;
+        }
+
+        pub(super) fn posts_round(&mut self, author: &str, status: &str, score: i64, head: &str) {
+            let body = format!(
+                "{}\nscore **{score}/5** · {status}\n\n{}",
+                crate::factory::review::POSTED_MARKER,
+                crate::factory::review::posted_state_block(
+                    &crate::factory::review::posted_round_state(status, score, head)
+                )
+            );
+            match self.posted.filter(|_| author == BOT) {
+                Some(id) => self.rig.sim.edit_comment(id, &body),
+                None => {
+                    let id = self.rig.sim.comment_as(author, &body);
+                    if author == BOT {
+                        self.posted = Some(id);
+                    }
+                }
+            }
         }
     }
 
@@ -15365,6 +15406,7 @@ mod review_session {
             flow.show(SessionState::Finished);
             flow.rig.worker.on_review_state(Ok(ReviewState::Done));
             flow.rig.worker.on_factory_file(Ok(file(&passing(1))));
+            flow.posts_pass();
             assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
             assert!(has_step(&flow.rig, &flow.run, "review-saved 2 done 1 5 "));
             assert!(has_step(&flow.rig, &flow.run, "review-passed 2"));
@@ -15785,12 +15827,18 @@ mod gate_session_review {
                 head: HEAD.into(),
                 ..Default::default()
             }));
+        flow.posts_pass();
         let before = check_reads(&flow.hub);
         assert!(try_go(&flow.rig, &flow.run).is_err());
         assert_eq!(check_reads(&flow.hub), before + 1);
         assert!(!ready(&flow));
+        assert!(has_step(&flow.rig, &flow.run, "review-passed"));
+        let head = flow.head.clone();
+        flow.posts_round("softfac-app[bot]", "open", 4, &head);
         assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
         assert_eq!(check_reads(&flow.hub), before + 2);
+        assert!(!has_step(&flow.rig, &flow.run, "gate-unseen"));
+        assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
     }
 
     #[test]
@@ -17658,5 +17706,172 @@ mod a_sent_back_run_whose_gate_session_is_still_open {
         assert_eq!(go(&rig, &run), GateStep::NotReady);
         assert!(archived(&rig).is_empty());
         assert_eq!(rig.steps(&run), before);
+    }
+}
+
+mod review_posted_on_github {
+    use super::review_session::{Flow, result};
+    use super::*;
+    use crate::factory::github::{NoPoster, Poster};
+    use crate::factory::worker::ReviewState;
+
+    const BOT: &str = "softfac-app[bot]";
+    const OTHER_HEAD: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+    fn done(flow: &mut Flow) -> GateStep {
+        flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))))
+    }
+
+    fn refused(flow: &Flow, why: &str) {
+        let steps = flow.rig.steps(&flow.run);
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| step.starts_with("review-could-not-run ")
+                    && step.contains("GitHub does not show review-gate's 5/5 on this head")
+                    && step.contains(why))
+                .count(),
+            1,
+            "{steps:?}"
+        );
+        assert!(flow.hub.lock().pulls[&12].draft);
+        assert!(!has_step(&flow.rig, &flow.run, "review-passed "));
+        assert!(!has_step(&flow.rig, &flow.run, "review-saved "));
+        assert!(!flow.rig.sim.labels().iter().any(|l| l == "factory:pr-open"));
+    }
+
+    fn poster(flow: &mut Flow, answer: fn() -> Result<Poster, NoPoster>) {
+        flow.rig.tracker = Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(answer));
+    }
+
+    #[test]
+    fn a_forged_5_of_5_file_with_no_comment_on_github_could_not_run_and_leaves_the_pr_draft() {
+        let mut flow = Flow::ci();
+        flow.forges();
+        flow.started();
+        let step = done(&mut flow);
+        assert_ne!(step, GateStep::Passed { pr: 12 });
+        refused(
+            &flow,
+            &format!("the pull request has no review-gate comment from {BOT}"),
+        );
+    }
+
+    #[test]
+    fn a_5_of_5_comment_from_another_login_could_not_run() {
+        let mut flow = Flow::ci();
+        flow.forges();
+        flow.started();
+        let head = flow.head.clone();
+        flow.posts_round("mallory", "done", 5, &head);
+        assert_ne!(done(&mut flow), GateStep::Passed { pr: 12 });
+        refused(&flow, &format!("no review-gate comment from {BOT}"));
+    }
+
+    #[test]
+    fn a_posted_5_of_5_on_another_head_could_not_run() {
+        let mut flow = Flow::ci();
+        flow.forges();
+        flow.started();
+        flow.posts_round(BOT, "done", 5, OTHER_HEAD);
+        assert_ne!(done(&mut flow), GateStep::Passed { pr: 12 });
+        refused(&flow, "on another head");
+    }
+
+    #[test]
+    fn a_posted_round_that_scored_4_of_5_could_not_run() {
+        let mut flow = Flow::ci();
+        flow.forges();
+        flow.started();
+        let head = flow.head.clone();
+        flow.posts_round(BOT, "done", 4, &head);
+        assert_ne!(done(&mut flow), GateStep::Passed { pr: 12 });
+        refused(&flow, "scored 4/5");
+    }
+
+    #[test]
+    fn a_posted_round_that_is_still_open_could_not_run() {
+        let mut flow = Flow::ci();
+        flow.forges();
+        flow.started();
+        let head = flow.head.clone();
+        flow.posts_round(BOT, "open", 5, &head);
+        assert_ne!(done(&mut flow), GateStep::Passed { pr: 12 });
+        refused(&flow, "not done");
+    }
+
+    #[test]
+    fn a_5_of_5_on_github_for_this_head_by_the_poster_marks_the_pr_ready() {
+        let mut flow = Flow::ci();
+        flow.started();
+        assert_eq!(done(&mut flow), GateStep::Passed { pr: 12 });
+        assert!(!flow.hub.lock().pulls[&12].draft);
+        assert!(has_step(&flow.rig, &flow.run, "review-passed 2"));
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
+    }
+
+    #[test]
+    fn comments_github_cannot_answer_wait_and_pass_once_it_answers() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.rig.sim.fail("/comments", 1);
+        let step = done(&mut flow);
+        assert_eq!(step, GateStep::Running, "{:?}", flow.rig.steps(&flow.run));
+        assert!(has_step(&flow.rig, &flow.run, "gate-unseen 2"));
+        assert!(flow.hub.lock().pulls[&12].draft);
+        assert!(!has_step(&flow.rig, &flow.run, "review-passed "));
+        let mut step = GateStep::Running;
+        for _ in 0..4 {
+            step = flow.go();
+            if step == (GateStep::Passed { pr: 12 }) {
+                break;
+            }
+        }
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert!(!flow.hub.lock().pulls[&12].draft);
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
+    }
+
+    #[test]
+    fn a_pass_no_login_can_check_could_not_run_and_leaves_the_pr_draft() {
+        let mut flow = Flow::ci();
+        flow.started();
+        poster(&mut flow, || {
+            Err(NoPoster::Never(
+                "the App is not installed on the repo".into(),
+            ))
+        });
+        assert_ne!(done(&mut flow), GateStep::Passed { pr: 12 });
+        let steps = flow.rig.steps(&flow.run);
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.starts_with("review-could-not-run ")
+                    && step.contains("no login can post the review")),
+            "{steps:?}"
+        );
+        assert!(flow.hub.lock().pulls[&12].draft);
+        assert!(!has_step(&flow.rig, &flow.run, "review-passed "));
+    }
+
+    #[test]
+    fn a_pass_whose_poster_cannot_be_named_yet_waits_with_the_pr_draft() {
+        let mut flow = Flow::ci();
+        flow.started();
+        poster(&mut flow, || {
+            Err(NoPoster::from(
+                crate::factory::github::app::MintError::Refused {
+                    owner: "o".into(),
+                    call: "POST /app/installations/{id}/access_tokens",
+                    status: 502,
+                },
+            ))
+        });
+        assert_eq!(done(&mut flow), GateStep::Running);
+        assert!(has_step(&flow.rig, &flow.run, "gate-unseen 2"));
+        assert!(flow.hub.lock().pulls[&12].draft);
+        assert!(!has_step(&flow.rig, &flow.run, "review-passed "));
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-could-not-run "), 0);
     }
 }
