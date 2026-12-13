@@ -1,12 +1,9 @@
 import { useNavigate } from "@tanstack/react-router";
-import { BoardIcon, MachinesIcon, TimelineIcon } from "./icons";
-import { sessionsKey } from "./collapsed";
+import { BoardIcon, MachinesIcon } from "./icons";
 import { SparkIcon } from "./FirstPrompt";
 import type { Command } from "./jump";
 import type { Needing } from "./needing";
-import { SessionsIcon } from "./SessionList";
 import { nextKey } from "./NextUp";
-import { FactoryIcon } from "./FactoryMark";
 import { categories } from "./settingsNav";
 import { settingsKey } from "./shortcut";
 import { StateGlyph } from "./StateGlyph";
@@ -14,16 +11,15 @@ import { SettingsIcon } from "./ThemeButton";
 import { setTheme, useTheme, type Theme } from "./theme";
 
 interface Options {
-  screen: "terminal" | "board" | "shipping" | "timeline" | "machines" | "factory" | "settings";
+  screen: "terminal" | "board" | "machines" | "settings";
   next?: { next: Needing; others: number };
   onNext: (terminal: string) => void;
   onCreate: () => void;
   onKeys: () => void;
-  onSessions?: () => void;
   changes?: { workspace: string; open: () => void };
 }
 
-export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions, changes }: Options): Command[] {
+export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }: Options): Command[] {
   const navigate = useNavigate();
   const theme = useTheme();
   const nextTheme: Theme = theme === "dark" ? "light" : "dark";
@@ -31,33 +27,13 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions
   const views: Command[] = [
     {
       key: "board",
-      title: "Board",
+      title: "Flow",
       group: "Go to",
-      about: "Every workspace in lanes by what it needs: you, working, or quiet.",
-      also: "home workspaces cards lanes",
+      about: "Every issue and workspace in five columns, from what needs you to what waits for merge.",
+      also: "home board workspaces issues cards columns",
       hint: here("board"),
       icon: <BoardIcon />,
       run: () => void navigate({ to: "/" }),
-    },
-    {
-      key: "shipping",
-      title: "Shipping",
-      group: "Go to",
-      about: "The same workspaces grouped by how far their work has gone: only here, pushed, in review, merged.",
-      also: "pushed review merged pull request",
-      hint: here("shipping"),
-      icon: <ShippingIcon />,
-      run: () => void navigate({ to: "/shipping" }),
-    },
-    {
-      key: "timeline",
-      title: "Timeline",
-      group: "Go to",
-      about: "Every session's turns on one clock.",
-      also: "turns clock",
-      hint: here("timeline"),
-      icon: <TimelineIcon />,
-      run: () => void navigate({ to: "/timeline" }),
     },
     {
       key: "machines",
@@ -68,16 +44,6 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions
       hint: here("machines"),
       icon: <MachinesIcon />,
       run: () => void navigate({ to: "/machines" }),
-    },
-    {
-      key: "factory",
-      title: "Factory",
-      group: "Go to",
-      about: "The issues the factory builds: ready, building, held up and finished.",
-      also: "issues runs github",
-      hint: here("factory"),
-      icon: <FactoryIcon className="size-3.5" />,
-      run: () => void navigate({ to: "/factory" }),
     },
     {
       key: "settings",
@@ -130,20 +96,6 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions
           },
         ]
       : []),
-    ...(onSessions
-      ? [
-          {
-            key: "sessions",
-            title: "Sessions",
-            group: "Do" as const,
-            about: "Every terminal in the fleet by state, with its machine.",
-            also: "list workspaces",
-            keys: sessionsKey,
-            icon: <SessionsIcon className="size-3.5" />,
-            run: onSessions,
-          },
-        ]
-      : []),
     {
       key: "theme",
       title: `Switch to ${nextTheme} theme`,
@@ -174,14 +126,6 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions
     run: () => void navigate({ to: "/settings/$category", params: { category } }),
   }));
   return [...views, ...actions, ...pages];
-}
-
-function ShippingIcon() {
-  return (
-    <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M2 3v10M5 8h8M10 5l3 3-3 3" />
-    </svg>
-  );
 }
 
 function ThemeIcon({ theme }: { theme: Theme }) {

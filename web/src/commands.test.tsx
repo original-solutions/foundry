@@ -9,7 +9,7 @@ import { setTheme } from "./theme";
 type Screen = Parameters<typeof useCommands>[0]["screen"];
 
 function Palette({ screen: on }: { screen: Screen }) {
-  const commands = useCommands({ screen: on, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn(), onSessions: vi.fn() });
+  const commands = useCommands({ screen: on, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
   const path = useRouterState({ select: (s) => s.location.pathname });
   return (
     <>
@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 function Abouts({ next }: { next: Needing }) {
-  const commands = useCommands({ screen: "board", next: { next, others: 0 }, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn(), onSessions: vi.fn() });
+  const commands = useCommands({ screen: "board", next: { next, others: 0 }, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
   return <p>{commands.find((c) => c.key === "next")?.about}</p>;
 }
 
@@ -42,39 +42,28 @@ describe("useCommands", () => {
     expect(await screen.findByText(`fac/1027-2 / opus: Stuck · ${reason}.`)).toBeDefined();
   });
 
-  it("offers Sessions on every screen with the key that opens it, runs it, and no longer offers the sidebar", async () => {
-    const run = vi.fn();
-    function Offered({ on }: { on: Screen }) {
-      const commands = useCommands({ screen: on, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn(), onSessions: run });
-      return (
-        <>
-          {commands.map((c) => (
-            <button key={c.key} onClick={c.run}>
-              {c.title}
-              {c.keys ? ` | ${c.keys}` : ""}
-              {c.title === "Sessions" ? ` | ${c.about}` : ""}
-            </button>
-          ))}
-        </>
-      );
-    }
-    for (const on of ["terminal", "board", "shipping", "timeline", "machines", "factory", "settings"] as const) {
-      const { unmount } = await renderApp(<Offered on={on} />);
-      const sessions = await screen.findByRole("button", { name: /^Sessions \| (⌘B|Ctrl B) \| / });
-      expect(sessions.textContent).toMatch(/Every terminal in the fleet by state/);
-      expect(screen.queryByRole("button", { name: /sidebar/i })).toBeNull();
+  it("offers no Sessions command on any screen, and no Factory, Shipping or Timeline view", async () => {
+    for (const on of ["terminal", "board", "machines", "settings"] as const) {
+      const { unmount } = await renderApp(<Palette screen={on} />);
+      const titles = (await screen.findAllByRole("button")).map((b) => b.textContent);
+      for (const gone of ["Sessions", "Factory", "Shipping", "Timeline", "Board"]) expect(titles.some((t) => t === gone || t?.startsWith(`${gone} (`))).toBe(false);
       unmount();
     }
-    const { unmount } = await renderApp(<Offered on="board" />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Sessions \|/ }));
-    expect(run).toHaveBeenCalledOnce();
-    unmount();
+  });
+
+  it("describes Flow as the five columns", async () => {
+    function About() {
+      const commands = useCommands({ screen: "terminal", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
+      return <p>{commands.find((c) => c.title === "Flow")?.about}</p>;
+    }
+    await renderApp(<About />);
+    expect(await screen.findByText("Every issue and workspace in five columns, from what needs you to what waits for merge.")).toBeDefined();
   });
 
   it("offers the open terminal's workspace's changes, so typing \"changes\" finds them", async () => {
     const open = vi.fn();
     function Changes() {
-      const commands = useCommands({ screen: "terminal", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn(), onSessions: vi.fn(), changes: { workspace: "fix login", open } });
+      const commands = useCommands({ screen: "terminal", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn(), changes: { workspace: "fix login", open } });
       const found = commands.find((c) => c.key === "changes");
       return <button onClick={found?.run}>{found ? `${found.title} | ${found.group}` : "none"}</button>;
     }
@@ -85,11 +74,8 @@ describe("useCommands", () => {
   });
 
   it.each([
-    ["Board", "/"],
-    ["Shipping", "/shipping"],
-    ["Timeline", "/timeline"],
+    ["Flow", "/"],
     ["Machines", "/machines"],
-    ["Factory", "/factory"],
     ["Settings", "/settings"],
   ])("goes to %s at %s", async (title, to) => {
     await renderApp(<Palette screen="terminal" />, "/terminals/x");
@@ -97,18 +83,15 @@ describe("useCommands", () => {
     expect((await screen.findByLabelText("path")).textContent).toBe(to);
   });
 
-  it("offers the views in the order of the top bar and the lens links, Shipping included", async () => {
+  it("offers the views in the order of the top bar", async () => {
     await renderApp(<Palette screen="terminal" />);
     const titles = (await screen.findAllByRole("button")).map((b) => b.textContent);
-    expect(titles.slice(0, 6)).toEqual(["Board", "Shipping", "Timeline", "Machines", "Factory", "Settings"]);
+    expect(titles.slice(0, 3)).toEqual(["Flow", "Machines", "Settings"]);
   });
 
   it.each([
-    ["board", "Board"],
-    ["shipping", "Shipping"],
-    ["timeline", "Timeline"],
+    ["board", "Flow"],
     ["machines", "Machines"],
-    ["factory", "Factory"],
     ["settings", "Settings"],
   ] as const)("says Here on %s alone when that is the screen", async (on, title) => {
     await renderApp(<Palette screen={on} />);

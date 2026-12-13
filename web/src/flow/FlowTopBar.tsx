@@ -2,34 +2,48 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { useFleetView } from "../FleetView";
 import { offlineCount } from "../fleet";
 import { useShell } from "../pages";
+import { useOnFlow } from "../routing";
 import { markWords, releaseWaiting } from "../TopBar";
 import { useFlowAttention } from "./attention";
 import { LucideFactory, LucidePlus, LucideSearch } from "./icons";
 import { useFlowBoard } from "./useFlowBoard";
 
+export const needsMark = "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums bg-amber-400 text-neutral-950";
+
+export type FlowNeeds = { count: number; unread: boolean; words: string | undefined };
+
+export function useFlowNeeds(): FlowNeeds {
+  const count = useFlowBoard().columns.need.length;
+  const unread = useFlowAttention().error !== null;
+  return { count, unread, words: unread ? "could not read what needs you" : count > 0 ? markWords("needs", count) : undefined };
+}
+
 const link = (on: boolean) =>
   `relative flex items-center gap-1.5 rounded text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
 
-export function FlowTopBar() {
+export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
   const { machines } = useFleetView();
   const { openJump, openCreate } = useShell();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const offline = offlineCount(machines);
   const release = releaseWaiting(machines);
-  const needs = useFlowBoard().columns.need.length;
-  const unread = useFlowAttention().error !== null;
-  const flowName = unread ? "Flow, could not read what needs you" : needs > 0 ? `Flow, ${markWords("needs", needs)}` : "Flow";
+  const onFlow = useOnFlow();
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow leading-[normal] text-(--flow-text)">
       <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7">
-        <Link to="/flow" aria-label="Foundry" className="flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)">
+        <Link to="/" aria-label="Foundry" className="flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)">
           <LucideFactory className="size-4.5 text-(--flow-accent)" />
           <span aria-hidden>Foundry</span>
         </Link>
-        <Link to="/flow" aria-label={flowName} className={link(path === "/flow")}>
+        <Link to="/" aria-label={needs.words ? `Flow, ${needs.words}` : "Flow"} className={link(onFlow)}>
           Flow
+          {!onFlow && needs.words && (
+            <span aria-hidden className={needsMark}>
+              {needs.unread ? "!" : needs.count}
+            </span>
+          )}
         </Link>
-        <Link to="/machines" className={link(path.startsWith("/machines"))}>
+        <Link to="/machines" className={link(!onFlow && path.startsWith("/machines"))}>
           Machines
           {offline > 0 && (
             <>
@@ -38,7 +52,7 @@ export function FlowTopBar() {
             </>
           )}
         </Link>
-        <Link to="/settings" aria-label={release ? "Settings, release waiting" : "Settings"} className={link(path.startsWith("/settings"))}>
+        <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(!onFlow && path.startsWith("/settings"))}>
           Settings
           {release && <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />}
         </Link>

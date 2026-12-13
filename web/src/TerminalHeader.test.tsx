@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Changes, FactoryStatus, HostSession, Shipping } from "./api";
 import { changesQuery, GLANCE_EVERY } from "./changesRead";
@@ -46,10 +46,10 @@ function layOut(width: number) {
   );
 }
 
-async function header(width: number, onSessions: () => void = () => {}) {
+async function header(width: number) {
   layOut(width);
   await renderApp(
-    <TerminalHeader id="t1" located={located()} onSessions={onSessions} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} onSplit={() => {}} />,
+    <TerminalHeader id="t1" located={located()} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} onSplit={() => {}} />,
   );
   const bar = await screen.findByRole("banner", { name: "Open terminal" });
   expect(within(bar).getByText("rate limit failed logins")).toBeTruthy();
@@ -70,21 +70,16 @@ describe("headerFit", () => {
 });
 
 describe("TerminalHeader", () => {
-  it("has a phone-only Sessions button that opens the Sessions page, and no drawer button", async () => {
-    const open = vi.fn();
-    const bar = await header(360, open);
-    const button = within(bar).getByRole("button", { name: "Sessions" });
-    expect(button.className.split(" ")).toContain("md:hidden");
-    expect(button.getAttribute("aria-controls")).toBeNull();
-    expect(button.getAttribute("aria-expanded")).toBeNull();
+  it("has no Sessions button and no drawer button on a phone", async () => {
+    const bar = await header(360);
+    expect(within(bar).queryByRole("button", { name: "Sessions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
     expect(within(bar).queryByRole("button", { name: "Workspaces" })).toBeNull();
-    fireEvent.click(button);
-    expect(open).toHaveBeenCalledOnce();
   });
 
   it("gives its phone buttons a finger-sized target on a touch screen", async () => {
     const bar = await header(360);
-    for (const name of ["Sessions", "Jump to"]) {
+    for (const name of ["Jump to"]) {
       const target = within(bar).queryByRole("button", { name }) ?? screen.getByRole("button", { name });
       expect(target.className, name).toMatch(/(^| )pointer-coarse:(p-3|size-10)( |$)/);
     }
@@ -135,7 +130,7 @@ describe("TerminalHeader", () => {
         }),
       );
       const { client } = await renderApp(
-        <TerminalHeader id="t1" located={located()} onSessions={() => {}} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} />,
+        <TerminalHeader id="t1" located={located()} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} />,
       );
       act(() => client.setQueryData(changesQuery("w1").queryKey, dirty));
       const changes = await screen.findByRole("button", { name: /^Changes/ });
@@ -186,7 +181,7 @@ describe("Take over and Hand back", () => {
     const machines = fleet([sample(ME, 1)], settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }));
     await renderApp(
       <Keyboards.Provider value={{ sessions, factory }}>
-        <TerminalHeader id="r1" located={locate(machines, "r1", sessions, [])!} onSessions={() => {}} onJump={() => {}} onChanges={() => {}} />
+        <TerminalHeader id="r1" located={locate(machines, "r1", sessions, [])!} onJump={() => {}} onChanges={() => {}} />
       </Keyboards.Provider>,
     );
     return await screen.findByRole("banner", { name: "Open terminal" });

@@ -82,18 +82,20 @@ describe("Machines", () => {
     expect(within(states).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["1 needs you", "1 working", "1 ready"]);
   });
 
-  it("counts the machine's workspaces and sessions in one link to the board filtered to it, offline machines too", async () => {
+  it("counts the machine's workspaces and sessions as text beside a link to the Flow board, offline machines too", async () => {
     await show();
-    const link = within(card("studio")).getByRole("link", { name: "2 workspaces · 3 sessions" });
-    expect(link.getAttribute("href")).toBe(`/?machine=${ME}`);
-    expect(within(card("laptop")).getByRole("link", { name: "1 workspace · 1 session" }).getAttribute("href")).toBe(`/?machine=${OTHER}`);
+    expect(within(card("studio")).getByText("2 workspaces · 3 sessions").closest("a")).toBeNull();
+    expect(within(card("studio")).getByRole("link", { name: "Open the Flow board" }).getAttribute("href")).toBe("/");
+    expect(within(card("laptop")).getByText("1 workspace · 1 session").closest("a")).toBeNull();
+    expect(within(card("laptop")).getByRole("link", { name: "Open the Flow board" }).getAttribute("href")).toBe("/");
     expect(within(card("studio")).queryByRole("list", { name: /Workspaces on/ })).toBeNull();
     expect(within(card("studio")).queryByRole("link", { name: /fix login/ })).toBeNull();
   });
 
-  it("says a machine with no workspaces has none, still as a link", async () => {
+  it("says a machine with no workspaces has none, still beside the link", async () => {
     await renderApp(<Machines machines={live([sample(ME, 1)], settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }))} history={{}} here={ME} connected />);
-    expect(within(card("studio")).getByRole("link", { name: "0 workspaces · 0 sessions" }).getAttribute("href")).toBe(`/?machine=${ME}`);
+    expect(within(card("studio")).getByText("0 workspaces · 0 sessions").closest("a")).toBeNull();
+    expect(within(card("studio")).getByRole("link", { name: "Open the Flow board" }).getAttribute("href")).toBe("/");
   });
 
   it("says an offline machine's terminals are unreachable until it is heard from, and its numbers are its last", async () => {

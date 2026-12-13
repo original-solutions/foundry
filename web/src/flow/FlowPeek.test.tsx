@@ -88,7 +88,7 @@ async function peek(card: Placed, opts: { connected?: boolean; here?: string; on
       </Shell.Provider>,
       { connected: opts.connected ?? true },
     ),
-    "/flow",
+    "/",
   );
   return { ...shown, drawer: screen.getByRole("complementary"), onClose };
 }
@@ -363,7 +363,7 @@ describe("flow peek workspace", () => {
       return <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />;
     }
     const claimed = runCard({ step: "building" }, "building", { terminals: [], lead: undefined });
-    await renderApp(withFleet(<Shell.Provider value={noShell}><Moving first={claimed} /></Shell.Provider>), "/flow");
+    await renderApp(withFleet(<Shell.Provider value={noShell}><Moving first={claimed} /></Shell.Provider>), "/");
     expect(screen.queryByTestId("pane")).toBeNull();
     const lead = sessionRow("working");
     act(() => swap({ ...claimed, terminals: [lead, shellRow("running")], lead }));

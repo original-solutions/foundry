@@ -1678,17 +1678,13 @@ describe("The Quiet lane's sweep", () => {
     );
   });
 
-  it("keeps a sweep under way, and what it said, across leaving the lanes or the board and coming back", async () => {
+  it("keeps a sweep under way, and what it said, across leaving the board and coming back", async () => {
     const answer: Record<string, (r: Response) => void> = {};
     answers["/api/workspaces/w7/archive"] = () => new Promise<Response>((done) => (answer.w7 = done));
     answers["/api/workspaces/w9/archive"] = () => new Promise<Response>((done) => (answer.w9 = done));
     const first = await show(fleet(swept(), two()), vi.fn(), {}, true);
     fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
     await quiet().findByRole("button", { name: "Archiving 2…" });
-    await act(() => first.router.navigate({ to: "/shipping" }));
-    expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
-    await act(() => first.router.navigate({ to: "/" }));
-    expect(quiet().getByRole("button", { name: "Archiving 2…" }).hasAttribute("disabled")).toBe(true);
     first.unmount();
     const { unmount, client } = await show(fleet(swept(), two()), vi.fn(), {}, true, "/", first.client);
     const busy = quiet().getByRole("button", { name: "Archiving 2…" });
