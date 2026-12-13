@@ -54,7 +54,7 @@ function StageTrack({ stages }: { stages: Stage[] }) {
     <ol aria-label="Stages" className="flex items-center gap-1.5 text-[12px] leading-[normal]">
       {stages.map((stage, i) => (
         <li key={stage.name} data-stage={stage.name} data-state={stage.state} className="contents">
-          {i > 0 && <span data-line aria-hidden className={`min-w-3 flex-1 ${stage.state === "current" ? "h-0.5 border-t-2 border-dashed border-(--flow-warn)" : "h-px bg-(--flow-border)"}`} />}
+          {i > 0 && <span data-line aria-hidden className={`min-w-3 flex-1 ${stages[i - 1].state === "current" ? "h-0.5 border-t-2 border-dashed border-(--flow-warn)" : "h-px bg-(--flow-border)"}`} />}
           <span data-dot aria-hidden className={`size-2 shrink-0 rounded-full ${stage.state === "done" ? "bg-(--flow-ok)" : stage.state === "current" ? "bg-(--flow-warn)" : "outline-1 outline-offset-[-0.5px] outline-(--flow-dim) outline-solid"}`} />
           <span className={stage.state === "todo" ? "text-(--flow-dim)" : stage.state === "current" ? "font-semibold text-(--flow-text)" : "text-(--flow-text)"}>{stage.name}</span>
           {stage.time !== undefined && (
@@ -76,10 +76,9 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
         <LucideSquareTerminal className={look} />
       </span>
     );
-  const busy = terminal.state === "working" || terminal.state === "starting";
   return (
     <span data-icon="loader" className="shrink-0">
-      <LucideLoader className={busy ? `${look} flow-activity-spin` : look} />
+      <LucideLoader className={look} />
     </span>
   );
 }

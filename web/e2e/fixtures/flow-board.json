@@ -2089,6 +2089,6 @@
   },
   "terminal": {
     "id": "5a7a3803-973b-5827-ab7a-de86fea42036",
-    "bytes": "\u001b[?25l$ review-gate run --base main\r\n\u001b[38;2;107;113;123mround 1 · 4 reviewers on 4 files\u001b[0m\r\n\u001b[38;2;111;211;155m✓ correctness pass · 0 findings\u001b[0m\r\n… tests reviewer reading HeaderFlagTest.php"
+    "bytes": "\u001b[?25l\u001b[38;2;107;113;123m$ review-gate run --base main\u001b[0m\r\nround 1 · 4 reviewers on 4 files\r\n\u001b[38;2;111;211;155m✓ correctness pass · 0 findings\u001b[0m\r\n… tests reviewer reading HeaderFlagTest.php"
   }
 }

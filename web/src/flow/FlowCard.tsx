@@ -281,7 +281,7 @@ export function FlowCard({
         aria-label={title}
         onContextMenu={onContextMenu}
         onClick={onClick}
-        className={`flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
+        className={`flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
       >
         <Head card={card} projects={projects} />
         <h3 className="text-[13px] leading-[18px] font-normal text-(--flow-text)">{title}</h3>
