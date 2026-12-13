@@ -440,11 +440,11 @@ async fn run(job: Job) {
     let tree = folder.as_ref().map(Folder::tree);
     let tree = tree.as_deref();
     let prepared = child(&program, "prepare", &worktree, tree, &env).await;
-    if prepared != Some(0) {
-        return job.ends(Phase::Done, &exited("prepare", prepared));
-    }
     if plain_file(&worktree, REVIEW_RESULT).is_some() {
         return job.set(Phase::Done);
+    }
+    if prepared != Some(0) {
+        return job.ends(Phase::Done, &exited("prepare", prepared));
     }
     let pinned = Pinned::read(&worktree).await;
     job.set(Phase::Reviewing);

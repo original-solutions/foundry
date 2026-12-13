@@ -197,6 +197,23 @@ impl Ended {
         }
     }
 
+    fn after(line: String, posted: Result<Posted, u8>) -> Self {
+        match posted {
+            Ok(posted) => Ended {
+                code: posted.code,
+                state: Some(line),
+                findings: posted.findings,
+                last: Some(posted.last),
+            },
+            Err(code) => Ended {
+                code,
+                state: Some(line),
+                findings: Vec::new(),
+                last: None,
+            },
+        }
+    }
+
     fn render(&self, head: &str) -> String {
         let mut text = format!("commit: {head}\nexit: {}\n", self.code);
         if let Some(state) = &self.state {
@@ -578,17 +595,7 @@ impl Round<'_> {
             Ok(state) => state,
             Err(ended) => return ended,
         };
-        let line = state_line(state.as_ref());
-        let (code, findings, last) = match self.after_state(state.as_ref()) {
-            Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
-            Err(code) => (code, Vec::new(), None),
-        };
-        Ended {
-            code,
-            state: Some(line),
-            findings,
-            last,
-        }
+        Ended::after(state_line(state.as_ref()), self.after_state(state.as_ref()))
     }
 
     fn gate(&self) -> Result<Option<State>, Ended> {
@@ -609,7 +616,7 @@ impl Round<'_> {
 
     fn fetch_stored_head(&self, tree: &Path, stored: &str) {
         if !foundryd::workspaces::is_commit_id(stored)
-            || stored.eq_ignore_ascii_case(&self.request.head)
+            || self.on_head(stored)
             || stored.eq_ignore_ascii_case(&self.request.base_sha)
         {
             return;
@@ -641,7 +648,7 @@ impl Round<'_> {
 
     fn unchanged(&self, state: Option<&State>) -> Result<(), u8> {
         if let Some(state) = state
-            && state.head.eq_ignore_ascii_case(&self.request.head)
+            && self.on_head(&state.head)
             && state
                 .findings
                 .iter()
@@ -655,26 +662,20 @@ impl Round<'_> {
     fn prepare(&self) -> Result<(), Ended> {
         let state = self.gate()?;
         let line = state_line(state.as_ref());
-        let lost = |code| Ended {
-            code,
-            state: Some(line.clone()),
-            findings: Vec::new(),
-            last: None,
-        };
+        let lost = |code| Ended::after(line.clone(), Err(code));
         self.unchanged(state.as_ref()).map_err(lost)?;
         if let Some(saved) = state.as_ref().and_then(|state| self.settled_on_head(state)) {
-            return Err(Ended {
-                code: saved.code,
-                state: Some(line),
-                findings: saved.findings,
-                last: Some(saved.last),
-            });
+            return Err(Ended::after(line, Ok(saved)));
         }
         self.make_branch(&self.branch()).map_err(lost)
     }
 
+    fn on_head(&self, head: &str) -> bool {
+        head.eq_ignore_ascii_case(&self.request.head)
+    }
+
     fn settled_on_head(&self, state: &State) -> Option<Posted> {
-        let settled = state.head.eq_ignore_ascii_case(&self.request.head)
+        let settled = self.on_head(&state.head)
             && state
                 .status
                 .as_deref()
@@ -714,17 +715,10 @@ impl Round<'_> {
             Ok(state) => state,
             Err(code) => return Ok(Ended::before_state(code)),
         };
-        let line = state_line(state.as_ref());
-        let (code, findings, last) = match self.after_review(reviewed, state.as_ref()) {
-            Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
-            Err(code) => (code, Vec::new(), None),
-        };
-        Ok(Ended {
-            code,
-            state: Some(line),
-            findings,
-            last,
-        })
+        Ok(Ended::after(
+            state_line(state.as_ref()),
+            self.after_review(reviewed, state.as_ref()),
+        ))
     }
 
     fn after_review(&self, reviewed: u8, before: Option<&State>) -> Result<Posted, u8> {
@@ -754,9 +748,9 @@ impl Round<'_> {
 
     fn saved_on_head(&self, before: Option<&State>) -> Result<Option<Posted>, u8> {
         let state = parse_state(&self.read_pr_state(Step::Reread)?)?;
-        let Some(state) = state.filter(|state| {
-            state.head.eq_ignore_ascii_case(&self.request.head) && !reviewed_again(before, state)
-        }) else {
+        let Some(state) =
+            state.filter(|state| self.on_head(&state.head) && !reviewed_again(before, state))
+        else {
             return Ok(None);
         };
         match saved_summary(&state) {

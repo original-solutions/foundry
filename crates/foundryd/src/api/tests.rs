@@ -6531,7 +6531,7 @@ mod prepare_ends_with_a_saved_round {
     }
 
     impl Saved {
-        fn new(prepare_writes: Option<&str>) -> Arc<Saved> {
+        fn new(prepare_writes: Option<&str>, prepare_exits: u8) -> Arc<Saved> {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("worktree")).unwrap();
             let result = prepare_writes.map_or(String::new(), |text| {
@@ -6541,7 +6541,7 @@ mod prepare_ends_with_a_saved_round {
             std::fs::write(
                 &program,
                 format!(
-                    "#!/bin/sh\necho \"$2\" >> {log}\nif [ \"$2\" = prepare ]; then\n  :\n{result}fi\nexit 0\n",
+                    "#!/bin/sh\necho \"$2\" >> {log}\nif [ \"$2\" = prepare ]; then\n  :\n{result}  exit {prepare_exits}\nfi\nexit 0\n",
                     log = dir.path().join("log.txt").display(),
                 ),
             )
@@ -6649,7 +6649,7 @@ mod prepare_ends_with_a_saved_round {
     async fn a_prepare_that_ended_with_a_result_is_done_with_that_result_and_starts_no_session() {
         let text =
             format!("commit: {HEAD}\nexit: 0\nreview-gate-state: round 1 head {HEAD} settled 0\n");
-        let host = Saved::new(Some(&text));
+        let host = Saved::new(Some(&text), 0);
         let read = round(host.clone()).await;
         assert_eq!(read, ReviewRead::from(ReviewState::Done));
         assert_eq!(host.modes(), ["prepare"]);
@@ -6659,8 +6659,31 @@ mod prepare_ends_with_a_saved_round {
     }
 
     #[tokio::test]
+    async fn a_prepare_that_replayed_a_failing_round_is_done_with_no_failure_reason() {
+        let text = format!(
+            "commit: {HEAD}\nexit: 7\nreview-gate-state: round 1 head {HEAD} settled 0\nlast: round 1 \u{b7} score 4/5 \u{b7} done\n"
+        );
+        let host = Saved::new(Some(&text), 7);
+        let read = round(host.clone()).await;
+        assert_eq!(read, ReviewRead::from(ReviewState::Done));
+        assert_eq!(host.modes(), ["prepare"]);
+        assert_eq!(host.started.load(Ordering::SeqCst), 0);
+        assert_eq!(host.result().as_deref(), Some(text.as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_prepare_that_failed_and_left_no_result_says_it_exited() {
+        let host = Saved::new(None, 2);
+        let read = round(host.clone()).await;
+        assert_eq!(read.state, ReviewState::Done);
+        assert_eq!(read.why.as_deref(), Some("review-round prepare exited 2"));
+        assert_eq!(host.modes(), ["prepare"]);
+        assert_eq!(host.started.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn a_prepare_that_left_no_result_starts_the_session_and_reviews() {
-        let host = Saved::new(None);
+        let host = Saved::new(None, 0);
         let read = round(host.clone()).await;
         assert_eq!(read, ReviewRead::from(ReviewState::Done));
         assert_eq!(host.modes(), ["prepare", "review", "post"]);
