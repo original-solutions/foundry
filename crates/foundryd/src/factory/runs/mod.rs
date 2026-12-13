@@ -1628,7 +1628,9 @@ pub(super) fn wind_up_orphaned(
     detail: &IssueDetail,
 ) -> Result<(), RunError> {
     let events = ctx.ledger.read(run)?;
-    if let stop::Wound::Waiting(workspaces) = stop::wind_up(ctx, run, &events, seen, step)? {
+    if let stop::Wound::Waiting(workspaces) =
+        stop::wind_up(ctx, run, &events, seen, step, stop::Unrecorded::End)?
+    {
         let ids: Vec<String> = workspaces.iter().map(|id| id.0.to_string()).collect();
         return Err(RunError::Worker(WorkerError::Unreachable(format!(
             "the machine of workspace {} did not answer, so run {run} is wound up on a later pass",
@@ -6147,13 +6149,70 @@ mod tests {
         }
 
         #[test]
-        fn an_unlisted_workspace_with_no_session_the_fleet_holds_is_left_with_no_call() {
+        fn an_unlisted_workspace_with_no_record_on_a_reachable_machine_is_asked_to_end_its_sessions()
+         {
             let (mut rig, run) = orphaned_in_triage();
             rig.view = StoreView::builder().online(machine()).build();
+            wind_up(&rig, &run).unwrap();
+            assert_eq!(rig.worker.calls(), vec![ended()]);
+            assert!(
+                rig.steps(&run)
+                    .contains(&"reconcile-session-ended".to_string())
+            );
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn an_unlisted_workspace_with_no_record_whose_machine_does_not_answer_waits_with_nothing_recorded()
+         {
+            let (mut rig, run) = orphaned_in_triage();
+            rig.view = StoreView::builder().online(machine()).build();
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("did not answer".into())));
+            assert!(matches!(
+                wind_up(&rig, &run),
+                Err(RunError::Worker(WorkerError::Unreachable(_)))
+            ));
+            assert_eq!(rig.worker.calls(), vec![ended()]);
+            assert!(
+                !rig.steps(&run)
+                    .contains(&"reconcile-session-ended".to_string())
+            );
+            assert!(!rig.finished(&run));
+        }
+
+        #[test]
+        fn an_unlisted_workspace_whose_live_session_is_on_a_machine_gone_long_is_left_with_no_call()
+        {
+            let (mut rig, run) = orphaned_in_triage();
+            rig.view = StoreView::builder()
+                .unreachable(machine(), super::progress::UNREACHABLE_FOR)
+                .session(session_record(
+                    machine(),
+                    session_id(SESSION).unwrap(),
+                    ws(),
+                    SessionState::Idle,
+                ))
+                .build();
             rig.worker
                 .on_end_sessions(Err(WorkerError::Unreachable("refused".into())));
             wind_up(&rig, &run).unwrap();
             left_with_no_call(&rig, &run);
+        }
+
+        #[test]
+        fn a_session_launched_after_a_cut_short_wind_up_is_ended_by_the_next_one() {
+            let (rig, run) = orphaned_in_triage();
+            rig.worker
+                .on_archive(Err(WorkerError::Failed("the disk is full".into())));
+            assert!(wind_up(&rig, &run).is_err());
+            rig.step(&run, "launch-sending");
+            wind_up(&rig, &run).unwrap();
+            assert_eq!(
+                rig.worker.calls(),
+                vec![ended(), archived(), ended(), archived()]
+            );
+            assert!(rig.finished(&run));
         }
 
         #[test]

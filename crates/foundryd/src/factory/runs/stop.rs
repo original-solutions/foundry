@@ -184,8 +184,8 @@ use foundry_proto::ids::WorkspaceId;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE, live_workspaces, pending_relaunch,
-    read_progress, step_text, watched_text_stop,
+    Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE, live_workspaces, parse_machine,
+    pending_relaunch, read_progress, step_text, watched_text_stop,
 };
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
@@ -607,7 +607,9 @@ fn pr_open(
     };
     let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
     if pull.as_ref().is_none_or(|pull| !pull.open) {
-        if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
+        if let Wound::Waiting(workspaces) =
+            wind_up(ctx, run, events, seen, CauseStep::Watch, Unrecorded::Leave)?
+        {
             return Ok(ReconcileStep::Waiting { workspaces });
         }
         let bare = without_session(seen);
@@ -707,7 +709,9 @@ fn closed_step(
     match closing {
         Closing::PersonsMove => abandoned(ctx, run, events, seen).map(Some),
         Closing::OwnMerge(pull) => {
-            if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
+            if let Wound::Waiting(workspaces) =
+                wind_up(ctx, run, events, seen, CauseStep::Watch, Unrecorded::Leave)?
+            {
                 return Ok(Some(ReconcileStep::Waiting { workspaces }));
             }
             end_own_merge(ctx, run, &without_session(seen), CauseStep::Watch, &pull)?;
@@ -778,7 +782,9 @@ fn abandoned(
     events: &[RunEvent],
     seen: &Seen,
 ) -> Result<ReconcileStep, RunError> {
-    if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
+    if let Wound::Waiting(workspaces) =
+        wind_up(ctx, run, events, seen, CauseStep::Watch, Unrecorded::Leave)?
+    {
         return Ok(ReconcileStep::Waiting { workspaces });
     }
     abandon(ctx, run, &without_session(seen), CauseStep::Watch)?;
@@ -791,6 +797,12 @@ pub(super) enum Wound {
     Done,
     /// A machine did not answer: asked again next pass, nothing finished.
     Waiting(Vec<WorkspaceId>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unrecorded {
+    Leave,
+    End,
 }
 
 /// What the ledger records of a run's winding up.
@@ -806,9 +818,18 @@ struct Recorded {
 impl Recorded {
     fn read(events: &[RunEvent]) -> Self {
         let mut recorded = Self::default();
-        for step in events.iter().filter_map(step_text) {
+        for event in events {
+            if event.event == names::SESSION_LAUNCHED {
+                recorded.session_ended = false;
+            }
+            let Some(step) = step_text(event) else {
+                continue;
+            };
             match Step::parse(&step) {
                 Step::ReconcileSessionEnded => recorded.session_ended = true,
+                Step::LaunchSending | Step::LaunchSendingResumed { .. } => {
+                    recorded.session_ended = false;
+                }
                 Step::ReconcileArchiving { workspace } => {
                     recorded.archiving.insert(workspace);
                 }
@@ -832,6 +853,7 @@ pub(super) fn wind_up(
     events: &[RunEvent],
     seen: &Seen,
     step: CauseStep,
+    unrecorded: Unrecorded,
 ) -> Result<Wound, RunError> {
     ctx.held()?;
     let live = live_workspaces(ctx, run, events);
@@ -846,12 +868,18 @@ pub(super) fn wind_up(
         if let (true, Some(id)) = (session, worktree) {
             let gone = match live.iter().find(|live| live.id == id) {
                 Some(live) => live.gone(ctx),
-                None => {
-                    !ctx.view
-                        .session_of(id)
-                        .is_some_and(|session| !session.body.state.is_ended())
-                        || machine_gone(ctx, id, at.machine.as_deref())
-                }
+                None => match ctx.view.session_of(id) {
+                    Some(session) => {
+                        session.body.state.is_ended()
+                            || machine_gone(ctx, id, at.machine.as_deref())
+                    }
+                    None => {
+                        unrecorded == Unrecorded::Leave
+                            || ctx.view.archived(id)
+                            || at.machine.as_deref().and_then(parse_machine).is_none()
+                            || machine_gone(ctx, id, at.machine.as_deref())
+                    }
+                },
             };
             if !gone {
                 match ctx.end_sessions(id) {
