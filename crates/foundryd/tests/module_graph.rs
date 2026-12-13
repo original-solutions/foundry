@@ -1535,4 +1535,21 @@ mod git_auth_owners {
             );
         }
     }
+
+    #[test]
+    fn only_the_factory_builds_an_issues_github_page() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| {
+                production_strings(&fs::read_to_string(src().join(path)).unwrap())
+                    .iter()
+                    .any(|text| text.contains("github.com/") && text.contains("/issues/"))
+            })
+            .collect();
+        assert_eq!(
+            found,
+            set(&["factory/mod.rs"]),
+            "build an issue's GitHub page with factory::issue_url"
+        );
+    }
 }

@@ -792,8 +792,9 @@ pub fn dropped_comment(
         CommentDropReason::Unverifiable => "the factory could not check who edited it",
         CommentDropReason::Refused => "Foundry refused it",
     };
+    let page = super::issue_url(repo, issue);
     format!(
-        "The factory did not send an instructor's comment to the build session, because {why}.\n\nComment: https://github.com/{repo}/issues/{issue}#issuecomment-{comment_id}\n\nPost the instruction as a new comment and the factory will send it."
+        "The factory did not send an instructor's comment to the build session, because {why}.\n\nComment: {page}#issuecomment-{comment_id}\n\nPost the instruction as a new comment and the factory will send it."
     )
 }
 
