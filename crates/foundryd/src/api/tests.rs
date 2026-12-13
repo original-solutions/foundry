@@ -6661,11 +6661,23 @@ mod prepare_ends_with_a_saved_round {
     #[tokio::test]
     async fn a_prepare_that_replayed_a_failing_round_is_done_with_no_failure_reason() {
         let text = format!(
-            "commit: {HEAD}\nexit: 7\nreview-gate-state: round 1 head {HEAD} settled 0\nlast: round 1 \u{b7} score 4/5 \u{b7} done\n"
+            "commit: {HEAD}\nexit: 7\nreview-gate-state: round 1 head {HEAD} settled 0\nlast: review-gate: done round 1 score 4/5 head {HEAD} open 0/0 settled 0 comment https://github.com/o/r/pull/1#issuecomment-1\n"
         );
         let host = Saved::new(Some(&text), 7);
         let read = round(host.clone()).await;
         assert_eq!(read, ReviewRead::from(ReviewState::Done));
+        assert_eq!(host.modes(), ["prepare"]);
+        assert_eq!(host.started.load(Ordering::SeqCst), 0);
+        assert_eq!(host.result().as_deref(), Some(text.as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_prepare_that_failed_with_a_result_and_no_saved_round_says_it_exited() {
+        let text = format!("commit: {HEAD}\nexit: 4\n");
+        let host = Saved::new(Some(&text), 4);
+        let read = round(host.clone()).await;
+        assert_eq!(read.state, ReviewState::Done);
+        assert_eq!(read.why.as_deref(), Some("review-round prepare exited 4"));
         assert_eq!(host.modes(), ["prepare"]);
         assert_eq!(host.started.load(Ordering::SeqCst), 0);
         assert_eq!(host.result().as_deref(), Some(text.as_str()));
