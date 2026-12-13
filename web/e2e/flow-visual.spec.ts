@@ -35,7 +35,7 @@ const WIDTH = 1440;
 const HEIGHT = 1420;
 const DRAWER = 900;
 const THRESHOLD = 0.1;
-const REFERENCES_AGREE_MAX_DIFF_PIXELS = 532;
+const REFERENCES_AGREE_MAX_DIFF_PIXELS = 0;
 
 const FACES: [string, string, string][] = [
   ["Inter", "400", "Inter-Regular.woff2"],
@@ -200,6 +200,9 @@ async function referenceShot(page: Page, guard: Guard, frame: Frame, clipped = f
     expect(size(shot), `the ${frame} reference render's size`).toBe(`${WIDTH} × ${HEIGHT}`);
     return shot;
   }
+  await page.locator('[data-pencil-name="Peek Drawer"]').evaluateAll((drawers) => {
+    for (const drawer of drawers) (drawer as HTMLElement).style.boxShadow = "none";
+  });
   const card = page.locator('[data-pencil-name="Card #2406"]');
   await expect(card).toHaveCount(1);
   await card.evaluate((element) => {
