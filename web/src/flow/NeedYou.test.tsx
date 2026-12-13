@@ -308,15 +308,15 @@ describe("need you strokes", () => {
   it("draws an err reason's card with the err line", async () => {
     fakeDaemon({});
     const card = await showCard(sessionCard("stuck", []));
-    expect(card.className).toContain("border-(--flow-err-line)");
-    expect(card.className).not.toContain("border-(--flow-border)");
+    expect(card.className).toContain("outline-(--flow-err-line)");
+    expect(card.className).not.toContain("outline-(--flow-border)");
   });
 
   it("keeps the card stroke on a warn reason", async () => {
     fakeDaemon({});
     const card = await showCard(sessionCard("waiting_for_you", []));
-    expect(card.className).toContain("border-(--flow-border)");
-    expect(card.className).not.toContain("border-(--flow-err-line)");
+    expect(card.className).toContain("outline-(--flow-border)");
+    expect(card.className).not.toContain("outline-(--flow-err-line)");
   });
 });
 
@@ -552,8 +552,8 @@ describe("need you review fixes", () => {
   });
 
   it.each([
-    ["stuck", "err", "border-(--flow-err-line)"],
-    ["needs_info", "warn", "border-(--flow-border)"],
+    ["stuck", "err", "outline-(--flow-err-line)"],
+    ["needs_info", "warn", "outline-(--flow-border)"],
   ] as const)("a %s held run with no item gives its reason in %s", async (kind, tone, stroke) => {
     fakeDaemon({});
     const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", kind, reason: "the held reason" }), []));

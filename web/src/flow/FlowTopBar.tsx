@@ -8,7 +8,7 @@ import { LucideFactory, LucidePlus, LucideSearch } from "./icons";
 import { useFlowBoard } from "./useFlowBoard";
 
 const link = (on: boolean) =>
-  `relative flex items-center gap-1.5 rounded px-1 py-1 text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
+  `relative flex items-center gap-1.5 rounded text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
 
 export function FlowTopBar() {
   const { machines } = useFleetView();
@@ -20,10 +20,10 @@ export function FlowTopBar() {
   const unread = useFlowAttention().error !== null;
   const flowName = unread ? "Flow, could not read what needs you" : needs > 0 ? `Flow, ${markWords("needs", needs)}` : "Flow";
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow text-(--flow-text)">
-      <nav aria-label="Foundry" className="flex min-w-0 items-center gap-6">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow leading-[normal] text-(--flow-text)">
+      <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7">
         <Link to="/flow" aria-label="Foundry" className="flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)">
-          <LucideFactory className="size-5 text-(--flow-accent)" />
+          <LucideFactory className="size-4.5 text-(--flow-accent)" />
           <span aria-hidden>Foundry</span>
         </Link>
         <Link to="/flow" aria-label={flowName} className={link(path === "/flow")}>
@@ -43,12 +43,12 @@ export function FlowTopBar() {
           {release && <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />}
         </Link>
       </nav>
-      <div className="flex shrink-0 items-center gap-3">
+      <div className="flex shrink-0 items-center gap-2.5">
         <button
           type="button"
           aria-label="Jump to"
           onClick={openJump}
-          className="flex h-8 items-center gap-2 rounded-md border border-(--flow-border) bg-(--flow-card) px-2.5 text-[13px] text-(--flow-dim) hover:text-(--flow-muted) md:w-70"
+          className="flex h-8 items-center gap-2 rounded-md bg-(--flow-card) px-2.5 outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid text-[13px] text-(--flow-dim) hover:text-(--flow-muted) md:w-70"
         >
           <LucideSearch className="size-3.5 shrink-0" />
           <span className="hidden flex-1 text-left md:inline">Jump to anything</span>

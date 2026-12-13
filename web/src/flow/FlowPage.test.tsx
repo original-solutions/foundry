@@ -183,7 +183,7 @@ describe("flow page", () => {
     await showFlow(fleet({ factory: busy }));
     const need = screen.getByRole("region", { name: "Need you" });
     expect(need.className).toContain("bg-(--flow-accent-wash)");
-    expect(need.className).toContain("border-(--flow-accent-line)");
+    expect(need.className).toContain("outline-(--flow-accent-line)");
     expect(screen.getByRole("region", { name: "Up next" }).className).not.toContain("bg-(--flow-accent-wash)");
   });
 
@@ -722,7 +722,7 @@ describe("flow cards", () => {
     await showFlow(fleet({ factory }));
     expect(cards("Up next")).toHaveLength(5);
     const more = within(column("Up next")).getByRole("button", { name: "3 more ready · 3 blocked" });
-    expect(more.className).toContain("border-dashed");
+    expect(more.className).toContain("outline-dashed");
     fireEvent.click(more);
     expect(cards("Up next")).toHaveLength(11);
     expect(within(column("Up next")).queryByRole("button", { name: /more/ })).toBeNull();

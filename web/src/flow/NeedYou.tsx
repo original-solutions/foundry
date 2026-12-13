@@ -99,18 +99,18 @@ export function needTitle(card: Placed): string {
   return item ? splitWhat(item.what).title : card.title;
 }
 
-const CHIP = "rounded px-1 font-flow-mono text-[10px] font-medium";
+const CHIP = "rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold";
 
 export function AlertHead({ item, projectChip }: { item: AttentionItem; projectChip: ReactNode }) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-1.5 leading-[normal]">
       {item.project ? projectChip : <span className={`${CHIP} bg-(--flow-raised) text-(--flow-muted)`}>{stripLabel(item.machine_name)}</span>}
-      <span className="text-[11px] text-(--flow-muted)">{kindWord(item)}</span>
+      <span className="font-flow-mono text-[11px] text-(--flow-muted)">{kindWord(item)}</span>
     </div>
   );
 }
 
-const BUTTON = "inline-flex h-[26px] items-center rounded-[5px] px-2.5 text-xs font-semibold";
+const BUTTON = "inline-flex h-[26px] items-center rounded-[5px] px-2.5 text-xs leading-[normal] font-semibold";
 const look = (primary: boolean) => `${BUTTON} ${primary ? "bg-(--flow-accent) text-(--flow-on-accent)" : "bg-(--flow-raised) text-(--flow-text)"}`;
 
 const fleetWorkspace = (card: Placed): FlowWorkspace | undefined => card.workspaces.find((w) => w.machine?.workspaces.some((x) => x.id === w.workspace.id) === true);
