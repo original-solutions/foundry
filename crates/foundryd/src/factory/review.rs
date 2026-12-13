@@ -1,4 +1,5 @@
 use crate::factory::gate_spend::{self, Open};
+use crate::factory::github::IssueComment;
 use crate::workspaces::review_result::{
     COMMIT_LINE, DONE, EXIT_LINE, FILE_CHANGED, FINDING_LINE, HANDED_OFF, LAST_LINE, NO_CHANGE,
     OPEN, STATE_LINE,
@@ -254,6 +255,68 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
 
 pub fn progress(last_saved: Option<Open>, now: Open) -> bool {
     last_saved.is_none_or(|last| now.improves_on(last))
+}
+
+pub const POSTED_MARKER: &str = "<!-- review-gate-v2:comment -->";
+const POSTED_STATE: &str = "<!-- review-gate-v2:state ";
+const POSTED_STATE_END: &str = " -->";
+const POSTED_HANDED_OFF: &str = "<!-- review-gate-v2:handed-off -->";
+
+fn last_state_block(body: &str) -> Option<&str> {
+    let mut last = None;
+    let mut rest = body;
+    while let Some(at) = rest.find(POSTED_STATE) {
+        let after = &rest[at + POSTED_STATE.len()..];
+        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+        if after[end..].starts_with(POSTED_STATE_END) {
+            last = Some(&after[..end]);
+            rest = &after[end + POSTED_STATE_END.len()..];
+        } else {
+            rest = after;
+        }
+    }
+    last
+}
+
+pub fn posted_pass(comments: &[IssueComment], poster: &str, head: &str) -> Result<(), String> {
+    let comment = comments
+        .iter()
+        .filter(|comment| {
+            comment
+                .author
+                .as_deref()
+                .is_some_and(|author| author.eq_ignore_ascii_case(poster))
+                && comment.body.starts_with(POSTED_MARKER)
+        })
+        .min_by_key(|comment| comment.id)
+        .ok_or_else(|| format!("the pull request has no review-gate comment from {poster}"))?;
+    let Some(block) = last_state_block(&comment.body) else {
+        return Err(if comment.body.contains(POSTED_HANDED_OFF) {
+            "review-gate's comment was handed to a person".to_owned()
+        } else {
+            "review-gate's comment holds no round".to_owned()
+        });
+    };
+    let state = crate::base64::decode(block)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(serde_json::Value::is_object)
+        .ok_or_else(|| "review-gate's state in its comment is corrupt".to_owned())?;
+    if state.get("status").and_then(serde_json::Value::as_str) != Some("done") {
+        return Err("review-gate's posted round is not done".to_owned());
+    }
+    let score = state
+        .get("score")
+        .filter(|score| score.is_i64() || score.is_u64())
+        .and_then(serde_json::Value::as_i64);
+    match score {
+        Some(5) => {}
+        Some(score) => return Err(format!("review-gate's posted round scored {score}/5")),
+        None => return Err("review-gate's posted round has no score".to_owned()),
+    }
+    match state.get("head").and_then(serde_json::Value::as_str) {
+        Some(posted) if same_head(posted, head) => Ok(()),
+        _ => Err("review-gate's posted round is on another head".to_owned()),
+    }
 }
 
 pub fn request_body(pr_body: &str, issue: u64, issue_body: &str) -> String {
@@ -1076,6 +1139,176 @@ mod tests {
                     matches!(decide(&text), Some(Outcome::CouldNotRun { saved: Some(_) })),
                     "exit {exit}"
                 );
+            }
+        }
+    }
+
+    mod posted_round {
+        use super::*;
+        use crate::factory::github::IssueComment;
+        use serde_json::json;
+
+        const POSTER: &str = "softfac-app[bot]";
+
+        fn block(state: &serde_json::Value) -> String {
+            format!(
+                "<!-- review-gate-v2:state {} -->\n",
+                crate::base64::encode(state.to_string().as_bytes())
+            )
+        }
+
+        fn round(status: &str, score: i64, head: &str) -> serde_json::Value {
+            json!({
+                "round": 2,
+                "head": head,
+                "tool_version": "2.0",
+                "findings": [],
+                "score": score,
+                "status": status,
+            })
+        }
+
+        fn report(blocks: &[serde_json::Value]) -> String {
+            let mut body = format!(
+                "{POSTED_MARKER}\n**two-way** · risk **low** · score **5/5** · round 2 · done\n\n"
+            );
+            for state in blocks {
+                body.push_str(&block(state));
+            }
+            body
+        }
+
+        fn by(id: u64, author: Option<&str>, body: &str) -> IssueComment {
+            IssueComment {
+                id,
+                author: author.map(str::to_owned),
+                body: body.to_owned(),
+                created_at: format!("2026-12-13T10:00:{:02}Z", id % 60),
+            }
+        }
+
+        fn passed(comment: &str) -> IssueComment {
+            by(5, Some(POSTER), comment)
+        }
+
+        fn check(comments: &[IssueComment]) -> Result<(), String> {
+            posted_pass(comments, POSTER, GATED)
+        }
+
+        #[test]
+        fn a_done_round_at_5_of_5_on_the_head_by_the_poster_passes() {
+            let done = report(&[round("done", 5, GATED)]);
+            assert_eq!(
+                check(&[by(1, Some("alice"), "lgtm"), passed(&done)]),
+                Ok(())
+            );
+        }
+
+        #[test]
+        fn the_posters_login_and_the_head_match_in_any_case() {
+            let done = report(&[round("done", 5, &GATED.to_uppercase())]);
+            assert_eq!(
+                posted_pass(&[passed(&done)], &POSTER.to_uppercase(), GATED),
+                Ok(())
+            );
+        }
+
+        #[test]
+        fn a_pull_request_with_no_comment_is_refused() {
+            let why = check(&[]).unwrap_err();
+            assert!(why.contains("no review-gate comment"), "{why}");
+            assert!(why.contains(POSTER), "{why}");
+        }
+
+        #[test]
+        fn the_same_report_from_another_login_is_refused() {
+            let done = report(&[round("done", 5, GATED)]);
+            assert!(check(&[by(5, Some("mallory"), &done)]).is_err());
+            assert!(check(&[by(5, None, &done)]).is_err());
+        }
+
+        #[test]
+        fn a_comment_by_the_poster_that_does_not_start_with_the_marker_is_not_the_tools() {
+            let quoted = format!("> {}", report(&[round("done", 5, GATED)]));
+            assert!(check(&[passed(&quoted)]).is_err());
+        }
+
+        #[test]
+        fn the_oldest_marked_comment_of_the_poster_is_the_round_read() {
+            let open = report(&[round("open", 3, GATED)]);
+            let done = report(&[round("done", 5, GATED)]);
+            assert!(check(&[by(9, Some(POSTER), &done), by(4, Some(POSTER), &open)]).is_err());
+            assert_eq!(
+                check(&[by(9, Some(POSTER), &open), by(4, Some(POSTER), &done)]),
+                Ok(())
+            );
+        }
+
+        #[test]
+        fn a_round_that_is_not_done_is_refused() {
+            for status in ["open", "incomplete"] {
+                let why = check(&[passed(&report(&[round(status, 5, GATED)]))]).unwrap_err();
+                assert!(why.contains("not done"), "{why}");
+            }
+        }
+
+        #[test]
+        fn a_round_below_5_of_5_is_refused() {
+            let why = check(&[passed(&report(&[round("done", 4, GATED)]))]).unwrap_err();
+            assert!(why.contains("4/5"), "{why}");
+        }
+
+        #[test]
+        fn a_round_on_another_head_is_refused() {
+            let why = check(&[passed(&report(&[round("done", 5, OTHER)]))]).unwrap_err();
+            assert!(why.contains("another head"), "{why}");
+        }
+
+        #[test]
+        fn a_round_without_its_status_or_score_is_refused() {
+            let mut state = round("done", 5, GATED);
+            state.as_object_mut().map(|map| map.remove("score"));
+            assert!(check(&[passed(&report(&[state]))]).is_err());
+            let mut state = round("done", 5, GATED);
+            state.as_object_mut().map(|map| map.remove("status"));
+            assert!(check(&[passed(&report(&[state]))]).is_err());
+            let mut state = round("done", 5, GATED);
+            state["score"] = json!("5");
+            assert!(check(&[passed(&report(&[state]))]).is_err());
+            let mut state = round("done", 5, GATED);
+            state["score"] = json!(5.0);
+            assert!(check(&[passed(&report(&[state]))]).is_err());
+        }
+
+        #[test]
+        fn the_last_state_block_in_the_comment_is_the_round() {
+            let older_done = report(&[round("done", 5, GATED), round("open", 3, GATED)]);
+            assert!(check(&[passed(&older_done)]).is_err());
+            let last_done = report(&[round("open", 3, GATED), round("done", 5, GATED)]);
+            assert_eq!(check(&[passed(&last_done)]), Ok(()));
+        }
+
+        #[test]
+        fn a_handed_off_comment_is_refused() {
+            let body = format!(
+                "{POSTED_MARKER}\nhanded to a person\n<!-- review-gate-v2:handed-off -->\n"
+            );
+            let why = check(&[passed(&body)]).unwrap_err();
+            assert!(why.contains("handed"), "{why}");
+        }
+
+        #[test]
+        fn a_comment_with_no_state_is_refused() {
+            let why = check(&[passed(&format!("{POSTED_MARKER}\nno state\n"))]).unwrap_err();
+            assert!(why.contains("no round"), "{why}");
+        }
+
+        #[test]
+        fn a_corrupt_state_is_refused() {
+            for state in ["not*base64", "e30", "bm90IGpzb24=", "WzVd"] {
+                let body = format!("{POSTED_MARKER}\n<!-- review-gate-v2:state {state} -->\n");
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert!(why.contains("corrupt"), "{state}: {why}");
             }
         }
     }
