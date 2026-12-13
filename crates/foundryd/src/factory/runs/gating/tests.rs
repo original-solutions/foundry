@@ -17135,6 +17135,7 @@ mod a_busy_fleet_makes_the_gate_wait {
 
 mod gating_recovery_gaps {
     use super::gate_session_in_ci::{PASSING, green, idle, on, placed, receipt};
+    use super::gate_session_retries_writes_and_waits::stuck_code;
     use super::*;
     use crate::factory::runs::progress::UNREACHABLE_FOR;
     use crate::factory::worker::{HostSource, HostedView};
@@ -17606,8 +17607,37 @@ mod gating_recovery_gaps {
         let step = go(&rig, &run);
         assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
         assert!(rig.finished(&run));
+        assert_eq!(stuck_code(&rig, &run), "gate-end-refused");
         assert!(!has_step(&rig, &run, "review-session-requested"));
         assert!(!has_step(&rig, &run, "review-requested"));
+    }
+
+    fn a_review_lane_end_answered_every_pass(said: WorkerError) {
+        let (mut rig, run, hub) = on();
+        accepted_in_ci(&mut rig, &run, &hub);
+        for _ in 0..=ARCHIVE_TRIES {
+            rig.worker.on_end_sessions(Err(said.clone()));
+        }
+        for _ in 0..=ARCHIVE_TRIES {
+            assert_eq!(go(&rig, &run), GateStep::NotReady, "{:?}", rig.steps(&run));
+        }
+        assert!(!has_step(&rig, &run, "gate-end-refused "));
+        assert!(!rig.finished(&run));
+        assert!(!has_step(&rig, &run, "review-session-requested"));
+        assert!(!has_step(&rig, &run, "review-requested"));
+    }
+
+    #[test]
+    fn a_review_lane_end_answered_unreachable_every_pass_waits_and_counts_no_refusal() {
+        a_review_lane_end_answered_every_pass(WorkerError::Unreachable("asleep".into()));
+    }
+
+    #[test]
+    fn a_review_lane_end_answered_not_live_every_pass_waits_and_counts_no_refusal() {
+        a_review_lane_end_answered_every_pass(WorkerError::Failed(
+            "workspace 00000000-0000-0000-0000-000000000b01 is not a live workspace of this machine"
+                .into(),
+        ));
     }
 
     #[test]

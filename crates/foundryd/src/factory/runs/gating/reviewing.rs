@@ -92,8 +92,8 @@ impl Gate<'_, '_> {
                         )?;
                         if gate_req.end_refused + 1 >= ARCHIVE_TRIES {
                             return self.archive_stuck(
-                                "gate-archive-failed",
-                                "a gate workspace could not be archived",
+                                "gate-end-refused",
+                                "a gate session could not be ended",
                                 &error.to_string(),
                             );
                         }
