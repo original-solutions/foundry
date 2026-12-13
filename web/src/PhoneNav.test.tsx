@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet } from "./fleet";
+import { needsMark, useFlowNeeds } from "./flow/FlowTopBar";
 import { PhoneNav } from "./PhoneNav";
 import { ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
@@ -16,9 +17,13 @@ const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
 const names = ["Flow", "Machines", "Settings"];
 
+function Nav() {
+  return <PhoneNav needs={useFlowNeeds()} />;
+}
+
 async function show(records: AnyRecord[], over: { stale?: boolean; online?: string[]; path?: string; attention?: () => Response } = {}) {
   fakeDaemon({ "/api/attention": over.attention ?? (() => json(200, { items: [] })) });
-  await renderApp(withFleet(<PhoneNav />, { machines: fleet(records, two, {}, over.online), stale: over.stale ?? false }), over.path);
+  await renderApp(withFleet(<Nav />, { machines: fleet(records, two, {}, over.online), stale: over.stale ?? false }), over.path);
   return { bar: () => within(screen.getByRole("navigation", { name: "Home" })) };
 }
 
@@ -76,6 +81,15 @@ describe("PhoneNav", () => {
     const { bar } = await show(asking, { path: "/machines", attention: () => json(500, { error: "down" }) });
     const link = await waitFor(() => bar().getByRole("link", { name: "Flow, could not read what needs you" }));
     expect(link.querySelector(".bg-amber-400")?.textContent).toBe("!");
+  });
+
+  it("shows the needs it is handed in the top bar's needs mark, not a count of its own", async () => {
+    fakeDaemon({ "/api/attention": () => json(200, { items: [] }) });
+    await renderApp(withFleet(<PhoneNav needs={{ count: 4, unread: false, words: "4 need you" }} />, { machines: fleet(calm, two, {}), stale: false }), "/machines");
+    const link = within(screen.getByRole("navigation", { name: "Home" })).getByRole("link", { name: "Flow, 4 need you" });
+    const badge = link.querySelector("[aria-hidden='true'].rounded-full") as HTMLElement;
+    expect(badge.textContent).toBe("4");
+    expect(badge.className.split(/\s+/)).toEqual(expect.arrayContaining(needsMark.split(" ")));
   });
 
   it("shows no count on Flow while nothing needs you", async () => {

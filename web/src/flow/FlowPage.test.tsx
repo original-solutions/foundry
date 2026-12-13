@@ -15,8 +15,12 @@ import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
 import { FlowRoute } from "./FlowPage";
-import { FlowTopBar } from "./FlowTopBar";
+import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { useFlowBoard } from "./useFlowBoard";
+
+function Bar() {
+  return <FlowTopBar needs={useFlowNeeds()} />;
+}
 
 const launchpads = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
 
@@ -272,7 +276,7 @@ describe("flow top bar marks", () => {
     await renderApp(
       withFleet(
         <Shell.Provider value={noShell}>
-          <FlowTopBar />
+          <Bar />
         </Shell.Provider>,
         { machines },
       ),

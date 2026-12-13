@@ -10,8 +10,12 @@ import { heldUp, ME, settings } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import { FlowRoute } from "./FlowPage";
-import { FlowTopBar } from "./FlowTopBar";
+import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import type { FlowCard as Placed, FlowTerminal, FlowWorkspace } from "./place";
+
+function Bar() {
+  return <FlowTopBar needs={useFlowNeeds()} />;
+}
 
 const NOW = 1_800_000_000_000;
 
@@ -434,7 +438,7 @@ describe("flow link name", () => {
     await renderApp(
       withFleet(
         <Shell.Provider value={noShell}>
-          <FlowTopBar />
+          <Bar />
         </Shell.Provider>,
         fleet(machines),
       ),
@@ -474,7 +478,7 @@ describe("flow link badge off the board", () => {
     await renderApp(
       withFleet(
         <Shell.Provider value={noShell}>
-          <FlowTopBar />
+          <Bar />
         </Shell.Provider>,
         fleet(machines),
       ),
@@ -512,6 +516,24 @@ describe("flow link badge off the board", () => {
     const link = screen.getByRole("link", { name: "Flow" });
     expect(badgeOf(link)).toBeNull();
     expect(link.textContent).toBe("Flow");
+  });
+
+  describe("needs handed in", () => {
+    it("shows the needs it is handed in the needs mark, not a count of its own", async () => {
+      fakeDaemon({ "/api/attention": () => json(200, { items: [] }) });
+      await renderApp(
+        withFleet(
+          <Shell.Provider value={noShell}>
+            <FlowTopBar needs={{ count: 4, unread: false, words: "4 need you" }} />
+          </Shell.Provider>,
+          fleet([machineWith([])]),
+        ),
+        "/machines",
+      );
+      const link = await screen.findByRole("link", { name: "Flow, 4 need you" });
+      expect(badgeOf(link)?.textContent).toBe("4");
+      expect(badgeOf(link)?.className.split(/\s+/)).toEqual(expect.arrayContaining(needsMark));
+    });
   });
 
   it("shows no badge on the board itself", async () => {
@@ -657,7 +679,7 @@ describe("need you review fixes", () => {
     await renderApp(
       withFleet(
         <Shell.Provider value={noShell}>
-          <FlowTopBar />
+          <Bar />
           <FlowRoute />
         </Shell.Provider>,
         fleet([machineWith([idleWorkspace("w1")])]),

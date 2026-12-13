@@ -198,7 +198,7 @@ describe("App", () => {
         await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
         expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
         expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
-        expect(screen.queryByRole("region", { name: "Waiting for a machine" })).toBeNull();
+        if (path !== "/") expect(screen.queryByRole("region", { name: "Waiting for a machine" })).toBeNull();
         expect(chip(/^\d+ alerts?$|^Alerts unread$/)).toBeNull();
         expect(document.querySelector("main > .empty\\:hidden")).toBeNull();
       });
@@ -454,6 +454,71 @@ describe("App", () => {
     expect(screen.queryByRole("link", { name: /^Next that needs you/ })).toBeNull();
   });
 
+  describe("nothing next", () => {
+    it("says so on Cmd+J when nothing needs you, and keeps the key from the browser (Chrome's would open Downloads)", async () => {
+      mockActions();
+      const router = await open("/machines", live);
+      const key = new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true, cancelable: true });
+      act(() => void window.dispatchEvent(key));
+      expect(key.defaultPrevented).toBe(true);
+      const said = await screen.findByText("Nothing needs you");
+      expect(said.getAttribute("role")).toBe("status");
+      expect(document.querySelector("main")!.contains(said)).toBe(true);
+      expect(router.state.location.pathname).toBe("/machines");
+    });
+
+    it("keeps Ctrl+J from the browser off the terminal when nothing needs you", async () => {
+      mockActions();
+      await open("/settings", live);
+      const key = new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true, cancelable: true });
+      act(() => void window.dispatchEvent(key));
+      expect(key.defaultPrevented).toBe(true);
+      expect((await screen.findByText("Nothing needs you")).getAttribute("role")).toBe("status");
+    });
+
+    it("says nothing else needs you on Cmd+J from the only terminal that does, floats the line over the pane, and takes it away after 2.5 s", async () => {
+      mockActions();
+      const onlyMe = { ...asking, records: asking.records.map((r) => (r.kind === "session" && r.body.id === "s3" ? { ...r, body: { ...r.body, state: "idle" as const } } : r)) };
+      const router = await open("/terminals/t1", onlyMe);
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        fireEvent.keyDown(window, { key: "j", metaKey: true });
+        const said = await screen.findByText("Nothing else needs you");
+        expect(said.getAttribute("role")).toBe("status");
+        expect(said.parentElement!.className).toMatch(/\babsolute\b/);
+        expect(screen.queryByText("Nothing needs you")).toBeNull();
+        expect(router.state.location.pathname).toBe("/terminals/t1");
+        act(() => void vi.advanceTimersByTime(2400));
+        expect(screen.getByText("Nothing else needs you")).toBeDefined();
+        act(() => void vi.advanceTimersByTime(200));
+        expect(screen.queryByText("Nothing else needs you")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("waiting for a machine", () => {
+    it("floats the waiting list over the Flow page, where a request can be cancelled", async () => {
+      const { calls } = daemonActions(waitingAre(held));
+      await open("/", live);
+      const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
+      expect(waiting.parentElement!.className).toMatch(/\babsolute\b/);
+      expect(within(waiting).getByText("laptop: offline")).toBeDefined();
+      fireEvent.click(within(waiting).getByRole("button", { name: "Cancel docs" }));
+      await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/placements/r1/cancel"))).toBe(true));
+    });
+
+    it("lets a failed request be dismissed from the Flow page", async () => {
+      const { calls } = daemonActions(waitingAre({ ...held, state: "failed", error: "no machine has docs" }));
+      await open("/", live);
+      const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
+      expect(within(waiting).getByText("no machine has docs")).toBeDefined();
+      fireEvent.click(within(waiting).getByRole("button", { name: "Dismiss docs" }));
+      await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/placements/r1/cancel"))).toBe(true));
+    });
+  });
+
   it("opens the jump palette on Cmd+K, filters as you type and opens the pick with Enter", async () => {
     const router = await open("/", live);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -569,7 +634,7 @@ describe("App", () => {
     const waiting = sample(ME, 2) as AnyRecord & { kind: "machine_sample" };
     await open("/", { ...live, records: [{ ...waiting, body: { ...waiting.body, version: "0.9.0", update_ready: "v0.9.1" } }, ...live.records.slice(1)] });
     const link = await screen.findByRole("link", { name: "Settings, release waiting" });
-    expect(link.getAttribute("href")).toBe("/settings");
+    expect(link.getAttribute("href")).toBe("/settings/machines");
     expect(document.querySelector("main")!.contains(link)).toBe(false);
     expect(screen.queryByRole("link", { name: /Release waiting/ })).toBeNull();
   });
