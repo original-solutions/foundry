@@ -325,6 +325,11 @@ impl Gate<'_, '_> {
         wait: &CiWaiting,
         pull: &PullRequest,
     ) -> Result<Option<GateStep>, RunError> {
+        if log.moved.contains(&wait.attempt) {
+            return self
+                .head_moved(wait.attempt, pull, log, log.move_kind(wait.attempt))
+                .map(Some);
+        }
         let head = pull.head_sha.to_lowercase();
         if head == wait.sha && pull.base_ref == wait.base {
             return Ok(None);
@@ -585,8 +590,8 @@ impl Gate<'_, '_> {
         let attempt = gated.attempt;
         let held = self.held_session(log, attempt).cloned();
         if !self.ctx.config.review_gate {
-            if let Some(req) = &held {
-                end_live_in(self.ctx, req)?;
+            if held.is_some() {
+                return self.drop_session(attempt, log);
             }
             return Ok(None);
         }
@@ -605,7 +610,7 @@ impl Gate<'_, '_> {
             }
             None => {}
         }
-        if req.archived || req.left.is_some() {
+        if !req.held() {
             return self
                 .session_lost(&req, "the gate session's workspace is gone")
                 .map(Some);
@@ -858,7 +863,7 @@ impl Gate<'_, '_> {
             return self.open_session(req).map(Some);
         };
         match ctx.view.session_state(session_id(started)?) {
-            None => self.unseen(req, machine, None).map(Some),
+            None => self.unseen(req, Target::Machine(machine), None).map(Some),
             Some(SessionState::WaitingForYou) => {
                 self.session_stuck(req, SessionStuck::Waited).map(Some)
             }
@@ -1022,7 +1027,7 @@ impl Gate<'_, '_> {
             .reqs
             .iter()
             .filter(move |req| req.session && req.attempt == attempt)
-            .filter(|req| !req.archived && req.left.is_none())
+            .filter(|req| req.held())
     }
 
     pub(super) fn session_open(log: &Log, attempt: u32) -> bool {
