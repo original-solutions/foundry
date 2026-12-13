@@ -885,11 +885,10 @@ impl GhCli {
     /// no other host or token that the daemon's environment may hold.
     fn command(&self, args: &[String]) -> Command {
         let mut command = Command::new(&self.program);
+        crate::git_auth::gh_without_prompts(&mut command);
         command
             .args(args)
             .env(crate::git_auth::GH_TOKEN_VAR, &self.token)
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
             // Another host or token in the daemon's environment would act as someone else.
             .env_remove("GH_HOST")
             .env_remove("GH_ENTERPRISE_TOKEN")

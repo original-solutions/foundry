@@ -261,6 +261,12 @@ pub fn allow_local_remote(command: &mut Command, remote: &str) {
     }
 }
 
+pub fn gh_without_prompts(command: &mut Command) {
+    command
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+}
+
 pub fn in_repo(command: &mut Command, dir: &Path) {
     command.env("GIT_DIR", dir).env("GIT_COMMON_DIR", dir);
 }
@@ -1414,6 +1420,15 @@ mod owners_round {
                 Some(Some(OsStr::new("/data/lease.git"))),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn gh_without_prompts_turns_off_its_prompts_and_its_update_notice() {
+        let mut gh = Command::new("gh");
+        gh_without_prompts(&mut gh);
+        for name in ["GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"] {
+            assert_eq!(set(&gh, name), Some(Some(OsStr::new("1"))), "{name}");
         }
     }
 }

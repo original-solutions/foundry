@@ -1524,4 +1524,15 @@ mod git_auth_owners {
             "name the variable gh reads its token from with git_auth::GH_TOKEN_VAR"
         );
     }
+
+    #[test]
+    fn only_git_auth_names_the_gh_prompt_settings() {
+        for needle in ["GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"] {
+            assert_eq!(
+                files_with_string(needle),
+                set(&["git_auth.rs"]),
+                "{needle}: keep a gh call from prompting with git_auth::gh_without_prompts"
+            );
+        }
+    }
 }
