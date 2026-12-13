@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { placementPreview, type FactoryStatus, type HostSession, type ManualWorkspace, type Room, type SharedSettings } from "./api";
 import { Link } from "@tanstack/react-router";
-import { rows, type LiveMachine } from "./fleet";
+import { rankedMachines, rows, type LiveMachine } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
@@ -53,7 +53,7 @@ export function MachinesPage(props: Props) {
 
 export function Machines({ machines, history, here, connected, onCreate, factory, settings, hostWorkspaces, hostSessions }: Props) {
   const now = useNow(1000);
-  const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
+  const ranked = rankedMachines(machines);
   const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
   const order = ranked.map((m) => m.id);
   const several = machines.some((m) => m.listed && m.id !== here);

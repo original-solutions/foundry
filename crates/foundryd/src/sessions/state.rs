@@ -25,6 +25,18 @@ const AMBIENT_KINDS: [&str; 2] = ["dream", "auto-mode scan"];
 /// The statuses of a task in `background_tasks` that is at work.
 const AT_WORK: [&str; 2] = ["running", "pending"];
 
+const EVENT_NAMES: [(Hook, &str); 9] = [
+    (Hook::SessionStart, "SessionStart"),
+    (Hook::UserPromptSubmit, "UserPromptSubmit"),
+    (Hook::PreToolUse, "PreToolUse"),
+    (Hook::PostToolUse, "PostToolUse"),
+    (Hook::Notification, "Notification"),
+    (Hook::Stop, "Stop"),
+    (Hook::StopFailure, "StopFailure"),
+    (Hook::SessionEnd, "SessionEnd"),
+    (Hook::PermissionRequest, "PermissionRequest"),
+];
+
 /// A Claude Code hook event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
@@ -59,18 +71,17 @@ pub enum Hook {
 impl Hook {
     /// The hook a `hook_event_name` names. An unknown name is [`Hook::Other`].
     pub fn from_name(name: &str) -> Self {
-        match name {
-            "SessionStart" => Self::SessionStart,
-            "UserPromptSubmit" => Self::UserPromptSubmit,
-            "PreToolUse" => Self::PreToolUse,
-            "PostToolUse" => Self::PostToolUse,
-            "Notification" => Self::Notification,
-            "Stop" => Self::Stop,
-            "StopFailure" => Self::StopFailure,
-            "SessionEnd" => Self::SessionEnd,
-            "PermissionRequest" => Self::PermissionRequest,
-            _ => Self::Other,
-        }
+        EVENT_NAMES
+            .iter()
+            .find(|(_, named)| *named == name)
+            .map_or(Self::Other, |(hook, _)| *hook)
+    }
+
+    pub fn name(self) -> Option<&'static str> {
+        EVENT_NAMES
+            .iter()
+            .find(|(hook, _)| *hook == self)
+            .map(|(_, name)| *name)
     }
 
     /// The hook a posted payload is, or `None` when it names none. `SessionEnd` with reason
@@ -679,6 +690,39 @@ mod tests {
             for event in events() {
                 assert_ne!(next_state(state, event), Unreachable, "{state:?} {event:?}");
             }
+        }
+    }
+
+    mod hook_names {
+        use super::*;
+
+        const NAMED: [Hook; 9] = [
+            Hook::SessionStart,
+            Hook::UserPromptSubmit,
+            Hook::PreToolUse,
+            Hook::PostToolUse,
+            Hook::Notification,
+            Hook::Stop,
+            Hook::StopFailure,
+            Hook::SessionEnd,
+            Hook::PermissionRequest,
+        ];
+
+        #[test]
+        fn each_named_hook_reads_back_from_its_name() {
+            for hook in NAMED {
+                let name = hook.name().unwrap();
+                assert_eq!(Hook::from_name(name), hook, "{name}");
+            }
+            assert_eq!(Hook::StopFailure.name(), Some("StopFailure"));
+        }
+
+        #[test]
+        fn a_hook_the_state_works_out_has_no_name_of_its_own() {
+            for hook in [Hook::IdleNotice, Hook::StopAwaitingBackground, Hook::Other] {
+                assert_eq!(hook.name(), None, "{hook:?}");
+            }
+            assert_eq!(Hook::from_name("Elicitation"), Hook::Other);
         }
     }
 }

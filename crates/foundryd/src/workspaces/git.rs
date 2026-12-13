@@ -488,9 +488,7 @@ impl Inner {
         if let Some((auth, repo)) = auth {
             auth.apply(run.as_std_mut());
             run.env("GIT_DIR", dir).env("GIT_COMMON_DIR", dir);
-            if repo.starts_with('/') || repo.starts_with("file://") {
-                run.env("GIT_ALLOW_PROTOCOL", "https:file");
-            }
+            crate::git_auth::allow_local_remote(run.as_std_mut(), repo);
         }
         if let Some(index) = index {
             run.env("GIT_INDEX_FILE", index);

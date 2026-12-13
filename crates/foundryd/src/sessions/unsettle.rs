@@ -32,7 +32,7 @@ pub enum Unsettled {
     Started(TerminalId),
     Unknown,
     Gone,
-    Archived,
+    Unrestored(String),
 }
 
 struct Turn<'a> {
@@ -73,9 +73,16 @@ enum Transcript {
 }
 
 impl Sessions {
-    pub async fn unsettle<E, F, Fut>(&self, id: SessionId, start: F) -> Result<Unsettled, E>
+    pub async fn unsettle<E, R, RFut, F, Fut>(
+        &self,
+        id: SessionId,
+        restore: R,
+        start: F,
+    ) -> Result<Unsettled, E>
     where
         E: From<SessionError>,
+        R: FnOnce(WorkspaceId, Option<String>) -> RFut,
+        RFut: Future<Output = Result<Result<(), String>, E>>,
         F: FnOnce(Resume) -> Fut,
         Fut: Future<Output = Result<TerminalId, E>>,
     {
@@ -101,10 +108,12 @@ impl Sessions {
                 .await?;
             return Ok(Unsettled::Gone);
         }
-        if found.archived {
-            return Ok(Unsettled::Archived);
-        }
         let old = found.record.body;
+        if found.archived
+            && let Err(reason) = restore(old.workspace, old.folder.clone()).await?
+        {
+            return Ok(Unsettled::Unrestored(reason));
+        }
         let terminal = start(Resume {
             workspace: old.workspace,
             model: old.model.clone(),

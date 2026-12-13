@@ -9,7 +9,7 @@ import { shippingQuery } from "./shippingRead";
 import { branchOf, type EndedSession } from "./fleet";
 import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
 import { PEEKS, usePeeking } from "./BoardPeek";
-import { needsYou, sessionGlyph, sessionLabel, words, type Glyph } from "./labels";
+import { needsYou, quietGlyph, sessionGlyph, sessionLabel, words, type Glyph } from "./labels";
 import { useNow } from "./StepsPanel";
 import { inState } from "./trail";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
@@ -133,7 +133,7 @@ export const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, ar
                 title={row.title ? `${row.name}: ${row.title}` : undefined}
                 {...PEEKS}
                 aria-current={peeking?.peeked === row.terminal ? "true" : undefined}
-                className={`flex items-start gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-neutral-800/80 ${peeking?.peeked === row.terminal ? "bg-neutral-800 shadow-[inset_2px_0_0] shadow-sky-400" : ""} ${row.glyph === "done" || row.glyph === "away" ? "text-neutral-500" : "text-neutral-200"}`}
+                className={`flex items-start gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-neutral-800/80 ${peeking?.peeked === row.terminal ? "bg-neutral-800 shadow-[inset_2px_0_0] shadow-sky-400" : ""} ${quietGlyph(row.glyph) ? "text-neutral-500" : "text-neutral-200"}`}
               >
                 <span className="flex h-5 shrink-0 items-center">
                   <StateGlyph glyph={row.glyph} />

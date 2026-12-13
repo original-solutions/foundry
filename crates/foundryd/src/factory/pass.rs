@@ -1278,6 +1278,16 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             let pending = feedback::round_pending(&k.events);
             if pending || k.info.state == Some(State::PrOpen) {
+                if !pending && gating::pr_open_unfinished(&k.events) {
+                    let config = run_config(self.config, k.info.base.as_deref());
+                    let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
+                    let said = match self.gate(&ctx, run, false) {
+                        Ok(said) => said,
+                        Err(error) => ending(error)?,
+                    };
+                    self.note(run, said);
+                    continue;
+                }
                 later.push(k);
                 continue;
             }
@@ -1689,15 +1699,6 @@ impl<'a, 'w> Pass<'a, 'w> {
         run: &RunId,
         may_place: bool,
     ) -> Result<String, RunError> {
-        Ok(format!("gate: {:?}", self.gate_step(ctx, run, may_place)?))
-    }
-
-    fn gate_step(
-        &mut self,
-        ctx: &RunContext<'_>,
-        run: &RunId,
-        may_place: bool,
-    ) -> Result<GateStep, RunError> {
         let book = self.world.book;
         let ticket = self.ticket();
         let taken = may_place && book.take_gate(ticket, self.settings.fleet.max_gates, Some(run));
@@ -1733,7 +1734,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             _ => {}
         }
-        Ok(step)
+        Ok(format!("gate: {step:?}"))
     }
 
     /// The feedback step of a run in `pr-open`, or one a round owns.
@@ -1749,17 +1750,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                 | ReconcileStep::Skipped { .. }
                 | ReconcileStep::Archived { .. } => {}
                 other => return Ok(format!("reconcile: {other:?}")),
-            }
-            if gating::pr_open_unfinished(&k.events) {
-                let step = self.gate_step(&ctx, run, false)?;
-                match step {
-                    GateStep::Stuck { .. }
-                    | GateStep::Ended
-                    | GateStep::Abandoned
-                    | GateStep::NeedsInfo => return Ok(format!("gate: {step:?}")),
-                    GateStep::NotReady => {}
-                    other => self.note(run, format!("gate: {other:?}")),
-                }
             }
         }
         if feedback::round_pending(&k.events) {

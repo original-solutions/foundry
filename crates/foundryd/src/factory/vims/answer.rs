@@ -1,6 +1,12 @@
 use foundry_proto::factory::Power;
 use serde_json::Value;
 
+const WORKSPACE_ID: &str = "wsp_";
+
+fn is_workspace_id(id: &str) -> bool {
+    id.starts_with(WORKSPACE_ID)
+}
+
 /// One operation of Vims: a call that makes or changes something, or a command `exec` runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
@@ -51,6 +57,10 @@ impl OpState {
 }
 
 impl Operation {
+    pub fn is_workspace(&self) -> bool {
+        is_workspace_id(&self.id)
+    }
+
     /// The operation in `value`, at the top or under `operation`.
     fn from_value(value: &Value) -> Option<Self> {
         let value = inner(value, "operation");
@@ -272,7 +282,7 @@ impl Named {
 
     /// Whether the answer's own `id` is a workspace's.
     fn is_workspace(&self) -> bool {
-        self.id.as_deref().is_some_and(|id| id.starts_with("wsp_"))
+        self.id.as_deref().is_some_and(is_workspace_id)
     }
 }
 
@@ -628,4 +638,28 @@ pub(super) fn text(value: &Value, paths: &[&[&str]]) -> Option<String> {
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
     })
+}
+
+#[cfg(test)]
+mod workspace_id {
+    use super::*;
+
+    fn operation(id: &str) -> Operation {
+        Operation {
+            id: id.to_owned(),
+            state: OpState::Finished,
+            exit_code: None,
+            error: None,
+            error_message: None,
+            workspace: None,
+        }
+    }
+
+    #[test]
+    fn an_entry_whose_id_starts_wsp_is_a_workspace_not_an_operation() {
+        assert!(operation("wsp_01JRELAY").is_workspace());
+        for id in ["op_1", "", "wsp", "xwsp_1", "WSP_1"] {
+            assert!(!operation(id).is_workspace(), "{id}");
+        }
+    }
 }

@@ -180,6 +180,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::WorkspaceId;
+use foundry_proto::state::SessionState;
 
 use super::feedback;
 use super::gating;
@@ -190,8 +191,8 @@ use super::progress::{
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
-    issue_detail, moved_on_by_closing, progress_from, recorded_decision, without_session,
-    workspace_id,
+    issue_detail, moved_on_by_closing, progress_from, recorded_decision, session_id,
+    without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -839,22 +840,10 @@ fn wind_up(
     if !recorded.session_ended {
         let at = progress_from(run, step, seen, State::Triage);
         let session = at.thread_id.is_some() || at.launch_sent;
-        let in_it = at
-            .worktree
-            .as_deref()
-            .and_then(|worktree| workspace_id(worktree).ok())
-            .and_then(|id| live.iter().find(|live| live.id == id));
-        if let (true, Some(live)) = (session, in_it)
-            && !live.gone(ctx)
+        if let (true, Some(own)) = (session, own_workspace(&at, &live))
+            && end_sessions_in(ctx, own)? == EndAsked::Waiting
         {
-            match ctx.end_sessions(live.id) {
-                Ok(()) => {}
-                Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {}
-                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
-                    return Ok(Wound::Waiting(vec![live.id]));
-                }
-                Err(error) => return Err(error),
-            }
+            return Ok(Wound::Waiting(vec![own.id]));
         }
         ctx.write_step(
             run,
@@ -881,6 +870,31 @@ enum Archived {
     Done,
     Left,
     Waiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndAsked {
+    Done,
+    Waiting,
+}
+
+fn own_workspace<'a>(at: &Progress, live: &'a [Live]) -> Option<&'a Live> {
+    at.worktree
+        .as_deref()
+        .and_then(|worktree| workspace_id(worktree).ok())
+        .and_then(|id| live.iter().find(|live| live.id == id))
+}
+
+fn end_sessions_in(ctx: &RunContext<'_>, live: &Live) -> Result<EndAsked, RunError> {
+    if live.gone(ctx) {
+        return Ok(EndAsked::Done);
+    }
+    match ctx.end_sessions(live.id) {
+        Ok(()) => Ok(EndAsked::Done),
+        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(EndAsked::Done),
+        Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(EndAsked::Waiting),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the worker's answer to an archive is P1's "is not a live workspace of this machine".
@@ -977,7 +991,7 @@ fn sweep(
                         .iter()
                         .any(|label| label == State::Stuck.label()) =>
             {
-                return Ok(ReconcileStep::Unchanged);
+                return end_kept_session(ctx, run, &live, seen);
             }
             Ok(_) | Err(TrackerError::NotFound { .. }) => {}
             Err(error) => return Err(error.into()),
@@ -1001,6 +1015,44 @@ fn sweep(
         ReconcileStep::Archived {
             workspaces: archived,
         }
+    })
+}
+
+fn end_kept_session(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    live: &[Live],
+    seen: &Seen,
+) -> Result<ReconcileStep, RunError> {
+    if Target::claimed_host(seen.machine.as_deref()).is_some() {
+        return Ok(ReconcileStep::Unchanged);
+    }
+    let at = progress_from(run, CauseStep::Watch, seen, State::Stuck);
+    if at.thread_id.is_none() && !at.launch_sent {
+        return Ok(ReconcileStep::Unchanged);
+    }
+    let Some(workspace) = own_workspace(&at, live) else {
+        return Ok(ReconcileStep::Unchanged);
+    };
+    let session = match at.thread_id.as_deref() {
+        Some(text) => session_id(text).ok(),
+        None => ctx
+            .view
+            .session_of(workspace.id)
+            .map(|session| session.body.id)
+            .filter(|id| ctx.view.session_turn(*id).is_some()),
+    };
+    let running = session
+        .and_then(|id| ctx.view.session_state(id))
+        .is_some_and(|state| !state.is_ended() && state != SessionState::Unreachable);
+    if !running {
+        return Ok(ReconcileStep::Unchanged);
+    }
+    Ok(match end_sessions_in(ctx, workspace)? {
+        EndAsked::Done => ReconcileStep::Unchanged,
+        EndAsked::Waiting => ReconcileStep::Waiting {
+            workspaces: vec![workspace.id],
+        },
     })
 }
 
@@ -2853,6 +2905,23 @@ mod tests {
             }
 
             #[test]
+            fn a_session_whose_machine_is_gone_is_counted_ended_with_no_call() {
+                let (mut rig, run) = pr_open_run();
+                rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert!(calls(&rig).is_empty());
+                assert_eq!(
+                    steps_starting(&rig, &run, "reconcile-session-ended").len(),
+                    1
+                );
+                assert_eq!(
+                    steps_starting(&rig, &run, "reconcile-left"),
+                    vec![format!("reconcile-left {WS} its machine is gone")]
+                );
+            }
+
+            #[test]
             fn a_wind_up_that_waits_reads_the_pull_request_again_at_the_next_pass_with_a_snapshot()
             {
                 let (mut rig, run) = pr_open_run();
@@ -3664,6 +3733,262 @@ mod tests {
                     }
                 );
                 assert_eq!(rig.fake.calls().len(), 0, "no read of GitHub for it");
+            }
+        }
+
+        mod a_stuck_run_whose_machine_returns {
+            use super::*;
+            use foundry_proto::ids::SessionId;
+            use foundry_proto::state::SessionState;
+
+            fn session() -> SessionId {
+                SessionId(uuid::Uuid::parse_str(SESSION).unwrap())
+            }
+
+            fn stuck_while_gone() -> (Rig, RunId) {
+                let (mut rig, run) = building_run();
+                rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                assert!(calls(&rig).is_empty());
+                (rig, run)
+            }
+
+            fn back_with(rig: &Rig, state: SessionState) -> StoreView {
+                StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(session_record(rig.machine, session(), ws(), state))
+                    .build()
+            }
+
+            fn still_gone(rig: &Rig, span: Duration) -> StoreView {
+                StoreView::builder()
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(session_record(
+                        rig.machine,
+                        session(),
+                        ws(),
+                        SessionState::Working,
+                    ))
+                    .unreachable(rig.machine, span)
+                    .build()
+            }
+
+            fn ended(rig: &Rig) -> Vec<WorkspaceId> {
+                calls(rig)
+                    .iter()
+                    .filter_map(|call| match call {
+                        Call::EndSessions { workspace } => Some(*workspace),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn archives(rig: &Rig) -> usize {
+                calls(rig)
+                    .iter()
+                    .filter(|call| matches!(call, Call::Archive { .. }))
+                    .count()
+            }
+
+            #[test]
+            fn has_its_session_ended_once_and_its_workspace_kept() {
+                let (mut rig, run) = stuck_while_gone();
+                let events = rig.events(&run).len();
+                rig.view = back_with(&rig, SessionState::Working);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws()]);
+                rig.view = back_with(&rig, SessionState::Finished);
+                for _ in 0..3 {
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                }
+                assert_eq!(ended(&rig), vec![ws()]);
+                assert_eq!(archives(&rig), 0);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
+                assert_eq!(rig.events(&run).len(), events);
+            }
+
+            #[test]
+            fn asks_nothing_of_a_machine_still_unreachable() {
+                let (mut rig, run) = stuck_while_gone();
+                for span in [
+                    crate::factory::runs::progress::UNREACHABLE_FOR,
+                    Duration::from_secs(60),
+                ] {
+                    rig.view = still_gone(&rig, span);
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                }
+                assert!(calls(&rig).is_empty());
+            }
+
+            #[test]
+            fn waits_for_a_machine_that_does_not_answer_and_asks_again() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = back_with(&rig, SessionState::Idle);
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "timed out".into(),
+                    )));
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Waiting {
+                        workspaces: vec![ws()]
+                    }
+                );
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws(), ws()]);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn asks_nothing_when_the_stop_ended_the_session() {
+                let (mut rig, run) = building_run();
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert_eq!(ended(&rig), vec![ws()]);
+                rig.view = back_with(&rig, SessionState::Finished);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws()]);
+            }
+
+            #[test]
+            fn is_archived_with_no_session_call_once_the_issue_leaves_stuck() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = back_with(&rig, SessionState::Working);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Archived {
+                        workspaces: vec![ws()]
+                    }
+                );
+                assert!(ended(&rig).is_empty());
+            }
+
+            #[test]
+            fn counts_a_workspace_the_machine_no_longer_holds_as_done() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = back_with(&rig, SessionState::Working);
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
+                        "workspace is not a live workspace of this machine".into(),
+                    )));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws()]);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn is_an_error_when_the_machine_refuses_the_end_for_another_reason() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = back_with(&rig, SessionState::Working);
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
+                        "the holder is gone".into(),
+                    )));
+                assert!(reconcile(&rig.ctx(), &run).is_err());
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn asks_nothing_when_the_returned_machine_holds_no_record_of_the_session() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .build();
+                for _ in 0..3 {
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                }
+                assert!(calls(&rig).is_empty());
+            }
+
+            fn sent_while_gone() -> (Rig, RunId) {
+                let mut rig = Rig::on_fake();
+                let run = run_id(1);
+                rig.step(&run, &format!("approved {LABELED_AT}"));
+                rig.write(
+                    &run,
+                    Event::Claimed {
+                        machine: rig.machine.to_string(),
+                        github_user: LOGIN.into(),
+                    },
+                );
+                rig.moved(&run, State::Ready, State::Triage);
+                rig.step(&run, &format!("workspace-created {WS}"));
+                rig.step(&run, "approval-rechecked");
+                rig.step(&run, "launch-sending");
+                rig.moved(&run, State::Triage, State::Building);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+                rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                assert!(calls(&rig).is_empty());
+                (rig, run)
+            }
+
+            fn back_with_turn(rig: &Rig, turn: bool) -> StoreView {
+                let builder = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(session_record(
+                        rig.machine,
+                        session(),
+                        ws(),
+                        SessionState::Working,
+                    ));
+                if turn {
+                    builder
+                        .turn(foundry_proto::factory::SessionTurn {
+                            session: session(),
+                            workspace: ws(),
+                            project: project_id(),
+                            turn: 1,
+                            prompts: 1,
+                            question: false,
+                        })
+                        .build()
+                } else {
+                    builder.build()
+                }
+            }
+
+            #[test]
+            fn ends_the_workspaces_factory_session_of_a_launch_sent_with_no_session_recorded() {
+                let (mut rig, run) = sent_while_gone();
+                rig.view = back_with_turn(&rig, true);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws()]);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn asks_nothing_for_a_persons_session_in_the_workspace_of_a_launch_with_no_session_recorded()
+             {
+                let (mut rig, run) = sent_while_gone();
+                rig.view = back_with_turn(&rig, false);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(calls(&rig).is_empty());
+            }
+
+            #[test]
+            fn asks_nothing_of_a_host_for_a_run_claimed_at_it() {
+                let mut rig = Rig::on_fake();
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                let run = run_id(1);
+                built_at(&mut rig, &run, "vims");
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                let before = ended(&rig).len();
+                rig.view = back_with(&rig, SessionState::Working);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig).len(), before);
+                assert_eq!(archives(&rig), 0);
             }
         }
     }

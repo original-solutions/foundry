@@ -1,7 +1,8 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PullRequest, Shipping } from "./api";
-import { checksPending, ShipLine, shipLine, standing } from "./Shipping";
+import { ShipLine, shipLine, standing } from "./Shipping";
+import { checksPending } from "./shippingRead";
 import { expectButtonShape, json, renderApp } from "./test-utils";
 
 function answer(...answers: Shipping[]): string[] {

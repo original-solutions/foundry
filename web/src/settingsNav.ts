@@ -1,6 +1,6 @@
 import type { FactorySettings, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
-import type { MachineView } from "./fleet";
+import { offlineCount, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
 import type { Notify } from "./notify";
@@ -95,7 +95,7 @@ function notifySummary(notify: Notify): string {
 
 export function navEntries(input: NavInput): NavGroup[] {
   const label = (category: Category) => categories.find((c) => c.category === category)!.label;
-  const offline = input.machines.filter((m) => m.status === "offline").length;
+  const offline = offlineCount(input.machines);
   const factoryOn = input.projects.filter((p) => input.projectFactory[p.id]?.on).length;
   return [
     {
