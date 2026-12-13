@@ -3407,49 +3407,64 @@ mod tests {
 
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
+            use foundry_proto::messages::ACCOUNTS_SINCE;
             assert_eq!(
                 older(ANSWERS_SINCE),
                 format!(
-                    "which does not carry factory, host, schedule, skill or lesson settings, so \
-                     the edit was not sent; a factory setting can be edited once the acting \
-                     coordinator speaks protocol {FACTORY_SINCE}, a host setting once it speaks \
-                     protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
-                     lesson once it speaks protocol {LESSONS_SINCE}"
+                    "which does not carry factory, host, schedule, skill, lesson or account \
+                     settings, so the edit was not sent; a factory setting can be edited once the \
+                     acting coordinator speaks protocol {FACTORY_SINCE}, a host setting once it \
+                     speaks protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a lesson \
+                     once it speaks protocol {LESSONS_SINCE} and an account setting once it \
+                     speaks protocol {ACCOUNTS_SINCE}"
                 )
             );
             assert_eq!(
                 older(FACTORY_SINCE),
                 format!(
-                    "which does not carry host, schedule, skill or lesson settings, so the edit \
-                     was not sent; a host setting can be edited once the acting coordinator \
-                     speaks protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
-                     lesson once it speaks protocol {LESSONS_SINCE}"
+                    "which does not carry host, schedule, skill, lesson or account settings, so \
+                     the edit was not sent; a host setting can be edited once the acting \
+                     coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks \
+                     protocol {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, \
+                     a lesson once it speaks protocol {LESSONS_SINCE} and an account setting \
+                     once it speaks protocol {ACCOUNTS_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill or lesson settings, so the edit was not \
-                     sent; a schedule can be edited once the acting coordinator speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
-                     lesson once it speaks protocol {LESSONS_SINCE}"
+                    "which does not carry schedule, skill, lesson or account settings, so the \
+                     edit was not sent; a schedule can be edited once the acting coordinator \
+                     speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE} and an \
+                     account setting once it speaks protocol {ACCOUNTS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
-                    "which does not carry skill or lesson settings, so the edit was not sent; a \
-                     skill can be edited once the acting coordinator speaks protocol \
-                     {SKILLS_SINCE} and a lesson once it speaks protocol {LESSONS_SINCE}"
+                    "which does not carry skill, lesson or account settings, so the edit was not \
+                     sent; a skill can be edited once the acting coordinator speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE} and an \
+                     account setting once it speaks protocol {ACCOUNTS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
-                    "which does not carry lesson settings, so the edit was not sent; a lesson can \
-                     be edited once the acting coordinator speaks protocol {LESSONS_SINCE}"
+                    "which does not carry lesson or account settings, so the edit was not sent; \
+                     a lesson can be edited once the acting coordinator speaks protocol \
+                     {LESSONS_SINCE} and an account setting once it speaks protocol \
+                     {ACCOUNTS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(LESSONS_SINCE),
+                format!(
+                    "which does not carry account settings, so the edit was not sent; an account \
+                     setting can be edited once the acting coordinator speaks protocol \
+                     {ACCOUNTS_SINCE}"
                 )
             );
             assert_eq!(
@@ -3474,6 +3489,11 @@ mod tests {
                 (
                     Family::Lesson,
                     SettingKey::Lesson(foundry_proto::ids::LessonId([7; 16])),
+                ),
+                (Family::Account, SettingKey::AccountDefaults),
+                (
+                    Family::Account,
+                    SettingKey::AccountOrder(foundry_proto::factory::Provider::Claude),
                 ),
             ];
             for (family, key) in keys {
@@ -10401,6 +10421,577 @@ mod tests {
                 assert_eq!(speaks.get(&id(B)), Some(&LESSONS_SINCE));
                 assert!(!speaks.contains_key(&id(9)));
             }
+        }
+    }
+
+    mod accounts {
+        use foundry_proto::factory::{IdentityKey, Provider};
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+        use foundry_proto::settings::SessionDefaults;
+
+        use super::*;
+
+        const BEFORE_ACCOUNTS: u16 = ACCOUNTS_SINCE - 1;
+        const CLAUDE: Provider = Provider::Claude;
+
+        fn who(n: u8) -> IdentityKey {
+            IdentityKey::new("acme", &format!("dev{n}@acme.dev"))
+        }
+
+        fn order_key() -> SettingKey {
+            SettingKey::AccountOrder(CLAUDE)
+        }
+
+        fn set_order(order: &[u8]) -> Edit {
+            Edit::SetAccountOrder {
+                provider: CLAUDE,
+                order: order.iter().map(|n| who(*n)).collect(),
+            }
+        }
+
+        fn append(n: u8) -> Edit {
+            Edit::AppendAccount {
+                provider: CLAUDE,
+                identity: who(n),
+            }
+        }
+
+        fn disable(n: u8, disabled: bool) -> Edit {
+            Edit::DisableAccount {
+                provider: CLAUDE,
+                identity: who(n),
+                disabled,
+            }
+        }
+
+        fn remove(n: u8, removed: bool) -> Edit {
+            Edit::RemoveAccount {
+                provider: CLAUDE,
+                identity: who(n),
+                removed,
+            }
+        }
+
+        fn defaults(model: &str, effort: &str) -> SessionDefaults {
+            SessionDefaults {
+                provider: CLAUDE,
+                model: model.into(),
+                effort: effort.into(),
+            }
+        }
+
+        fn order_of(settings: &SharedSettings) -> Vec<IdentityKey> {
+            settings
+                .accounts
+                .providers
+                .get(&CLAUDE)
+                .map(|held| held.order.clone())
+                .unwrap_or_default()
+        }
+
+        fn ids(ns: &[u8]) -> Vec<IdentityKey> {
+            ns.iter().map(|n| who(*n)).collect()
+        }
+
+        fn set_of(ns: &[u8]) -> BTreeSet<IdentityKey> {
+            ns.iter().map(|n| who(*n)).collect()
+        }
+
+        fn facts() -> Facts {
+            Facts {
+                me: id(A),
+                protocols: [(id(A), ACCOUNTS_SINCE), (id(B), ACCOUNTS_SINCE)].into(),
+                now: 0,
+                vims: None,
+            }
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit) -> Result<Edit, Refusal> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, &facts()).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal),
+                Verdict::Ask(_) => panic!("asked Vims about an account setting"),
+            }
+        }
+
+        fn refused(held: &SharedSettings, edit: &Edit) -> Refusal {
+            let refusal = judged(held, edit).unwrap_err();
+            assert_eq!(refusal.field, Some("account"), "{refusal:?}");
+            refusal
+        }
+
+        fn holding(order: &[u8]) -> SharedSettings {
+            numbered(&base(), &set_order(order), id(A))
+        }
+
+        #[test]
+        fn an_account_edit_is_numbered_and_raises_only_the_account_seen() {
+            let held = numbered(&base(), &set_order(&[1, 2]), id(A));
+            assert_eq!(order_of(&held), ids(&[1, 2]));
+            assert_eq!(
+                held.stamps[&StampKey::Setting(order_key())],
+                Stamp { seq: 2, by: id(A) }
+            );
+            assert_eq!(*held.account_seen, [(id(A), 2)].into());
+            assert!(held.lesson_seen.is_empty() && held.host_seen.is_empty());
+            let held = numbered(&held, &set_host(5), id(B));
+            let edit = Edit::SetAccountDefaults {
+                defaults: defaults("sonnet", "max"),
+            };
+            let held = numbered(&held, &edit, id(B));
+            assert_eq!(held.accounts.session_defaults(), defaults("sonnet", "max"));
+            assert_eq!(*held.account_seen, [(id(A), 2), (id(B), 4)].into());
+            assert_eq!(*held.host_seen, [(id(B), 3)].into());
+            let held = numbered(
+                &held,
+                &Edit::SetDisabledAccounts {
+                    provider: CLAUDE,
+                    disabled: set_of(&[2]),
+                },
+                id(A),
+            );
+            let held = numbered(
+                &held,
+                &Edit::SetRemovedAccounts {
+                    provider: CLAUDE,
+                    removed: set_of(&[3]),
+                },
+                id(A),
+            );
+            let claude = &held.accounts.providers[&CLAUDE];
+            assert_eq!(claude.disabled, set_of(&[2]));
+            assert_eq!(claude.removed, set_of(&[3]));
+            assert_eq!(claude.order, ids(&[1, 2]));
+        }
+
+        #[test]
+        fn with_nothing_set_the_defaults_read_as_claude_opus_high() {
+            assert_eq!(base().accounts.session_defaults(), defaults("opus", "high"));
+        }
+
+        #[test]
+        fn an_append_holds_as_the_order_with_the_identity_at_its_end() {
+            assert_eq!(judged(&base(), &append(1)), Ok(set_order(&[1])));
+            let held = holding(&[1, 2]);
+            assert_eq!(judged(&held, &append(3)), Ok(set_order(&[1, 2, 3])));
+        }
+
+        #[test]
+        fn an_append_of_an_identity_already_in_the_order_leaves_the_order_as_it_is() {
+            let held = holding(&[1, 2]);
+            assert_eq!(judged(&held, &append(1)), Ok(set_order(&[1, 2])));
+            assert_eq!(judged(&held, &append(2)), Ok(set_order(&[1, 2])));
+        }
+
+        #[test]
+        fn an_append_applied_twice_leaves_one_entry() {
+            let mut held = base();
+            for _ in 0..2 {
+                let edit = judged(&held, &append(1)).unwrap();
+                held = numbered(&held, &edit, id(A));
+            }
+            assert_eq!(order_of(&held), ids(&[1]));
+        }
+
+        #[test]
+        fn a_raw_append_handed_to_numbered_leaves_the_held_order() {
+            let held = holding(&[1]);
+            assert_eq!(order_of(&numbered(&held, &append(2), id(B))), ids(&[1]));
+            assert_eq!(numbered(&base(), &append(2), id(B)), base());
+        }
+
+        #[test]
+        fn disable_and_remove_hold_as_the_held_set_with_the_identity_in_or_out() {
+            let held = holding(&[1, 2]);
+            assert_eq!(
+                judged(&held, &disable(2, true)),
+                Ok(Edit::SetDisabledAccounts {
+                    provider: CLAUDE,
+                    disabled: set_of(&[2]),
+                })
+            );
+            let held = numbered(&held, &judged(&held, &disable(2, true)).unwrap(), id(A));
+            assert_eq!(
+                judged(&held, &disable(1, true)),
+                Ok(Edit::SetDisabledAccounts {
+                    provider: CLAUDE,
+                    disabled: set_of(&[1, 2]),
+                })
+            );
+            assert_eq!(
+                judged(&held, &disable(2, false)),
+                Ok(Edit::SetDisabledAccounts {
+                    provider: CLAUDE,
+                    disabled: set_of(&[]),
+                })
+            );
+            assert_eq!(
+                judged(&held, &remove(3, true)),
+                Ok(Edit::SetRemovedAccounts {
+                    provider: CLAUDE,
+                    removed: set_of(&[3]),
+                })
+            );
+            let held = numbered(&held, &judged(&held, &remove(3, true)).unwrap(), id(A));
+            assert_eq!(
+                judged(&held, &remove(3, true)),
+                Ok(Edit::SetRemovedAccounts {
+                    provider: CLAUDE,
+                    removed: set_of(&[3]),
+                })
+            );
+            assert_eq!(
+                judged(&held, &remove(3, false)),
+                Ok(Edit::SetRemovedAccounts {
+                    provider: CLAUDE,
+                    removed: set_of(&[]),
+                })
+            );
+        }
+
+        #[test]
+        fn an_empty_set_numbered_leaves_no_provider_entry_behind() {
+            let held = numbered(&base(), &judged(&base(), &disable(1, true)).unwrap(), id(A));
+            let held = numbered(&held, &judged(&held, &disable(1, false)).unwrap(), id(A));
+            assert!(held.accounts.is_empty(), "{:?}", held.accounts);
+        }
+
+        #[test]
+        fn an_order_that_lists_an_identity_twice_is_refused() {
+            let refusal = refused(&base(), &set_order(&[1, 2, 1]));
+            assert!(!refusal.why.contains("acme"), "{refusal:?}");
+            assert!(judged(&base(), &set_order(&[1, 2])).is_ok());
+            assert!(judged(&base(), &set_order(&[])).is_ok());
+        }
+
+        #[test]
+        fn an_edit_for_a_provider_this_build_does_not_know_is_refused() {
+            let unknown = Provider::Unknown;
+            for edit in [
+                Edit::SetAccountOrder {
+                    provider: unknown,
+                    order: ids(&[1]),
+                },
+                Edit::AppendAccount {
+                    provider: unknown,
+                    identity: who(1),
+                },
+                Edit::SetDisabledAccounts {
+                    provider: unknown,
+                    disabled: set_of(&[1]),
+                },
+                Edit::DisableAccount {
+                    provider: unknown,
+                    identity: who(1),
+                    disabled: true,
+                },
+                Edit::SetRemovedAccounts {
+                    provider: unknown,
+                    removed: set_of(&[1]),
+                },
+                Edit::RemoveAccount {
+                    provider: unknown,
+                    identity: who(1),
+                    removed: true,
+                },
+                Edit::SetAccountDefaults {
+                    defaults: SessionDefaults {
+                        provider: unknown,
+                        ..defaults("opus", "high")
+                    },
+                },
+            ] {
+                refused(&base(), &edit);
+            }
+        }
+
+        #[test]
+        fn defaults_with_an_empty_model_or_effort_are_refused() {
+            for (model, effort) in [("", "high"), ("opus", ""), ("  ", "high"), ("opus", "\n")] {
+                refused(
+                    &base(),
+                    &Edit::SetAccountDefaults {
+                        defaults: defaults(model, effort),
+                    },
+                );
+            }
+            let edit = Edit::SetAccountDefaults {
+                defaults: defaults("claude-opus-5-5", "low"),
+            };
+            assert_eq!(judged(&base(), &edit), Ok(edit));
+        }
+
+        #[test]
+        fn a_split_that_edits_the_order_on_both_sides_leaves_an_overwritten_item() {
+            let start = holding(&[1, 2]);
+            let a = numbered(&start, &set_order(&[2, 1]), id(A));
+            let b = numbered(&numbered(&start, &set_host(1), id(B)), &set_order(&[1, 2, 3]), id(B));
+            let out = merged(&a, &b);
+            assert_eq!(order_of(&out), ids(&[1, 2, 3]));
+            assert_eq!(
+                out.overwritten[&order_key()],
+                Overwritten {
+                    kept: Some(SettingValue::AccountOrder(ids(&[1, 2, 3]))),
+                    lost: Some(SettingValue::AccountOrder(ids(&[2, 1]))),
+                    lost_stamp: Stamp { seq: 3, by: id(A) },
+                }
+            );
+            assert_eq!(*out.account_seen, [(id(A), 3), (id(B), 4)].into());
+            let dismissed = numbered(&out, &Edit::Dismiss { setting: order_key() }, id(A));
+            assert!(dismissed.overwritten.is_empty());
+        }
+
+        #[test]
+        fn a_split_that_edits_different_account_settings_keeps_both_with_no_item() {
+            let start = holding(&[1, 2]);
+            let a = numbered(&start, &set_order(&[2, 1]), id(A));
+            let edit = Edit::SetDisabledAccounts {
+                provider: CLAUDE,
+                disabled: set_of(&[1]),
+            };
+            let b = numbered(&start, &edit, id(B));
+            let out = merged(&a, &b);
+            assert_eq!(order_of(&out), ids(&[2, 1]));
+            assert_eq!(out.accounts.providers[&CLAUDE].disabled, set_of(&[1]));
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+        }
+
+        fn rich() -> SharedSettings {
+            let held = holding(&[1, 2]);
+            let held = numbered(
+                &held,
+                &Edit::SetDisabledAccounts {
+                    provider: CLAUDE,
+                    disabled: set_of(&[2]),
+                },
+                id(A),
+            );
+            let held = numbered(
+                &held,
+                &Edit::SetAccountDefaults {
+                    defaults: defaults("sonnet", "max"),
+                },
+                id(A),
+            );
+            numbered(&held, &set_host(5), id(A))
+        }
+
+        #[test]
+        fn a_copy_from_before_accounts_leaves_the_accounts_held_here_as_they_are() {
+            let held = rich();
+            let mut copy = held.for_protocol(BEFORE_ACCOUNTS);
+            assert_ne!(copy, held);
+            assert!(copy.accounts.is_empty());
+            assert_eq!(copy.host, held.host);
+            keep_family(&held, &mut copy, Family::Account);
+            assert_eq!(copy, held);
+            assert_eq!(
+                with_copy(&held, BEFORE_ACCOUNTS, held.for_protocol(BEFORE_ACCOUNTS)),
+                held
+            );
+
+            let theirs =
+                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_ACCOUNTS);
+            let out = with_copy(&held, BEFORE_ACCOUNTS, theirs);
+            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
+            assert_eq!(out.accounts, held.accounts);
+            assert_eq!(out.account_seen, held.account_seen);
+            assert_eq!(out.overwritten, held.overwritten);
+            for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_account()) {
+                assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
+            }
+        }
+
+        #[test]
+        fn copies_passed_between_a_machine_before_accounts_and_one_after_keep_their_number() {
+            let held = rich();
+            let mut older = held.for_protocol(BEFORE_ACCOUNTS);
+            let mut newer = held.clone();
+            for exchange in 0..20 {
+                older = merge(&older, &newer.for_protocol(BEFORE_ACCOUNTS))
+                    .for_protocol(BEFORE_ACCOUNTS);
+                newer = with_copy(&newer, BEFORE_ACCOUNTS, older.clone());
+                assert_eq!(newer, held, "exchange {exchange}");
+                assert_eq!(older.seq, held.seq, "exchange {exchange}");
+            }
+        }
+
+        #[tokio::test]
+        async fn taking_a_copy_from_before_accounts_keeps_the_accounts_held_here() {
+            let (_dir, coordinator) = alone();
+            let held = rich();
+            lock(&coordinator.store)
+                .apply_settings(held.clone())
+                .unwrap();
+            let theirs = numbered(&held, &set_order(&[3]), id(B));
+            let mut theirs = numbered(&theirs, &set_project(9, "nine"), id(B));
+            theirs.account_seen.insert(id(9), 40);
+
+            coordinator
+                .take_settings(id(B), BEFORE_ACCOUNTS, theirs.clone())
+                .await
+                .unwrap();
+            let after = lock(&coordinator.store).settings().unwrap();
+            assert_eq!(after.accounts, held.accounts);
+            assert_eq!(after.account_seen, held.account_seen);
+            assert_eq!(project_named(&after, 9).as_deref(), Some("nine"));
+
+            coordinator
+                .take_settings(id(B), ACCOUNTS_SINCE, theirs)
+                .await
+                .unwrap();
+            let after = lock(&coordinator.store).settings().unwrap();
+            assert_eq!(order_of(&after), ids(&[3]));
+            assert_eq!(after.account_seen.get(&id(9)), Some(&40));
+        }
+
+        #[test]
+        fn an_account_edit_is_not_sent_to_an_acting_machine_before_accounts() {
+            let (_dir, coordinator) = alone();
+            let dismiss = Edit::Dismiss {
+                setting: order_key(),
+            };
+            for (speaks, expected) in [
+                (4, Some(4)),
+                (12, Some(12)),
+                (LESSONS_SINCE_FOR_TEST, Some(LESSONS_SINCE_FOR_TEST)),
+                (BEFORE_ACCOUNTS, Some(BEFORE_ACCOUNTS)),
+                (ACCOUNTS_SINCE, None),
+            ] {
+                lock(&coordinator.speaks).insert(id(B), speaks);
+                for edit in [
+                    set_order(&[1]),
+                    append(1),
+                    disable(1, true),
+                    remove(1, true),
+                    Edit::SetAccountDefaults {
+                        defaults: defaults("opus", "high"),
+                    },
+                    dismiss.clone(),
+                ] {
+                    assert_eq!(
+                        coordinator.uncarried(id(B), &edit, Default::default()),
+                        expected,
+                        "{speaks}: {edit:?}"
+                    );
+                }
+            }
+        }
+
+        const LESSONS_SINCE_FOR_TEST: u16 = foundry_proto::messages::LESSONS_SINCE;
+
+        #[test]
+        fn an_acting_machine_too_old_for_accounts_says_so_and_names_accounts_since() {
+            let acting = id(B);
+            for speaks in [ANSWERS_SINCE, 12, LESSONS_SINCE_FOR_TEST, BEFORE_ACCOUNTS] {
+                let text = CoordinatorError::Older { acting, speaks }.to_string();
+                assert!(text.contains(&format!("protocol {speaks}")), "{text}");
+                assert!(text.contains("account"), "{speaks}: {text}");
+                assert!(
+                    text.contains(&format!("protocol {ACCOUNTS_SINCE}")),
+                    "{speaks}: {text}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_forwarded_account_edit_is_refused_naming_the_protocol_it_needs() {
+            let acting = id(B);
+            for setting in [
+                order_key(),
+                SettingKey::AccountDisabled(CLAUDE),
+                SettingKey::AccountRemoved(CLAUDE),
+                SettingKey::AccountDefaults,
+            ] {
+                let text = passed_on_refusal(&setting, acting, BEFORE_ACCOUNTS);
+                assert_eq!(
+                    text,
+                    format!(
+                        "cannot pass a account setting on to {acting}, the acting coordinator, \
+                         which speaks protocol {BEFORE_ACCOUNTS}: account settings need protocol \
+                         {ACCOUNTS_SINCE}"
+                    )
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_forwarded_append_is_numbered_by_the_acting_machine_once_however_often_it_comes()
+        {
+            let (_dir, coordinator) = alone();
+            let from = Some(MachineId::random());
+            for _ in 0..2 {
+                coordinator
+                    .edit_from(from, Instant::now(), EditId::random(), append(1))
+                    .await
+                    .unwrap();
+            }
+            coordinator.edit(append(2)).await.unwrap();
+            coordinator.edit(append(1)).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(order_of(&held), ids(&[1, 2]));
+            assert_eq!(held.account_seen.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_refused_account_edit_ends_naming_the_account_field_and_no_identity() {
+            let (_dir, coordinator) = alone();
+            match coordinator
+                .edit_from(
+                    Some(MachineId::random()),
+                    Instant::now(),
+                    EditId::random(),
+                    set_order(&[1, 1]),
+                )
+                .await
+            {
+                Err(CoordinatorError::Conflict { reason, field, .. }) => {
+                    assert_eq!(field.as_deref(), Some("account"), "{reason}");
+                    assert!(!reason.contains("acme"), "{reason}");
+                }
+                other => panic!("not a rule refusal: {other:?}"),
+            }
+            assert!(coordinator.held().await.unwrap().accounts.is_empty());
+        }
+
+        #[test]
+        fn put_and_get_carry_each_account_setting() {
+            let stamp = Stamp { seq: 1, by: id(A) };
+            let mut settings = base();
+            let values = [
+                (order_key(), SettingValue::AccountOrder(ids(&[1, 2]))),
+                (
+                    SettingKey::AccountDisabled(CLAUDE),
+                    SettingValue::AccountDisabled(set_of(&[2])),
+                ),
+                (
+                    SettingKey::AccountRemoved(CLAUDE),
+                    SettingValue::AccountRemoved(set_of(&[3])),
+                ),
+                (
+                    SettingKey::AccountDefaults,
+                    SettingValue::AccountDefaults(defaults("sonnet", "max")),
+                ),
+            ];
+            for (key, value) in &values {
+                crate::coordinator::put(
+                    &mut settings,
+                    &StampKey::Setting(key.clone()),
+                    Some(Value::Setting(value.clone())),
+                    stamp,
+                );
+            }
+            let claude = &settings.accounts.providers[&CLAUDE];
+            assert_eq!(claude.order, ids(&[1, 2]));
+            assert_eq!(claude.disabled, set_of(&[2]));
+            assert_eq!(claude.removed, set_of(&[3]));
+            assert_eq!(settings.accounts.defaults, Some(defaults("sonnet", "max")));
+            for (key, _) in &values {
+                crate::coordinator::put(&mut settings, &StampKey::Setting(key.clone()), None, stamp);
+            }
+            assert!(settings.accounts.is_empty(), "{:?}", settings.accounts);
         }
     }
 }
