@@ -1817,7 +1817,9 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
         | Edit::DisableAccount { provider, .. }
         | Edit::SetRemovedAccounts { provider, .. }
         | Edit::RemoveAccount { provider, .. } => *provider,
-        Edit::SetAccountDefaults { defaults } => defaults.provider,
+        Edit::SetAccountDefaults { defaults } => {
+            defaults.known_provider().unwrap_or(Provider::Unknown)
+        }
         _ => return None,
     };
     if provider == Provider::Unknown {
@@ -10548,7 +10550,7 @@ mod tests {
 
         fn defaults(model: &str, effort: &str) -> SessionDefaults {
             SessionDefaults {
-                provider: CLAUDE,
+                provider: CLAUDE.as_str().into(),
                 model: model.into(),
                 effort: effort.into(),
             }
@@ -10772,7 +10774,7 @@ mod tests {
                 },
                 Edit::SetAccountDefaults {
                     defaults: SessionDefaults {
-                        provider: unknown,
+                        provider: unknown.as_str().into(),
                         ..defaults("opus", "high")
                     },
                 },
@@ -10825,6 +10827,27 @@ mod tests {
                 id(A),
             );
             assert!(dismissed.overwritten.is_empty());
+        }
+
+        #[test]
+        fn defaults_naming_a_later_builds_provider_are_sent_back_as_they_came() {
+            let edit = Edit::SetAccountDefaults {
+                defaults: defaults("gpt", "low"),
+            };
+            let mut sent = serde_json::to_value(numbered(&base(), &edit, id(B))).unwrap();
+            sent["accounts"]["defaults"]["provider"] = "codex".into();
+            let theirs: SharedSettings = serde_json::from_value(sent.clone()).unwrap();
+            let held = merged(&base(), &theirs);
+            let back = serde_json::to_value(&held).unwrap();
+            assert_eq!(back["accounts"]["defaults"], sent["accounts"]["defaults"]);
+            assert_eq!(back["stamps"], sent["stamps"]);
+            let met = merged(&theirs, &serde_json::from_value(back).unwrap());
+            assert!(met.overwritten.is_empty(), "{met:?}");
+            assert_eq!(
+                serde_json::to_value(&met).unwrap()["accounts"]["defaults"],
+                sent["accounts"]["defaults"]
+            );
+            assert_eq!(held.accounts.session_defaults(), defaults("opus", "high"));
         }
 
         #[test]

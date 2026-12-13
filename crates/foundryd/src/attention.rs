@@ -1179,9 +1179,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         }
         Some(SettingValue::AccountDefaults(defaults)) => format!(
             "{} {} at {} effort",
-            defaults.provider.as_str(),
-            defaults.model,
-            defaults.effort
+            defaults.provider, defaults.model, defaults.effort
         ),
     }
 }
@@ -3135,12 +3133,12 @@ mod tests {
                 &mut world,
                 SettingKey::AccountDefaults,
                 SettingValue::AccountDefaults(SessionDefaults {
-                    provider: claude,
+                    provider: claude.as_str().into(),
                     model: "sonnet".into(),
                     effort: "max".into(),
                 }),
                 SettingValue::AccountDefaults(SessionDefaults {
-                    provider: claude,
+                    provider: claude.as_str().into(),
                     model: "opus".into(),
                     effort: "high".into(),
                 }),

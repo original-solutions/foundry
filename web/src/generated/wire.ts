@@ -132,7 +132,7 @@ export type ScheduleId = string;
 
 export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, };
 
-export type SessionDefaults = { provider: Provider, model: string, effort: string, };
+export type SessionDefaults = { provider: string, model: string, effort: string, };
 
 export type SessionId = string;
 

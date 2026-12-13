@@ -141,9 +141,9 @@ impl AccountSettings {
     pub fn session_defaults(&self) -> SessionDefaults {
         self.defaults
             .clone()
-            .filter(|held| held.provider != Provider::Unknown)
+            .filter(|held| held.known_provider().is_some())
             .unwrap_or_else(|| SessionDefaults {
-                provider: Provider::Claude,
+                provider: Provider::Claude.as_str().into(),
                 model: "opus".into(),
                 effort: "high".into(),
             })
@@ -199,9 +199,15 @@ impl ProviderAccounts {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct SessionDefaults {
-    pub provider: Provider,
+    pub provider: String,
     pub model: String,
     pub effort: String,
+}
+
+impl SessionDefaults {
+    pub fn known_provider(&self) -> Option<Provider> {
+        known_provider(&self.provider)
+    }
 }
 
 fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
@@ -4995,7 +5001,7 @@ pub(crate) mod tests {
         claude.disabled = [identity(2)].into();
         claude.removed = [identity(3)].into();
         let defaults = SessionDefaults {
-            provider: Provider::Claude,
+            provider: Provider::Claude.as_str().into(),
             model: "sonnet".into(),
             effort: "max".into(),
         };
@@ -5145,7 +5151,7 @@ pub(crate) mod tests {
             let order = vec![identity(2), identity(1)];
             let set: BTreeSet<IdentityKey> = [identity(1)].into();
             let defaults = SessionDefaults {
-                provider: claude,
+                provider: claude.as_str().into(),
                 model: "sonnet".into(),
                 effort: "low".into(),
             };
@@ -5325,7 +5331,7 @@ pub(crate) mod tests {
             assert_eq!(
                 none.session_defaults(),
                 SessionDefaults {
-                    provider: Provider::Claude,
+                    provider: Provider::Claude.as_str().into(),
                     model: "opus".into(),
                     effort: "high".into(),
                 }
@@ -5334,7 +5340,7 @@ pub(crate) mod tests {
             assert_eq!(
                 settings.accounts.session_defaults(),
                 SessionDefaults {
-                    provider: Provider::Claude,
+                    provider: Provider::Claude.as_str().into(),
                     model: "sonnet".into(),
                     effort: "max".into(),
                 }
@@ -5359,24 +5365,33 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn defaults_naming_a_provider_this_build_does_not_know_are_held_but_read_as_claude_opus_high()
-         {
-            let json = serde_json::json!({
-                "defaults": {"provider": "codex", "model": "gpt", "effort": "low"},
-            });
-            let read: AccountSettings = serde_json::from_value(json).unwrap();
-            assert_eq!(
-                read.defaults,
-                Some(SessionDefaults {
-                    provider: Provider::Unknown,
-                    model: "gpt".into(),
-                    effort: "low".into(),
-                })
-            );
-            assert_eq!(
-                read.session_defaults(),
-                AccountSettings::default().session_defaults()
-            );
+        fn defaults_naming_a_provider_this_build_does_not_know_are_written_as_they_were_read() {
+            let defaults =
+                serde_json::json!({"provider": "codex", "model": "gpt", "effort": "low"});
+            let json = serde_json::json!({"defaults": defaults});
+            let read: AccountSettings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&read).unwrap(), json);
+            let value = serde_json::json!({"setting": "account_defaults", "value": defaults});
+            let carried: SettingValue = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&carried).unwrap(), value);
+            let edit = serde_json::json!({"kind": "set_account_defaults", "defaults": defaults});
+            let sent: Edit = serde_json::from_value(edit.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&sent).unwrap(), edit);
+        }
+
+        #[test]
+        fn defaults_naming_a_provider_this_build_does_not_know_read_as_claude_opus_high() {
+            for provider in ["codex", "unknown", "Claude", ""] {
+                let json = serde_json::json!({
+                    "defaults": {"provider": provider, "model": "gpt", "effort": "low"},
+                });
+                let read: AccountSettings = serde_json::from_value(json).unwrap();
+                assert_eq!(
+                    read.session_defaults(),
+                    AccountSettings::default().session_defaults(),
+                    "{provider}"
+                );
+            }
         }
 
         #[test]
