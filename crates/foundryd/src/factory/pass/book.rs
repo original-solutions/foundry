@@ -294,7 +294,7 @@ impl placing::GateRoom for Queueing<'_> {
 }
 
 fn reviews(need: placing::Need) -> bool {
-    matches!(need, placing::Need::Review | placing::Need::GateSession)
+    need == placing::Need::GateSession
 }
 
 pub(super) struct Booking<'a> {
@@ -427,7 +427,7 @@ impl BookState {
                 run: waited.run.clone(),
                 attempt: waited.attempt,
                 need: if waited.review {
-                    placing::Need::Review
+                    placing::Need::GateSession
                 } else {
                     placing::Need::Gate
                 },
