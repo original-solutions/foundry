@@ -9420,7 +9420,7 @@ mod review_stage {
     }
 
     #[track_caller]
-    fn stuck_with(rig: &Rig, run: &RunId, step: &GateStep, code: &str, public: &str) {
+    pub(super) fn stuck_with(rig: &Rig, run: &RunId, step: &GateStep, code: &str, public: &str) {
         let GateStep::Stuck { .. } = step else {
             panic!("expected a stuck run, got {step:?}");
         };
@@ -17207,7 +17207,8 @@ mod gating_recovery_gaps {
     }
 
     #[test]
-    fn a_review_archived_by_a_pass_cut_short_could_not_run_once_and_a_new_review_is_placed() {
+    fn an_older_builds_review_archived_by_a_pass_cut_short_could_not_run_once_and_the_pass_with_no_gate_session_sticks()
+     {
         let (mut rig, run) = ready_for_a_review();
         rig.step(&run, &format!("review-requested 1 2 {HEAD} {}", machine()));
         rig.step(&run, &format!("gate-created 2 {}", gate_ws(2).0));
@@ -17215,13 +17216,38 @@ mod gating_recovery_gaps {
         rig.step(&run, "gate-archived 2");
         rig.worker.on_create(Ok(gate_ws(3)));
         super::review_stage::view(&mut rig, &run, 1, &[], &[], true);
-        a_cut_off_cut_short_backs_off_once_then_places_anew(
+        assert_eq!(
+            try_go(&rig, &run).unwrap(),
+            GateStep::BackingOff { passes_left: 1 }
+        );
+        assert!(
+            has_step(
+                &rig,
+                &run,
+                &format!("review-could-not-run 1 2 1 1 {GATE_CUT_OFF}")
+            ),
+            "{:?}",
+            rig.steps(&run)
+        );
+        let step = try_go(&rig, &run).unwrap();
+        super::review_stage::stuck_with(
             &rig,
             &run,
-            "review",
-            2,
-            &format!("review-requested 1 3 {HEAD}"),
+            &step,
+            "review-could-not-run",
+            "the review could not run",
         );
+        assert!(
+            rig.steps(&run)
+                .iter()
+                .any(|step| step.starts_with("stuck-detail ")
+                    && step.contains("the pass has no gate session to review in")),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert_eq!(step_count(&rig, &run, "review-could-not-run "), 1);
+        assert!(!has_step(&rig, &run, "review-requested 1 3 "));
+        assert!(!has_step(&rig, &run, "gate-created 3 "));
     }
 
     fn a_cut_off_cut_short_backs_off_once_then_places_anew(

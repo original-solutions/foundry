@@ -425,20 +425,16 @@ async fn run(job: Job) {
         }
     };
     let program = host.program();
-    let folder = if review.base_sha.is_empty() {
-        None
-    } else {
-        swept.get_or_init(|| sweep(host.reviews())).await;
-        match Folder::make(&host.reviews(), workspace).await {
-            Ok(folder) => Some(folder),
-            Err(error) => {
-                tracing::warn!(%workspace, %error, "a review round's folder could not be made");
-                return job.ends(Phase::Lost, "the review round's folder could not be made");
-            }
+    swept.get_or_init(|| sweep(host.reviews())).await;
+    let folder = match Folder::make(&host.reviews(), workspace).await {
+        Ok(folder) => folder,
+        Err(error) => {
+            tracing::warn!(%workspace, %error, "a review round's folder could not be made");
+            return job.ends(Phase::Lost, "the review round's folder could not be made");
         }
     };
-    let tree = folder.as_ref().map(Folder::tree);
-    let tree = tree.as_deref();
+    let tree = folder.tree();
+    let tree = Some(tree.as_path());
     let prepared = child(&program, "prepare", &worktree, tree, &env).await;
     if prepared != Some(0) {
         return job.ends(Phase::Done, &exited("prepare", prepared));
@@ -1003,7 +999,7 @@ mod tests {
                     attempt: 1,
                     k,
                     base: "main".into(),
-                    base_sha: String::new(),
+                    base_sha: OTHER.into(),
                     head: head.into(),
                     title: "a title".into(),
                     body: "a body".into(),
@@ -1026,8 +1022,18 @@ mod tests {
         }
 
         fn line(&self, mode: &str, token: &str) -> String {
+            let log = self.log();
+            let tree = log
+                .first()
+                .and_then(|first| first.split('|').next())
+                .and_then(|args| args.rsplit(' ').next())
+                .unwrap_or_default();
+            assert!(
+                Path::new(tree).starts_with(self.host.reviews.join(self.workspace.to_string())),
+                "{tree}"
+            );
             format!(
-                "review-round {mode} .factory/review-request.json|{}|{token}",
+                "review-round {mode} .factory/review-request.json {tree}|{}|{token}",
                 self.host.worktree.display()
             )
         }
@@ -1838,14 +1844,8 @@ mod tests {
     mod clean_folder {
         use super::*;
 
-        fn start_with_base(head: &str, k: u32) -> ReviewStart {
-            let mut start = Rig::start_of(head, k);
-            start.review.base_sha = OTHER.into();
-            start
-        }
-
         fn begin(rig: &Rig) {
-            rig.rounds.begin(rig.workspace, start_with_base(HEAD, 1));
+            rig.rounds.begin(rig.workspace, Rig::start_of(HEAD, 1));
         }
 
         fn mine(rig: &Rig) -> PathBuf {
@@ -1920,7 +1920,7 @@ mod tests {
             rig.release();
             rig.until(HEAD, ReviewState::Done).await;
             std::fs::remove_file(rig.dir.path().join("release")).unwrap();
-            rig.rounds.begin(rig.workspace, start_with_base(HEAD, 2));
+            rig.rounds.begin(rig.workspace, Rig::start_of(HEAD, 2));
             for _ in 0..1_000 {
                 if rig.log().len() >= 5 {
                     break;
@@ -1950,7 +1950,7 @@ mod tests {
             let stale = stale_in_another_workspace(&rig);
             let rounds = Rounds::new(rig.host.clone());
             assert!(stale.exists());
-            rounds.begin(rig.workspace, start_with_base(HEAD, 1));
+            rounds.begin(rig.workspace, Rig::start_of(HEAD, 1));
             until_prepared(&rig).await;
             assert!(!stale.exists());
             rig.release();
@@ -1963,7 +1963,7 @@ mod tests {
             rig.until_reviewing().await;
             let running = folders(&rig)[0].clone();
             let other = WorkspaceId::random();
-            rig.rounds.begin(other, start_with_base(HEAD, 1));
+            rig.rounds.begin(other, Rig::start_of(HEAD, 1));
             let other = other.to_string();
             for _ in 0..1_000 {
                 if rig.log().iter().any(|line| line.contains(&other)) {
@@ -2115,21 +2115,18 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_round_with_no_base_sha_keeps_its_line_and_makes_no_folder() {
-            let rig = Rig::new(0);
-            rig.begin(HEAD, 1);
-            rig.until_reviewing().await;
-            rig.release();
+        async fn a_round_with_no_base_sha_still_gets_a_clean_worktree_path_for_review_round_to_refuse()
+         {
+            let rig = Rig::new(1);
+            let mut start = Rig::start_of(HEAD, 1);
+            start.review.base_sha = String::new();
+            rig.rounds.begin(rig.workspace, start);
+            let folder = until_prepared(&rig).await;
             rig.until(HEAD, ReviewState::Done).await;
             assert_eq!(
                 rig.log(),
-                [
-                    rig.line("prepare", TOKEN),
-                    rig.line("review", "unset"),
-                    rig.line("post", TOKEN)
-                ]
+                [line(&rig, "prepare", &folder.join("tree"), TOKEN)]
             );
-            assert!(!rig.host.reviews.exists());
         }
     }
 }
