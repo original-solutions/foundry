@@ -92,7 +92,7 @@ The terminal's output is not kept for replay, since the sign-in prints a one-tim
 
 ### The account record
 
-`AccountRecord`, written only by its machine: local id, provider (`claude`), identity key, email, plan, directory, status, `removed`, and its version. No field holds a secret. Each machine runs the 5-minute login check from optional-gateway.md once per directory it holds, and writes a new version when the status changes. A check that cannot be read leaves the status as it was (G5 case 1, 2 or 4 does not turn Ready into Signed out). An answer of not logged in does.
+`AccountRecord`, written only by its machine: owner (that machine), local id, provider (`claude`), identity key, email, plan, directory, `default_login`, status, `at_limit` (the session's id and name, while the status is At limit), `removed`, and its version. No field holds a secret. Each machine runs the 5-minute login check from optional-gateway.md once per directory it holds, and writes a new version when the status changes. A check that cannot be read leaves the status as it was (G5 case 1, 2 or 4 does not turn Ready into Signed out). An answer of not logged in does.
 
 ### Choosing the account at start
 

@@ -935,16 +935,21 @@ impl Store {
     pub fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
         let mut query = self
             .db
-            .read("SELECT id, record FROM factory_records WHERE kind = 'account'")?;
+            .read("SELECT id, version, record FROM factory_records WHERE kind = 'account'")?;
         let rows = query.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         let mut accounts = Vec::new();
         for row in rows {
-            let (id, json) = row?;
-            match decode_row("account", &id, &json)? {
-                FactoryBody::Account(account) => accounts.push(account),
-                other => return Err(wrong_kind_of("account", &id, &other)),
+            let (id, version, json) = row?;
+            match decode_row("account", &id, &json) {
+                Ok(FactoryBody::Account(account)) => accounts.push(account),
+                Ok(other) => return Err(wrong_kind_of("account", &id, &other)),
+                Err(error) => warn_unreadable_account(&self.db, &id, version, &error),
             }
         }
         accounts.sort_by_key(|account| (account.owner, account.id));
@@ -1280,6 +1285,26 @@ fn remember_ended_host_run(db: &Db, id: &str, version: i64) {
     );
     if let Err(error) = remembered {
         tracing::debug!(%id, %error, "an ended host_run record is read again next count");
+    }
+}
+
+fn warn_unreadable_account(db: &Db, id: &str, version: i64, error: &StoreError) {
+    let changed = db
+        .memo(
+            "CREATE TEMP TABLE IF NOT EXISTS factory_accounts_warned \
+             (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+            [],
+        )
+        .and_then(|_| {
+            db.memo(
+                "INSERT INTO temp.factory_accounts_warned (id, version) VALUES (?1, ?2) \
+                 ON CONFLICT (id) DO UPDATE SET version = excluded.version \
+                 WHERE version <> excluded.version",
+                params![id, version],
+            )
+        });
+    if !matches!(changed, Ok(0)) {
+        tracing::warn!(%id, %error, "an account record this build cannot read is left out");
     }
 }
 

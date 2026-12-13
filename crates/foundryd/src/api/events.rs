@@ -443,7 +443,7 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
         (
             Arc::clone(&s.settings),
             Arc::clone(&s.helds),
-            Arc::clone(&s.accounts),
+            (s.factory_at.clone(), Arc::clone(&s.accounts)),
         )
     });
     let load = on_store(&api.store, |store| {
@@ -465,10 +465,9 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
             Some(last) if last.0 == factory_at => last,
             _ => Arc::new(read_helds(store)?),
         };
-        let read = store.accounts()?;
         let accounts = match last_accounts {
-            Some(last) if *last == read => last,
-            _ => Arc::new(read),
+            Some((at, last)) if at == factory_at => last,
+            _ => Arc::new(store.accounts()?),
         };
         Ok((versions, settings, factory_at, relay_at, helds, accounts))
     });
@@ -1944,10 +1943,11 @@ mod factory_events {
             assert_ne!(first.revision, second.revision);
             assert!(Arc::ptr_eq(&first.accounts, &second.accounts));
             assert_eq!(second.accounts.len(), 1);
-            served.write_account(served.me, account(served.me, AccountId::random(), "b@x.io"));
+            let newer = account(served.me, AccountId::random(), "b@x.io");
+            served.write_account(served.me, newer.clone());
             let third = load_events_meta(&served.api).await.unwrap();
             assert!(!Arc::ptr_eq(&second.accounts, &third.accounts));
-            assert_eq!(third.accounts.len(), 2);
+            assert_eq!(*third.accounts, vec![newer]);
         }
     }
 }

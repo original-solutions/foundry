@@ -723,6 +723,8 @@ impl fmt::Display for IdentityKey {
 pub enum Provider {
     #[default]
     Claude,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -733,6 +735,8 @@ pub enum AccountStatus {
     SignedOut,
     AtLimit,
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

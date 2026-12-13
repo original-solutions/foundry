@@ -2,7 +2,7 @@ export type AccountId = string;
 
 export type AccountRecord = { id: AccountId, owner: MachineId, provider: Provider, identity: IdentityKey, email: string, plan?: Plan, directory: string, default_login?: boolean, status: AccountStatus, at_limit?: AtLimit, removed?: boolean, };
 
-export type AccountStatus = "ready" | "signed_out" | "at_limit" | "failed";
+export type AccountStatus = "ready" | "signed_out" | "at_limit" | "failed" | "unknown";
 
 export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind": "login", login: string, text?: string, };
 
@@ -108,7 +108,7 @@ export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ 
 
 export type ProjectId = string;
 
-export type Provider = "claude";
+export type Provider = "claude" | "unknown";
 
 export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body: T, };
 
