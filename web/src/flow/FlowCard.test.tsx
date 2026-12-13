@@ -493,6 +493,11 @@ describe("flow card progress", () => {
   it("has no bar when the project has no typical time", () => {
     expect(bar(show(runCard(liveRun({ minutes_used: 15 }), "building")))).toBeNull();
   });
+
+  it("has no bar while the run waits for a gate slot", () => {
+    const item = liveRun({ step: "building", gating: true, minutes_used: 9, activity: "gate_slot" });
+    expect(bar(show(runCard(item, "gate", { waitsForGateSlot: true }), { typical: 60 }))).toBeNull();
+  });
 });
 
 describe("flow card menu", () => {
