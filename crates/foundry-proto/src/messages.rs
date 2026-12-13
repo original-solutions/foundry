@@ -558,7 +558,58 @@ mod tests {
         fn a_carried_unsettle_call_needs_the_protocol_after_the_review_session_and_this_build_speaks_it()
          {
             assert_eq!(SETTLE_SINCE, REVIEW_SESSION_SINCE + 1);
-            assert_eq!(PROTOCOL, SETTLE_SINCE);
+            const { assert!(PROTOCOL >= SETTLE_SINCE) };
+        }
+    }
+
+    mod accounts {
+        use super::super::*;
+        use crate::factory::AccountRecord;
+
+        #[test]
+        fn an_account_record_needs_the_protocol_after_settle_and_this_build_speaks_it() {
+            assert_eq!(ACCOUNTS_SINCE, SETTLE_SINCE + 1);
+            assert_eq!(PROTOCOL, ACCOUNTS_SINCE);
+        }
+
+        fn state(accounts: Vec<AccountRecord>) -> UiMessage {
+            UiMessage::State {
+                protocol: PROTOCOL,
+                records: vec![],
+                settings: SharedSettings::default(),
+                online: None,
+                held: BTreeMap::new(),
+                protocols: BTreeMap::new(),
+                status: BTreeMap::new(),
+                acting: None,
+                capabilities: BTreeMap::new(),
+                accounts,
+            }
+        }
+
+        #[test]
+        fn a_state_carries_every_machines_accounts_and_leaves_the_key_out_when_there_are_none() {
+            let list = vec![
+                crate::factory::tests::accounts::account(MachineId::random()),
+                crate::factory::tests::accounts::account(MachineId::random()),
+            ];
+            let with = state(list.clone());
+            let json = serde_json::to_value(&with).unwrap();
+            assert_eq!(json["accounts"].as_array().unwrap().len(), 2, "{json}");
+            assert_eq!(serde_json::from_value::<UiMessage>(json).unwrap(), with);
+
+            let json = serde_json::to_value(state(vec![])).unwrap();
+            assert!(json.get("accounts").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_state_written_before_accounts_parses_with_an_empty_list() {
+            let mut json = serde_json::to_value(state(vec![])).unwrap();
+            json.as_object_mut().unwrap().remove("accounts");
+            let UiMessage::State { accounts, .. } = serde_json::from_value(json).unwrap() else {
+                panic!("not a state");
+            };
+            assert!(accounts.is_empty());
         }
     }
 

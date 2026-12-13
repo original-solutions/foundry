@@ -2102,6 +2102,11 @@ pub(crate) mod tests {
                 version: 7,
                 body: FactoryBody::ManualWorkspace(host_sessions::manual_workspace(owner)),
             },
+            FactoryRecord {
+                owner,
+                version: 8,
+                body: FactoryBody::Account(accounts::account(owner)),
+            },
         ]
     }
 
@@ -3226,6 +3231,7 @@ pub(crate) mod tests {
                 FactoryBody::HostSession(_) | FactoryBody::ManualWorkspace(_) => {
                     HOST_SESSIONS_SINCE
                 }
+                FactoryBody::Account(_) => crate::messages::ACCOUNTS_SINCE,
                 _ => FACTORY_SINCE,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
@@ -4318,6 +4324,249 @@ pub(crate) mod tests {
                 pub runs: Vec<LiveRun>,
                 pub gate_infra: Vec<RunId>,
             }
+        }
+    }
+
+    pub(crate) mod accounts {
+        use super::*;
+        use crate::ids::AccountId;
+
+        const ORG: &str = "c0ffee00-1111-2222-3333-444455556666";
+
+        pub(crate) fn account(owner: MachineId) -> AccountRecord {
+            AccountRecord {
+                id: AccountId::random(),
+                owner,
+                provider: Provider::Claude,
+                identity: IdentityKey::new(ORG, "tom@example.com"),
+                email: "tom@example.com".into(),
+                plan: Plan {
+                    subscription: Some("max".into()),
+                    tier: Some("default_claude_max_5x".into()),
+                },
+                directory: "/home/tom/.foundry/accounts/a1".into(),
+                default_login: true,
+                status: AccountStatus::AtLimit,
+                at_limit: Some(AtLimit {
+                    session: SessionId::random(),
+                    name: "fix the thing".into(),
+                }),
+                removed: true,
+            }
+        }
+
+        fn bare(owner: MachineId) -> AccountRecord {
+            AccountRecord {
+                plan: Plan::default(),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+                ..account(owner)
+            }
+        }
+
+        fn signed_in(text: &str) -> SignIn {
+            match read_auth_status(text) {
+                Ok(AuthStatus::SignedIn(sign_in)) => sign_in,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn measured(extra: &str) -> String {
+            format!(
+                r#"{{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","analyticsDisabled":false,"projectsDirectory":"/home/tom/.claude/projects","configDirectory":"/home/tom/.claude","loginExpiresAt":"2026-12-20T00:00:00Z","consoleProfileSignInOffered":false,"email":"tom@example.com","orgId":"{ORG}","orgName":"Tom's Org","subscriptionType":"max","storedClaudeAiLogin":true,"planTier":"default_claude_max_5x","storedLoginOrganizationUuid":"{ORG}"{extra}}}"#
+            )
+        }
+
+        #[test]
+        fn an_account_round_trips_and_is_written_with_its_fields() {
+            let owner = MachineId::random();
+            let account = account(owner);
+            assert_round_trip(&account);
+            assert_round_trip(&bare(owner));
+            assert_round_trip(&FactoryRecord {
+                owner,
+                version: 3,
+                body: FactoryBody::Account(account.clone()),
+            });
+            let json = serde_json::to_value(&account).unwrap();
+            assert_eq!(json["id"], account.id.to_string(), "{json}");
+            assert_eq!(json["owner"], owner.to_string(), "{json}");
+            assert_eq!(json["provider"], "claude", "{json}");
+            assert_eq!(json["identity"], format!("{ORG}/tom@example.com"), "{json}");
+            assert_eq!(json["plan"]["subscription"], "max", "{json}");
+            assert_eq!(json["status"], "at_limit", "{json}");
+            assert_eq!(json["default_login"], true, "{json}");
+            assert_eq!(json["removed"], true, "{json}");
+            assert_eq!(json["at_limit"]["name"], "fix the thing", "{json}");
+        }
+
+        #[test]
+        fn a_bare_account_leaves_out_what_is_empty_and_reads_back_without_it() {
+            let owner = MachineId::random();
+            let bare = bare(owner);
+            let json = serde_json::to_value(&bare).unwrap();
+            for key in ["plan", "default_login", "at_limit", "removed"] {
+                assert!(json.get(key).is_none(), "{key} in {json}");
+            }
+            let read: AccountRecord = serde_json::from_value(json).unwrap();
+            assert_eq!(read, bare);
+        }
+
+        #[test]
+        fn every_status_is_written_in_snake_case() {
+            for (status, text) in [
+                (AccountStatus::Ready, "ready"),
+                (AccountStatus::SignedOut, "signed_out"),
+                (AccountStatus::AtLimit, "at_limit"),
+                (AccountStatus::Failed, "failed"),
+            ] {
+                assert_eq!(serde_json::to_value(status).unwrap(), text);
+                assert_round_trip(&status);
+            }
+            assert_eq!(Provider::default(), Provider::Claude);
+        }
+
+        #[test]
+        fn an_account_is_keyed_by_its_local_id_alone_and_needs_accounts_since() {
+            let owner = MachineId::random();
+            let account = account(owner);
+            let record = FactoryRecord {
+                owner,
+                version: 1,
+                body: FactoryBody::Account(account.clone()),
+            };
+            let key = record.key();
+            assert_eq!(key.kind, "account");
+            assert_eq!(key.id, account.id.to_string());
+            assert_eq!(record.body.kind(), "account");
+            assert_eq!(record.body.since(), crate::messages::ACCOUNTS_SINCE);
+            let json = serde_json::to_value(&record).unwrap();
+            assert_eq!(json["kind"], "account", "{json}");
+        }
+
+        #[test]
+        fn the_identity_key_is_org_id_slash_email_and_one_string_on_the_wire() {
+            let key = IdentityKey::new(ORG, "tom@example.com");
+            assert_eq!(key.as_str(), format!("{ORG}/tom@example.com"));
+            assert_eq!(key.to_string(), key.as_str());
+            assert_eq!(
+                serde_json::to_value(&key).unwrap(),
+                serde_json::json!(format!("{ORG}/tom@example.com"))
+            );
+            assert_round_trip(&key);
+            assert_ne!(key, IdentityKey::new("other-org", "tom@example.com"));
+        }
+
+        #[test]
+        fn a_claude_ai_login_reads_as_its_org_email_and_plan() {
+            let sign_in = signed_in(&measured(""));
+            assert_eq!(sign_in.identity, IdentityKey::new(ORG, "tom@example.com"));
+            assert_eq!(sign_in.email, "tom@example.com");
+            assert_eq!(sign_in.plan.subscription.as_deref(), Some("max"));
+            assert_eq!(sign_in.plan.tier.as_deref(), Some("default_claude_max_5x"));
+        }
+
+        #[test]
+        fn an_unknown_extra_field_is_ignored_and_the_raw_json_is_not_kept() {
+            let plain = signed_in(&measured(""));
+            let extra = signed_in(&measured(r#","accessToken":"sk-ant-oat01-SECRET","next":{"a":1}"#));
+            assert_eq!(plain, extra);
+            let shown = format!("{extra:?}");
+            assert!(!shown.contains("SECRET"), "{shown}");
+            assert!(!shown.contains("analyticsDisabled"), "{shown}");
+            assert!(!shown.contains("Tom's Org"), "{shown}");
+        }
+
+        #[test]
+        fn a_plan_of_a_surprising_type_does_not_fail_the_read() {
+            let text = format!(
+                r#"{{"loggedIn":true,"email":"a@b.c","orgId":"{ORG}","subscriptionType":{{"x":1}},"planTier":5}}"#
+            );
+            let sign_in = signed_in(&text);
+            assert_eq!(sign_in.plan.subscription, None);
+            assert_eq!(sign_in.plan.tier.as_deref(), Some("5"));
+        }
+
+        #[test]
+        fn a_signed_out_status_is_signed_out_and_needs_no_email() {
+            assert_eq!(
+                read_auth_status(r#"{"loggedIn":false}"#),
+                Ok(AuthStatus::SignedOut)
+            );
+        }
+
+        #[test]
+        fn a_login_with_no_email_or_no_org_id_is_an_error_that_names_the_field_and_no_value() {
+            let no_email = format!(
+                r#"{{"loggedIn":true,"authMethod":"oauth_token","orgId":"{ORG}","orgName":"Secret Org"}}"#
+            );
+            let refused = read_auth_status(&no_email).unwrap_err();
+            assert_eq!(refused, AuthStatusError::Missing("email"));
+            let shown = refused.to_string();
+            assert!(shown.contains("email"), "{shown}");
+            assert!(!shown.contains(ORG) && !shown.contains("Secret Org"), "{shown}");
+
+            let empty_email = format!(r#"{{"loggedIn":true,"email":"","orgId":"{ORG}"}}"#);
+            assert_eq!(
+                read_auth_status(&empty_email),
+                Err(AuthStatusError::Missing("email"))
+            );
+
+            let no_org = r#"{"loggedIn":true,"email":"tom@example.com"}"#;
+            let refused = read_auth_status(no_org).unwrap_err();
+            assert_eq!(refused, AuthStatusError::Missing("orgId"));
+            let shown = refused.to_string();
+            assert!(shown.contains("orgId"), "{shown}");
+            assert!(!shown.contains("tom@example.com"), "{shown}");
+
+            let neither = r#"{"loggedIn":true}"#;
+            assert_eq!(
+                read_auth_status(neither),
+                Err(AuthStatusError::Missing("email"))
+            );
+        }
+
+        #[test]
+        fn an_org_id_with_a_slash_is_refused_by_field_name() {
+            let text = r#"{"loggedIn":true,"email":"tom@example.com","orgId":"a/b"}"#;
+            let refused = read_auth_status(text).unwrap_err();
+            assert_eq!(refused, AuthStatusError::Invalid("orgId"));
+            assert!(!refused.to_string().contains("a/b"));
+        }
+
+        #[test]
+        fn text_that_is_not_the_expected_shape_is_refused_without_quoting_it() {
+            for text in [
+                "not json",
+                "[1,2]",
+                r#"{"loggedIn":"hunter2-SECRET"}"#,
+                r#"{"email":"tom@example.com"}"#,
+                "",
+            ] {
+                let refused = read_auth_status(text).unwrap_err();
+                assert!(
+                    matches!(
+                        refused,
+                        AuthStatusError::Unreadable | AuthStatusError::NoLoggedIn
+                    ),
+                    "{text}: {refused:?}"
+                );
+                let shown = refused.to_string();
+                assert!(!shown.contains("SECRET") && !shown.contains("tom@"), "{shown}");
+                assert!(!shown.contains("not json"), "{shown}");
+            }
+            assert_eq!(
+                read_auth_status(r#"{"email":"tom@example.com"}"#),
+                Err(AuthStatusError::NoLoggedIn)
+            );
+            assert!(
+                read_auth_status(r#"{"loggedIn":true}"#)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("email")
+            );
         }
     }
 }

@@ -2165,6 +2165,120 @@ mod host_sessions {
 }
 
 #[cfg(test)]
+mod accounts {
+    use foundry_proto::factory::{
+        AccountRecord, AccountStatus, FactoryBody, FactoryRecord, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::{AccountId, MachineId};
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn account(owner: MachineId, id: AccountId, email: &str) -> AccountRecord {
+        AccountRecord {
+            id,
+            owner,
+            provider: Provider::Claude,
+            identity: IdentityKey::new("org-1", email),
+            email: email.into(),
+            plan: Plan::default(),
+            directory: "/home/tom/.foundry/accounts/a".into(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    fn record(owner: MachineId, version: u64, account: AccountRecord) -> FactoryRecord {
+        FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::Account(account),
+        }
+    }
+
+    #[test]
+    fn a_newer_version_replaces_the_old_and_an_older_or_equal_one_is_stale() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let id = AccountId::random();
+        let first = record(owner, 2, account(owner, id, "a@x.io"));
+        assert_eq!(store.apply_factory(&first, owner).unwrap(), Applied::Stored);
+        let newer = record(owner, 3, account(owner, id, "b@x.io"));
+        assert_eq!(store.apply_factory(&newer, owner).unwrap(), Applied::Stored);
+        assert_eq!(store.apply_factory(&newer, owner).unwrap(), Applied::Stale);
+        assert_eq!(store.apply_factory(&first, owner).unwrap(), Applied::Stale);
+        let held = store.accounts().unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].email, "b@x.io");
+    }
+
+    #[test]
+    fn a_record_whose_body_names_another_owner_is_refused() {
+        let (_dir, mut store) = open();
+        let (writer, named) = (MachineId::random(), MachineId::random());
+        let naming_another = record(writer, 1, account(named, AccountId::random(), "a@x.io"));
+        assert_eq!(
+            store.apply_factory(&naming_another, writer).unwrap(),
+            Applied::NotOwner
+        );
+        assert!(store.accounts().unwrap().is_empty());
+        assert!(store.factory_versions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn another_machines_record_under_a_held_key_is_refused() {
+        let (_dir, mut store) = open();
+        let (mine, theirs) = (MachineId::random(), MachineId::random());
+        let id = AccountId::random();
+        assert_eq!(
+            store
+                .apply_factory(&record(mine, 1, account(mine, id, "a@x.io")), mine)
+                .unwrap(),
+            Applied::Stored
+        );
+        assert_eq!(
+            store
+                .apply_factory(&record(theirs, 9, account(theirs, id, "z@x.io")), theirs)
+                .unwrap(),
+            Applied::NotOwner
+        );
+        assert_eq!(store.accounts().unwrap()[0].email, "a@x.io");
+    }
+
+    #[test]
+    fn accounts_lists_every_machines_newest_records_by_owner_then_id() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let mut expected = Vec::new();
+        for (owner, version) in [(a, 1), (b, 4), (a, 2)] {
+            let mine = account(owner, AccountId::random(), "x@x.io");
+            store
+                .apply_factory(&record(owner, version, mine.clone()), owner)
+                .unwrap();
+            expected.push(mine);
+        }
+        let id = expected[0].id;
+        store
+            .apply_factory(
+                &record(a, 5, account(a, id, "newest@x.io")),
+                a,
+            )
+            .unwrap();
+        expected[0].email = "newest@x.io".into();
+        expected.sort_by_key(|account| (account.owner, account.id));
+        assert_eq!(store.accounts().unwrap(), expected);
+    }
+}
+
+#[cfg(test)]
 mod perf_factory_batch {
     use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
     use foundry_proto::ids::MachineId;
