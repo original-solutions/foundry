@@ -659,7 +659,9 @@ impl Round<'_> {
     }
 
     fn step_one(&self, state: Option<&State>) -> Result<Option<Posted>, u8> {
-        self.unchanged(state)?;
+        if let Err(code) = self.unchanged(state) {
+            return state.and_then(unread_round).map(Some).ok_or(code);
+        }
         Ok(state.and_then(|state| self.settled_on_head(state)))
     }
 
@@ -1429,6 +1431,14 @@ fn saved_summary(state: &State) -> Option<Posted> {
             url,
         },
     ))
+}
+
+fn unread_round(state: &State) -> Option<Posted> {
+    let posted = saved_summary(state).filter(|posted| posted.code == OPEN)?;
+    Some(Posted {
+        code: NO_CHANGE,
+        ..posted
+    })
 }
 
 fn is_word(text: &str) -> bool {
@@ -4394,6 +4404,81 @@ exit 0
                     assert_eq!(f.subs(), ["pr-state"], "{severity}");
                     assert_eq!(review_branches(&f), "", "{severity}");
                 }
+            }
+        }
+
+        mod exit_fourteen_prints_the_unread_round {
+            use super::*;
+
+            fn unread(head: &str) -> String {
+                saved_round(
+                    head,
+                    "open",
+                    3,
+                    json!([
+                        {"id": "F1", "severity": "blocker", "status": "open", "title": "it breaks", "fix": "mend it", "sites": [{"file": "src/a.rs", "line": 1}]},
+                        {"id": "F2", "severity": "nit", "status": "open", "title": "tidy", "fix": "tidy it"},
+                        {"id": "F3", "severity": "action", "status": "settled", "title": "kept", "fix": "none"},
+                    ]),
+                )
+            }
+
+            fn expected(head: &str) -> String {
+                format!(
+                    "commit: {head}\nexit: {NO_CHANGE}\nreview-gate-state: round 1 head {head} settled 1\nfinding: F1 | blocker | src/a.rs:1 | it breaks | fix: mend it\nlast: review-gate: open round 1 score 3/5 head {head} open 1/0 settled 1 comment {URL}\n"
+                )
+            }
+
+            #[test]
+            fn a_whole_round_on_a_head_with_an_unread_open_round_exits_fourteen_with_its_findings_and_last_line()
+             {
+                let f = fixture();
+                f.done();
+                f.canned("pr-state.out", &unread(&f.head));
+                let (code, printed) = f.run();
+                assert_eq!(code, NO_CHANGE, "{printed}");
+                assert_eq!(printed, expected(&f.head));
+                assert_eq!(f.result_file(), printed);
+                assert_eq!(f.subs(), ["pr-state"]);
+            }
+
+            #[test]
+            fn prepare_on_a_head_with_an_unread_open_round_exits_fourteen_with_its_findings_and_last_line()
+             {
+                let f = fixture();
+                f.done();
+                f.canned("pr-state.out", &unread(&f.head));
+                let (code, printed) = go(&f, Mode::Prepare);
+                assert_eq!(code, NO_CHANGE, "{printed}");
+                assert_eq!(printed, expected(&f.head));
+                assert_eq!(f.result_file(), printed);
+                assert_eq!(f.subs(), ["pr-state"]);
+                assert_eq!(git(&f.ws, &["for-each-ref", "refs/heads/review/"]), "");
+            }
+
+            #[test]
+            fn the_printed_round_reads_back_as_no_change_with_its_open_round_as_last() {
+                let f = fixture();
+                f.done();
+                f.canned("pr-state.out", &unread(&f.head));
+                let (_, printed) = f.run();
+                let file = foundryd::factory::review::parse(printed.as_bytes()).unwrap();
+                assert_eq!(file.exit, i64::from(NO_CHANGE));
+                assert_eq!(
+                    file.findings,
+                    ["F1 | blocker | src/a.rs:1 | it breaks | fix: mend it"]
+                );
+                let last = file.last.unwrap();
+                assert_eq!(
+                    (
+                        last.status.as_str(),
+                        last.round,
+                        last.score.as_str(),
+                        last.head.as_str()
+                    ),
+                    ("open", 1, "3", f.head.as_str())
+                );
+                assert_eq!((last.open.blockers, last.open.actions), (1, 0));
             }
         }
 

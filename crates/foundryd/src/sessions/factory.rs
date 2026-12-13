@@ -3905,13 +3905,17 @@ exec "$agent" "$@""#;
 
     #[tokio::test]
     async fn wait_line_with_an_argument_skips_lines_that_do_not_start_with_it() {
-        let f =
-            Fx::new("- wait_line: \"/factory-build\"\n- print: \"MATCHED\"\n- wait_input\n").await;
+        let f = Fx::new(
+            "- print: \"LISTENING\"\n- wait_line: \"/factory-build\"\n- print: \"MATCHED\"\n- wait_input\n",
+        )
+        .await;
         let id = f
             .sessions
             .start(WorkspaceId::random(), f.worktree.path(), MODEL)
             .await
             .unwrap();
+        f.shown(id, |t| !all_values(t, "LISTENING").is_empty())
+            .await;
 
         f.type_keys(id, claude::typed_prompt("something else"))
             .await;

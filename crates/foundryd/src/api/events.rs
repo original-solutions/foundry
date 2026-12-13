@@ -9,7 +9,9 @@ use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{self, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
-use foundry_proto::factory::{FactoryStatus, HostSession, MachineHeld, ManualWorkspace};
+use foundry_proto::factory::{
+    AccountRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace,
+};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
 use foundry_proto::settings::SharedSettings;
@@ -31,6 +33,7 @@ pub(super) struct CachedState {
     held_at: BTreeMap<MachineId, u64>,
     seq: u64,
     held: BTreeMap<MachineId, MachineHeld>,
+    accounts: Arc<Vec<AccountRecord>>,
 }
 
 type SinceFrames = Arc<Vec<(u64, Arc<String>)>>;
@@ -43,6 +46,7 @@ pub(super) struct SharedEvents {
     factory_at: BTreeMap<MachineId, u64>,
     relay_at: BTreeMap<MachineId, u64>,
     helds: Arc<HeldRead>,
+    accounts: Arc<Vec<AccountRecord>>,
     since_frames: BTreeMap<(MachineId, u64), SinceFrames>,
     believed: BTreeMap<BTreeSet<MachineId>, BelievedMap>,
 }
@@ -62,13 +66,19 @@ async fn cached_state_for(
     }
     let ((state, versions, held_at), revision) =
         at_one_revision(&api.store, revision, full_state_for(api, online)).await?;
-    let (seq, held, state_protocols) = match &state {
+    let (seq, held, state_protocols, accounts) = match &state {
         UiMessage::State {
             settings,
             held,
             protocols,
+            accounts,
             ..
-        } => (settings.seq, held.clone(), protocols.clone()),
+        } => (
+            settings.seq,
+            held.clone(),
+            protocols.clone(),
+            Arc::new(accounts.clone()),
+        ),
         _ => Default::default(),
     };
     let json = Bytes::from(serde_json::to_vec(&state)?);
@@ -81,6 +91,7 @@ async fn cached_state_for(
         held_at,
         seq,
         held,
+        accounts,
     });
     if entry.revision.is_some() {
         *lock(&api.state_cache) = Some(Arc::clone(&entry));
@@ -108,6 +119,7 @@ async fn full_state_for(
 > {
     let (versions, records, settings) = api.peers.state_snapshot_for(online).await?;
     let (held_at, held) = on_store(&api.store, read_helds).await?;
+    let accounts = on_store(&api.store, |store| store.accounts()).await?;
     let protocols = api.peers.protocols();
     let capabilities = protocols
         .iter()
@@ -126,6 +138,7 @@ async fn full_state_for(
         capabilities,
         status,
         acting,
+        accounts,
     };
     Ok((state, versions, held_at))
 }
@@ -187,6 +200,7 @@ struct Sent {
     protocols: BTreeMap<MachineId, u16>,
     held: BTreeMap<MachineId, MachineHeld>,
     held_at: BTreeMap<MachineId, u64>,
+    accounts: Arc<Vec<AccountRecord>>,
     factory: Believed,
     hosts: HostsSent,
 }
@@ -409,6 +423,7 @@ struct EventsMeta {
     factory_at: BTreeMap<MachineId, u64>,
     relay_at: BTreeMap<MachineId, u64>,
     helds: Arc<HeldRead>,
+    accounts: Arc<Vec<AccountRecord>>,
 }
 
 async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
@@ -420,15 +435,23 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
         factory_at: shared.factory_at.clone(),
         relay_at: shared.relay_at.clone(),
         helds: Arc::clone(&shared.helds),
+        accounts: Arc::clone(&shared.accounts),
     }) {
         return Ok(meta);
     }
-    let last = lock(&api.events_cache)
-        .as_ref()
-        .map(|s| (Arc::clone(&s.settings), Arc::clone(&s.helds)));
+    let last = lock(&api.events_cache).as_ref().map(|s| {
+        (
+            Arc::clone(&s.settings),
+            Arc::clone(&s.helds),
+            (s.factory_at.clone(), Arc::clone(&s.accounts)),
+        )
+    });
     let load = on_store(&api.store, |store| {
         let versions = store.versions()?;
-        let (last_settings, last_helds) = last.unzip();
+        let (last_settings, last_helds, last_accounts) = match last {
+            Some((settings, helds, accounts)) => (Some(settings), Some(helds), Some(accounts)),
+            None => (None, None, None),
+        };
         let settings = match last_settings {
             Some(last) => match store.settings_since(Some(last.seq))? {
                 Some(newer) => Arc::new(newer),
@@ -442,9 +465,13 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
             Some(last) if last.0 == factory_at => last,
             _ => Arc::new(read_helds(store)?),
         };
-        Ok((versions, settings, factory_at, relay_at, helds))
+        let accounts = match last_accounts {
+            Some((at, last)) if at == factory_at => last,
+            _ => Arc::new(store.accounts()?),
+        };
+        Ok((versions, settings, factory_at, relay_at, helds, accounts))
     });
-    let ((versions, settings, factory_at, relay_at, helds), cached_rev) =
+    let ((versions, settings, factory_at, relay_at, helds, accounts), cached_rev) =
         at_one_revision(&api.store, revision, load).await?;
     *lock(&api.events_cache) = Some(SharedEvents {
         revision: cached_rev,
@@ -453,6 +480,7 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
         factory_at: factory_at.clone(),
         relay_at: relay_at.clone(),
         helds: Arc::clone(&helds),
+        accounts: Arc::clone(&accounts),
         since_frames: BTreeMap::new(),
         believed: BTreeMap::new(),
     });
@@ -463,6 +491,7 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
         factory_at,
         relay_at,
         helds,
+        accounts,
     })
 }
 
@@ -541,6 +570,13 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
             continue;
         }
         let meta = load_events_meta(api).await?;
+        if *meta.accounts != *sent.accounts {
+            match send_state(api, &mut socket).await? {
+                Some(again) => sent = again,
+                None => return Ok(()),
+            }
+            continue;
+        }
         for (owner, version) in meta.versions {
             let from = sent.versions.get(&owner).copied().unwrap_or(0);
             if version <= from {
@@ -657,6 +693,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         protocols: cached.protocols.clone(),
         held: cached.held.clone(),
         held_at: cached.held_at.clone(),
+        accounts: Arc::clone(&cached.accounts),
         factory,
         hosts: HostsSent::default(),
     }))
@@ -1717,6 +1754,200 @@ mod factory_events {
             while status_after_state(&mut alone).await.pass != 7 {}
             let mut joined = served.events().await;
             assert_eq!(status_after_state(&mut joined).await.pass, 7);
+        }
+    }
+
+    mod accounts {
+        use foundry_proto::factory::{AccountRecord, AccountStatus, IdentityKey, Plan, Provider};
+        use foundry_proto::ids::AccountId;
+
+        use super::*;
+
+        fn account(owner: MachineId, id: AccountId, email: &str) -> AccountRecord {
+            AccountRecord {
+                id,
+                owner,
+                provider: Provider::Claude,
+                identity: IdentityKey::new("org-1", email),
+                email: email.into(),
+                plan: Plan::default(),
+                directory: "/home/tom/.foundry/accounts/a".into(),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            }
+        }
+
+        impl Served {
+            fn write_account(&self, owner: MachineId, account: AccountRecord) {
+                let mut store = self.store.lock().unwrap();
+                let version = if owner == self.me {
+                    store.own_next_factory_version().unwrap()
+                } else {
+                    store.highest_factory_version(owner).unwrap().unwrap_or(0) + 1
+                };
+                let record = FactoryRecord {
+                    owner,
+                    version,
+                    body: FactoryBody::Account(account),
+                };
+                store.apply_factory(&record, owner).unwrap();
+            }
+
+            async fn state_over_http(&self) -> UiMessage {
+                use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+                let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+                let request = format!(
+                    "GET /api/state HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                    self.addr
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+                    .await
+                    .expect("the state in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (_, body) = response.split_once("\r\n\r\n").unwrap();
+                serde_json::from_str(body).unwrap()
+            }
+        }
+
+        fn listed(message: UiMessage) -> Vec<AccountRecord> {
+            match message {
+                UiMessage::State { accounts, .. } => accounts,
+                other => panic!("not a state: {other:?}"),
+            }
+        }
+
+        async fn next_state(socket: &mut Socket) -> Vec<AccountRecord> {
+            loop {
+                let text = next_text(socket).await;
+                let message = serde_json::from_str::<UiMessage>(&text).unwrap();
+                if matches!(message, UiMessage::State { .. }) {
+                    return listed(message);
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_state_lists_the_account_records_of_this_machine_and_of_another() {
+            let served = serve().await;
+            let other = MachineId::random();
+            let mine = account(served.me, AccountId::random(), "me@x.io");
+            let theirs = account(other, AccountId::random(), "them@x.io");
+            served.write_account(served.me, mine.clone());
+            served.write_account(other, theirs.clone());
+
+            let mut expected = vec![mine, theirs];
+            expected.sort_by_key(|account| (account.owner, account.id));
+            assert_eq!(listed(served.state_over_http().await), expected);
+
+            let url = format!("ws://{}/api/events", served.addr);
+            let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let first = next_text(&mut socket).await;
+            assert_eq!(listed(serde_json::from_str(&first).unwrap()), expected);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_state_with_no_account_records_has_no_accounts_key() {
+            let served = serve().await;
+            let message = served.state_over_http().await;
+            assert!(listed(message).is_empty());
+            let url = format!("ws://{}/api/events", served.addr);
+            let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let first = next_text(&mut socket).await;
+            assert!(!first.contains("\"accounts\""), "{first}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_newer_version_and_a_new_record_show_in_the_state_and_reach_an_open_socket() {
+            let served = serve().await;
+            let other = MachineId::random();
+            let id = AccountId::random();
+            served.write_account(other, account(other, id, "one@x.io"));
+            let mut socket = served.events().await;
+
+            served.write_account(other, account(other, id, "two@x.io"));
+            let seen = loop {
+                let accounts = next_state(&mut socket).await;
+                if accounts.iter().any(|account| account.email == "two@x.io") {
+                    break accounts;
+                }
+            };
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            let over_http = listed(served.state_over_http().await);
+            assert_eq!(over_http, seen);
+
+            let fresh = AccountId::random();
+            served.write_account(served.me, account(served.me, fresh, "three@x.io"));
+            let seen = loop {
+                let accounts = next_state(&mut socket).await;
+                if accounts.iter().any(|account| account.id == fresh) {
+                    break accounts;
+                }
+            };
+            assert_eq!(seen.len(), 2, "{seen:?}");
+            assert_eq!(listed(served.state_over_http().await), seen);
+            let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+            assert!(texts.is_empty(), "sent once: {texts:?}");
+        }
+
+        fn spoil_account(served: &Served, id: AccountId, record: &str) {
+            let conn = rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+            let changed = conn
+                .execute(
+                    "UPDATE factory_records SET record = ?1 WHERE kind = 'account' AND id = ?2",
+                    rusqlite::params![record, id.to_string()],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_account_row_this_build_cannot_read_leaves_the_state_and_the_socket_serving_the_rest()
+         {
+            let served = serve().await;
+            let other = MachineId::random();
+            let kept = account(other, AccountId::random(), "kept@x.io");
+            let spoiled = AccountId::random();
+            served.write_account(other, kept.clone());
+            served.write_account(other, account(other, spoiled, "gone@x.io"));
+            spoil_account(&served, spoiled, "{}");
+
+            assert_eq!(listed(served.state_over_http().await), vec![kept.clone()]);
+            let mut socket = served.events().await;
+            let fresh = account(served.me, AccountId::random(), "fresh@x.io");
+            served.write_account(served.me, fresh.clone());
+            let seen = loop {
+                let accounts = next_state(&mut socket).await;
+                if accounts.iter().any(|account| account.id == fresh.id) {
+                    break accounts;
+                }
+            };
+            let mut expected = vec![kept, fresh];
+            expected.sort_by_key(|account| (account.owner, account.id));
+            assert_eq!(seen, expected);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_uncached_events_read_reuses_accounts_until_a_factory_record_changes() {
+            let served = serve().await;
+            let id = AccountId::random();
+            served.write_account(served.me, account(served.me, id, "a@x.io"));
+            let first = load_events_meta(&served.api).await.unwrap();
+            spoil_account(&served, id, "{}");
+            write_workspace(&served);
+            let second = load_events_meta(&served.api).await.unwrap();
+            assert_ne!(first.revision, second.revision);
+            assert!(Arc::ptr_eq(&first.accounts, &second.accounts));
+            assert_eq!(second.accounts.len(), 1);
+            let newer = account(served.me, AccountId::random(), "b@x.io");
+            served.write_account(served.me, newer.clone());
+            let third = load_events_meta(&served.api).await.unwrap();
+            assert!(!Arc::ptr_eq(&second.accounts, &third.accounts));
+            assert_eq!(*third.accounts, vec![newer]);
         }
     }
 }

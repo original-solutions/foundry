@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, HostSession, MachineHeld,
-    ManualWorkspace, RunEvent, RunId, SessionTurn,
+    AccountRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, HostSession,
+    MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
@@ -780,7 +780,9 @@ impl Store {
             let host = match decoded {
                 Ok(host) => host,
                 Err(error) if read == HostRunsRead::Beside => {
-                    warn_unreadable_host_run(&self.db, &id, version, &error);
+                    if first_warning(&self.db, "host_run", &id, version) {
+                        tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -930,6 +932,35 @@ impl Store {
             .manual_workspaces_in(&from, &to)?
             .into_iter()
             .find(|held| held.workspace == workspace))
+    }
+
+    pub fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        let mut query = self
+            .db
+            .read("SELECT id, version, record FROM factory_records WHERE kind = 'account'")?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut accounts = Vec::new();
+        for (id, version, json) in rows {
+            match decode_row("account", &id, &json) {
+                Ok(FactoryBody::Account(account)) => accounts.push(account),
+                Ok(other) => return Err(wrong_kind_of("account", &id, &other)),
+                Err(error) => {
+                    if first_warning(&self.db, "account", &id, version) {
+                        tracing::warn!(%id, %error, "an account record this build cannot read is left out");
+                    }
+                }
+            }
+        }
+        accounts.sort_by_key(|account| (account.owner, account.id));
+        Ok(accounts)
     }
 
     fn manual_workspaces_in(
@@ -1210,23 +1241,29 @@ fn warn_unreadable_owner(db: &Db, owner: &[u8]) {
 /// goes when it closes. Should that table fail, the warning goes anyway. `error` names the
 /// machine, the fault and where it is, and nothing of the record ([`decode_row`]).
 fn warn_unreadable_held(db: &Db, machine: MachineId, version: i64, error: &StoreError) {
+    if first_warning(db, "machine_held", &machine.to_string(), version) {
+        tracing::warn!("what {machine} holds is left out: {error}");
+    }
+}
+
+fn first_warning(db: &Db, kind: &str, id: &str, version: i64) -> bool {
     let changed = db
         .memo(
-            "CREATE TEMP TABLE IF NOT EXISTS factory_helds_warned \
-             (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+            "CREATE TEMP TABLE IF NOT EXISTS factory_unreadable_warned \
+             (kind TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, \
+             PRIMARY KEY (kind, id))",
             [],
         )
         .and_then(|_| {
             db.memo(
-                "INSERT INTO temp.factory_helds_warned (id, version) VALUES (?1, ?2) \
-                 ON CONFLICT (id) DO UPDATE SET version = excluded.version \
+                "INSERT INTO temp.factory_unreadable_warned (kind, id, version) \
+                 VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (kind, id) DO UPDATE SET version = excluded.version \
                  WHERE version <> excluded.version",
-                params![machine.to_string(), version],
+                params![kind, id, version],
             )
         });
-    if !matches!(changed, Ok(0)) {
-        tracing::warn!("what {machine} holds is left out: {error}");
-    }
+    !matches!(changed, Ok(0))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1264,26 +1301,6 @@ fn remember_ended_host_run(db: &Db, id: &str, version: i64) {
     }
 }
 
-fn warn_unreadable_host_run(db: &Db, id: &str, version: i64, error: &StoreError) {
-    let changed = db
-        .memo(
-            "CREATE TEMP TABLE IF NOT EXISTS factory_host_runs_warned \
-             (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
-            [],
-        )
-        .and_then(|_| {
-            db.memo(
-                "INSERT INTO temp.factory_host_runs_warned (id, version) VALUES (?1, ?2) \
-                 ON CONFLICT (id) DO UPDATE SET version = excluded.version \
-                 WHERE version <> excluded.version",
-                params![id, version],
-            )
-        });
-    if !matches!(changed, Ok(0)) {
-        tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
-    }
-}
-
 fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
     let version: i64 = tx
         .prepare_cached(
@@ -1312,11 +1329,15 @@ fn apply_factory_in_tx(
         | FactoryBody::HostSession(HostSession { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
-        FactoryBody::Held(_) | FactoryBody::Turn(_) | FactoryBody::ManualWorkspace(_) => {}
+        FactoryBody::Held(_)
+        | FactoryBody::Turn(_)
+        | FactoryBody::ManualWorkspace(_)
+        | FactoryBody::Account(_) => {}
     }
     match &record.body {
         FactoryBody::HostSession(HostSession { owner, .. })
         | FactoryBody::ManualWorkspace(ManualWorkspace { owner, .. })
+        | FactoryBody::Account(AccountRecord { owner, .. })
             if *owner != record.owner =>
         {
             return Ok(Applied::NotOwner);
@@ -2161,6 +2182,202 @@ mod host_sessions {
             store.apply_factory(&workspace(owner, 1), owner).unwrap(),
             Applied::Stored
         );
+    }
+}
+
+#[cfg(test)]
+mod accounts {
+    use foundry_proto::factory::{
+        AccountRecord, AccountStatus, FactoryBody, FactoryRecord, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::{AccountId, MachineId};
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn account(owner: MachineId, id: AccountId, email: &str) -> AccountRecord {
+        AccountRecord {
+            id,
+            owner,
+            provider: Provider::Claude,
+            identity: IdentityKey::new("org-1", email),
+            email: email.into(),
+            plan: Plan::default(),
+            directory: "/home/tom/.foundry/accounts/a".into(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    fn record(owner: MachineId, version: u64, account: AccountRecord) -> FactoryRecord {
+        FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::Account(account),
+        }
+    }
+
+    #[test]
+    fn a_newer_version_replaces_the_old_and_an_older_or_equal_one_is_stale() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let id = AccountId::random();
+        let first = record(owner, 2, account(owner, id, "a@x.io"));
+        assert_eq!(store.apply_factory(&first, owner).unwrap(), Applied::Stored);
+        let newer = record(owner, 3, account(owner, id, "b@x.io"));
+        assert_eq!(store.apply_factory(&newer, owner).unwrap(), Applied::Stored);
+        assert_eq!(store.apply_factory(&newer, owner).unwrap(), Applied::Stale);
+        assert_eq!(store.apply_factory(&first, owner).unwrap(), Applied::Stale);
+        let held = store.accounts().unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].email, "b@x.io");
+    }
+
+    #[test]
+    fn a_record_whose_body_names_another_owner_is_refused() {
+        let (_dir, mut store) = open();
+        let (writer, named) = (MachineId::random(), MachineId::random());
+        let naming_another = record(writer, 1, account(named, AccountId::random(), "a@x.io"));
+        assert_eq!(
+            store.apply_factory(&naming_another, writer).unwrap(),
+            Applied::NotOwner
+        );
+        assert!(store.accounts().unwrap().is_empty());
+        assert!(store.factory_versions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn another_machines_record_under_a_held_key_is_refused() {
+        let (_dir, mut store) = open();
+        let (mine, theirs) = (MachineId::random(), MachineId::random());
+        let id = AccountId::random();
+        assert_eq!(
+            store
+                .apply_factory(&record(mine, 1, account(mine, id, "a@x.io")), mine)
+                .unwrap(),
+            Applied::Stored
+        );
+        assert_eq!(
+            store
+                .apply_factory(&record(theirs, 9, account(theirs, id, "z@x.io")), theirs)
+                .unwrap(),
+            Applied::NotOwner
+        );
+        assert_eq!(store.accounts().unwrap()[0].email, "a@x.io");
+    }
+
+    #[test]
+    fn accounts_lists_every_machines_newest_records_by_owner_then_id() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let mut expected = Vec::new();
+        for (owner, version) in [(a, 1), (b, 4), (a, 2)] {
+            let mine = account(owner, AccountId::random(), "x@x.io");
+            store
+                .apply_factory(&record(owner, version, mine.clone()), owner)
+                .unwrap();
+            expected.push(mine);
+        }
+        let id = expected[0].id;
+        store
+            .apply_factory(&record(a, 5, account(a, id, "newest@x.io")), a)
+            .unwrap();
+        expected[0].email = "newest@x.io".into();
+        expected[0].identity = IdentityKey::new("org-1", "newest@x.io");
+        expected.sort_by_key(|account| (account.owner, account.id));
+        assert_eq!(store.accounts().unwrap(), expected);
+    }
+
+    #[test]
+    fn an_account_row_this_build_cannot_read_is_left_out_and_the_others_are_listed() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let (kept, spoiled) = (AccountId::random(), AccountId::random());
+        let readable = account(owner, kept, "kept@x.io");
+        store
+            .apply_factory(&record(owner, 1, readable.clone()), owner)
+            .unwrap();
+        store
+            .apply_factory(
+                &record(owner, 2, account(owner, spoiled, "gone@x.io")),
+                owner,
+            )
+            .unwrap();
+        let changed = store
+            .db
+            .conn()
+            .execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'account' AND id = ?1",
+                rusqlite::params![spoiled.to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert_eq!(store.accounts().unwrap(), vec![readable.clone()]);
+        assert_eq!(store.accounts().unwrap(), vec![readable]);
+    }
+
+    #[test]
+    fn an_unreadable_account_row_read_before_the_others_is_warned_of_once_and_they_are_listed() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let mut ids = [
+            AccountId::random(),
+            AccountId::random(),
+            AccountId::random(),
+        ];
+        ids.sort_by_key(ToString::to_string);
+        let [spoiled, low, high] = ids;
+        store
+            .apply_factory(
+                &record(owner, 1, account(owner, spoiled, "gone@x.io")),
+                owner,
+            )
+            .unwrap();
+        let mut readable = Vec::new();
+        for (version, id, email) in [(2, high, "b@x.io"), (3, low, "a@x.io")] {
+            let kept = account(owner, id, email);
+            store
+                .apply_factory(&record(owner, version, kept.clone()), owner)
+                .unwrap();
+            readable.push(kept);
+        }
+        readable.sort_by_key(|account| (account.owner, account.id));
+        store
+            .db
+            .conn()
+            .execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'account' AND id = ?1",
+                rusqlite::params![spoiled.to_string()],
+            )
+            .unwrap();
+        let first: String = store
+            .db
+            .conn()
+            .query_row(
+                "SELECT id FROM factory_records WHERE kind = 'account'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(first, spoiled.to_string());
+
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        assert_eq!(store.accounts().unwrap(), readable);
+        assert_eq!(store.accounts().unwrap(), readable);
+        drop(_capture);
+
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains(&spoiled.to_string()), "{warnings:?}");
     }
 }
 
