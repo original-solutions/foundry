@@ -6617,7 +6617,7 @@ mod unsettle {
     }
 
     #[tokio::test]
-    async fn a_session_whose_workspace_was_archived_is_409_and_kept() {
+    async fn a_session_whose_archived_workspace_cannot_be_restored_is_409_and_kept() {
         let daemon = Daemon::new(TURN).await;
         let project = daemon.project();
         let workspace = daemon.create_workspace(project, "archived").await;
@@ -6631,14 +6631,18 @@ mod unsettle {
         assert_eq!(reply.status, 204, "{}", reply.body);
         let id = ended(&daemon, workspace, written_transcript(&daemon));
         let before = session_record(&daemon, id);
+        let archived = daemon.store.lock().unwrap().workspace(workspace).unwrap();
 
         let reply = unsettle(&daemon, id).await;
         assert_eq!(reply.status, 409, "{}", reply.body);
         assert_eq!(
             reply.json(),
-            serde_json::json!({"error": "The workspace was archived"})
+            serde_json::json!({"error": "The session's folder is neither the workspace's folder nor its old branch-named folder"})
         );
         assert_eq!(session_record(&daemon, id), before);
+        let after = daemon.store.lock().unwrap().workspace(workspace).unwrap();
+        assert!(after.as_ref().is_some_and(|r| r.deleted));
+        assert_eq!(after, archived);
     }
 
     #[tokio::test]
