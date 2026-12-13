@@ -57,6 +57,8 @@ describe("PhoneNav", () => {
 
   it.each([
     ["/", "Flow"],
+    ["/factory", "Flow"],
+    ["/settingsx", "Flow"],
     ["/terminals/t1", null],
     ["/machines", "Machines"],
     ["/settings", "Settings"],

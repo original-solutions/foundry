@@ -4,6 +4,7 @@ import { type FlowNeeds, needsMark } from "./flow/FlowTopBar";
 import { offlineCount } from "./fleet";
 import { useFleetView } from "./FleetView";
 import { BoardIcon, MachinesIcon } from "./icons";
+import { useOnFlow } from "./routing";
 import { SettingsIcon } from "./ThemeButton";
 
 const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors";
@@ -11,13 +12,14 @@ const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] 
 export function PhoneNav({ needs }: { needs: FlowNeeds }) {
   const { machines, stale } = useFleetView();
   const path = useRouterState({ select: (s) => s.location.pathname });
+  const onFlow = useOnFlow();
   const offline = offlineCount(machines);
   return (
     <nav aria-label="Home" data-fleet data-stale={stale || undefined} className="grid shrink-0 grid-cols-3 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
       <Tab
         to="/"
         name="Flow"
-        on={path === "/"}
+        on={onFlow}
         icon={<BoardIcon />}
         words={needs.words}
         mark={
@@ -31,12 +33,12 @@ export function PhoneNav({ needs }: { needs: FlowNeeds }) {
       <Tab
         to="/machines"
         name="Machines"
-        on={path.startsWith("/machines")}
+        on={!onFlow && path.startsWith("/machines")}
         icon={<MachinesIcon />}
         words={offline > 0 ? `${offline} offline` : undefined}
         mark={offline > 0 && <span aria-hidden="true" className="absolute -top-0.5 -right-1.5 size-2 rounded-full bg-red-400" />}
       />
-      <Tab to="/settings" name="Settings" on={path.startsWith("/settings")} icon={<SettingsIcon />} />
+      <Tab to="/settings" name="Settings" on={!onFlow && path.startsWith("/settings")} icon={<SettingsIcon />} />
     </nav>
   );
 }

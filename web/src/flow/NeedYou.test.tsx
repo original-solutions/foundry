@@ -543,6 +543,15 @@ describe("flow link badge off the board", () => {
     expect(link.textContent).toBe("Flow");
   });
 
+  it.each(["/factory", "/shipping", "/settingsx"])("shows no badge on %s, a path no route knows, where the board shows", async (path) => {
+    await showBarAt(path, [machineWith([idleWorkspace("w1"), idleWorkspace("w2")])]);
+    const link = await screen.findByRole("link", { name: "Flow, 2 need you" });
+    expect(badgeOf(link)).toBeNull();
+    expect(link.className.split(/\s+/)).toContain("font-semibold");
+    expect(screen.getByRole("link", { name: "Settings" }).className.split(/\s+/)).not.toContain("font-semibold");
+    expect(screen.getByRole("link", { name: "Machines" }).className.split(/\s+/)).not.toContain("font-semibold");
+  });
+
   it("takes the Flow link and the Foundry mark to /", async () => {
     await showBarAt("/machines", [machineWith([])]);
     await waitFor(() => expect(screen.getByRole("link", { name: "Flow" })).toBeDefined());

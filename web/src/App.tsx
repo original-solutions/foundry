@@ -12,7 +12,7 @@ import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
 import { NewSession } from "./NewSession";
 import { NewTask } from "./NewTask";
-import { rootSearch } from "./routing";
+import { rootSearch, useOnFlow } from "./routing";
 import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { usePanes } from "./panes";
@@ -121,6 +121,7 @@ function Layout() {
   useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
   const next = upNext(machines, terminalId);
   const needs = useFlowNeeds();
+  const onFlow = useOnFlow();
   const [noneNext, setNoneNext] = useState(0);
   useEffect(() => {
     if (!noneNext) return;
@@ -129,7 +130,7 @@ function Layout() {
   }, [noneNext]);
   useShortcut("j", () => (next ? show(next.next.terminal) : setNoneNext((n) => n + 1)));
   const commands = useCommands({
-    screen: terminalId ? "terminal" : pathname.startsWith("/machines") ? "machines" : pathname.startsWith("/settings") ? "settings" : "board",
+    screen: terminalId ? "terminal" : onFlow ? "board" : pathname.startsWith("/machines") ? "machines" : "settings",
     next,
     onNext: show,
     onCreate: () => openCreate(),
@@ -223,7 +224,7 @@ function Layout() {
                           {located && needsYouIn(located.glyph, located.workspace.factory) ? "Nothing else needs you" : "Nothing needs you"}
                         </p>
                       )}
-                      {pathname === "/" && <WaitingList />}
+                      {onFlow && <WaitingList />}
                     </div>
                   </div>
                   {!terminalId && (

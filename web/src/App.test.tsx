@@ -509,6 +509,23 @@ describe("App", () => {
       await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/placements/r1/cancel"))).toBe(true));
     });
 
+    it("floats the waiting list over the Flow page an old /factory link lands on", async () => {
+      const { calls } = daemonActions(waitingAre(held));
+      const router = await open("/factory", live);
+      expect(router.state.location.pathname).toBe("/factory");
+      const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
+      fireEvent.click(within(waiting).getByRole("button", { name: "Cancel docs" }));
+      await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/placements/r1/cancel"))).toBe(true));
+    });
+
+    it("marks Flow as the palette's current view on a path no route knows, a near-miss of /settings included", async () => {
+      await open("/settingsx", live);
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      const views = within(await screen.findByRole("dialog", { name: "Jump to" })).getByRole("navigation", { name: "Views" });
+      expect(within(views).getByRole("button", { name: "Flow" }).getAttribute("aria-current")).toBe("page");
+      expect(within(views).getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBeNull();
+    });
+
     it("lets a failed request be dismissed from the Flow page", async () => {
       const { calls } = daemonActions(waitingAre({ ...held, state: "failed", error: "no machine has docs" }));
       await open("/", live);

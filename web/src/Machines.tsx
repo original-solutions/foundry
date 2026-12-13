@@ -236,8 +236,9 @@ function MachineCard({
 
       <States glyphs={all.map((r) => r.glyph)} />
 
-      <Link to="/" className="mx-4 mt-2 mb-3 self-start text-xs text-sky-300 hover:underline">
-        {`${plural(machine.workspaces.length, "workspace")} · ${plural(sessions, "session")}`}
+      <p className="mx-4 mt-2 text-xs text-neutral-400">{`${plural(machine.workspaces.length, "workspace")} · ${plural(sessions, "session")}`}</p>
+      <Link to="/" className="mx-4 mt-1 mb-3 self-start text-xs text-sky-300 hover:underline">
+        Open the Flow board
       </Link>
     </article>
   );
