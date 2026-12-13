@@ -299,10 +299,10 @@ use super::round::{
 };
 use super::start::FIRST_PROMPT_COUNT;
 use super::{
-    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
+    ActionPayload, Closing, Forward, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, finish_decision, go_stuck,
-    moved_on_by_closing, pending_send, progress_from, recorded_decision, recorded_reason,
-    session_id, workspace_id,
+    moved_on_by_closing, pending_forward, progress_from, recorded_decision, recorded_reason,
+    session_id, settle_send, workspace_id,
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
@@ -437,7 +437,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     if decided {
         return skip(Skip::Relaunching);
     }
-    let (Some(thread), Some(first)) = (&seen.thread_id, events.first()) else {
+    let (Some(thread), Some(first)) = (seen.thread_id.clone(), events.first()) else {
         return skip(Skip::NoSession);
     };
     // `state_changed` is the commit marker, so a stuck decision or posted questions without it
@@ -450,6 +450,21 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         || seen.questions_posted
     {
         return skip(Skip::NotBuilding);
+    }
+    let mut seen = seen;
+    let mut pending = pending_forward(&seen);
+    if let Some(key) = &pending
+        && (seen.owed_send().is_some() || seen.pr_reported || super::gating::gate_running(&events))
+    {
+        settle_send(
+            ctx,
+            run,
+            CauseStep::Forward,
+            &mut seen,
+            session_id(&thread)?,
+            key,
+        )?;
+        pending = None;
     }
     // The gate infers that a send-back reached the session from what the session did after it,
     // so a message waits until the gate has sent the failure and recorded it.
@@ -466,6 +481,9 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         }
         Closing::OwnMerge(_) => return skip(Skip::PrMerged),
     }
+    if seen.pr_reported || super::gating::gate_running(&events) {
+        return skip(Skip::NotBuilding);
+    }
     let issue = run.issue();
     // The issue's `updatedAt` in the snapshot: while it stays where the last read that found
     // nothing new saw it, nothing new has come.
@@ -477,7 +495,8 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         skipped: None,
         held_back,
     };
-    if let Some(updated_at) = &watched
+    if pending.is_none()
+        && let Some(updated_at) = &watched
         && ctx.reads().activity_holds(run, updated_at, now)
     {
         return Ok(done(0, false, false));
@@ -505,7 +524,30 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
             .chain(drops.iter().map(|dropped| drop_notice(ctx, issue, dropped)))
             .collect()
     };
-    if comments.is_empty() && body_edit.is_none() {
+    // The comments in order, then the edit; but a message whose send may have been typed and is
+    // not known typed goes first, since no other goes before it is known.
+    let mut queue: Vec<Outgoing<'_>> = comments.iter().map(Outgoing::Comment).collect();
+    queue.extend(body_edit.as_ref().map(Outgoing::Edit));
+    if let Some(key) = pending.take() {
+        match queue.iter().position(|item| item.key() == key) {
+            Some(at) => {
+                let item = queue.remove(at);
+                queue.insert(0, item);
+                pending = Some(key);
+            }
+            None => {
+                settle_send(
+                    ctx,
+                    run,
+                    CauseStep::Forward,
+                    &mut seen,
+                    session_id(&thread)?,
+                    &key,
+                )?;
+            }
+        }
+    }
+    if queue.is_empty() {
         tell_issue(ctx, run, &notices(Vec::new()))?;
         if let Some(updated_at) = &watched {
             ctx.reads().keep_activity(run, updated_at, now);
@@ -514,7 +556,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     // Something is to be sent: to a session the fleet shows, and only when it can take a
     // message now.
-    let session = session_id(thread)?;
+    let session = session_id(&thread)?;
     if ctx.view.session_state(session).is_none() {
         return skip(Skip::SessionGone);
     }
@@ -525,16 +567,6 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     let mut at = progress_from(run, CauseStep::Forward, &seen, State::Building);
     let mut refused: Vec<Notice> = Vec::new();
     let (mut sent, mut edit_sent, mut held_back) = (0, false, false);
-    // The comments in order, then the edit; but a message whose send may have been typed and is
-    // not known typed goes first, since no other goes before it is known.
-    let mut queue: Vec<Outgoing<'_>> = comments.iter().map(Outgoing::Comment).collect();
-    queue.extend(body_edit.as_ref().map(Outgoing::Edit));
-    if let Some(pending) = pending_send(&seen, "")
-        && let Some(at) = queue.iter().position(|item| item.key() == pending)
-    {
-        let item = queue.remove(at);
-        queue.insert(0, item);
-    }
     // One message goes in per pass: the count of prompts the next send is guarded by is read
     // from the fleet, which shows it a pass later.
     for item in queue {
@@ -591,23 +623,37 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                 }
                 break;
             }
-            Sent::Refused => refused.push(match item {
-                Outgoing::Comment(comment) => drop_notice(
-                    ctx,
-                    issue,
-                    &Dropped {
-                        id: comment.id.clone(),
-                        reason: None,
+            Sent::Refused => {
+                if pending.as_deref() == Some(item.key().as_str())
+                    && settle_send(
+                        ctx,
+                        run,
+                        CauseStep::Forward,
+                        &mut at.seen,
+                        session,
+                        &item.key(),
+                    )?
+                {
+                    continue;
+                }
+                refused.push(match item {
+                    Outgoing::Comment(comment) => drop_notice(
+                        ctx,
+                        issue,
+                        &Dropped {
+                            id: comment.id.clone(),
+                            reason: None,
+                        },
+                    ),
+                    Outgoing::Edit(edit) => Notice {
+                        body: messages::REFUSED_BODY_EDIT.into(),
+                        step: Step::BodyEditDropped {
+                            edited_at: edit.edited_at.clone(),
+                        },
+                        reason: "body-edit-dropped",
                     },
-                ),
-                Outgoing::Edit(edit) => Notice {
-                    body: messages::REFUSED_BODY_EDIT.into(),
-                    step: Step::BodyEditDropped {
-                        edited_at: edit.edited_at.clone(),
-                    },
-                    reason: "body-edit-dropped",
-                },
-            }),
+                });
+            }
             Sent::Later => {
                 held_back = true;
                 break;
@@ -630,15 +676,8 @@ impl Outgoing<'_> {
     /// The key `send_once` knows the message by.
     fn key(&self) -> String {
         match self {
-            Outgoing::Comment(comment) => format!("forward-comment {}", comment.id),
-            Outgoing::Edit(edit) => {
-                format!(
-                    "forward-body-edit {}",
-                    Step::BodyEditForwarded {
-                        edited_at: edit.edited_at.clone(),
-                    }
-                )
-            }
+            Outgoing::Comment(comment) => Forward::Comment(comment.id.clone()).key(),
+            Outgoing::Edit(edit) => Forward::BodyEdit(edit.edited_at.clone()).key(),
         }
     }
 }
@@ -1119,6 +1158,7 @@ fn read_and_decide(
     let generation = ctx.held()?;
     let now = clock_ms(ctx);
     let log = ReadLog::read(events);
+    let mut early = None;
     if !log.due(generation, now, ctx.settings.fleet.feedback_seconds) {
         // A read that found feedback for a round that could not start is not made again before
         // it is due: the slot and the placement are looked at, with no call to GitHub, and the
@@ -1126,8 +1166,9 @@ fn read_and_decide(
         if !log.found {
             return Ok(FeedbackStep::None);
         }
-        if let Some(reason) = cannot_start(ctx, shared, slots, reserved) {
-            return Ok(FeedbackStep::Waiting { reason });
+        match room_to_start(ctx, shared, slots, reserved) {
+            Ok(target) => early = Some(target),
+            Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
     }
     let since = second_before(since_ms);
@@ -1148,10 +1189,13 @@ fn read_and_decide(
     }
     // A round that cannot start writes the read's step and nothing else: the items are not
     // kept, and are read again when the next read is due or a slot and a machine are free.
-    if let Some(reason) = cannot_start(ctx, shared, slots, reserved) {
-        record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
-        return Ok(FeedbackStep::Waiting { reason });
-    }
+    let placed = match early.map_or_else(|| room_to_start(ctx, shared, slots, reserved), Ok) {
+        Ok(placed) => placed,
+        Err(reason) => {
+            record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
+            return Ok(FeedbackStep::Waiting { reason });
+        }
+    };
     record_read(ctx, run, generation, now, None)?;
 
     let issue = run.issue();
@@ -1180,7 +1224,11 @@ fn read_and_decide(
         };
         return stuck(ctx, run, &mut at, STUCK_BRANCH, stop);
     }
-    let Ok(target) = placing::place_run(ctx.view, shared, &ctx.project.login, reserved) else {
+    let placed = match placed {
+        Target::Host(_) => Ok(placed),
+        Target::Machine(_) => place_round(ctx, shared, reserved),
+    };
+    let Ok(target) = placed else {
         return Ok(FeedbackStep::Waiting {
             reason: NO_MACHINE.into(),
         });
@@ -1232,25 +1280,35 @@ fn read_and_decide(
     })
 }
 
-/// Why a round cannot start now: no run slot is free, or placement has no machine for its
-/// session. Nothing is taken and nothing is reserved.
-fn cannot_start(
+/// Where a round could start now, or why it cannot: no run slot is free, or placement has no
+/// machine for its session. Nothing is taken and nothing is reserved.
+fn room_to_start(
     ctx: &RunContext<'_>,
     shared: &SharedSettings,
     slots: &Slots,
     reserved: &Reserved,
-) -> Option<String> {
+) -> Result<Target, String> {
     if slots.runs_free == 0 {
-        return Some(NO_SLOT.into());
+        return Err(NO_SLOT.into());
     }
-    placing::place_run(
-        ctx.view,
-        shared,
-        &ctx.project.login,
-        &mut reserved.counting(),
-    )
-    .err()
-    .map(|reasons| waiting_reason(&reasons))
+    place_round(ctx, shared, &mut reserved.counting()).map_err(|reasons| waiting_reason(&reasons))
+}
+
+fn place_round(
+    ctx: &RunContext<'_>,
+    shared: &SharedSettings,
+    reserved: &mut Reserved<'_>,
+) -> Result<Target, Vec<String>> {
+    let Some(kind) = ctx.project.host else {
+        return placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
+    };
+    if !ctx.view.online(Target::Host(kind)) {
+        return Err(vec![format!("host {kind} does not answer")]);
+    }
+    let host = ctx.host().map_err(|error| vec![error.to_string()])?;
+    host.map_or(Ok(()), |host| host.room(false))
+        .map_err(|why| vec![why])?;
+    Ok(Target::Host(kind))
 }
 
 fn waiting_reason(reasons: &[String]) -> String {
@@ -1587,7 +1645,7 @@ fn launch_round(
     let target = match round.target {
         Some(target) => target,
         None => {
-            let target = match placing::place_run(ctx.view, shared, &ctx.project.login, reserved) {
+            let target = match place_round(ctx, shared, reserved) {
                 Ok(target) => target,
                 Err(reasons) => {
                     return Ok(FeedbackStep::Waiting {
@@ -1666,7 +1724,7 @@ fn launch_round(
     )?;
     match step {
         RoundStep::GivenUp => {
-            let next = placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
+            let next = place_round(ctx, shared, reserved);
             match next {
                 Ok(target) => {
                     note_step(
@@ -1734,6 +1792,7 @@ mod tests {
     use foundry_proto::state::{SessionState, TerminalState};
     use serde_json::{Value, json};
 
+    use super::super::pending_send;
     use super::super::progress::{UNREACHABLE_FOR, read_progress};
     use super::super::testing::*;
     use super::*;
@@ -7434,6 +7493,618 @@ mod tests {
                 assert_eq!(log.last, None, "{text:?}");
                 assert!(!log.found, "{text:?}");
                 assert_eq!(log.clean, None, "{text:?}");
+            }
+        }
+    }
+
+    mod feedback_recovery_gaps {
+        use foundry_proto::factory::HostKind;
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::record::Workspace;
+
+        use super::*;
+        use crate::factory::worker::{HostSource, HostedView};
+
+        struct Host {
+            online: bool,
+            workspaces: Vec<Record<Workspace>>,
+        }
+
+        impl Host {
+            fn up() -> Self {
+                Host {
+                    online: true,
+                    workspaces: Vec::new(),
+                }
+            }
+        }
+
+        impl HostSource for Host {
+            fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
+                self.workspaces
+                    .iter()
+                    .filter(|record| record.body.project == project && record.body.name == name)
+                    .collect()
+            }
+
+            fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+                None
+            }
+
+            fn online(&self) -> bool {
+                self.online
+            }
+
+            fn unreachable_for(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        fn on_host<'a>(world: &'a World, view: &'a HostedView<'a>) -> RunContext<'a> {
+            RunContext {
+                calls: Calls::new(
+                    &world.rig.tracker,
+                    &world.rig.worker,
+                    world.rig.guard.as_ref(),
+                ),
+                view,
+                ledger: &world.rig.ledger,
+                project: &world.rig.project,
+                config: &world.rig.config,
+                settings: &world.rig.settings,
+                clock: &world.rig.clock,
+                snapshot: world.rig.snapshot.clone(),
+                reads: world.rig.reads.clone(),
+            }
+        }
+
+        fn on_vims(world: &World, host: &Host) -> Result<FeedbackStep, RunError> {
+            let view = HostedView {
+                fleet: &world.rig.view,
+                host: Some((HostKind::Vims, host)),
+            };
+            advance(
+                &on_host(world, &view),
+                &world.run,
+                &shared(),
+                &mut slots(1),
+                &mut Reserved::default(),
+            )
+        }
+
+        fn vims_world() -> World {
+            let mut world = World::reviewed();
+            world.rig.project.host = Some(HostKind::Vims);
+            world
+        }
+
+        fn round_in_setup() -> World {
+            let mut world = World::reviewed();
+            world.rig.worker.on_create(Ok(fresh()));
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = round_view();
+            world
+        }
+
+        fn machine_gone_view() -> StoreView {
+            StoreView::builder()
+                .unreachable(m1(), UNREACHABLE_FOR)
+                .sample(sample(m1(), 0))
+                .held(
+                    m1(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                    w.branch = BRANCH.into();
+                    w.setup = Some(setup_terminal());
+                }))
+                .terminal(terminal_record(TerminalState::Exited, Some(0)))
+                .build()
+        }
+
+        fn sends(world: &World) -> usize {
+            world
+                .rig
+                .worker
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, Call::Send { .. }))
+                .count()
+        }
+
+        fn ended_sessions(world: &World) -> bool {
+            world
+                .rig
+                .worker
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::EndSessions { .. }))
+        }
+
+        #[test]
+        fn a_reported_pull_request_holds_instructor_comments_back() {
+            let world = forwarding();
+            instructor_activity(&world);
+            world.rig.write(
+                &world.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            allow(&world, 2);
+            assert_eq!(forward_in(&world), skipped(Skip::NotBuilding));
+            assert_eq!(sends(&world), 0);
+        }
+
+        #[test]
+        fn a_running_gate_holds_instructor_comments_back() {
+            let world = forwarding();
+            instructor_activity(&world);
+            world.rig.step(
+                &world.run,
+                &format!("gate-requested 1 1 {HEAD} {HEAD} {}", Target::Machine(m1())),
+            );
+            allow(&world, 2);
+            assert_eq!(forward_in(&world), skipped(Skip::NotBuilding));
+            assert_eq!(sends(&world), 0);
+        }
+
+        fn a_failed_send_of_comment_101(world: &World) {
+            script(world, vec![bare_comment("101", "tom", "one")], None);
+            world.rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: None,
+            }));
+            assert!(forward(&world.ctx(), &world.run).is_err());
+            assert_eq!(pending_send(&world.seen(), ""), Some("forward-comment 101"));
+        }
+
+        #[test]
+        fn a_pending_send_of_a_deleted_comment_that_never_landed_is_settled_refused() {
+            let world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            script(&world, vec![bare_comment("102", "tom", "two")], None);
+            allow(&world, 1);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(forwarded_ids(&world), ["102"]);
+            assert!(
+                world
+                    .steps()
+                    .contains(&"send-refused forward-comment 101".to_owned())
+            );
+            assert_eq!(pending_send(&world.seen(), ""), None);
+        }
+
+        #[test]
+        fn a_pending_send_of_a_deleted_comment_the_session_counted_is_settled_typed() {
+            let mut world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            world.rig.view = building_view(SessionState::Idle, Some((1, 2)));
+            script(&world, vec![bare_comment("102", "tom", "two")], None);
+            allow(&world, 1);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(forwarded_ids(&world), ["101", "102"]);
+            assert!(
+                world
+                    .steps()
+                    .contains(&"send-typed forward-comment 101".to_owned())
+            );
+            assert_eq!(pending_send(&world.seen(), ""), None);
+        }
+
+        fn settled_refused(world: &World) -> bool {
+            world
+                .steps()
+                .contains(&"send-refused forward-comment 101".to_owned())
+                && pending_send(&world.seen(), "").is_none()
+        }
+
+        #[test]
+        fn a_pending_send_is_settled_when_the_run_stops_taking_comments() {
+            for held in ["pr", "gate", "send-back"] {
+                let world = forwarding();
+                a_failed_send_of_comment_101(&world);
+                match held {
+                    "pr" => world.rig.write(
+                        &world.run,
+                        Event::PrOpened {
+                            pr: 12,
+                            url: URL12.into(),
+                        },
+                    ),
+                    "gate" => world.rig.step(
+                        &world.run,
+                        &format!("gate-requested 1 1 {HEAD} {HEAD} {}", Target::Machine(m1())),
+                    ),
+                    _ => world.rig.step(&world.run, "gate-sending 1 1"),
+                }
+                assert!(forward_in(&world).skipped.is_some(), "{held}");
+                assert!(settled_refused(&world), "{held}: {:?}", world.steps());
+                assert_eq!(sends(&world), 1, "{held}");
+            }
+        }
+
+        #[test]
+        fn a_pending_send_the_session_counted_is_forwarded_when_the_run_stops_taking_comments() {
+            let mut world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            world.rig.view = building_view(SessionState::Idle, Some((1, 2)));
+            world.rig.write(
+                &world.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            assert!(forward_in(&world).skipped.is_some());
+            assert_eq!(forwarded_ids(&world), ["101"]);
+            assert!(world.seen().forwarded.contains("101"));
+            assert_eq!(pending_send(&world.seen(), ""), None);
+        }
+
+        #[test]
+        fn a_pending_send_of_a_deleted_comment_is_settled_when_nothing_else_is_queued() {
+            let world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            script(&world, Vec::new(), None);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert!(settled_refused(&world), "{:?}", world.steps());
+        }
+
+        #[test]
+        fn a_pending_send_is_settled_while_the_issue_activity_is_held() {
+            let mut world = forwarding();
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            a_failed_send_of_comment_101(&world);
+            world
+                .ctx()
+                .reads()
+                .keep_activity(&world.run, UPDATED, world.ctx().clock.now());
+            script(&world, Vec::new(), None);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert!(settled_refused(&world), "{:?}", world.steps());
+        }
+
+        #[test]
+        fn a_pending_send_of_another_kind_is_left_to_its_owner() {
+            let world = forwarding();
+            world
+                .rig
+                .step(&world.run, "send-intent result-line-reminder 1 1");
+            script(&world, vec![bare_comment("102", "tom", "two")], None);
+            allow(&world, 1);
+            let _ = forward(&world.ctx(), &world.run);
+            assert!(
+                !world
+                    .steps()
+                    .iter()
+                    .any(|step| step.starts_with("send-refused result-line-reminder"))
+            );
+            assert_eq!(
+                pending_send(&world.seen(), ""),
+                Some("result-line-reminder 1")
+            );
+            assert_eq!(sends(&world), 0);
+        }
+
+        #[test]
+        fn a_retry_refused_after_the_session_counted_it_drops_nothing() {
+            let mut world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            world.rig.view = building_view(SessionState::Idle, Some((1, 2)));
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
+            allow(&world, 1);
+            let _ = forward(&world.ctx(), &world.run);
+            assert!(
+                world.steps_of("comment-dropped").is_empty(),
+                "{:?}",
+                world.steps()
+            );
+        }
+
+        #[test]
+        fn a_pending_send_whose_retry_is_refused_does_not_hold_the_next_comment() {
+            let world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            script(
+                &world,
+                vec![
+                    bare_comment("101", "tom", "one"),
+                    bare_comment("102", "tom", "two"),
+                ],
+                None,
+            );
+            world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
+            allow(&world, 1);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(forwarded_ids(&world), ["102"]);
+            assert_eq!(pending_send(&world.seen(), ""), None);
+        }
+
+        #[test]
+        fn a_closed_issue_ends_a_round_whose_machine_is_gone() {
+            let mut world = round_in_setup();
+            world.rig.view = machine_gone_view();
+            world
+                .rig
+                .worker
+                .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
+            world.set_closed(true);
+            assert_eq!(world.try_go().unwrap(), FeedbackStep::Abandoned);
+            assert!(world.rig.finished(&world.run));
+            assert!(!ended_sessions(&world));
+        }
+
+        #[test]
+        fn a_merge_ends_a_round_whose_machine_is_gone() {
+            for closed in [false, true] {
+                let mut world = round_in_setup();
+                world.rig.view = machine_gone_view();
+                world
+                    .rig
+                    .worker
+                    .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
+                world
+                    .rig
+                    .fake
+                    .set_pull(REPO, pull("MERGED", false, BRANCH, "main"));
+                world.set_closed(closed);
+                assert_eq!(world.try_go().unwrap(), FeedbackStep::Ended, "{closed}");
+                assert!(world.rig.finished(&world.run), "{closed}");
+                assert!(!ended_sessions(&world), "{closed}");
+            }
+        }
+
+        #[test]
+        fn a_failed_setup_goes_stuck_when_the_round_machine_is_gone() {
+            let mut world = round_in_setup();
+            world.rig.view = machine_gone_view();
+            world
+                .rig
+                .worker
+                .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
+            world.rig.step(
+                &world.run,
+                &format!(
+                    "stuck-stop {{\"code\":\"{STUCK_SETUP}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}"
+                ),
+            );
+            assert!(matches!(
+                world.try_go().unwrap(),
+                FeedbackStep::Stuck { .. }
+            ));
+            assert!(!ended_sessions(&world));
+        }
+
+        #[test]
+        fn a_failed_setup_ends_the_round_session_while_the_round_machine_answers() {
+            let world = round_in_setup();
+            world.rig.step(
+                &world.run,
+                &format!(
+                    "stuck-stop {{\"code\":\"{STUCK_SETUP}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}"
+                ),
+            );
+            assert!(matches!(
+                world.try_go().unwrap(),
+                FeedbackStep::Stuck { .. }
+            ));
+            assert!(
+                world
+                    .rig
+                    .worker
+                    .calls()
+                    .contains(&Call::EndSessions { workspace: fresh() })
+            );
+        }
+
+        #[test]
+        fn a_project_on_a_host_places_its_round_on_the_host() {
+            let world = vims_world();
+            world.rig.worker.takes_hosts().on_create(Ok(fresh()));
+            let host = Host::up();
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            assert!(
+                world
+                    .steps()
+                    .contains(&"feedback-machine 1 vims".to_owned())
+            );
+            on_vims(&world, &host).unwrap();
+            assert!(
+                world
+                    .steps()
+                    .contains(&format!("feedback-workspace 1 {}", fresh()))
+            );
+            assert!(world.rig.worker.calls().iter().any(|call| matches!(
+                call,
+                Call::Create {
+                    target: Target::Host(HostKind::Vims),
+                    ..
+                }
+            )));
+        }
+
+        #[test]
+        fn a_round_whose_host_workspace_is_archived_is_placed_on_the_host_again() {
+            let mut world = vims_world();
+            world.rig.worker.takes_hosts().on_create(Ok(fresh()));
+            let host = Host::up();
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            on_vims(&world, &host).unwrap();
+            world.rig.view = StoreView::builder()
+                .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").gone())
+                .build();
+            assert_eq!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Preparing(Wait::Workspace)
+            );
+            assert_eq!(
+                world.steps_of("feedback-machine"),
+                [
+                    "feedback-machine 1 vims",
+                    "feedback-machine-given-up 1 vims",
+                    "feedback-machine 1 vims"
+                ]
+            );
+        }
+
+        #[test]
+        fn a_round_on_a_host_the_project_has_left_is_an_error_and_creates_nothing() {
+            let mut world = vims_world();
+            world.rig.worker.takes_hosts();
+            assert!(matches!(
+                on_vims(&world, &Host::up()).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            world.rig.project.host = None;
+            assert!(on_vims(&world, &Host::up()).is_err());
+            assert!(world.creates().is_empty());
+        }
+
+        #[test]
+        fn a_project_on_a_host_needs_no_fleet_machine_and_asks_the_host_for_room_once() {
+            let mut world = vims_world();
+            world.rig.view = StoreView::builder().build();
+            assert!(matches!(
+                on_vims(&world, &Host::up()).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            assert_eq!(world.rig.worker.rooms().len(), 1);
+        }
+
+        #[test]
+        fn a_round_that_waited_for_room_on_its_host_asks_the_host_once_when_it_starts() {
+            let world = vims_world();
+            let host = Host::up();
+            world.rig.worker.on_room(Err("no room".into()));
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Waiting { .. }
+            ));
+            assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 found"]);
+            let asked = world.rig.worker.rooms().len();
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            assert_eq!(world.rig.worker.rooms().len(), asked + 1);
+        }
+
+        #[test]
+        fn a_round_on_a_host_takes_the_set_up_workspace_of_its_name_and_creates_none() {
+            let world = vims_world();
+            let host = Host {
+                online: true,
+                workspaces: vec![workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                    w.branch = BRANCH.into();
+                    w.setup = Some(setup_terminal());
+                })],
+            };
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            on_vims(&world, &host).unwrap();
+            assert!(
+                world
+                    .steps()
+                    .contains(&format!("feedback-workspace 1 {}", fresh()))
+            );
+            assert!(
+                !world
+                    .rig
+                    .worker
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, Call::Create { .. }))
+            );
+        }
+
+        #[test]
+        fn a_round_waits_while_its_host_is_offline_or_full() {
+            let world = vims_world();
+            let offline = Host {
+                online: false,
+                workspaces: Vec::new(),
+            };
+            assert!(matches!(
+                on_vims(&world, &offline).unwrap(),
+                FeedbackStep::Waiting { .. }
+            ));
+            assert!(world.steps_of("feedback-machine").is_empty());
+            let full = vims_world();
+            full.rig.worker.on_room(Err("no room".into()));
+            full.rig.worker.on_room(Err("no room".into()));
+            assert!(matches!(
+                on_vims(&full, &Host::up()).unwrap(),
+                FeedbackStep::Waiting { .. }
+            ));
+            assert!(full.steps_of("feedback-machine").is_empty());
+        }
+
+        #[test]
+        fn a_retried_end_of_sessions_records_its_step_once() {
+            let mut world = World::reviewed();
+            world.rig.worker.on_create(Ok(fresh()));
+            world
+                .rig
+                .worker
+                .on_start_session(Err(WorkerError::Unreachable("down".into())));
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = round_view();
+            assert!(world.try_go().is_err());
+            for _ in 0..2 {
+                world
+                    .rig
+                    .worker
+                    .on_end_sessions(Err(WorkerError::Unreachable("down".into())));
+                assert!(world.try_go().is_err());
+            }
+            assert_eq!(world.steps_of("feedback-ending-sessions").len(), 1);
+        }
+
+        #[test]
+        fn an_archived_round_workspace_is_given_up_then_stuck_once_tries_are_spent() {
+            let mut world = round_in_setup();
+            let workspaces = [
+                fresh(),
+                WorkspaceId(uuid::Uuid::from_u128(0xf2)),
+                WorkspaceId(uuid::Uuid::from_u128(0xf3)),
+            ];
+            for (at, workspace) in workspaces.iter().enumerate() {
+                if at > 0 {
+                    world.rig.worker.on_create(Ok(*workspace));
+                    world.rig.view = fleet().build();
+                    assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace), "{at}");
+                }
+                world.rig.view = fleet()
+                    .workspace(workspace_record(m1(), *workspace, "fac/8-1-f1").gone())
+                    .build();
+                let step = world.go();
+                if at + 1 < workspaces.len() {
+                    assert_eq!(step, FeedbackStep::Preparing(Wait::Workspace), "{at}");
+                    assert_eq!(
+                        world.steps_of("feedback-machine-given-up 1").len(),
+                        at + 1,
+                        "{at}"
+                    );
+                } else {
+                    assert!(matches!(step, FeedbackStep::Stuck { .. }), "{step:?}");
+                }
             }
         }
     }

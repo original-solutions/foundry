@@ -790,10 +790,14 @@ pub fn apply_actions(
                 let (Some(thread), Some(send)) = (&at.thread_id, &payload.send) else {
                     return Err(invalid(at, action));
                 };
+                let session = session_id(thread)?;
+                if let Some(forward) = pending_forward(&at.seen) {
+                    settle_send(ctx, &at.run, at.step, &mut at.seen, session, &forward)?;
+                }
                 send_once(
                     ctx,
                     at,
-                    session_id(thread)?,
+                    session,
                     send.message.clone(),
                     &format!("gate-failure {} {}", send.attempt, send.run_ordinal),
                 )?;
@@ -810,36 +814,32 @@ pub fn apply_actions(
                 let (Some(thread), Some(send)) = (&at.thread_id, &payload.forward) else {
                     return Err(invalid(at, action));
                 };
+                let forward = Forward::Comment(comment_id.clone());
                 send_once(
                     ctx,
                     at,
                     session_id(thread)?,
                     send.message.clone(),
-                    &format!("forward-comment {comment_id}"),
+                    &forward.key(),
                 )?;
-                ctx.record(
-                    &at.run,
-                    Event::CommentForwarded {
-                        comment_id: comment_id.clone(),
-                    },
-                    cause,
-                )?;
+                forward.record(ctx, &at.run, &mut at.seen, cause)?;
             }
             Action::ForwardBodyEdit => {
                 let (Some(thread), Some(send)) = (&at.thread_id, &payload.forward) else {
                     return Err(invalid(at, action));
                 };
-                let Some(step) = &send.step else {
+                let Some(Step::BodyEditForwarded { edited_at }) = &send.step else {
                     return Err(invalid(at, action));
                 };
+                let forward = Forward::BodyEdit(edited_at.clone());
                 send_once(
                     ctx,
                     at,
                     session_id(thread)?,
                     send.message.clone(),
-                    &format!("forward-body-edit {step}"),
+                    &forward.key(),
                 )?;
-                ctx.write_step(&at.run, step, cause)?;
+                forward.record(ctx, &at.run, &mut at.seen, cause)?;
             }
             Action::UpdateStatusComment => {
                 let machine = match at.machine.as_deref() {
@@ -876,6 +876,74 @@ pub(super) fn pending_send<'a>(seen: &'a Seen, key: &str) -> Option<&'a str> {
         .iter()
         .find(|(other, sent)| other.as_str() != key && sent.pending())
         .map(|(other, _)| other.as_str())
+}
+
+pub(super) fn pending_forward(seen: &Seen) -> Option<String> {
+    pending_send(seen, "")
+        .filter(|key| key.starts_with("forward-"))
+        .map(str::to_owned)
+}
+
+pub(super) enum Forward {
+    Comment(String),
+    BodyEdit(String),
+}
+
+impl Forward {
+    pub(super) fn key(&self) -> String {
+        match self {
+            Forward::Comment(comment_id) => format!("forward-comment {comment_id}"),
+            Forward::BodyEdit(edited_at) => format!(
+                "forward-body-edit {}",
+                Step::BodyEditForwarded {
+                    edited_at: edited_at.clone(),
+                }
+            ),
+        }
+    }
+
+    fn of_key(key: &str) -> Option<Self> {
+        if let Some(comment_id) = key.strip_prefix("forward-comment ") {
+            return Some(Forward::Comment(comment_id.to_owned()));
+        }
+        match Step::parse(key.strip_prefix("forward-body-edit ")?) {
+            Step::BodyEditForwarded { edited_at } => Some(Forward::BodyEdit(edited_at)),
+            _ => None,
+        }
+    }
+
+    fn record(
+        &self,
+        ctx: &RunContext<'_>,
+        run: &RunId,
+        seen: &mut Seen,
+        cause: &Cause,
+    ) -> Result<(), RunError> {
+        match self {
+            Forward::Comment(comment_id) => {
+                ctx.record(
+                    run,
+                    Event::CommentForwarded {
+                        comment_id: comment_id.clone(),
+                    },
+                    cause,
+                )?;
+                seen.forwarded.insert(comment_id.clone());
+            }
+            Forward::BodyEdit(edited_at) => {
+                ctx.write_step(
+                    run,
+                    &Step::BodyEditForwarded {
+                        edited_at: edited_at.clone(),
+                    },
+                    cause,
+                )?;
+                seen.body_edits.insert(edited_at.clone());
+            }
+        }
+        seen.idle_forward_wait = None;
+        Ok(())
+    }
 }
 
 pub(super) fn settle_pending_sends(
@@ -915,6 +983,47 @@ pub(super) fn record_send_typed(
         },
         &Cause::new(step, "send-typed"),
     )
+}
+
+pub(super) fn record_send_refused(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    step: CauseStep,
+    key: &str,
+) -> Result<(), RunError> {
+    ctx.write_step(
+        run,
+        &Step::SendRefused {
+            key: key.to_owned(),
+        },
+        &Cause::new(step, "send-refused"),
+    )
+}
+
+pub(super) fn settle_send(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    step: CauseStep,
+    seen: &mut Seen,
+    session: SessionId,
+    key: &str,
+) -> Result<bool, RunError> {
+    let (Some(sent), Some(turn)) = (seen.sends.get_mut(key), ctx.view.session_turn(session)) else {
+        return Ok(false);
+    };
+    if turn.prompts > sent.count {
+        record_send_typed(ctx, run, step, key)?;
+        sent.typed = true;
+        if let Some(forward) = Forward::of_key(key) {
+            forward.record(ctx, run, seen, &Cause::new(step, "send-typed"))?;
+        }
+        return Ok(true);
+    }
+    for _ in sent.refused..sent.tries {
+        record_send_refused(ctx, run, step, key)?;
+    }
+    sent.refused = sent.tries;
+    Ok(false)
 }
 
 /// A message sent once to a session that has taken its launch (the launch and its resend by
@@ -974,14 +1083,7 @@ fn send_once(
             },
         )
     };
-    let refused = || {
-        step(
-            "send-refused",
-            Step::SendRefused {
-                key: key.to_owned(),
-            },
-        )
-    };
+    let refused = || record_send_refused(ctx, &at.run, at.step, key);
     let typed = || record_send_typed(ctx, &at.run, at.step, key);
     // A workspace put at rest is woken before anything is sent to its session. The wake checks
     // the lease as the send does, and comes before the intent, so a wake that fails leaves no
@@ -1709,6 +1811,10 @@ pub fn workspace_id(text: &str) -> Result<WorkspaceId, RunError> {
     uuid::Uuid::parse_str(text)
         .map(WorkspaceId)
         .map_err(|_| RunError::Invalid(format!("the ledger's workspace id {text:?} is not an id")))
+}
+
+pub(super) fn not_live(said: &str) -> bool {
+    said.contains("is not a live workspace of this machine")
 }
 
 /// What the run tests share: GitHub in memory, the worker's fake, a ledger in a store of its
@@ -3747,9 +3853,9 @@ mod tests {
             )
         }
 
-        /// One send to a session at a time: while a forward may have typed, a gate failure
-        /// waits for it, naming it, with nothing asked of the worker; so the count the gate
-        /// failure would raise cannot be read as the forward typed.
+        /// One send to a session at a time: while a forward may have typed, a reminder waits
+        /// for it, naming it, with nothing asked of the worker; so the count the reminder would
+        /// raise cannot be read as the forward typed.
         #[test]
         fn a_send_waits_while_another_to_the_session_may_have_typed() {
             let (mut rig, run, payload, actions) = forward_rig(3);
@@ -3758,21 +3864,167 @@ mod tests {
                 prompts: Some(3),
             }));
             assert!(forward(&rig, &run, &payload, &actions).is_err());
-            let (gate, gate_actions) = gate_failure();
-            match forward(&rig, &run, &gate, &gate_actions) {
+            let at = progress(&rig, &run, State::Building);
+            match send_once(
+                &rig.ctx(),
+                &at,
+                session_id(SESSION).unwrap(),
+                payload.forward.clone().unwrap().message,
+                "result-line-reminder 1",
+            ) {
                 Err(RunError::SendPending { key }) => assert_eq!(key, "forward-comment c1"),
                 other => panic!("{other:?}"),
             }
             assert_eq!(send_counts(&rig), vec![Some(3)]);
-            // The forward had not typed: tried again under its count, it is typed now.
             rig.worker.on_send(Ok(3));
             forward(&rig, &run, &payload, &actions).unwrap();
             assert!(rig.names(&run).contains(&"comment_forwarded".to_string()));
             set_prompts(&mut rig, 4);
             rig.worker.on_send(Ok(4));
-            forward(&rig, &run, &gate, &gate_actions).unwrap();
+            let at = progress(&rig, &run, State::Building);
+            send_once(
+                &rig.ctx(),
+                &at,
+                session_id(SESSION).unwrap(),
+                payload.forward.clone().unwrap().message,
+                "result-line-reminder 1",
+            )
+            .unwrap();
             assert_eq!(send_counts(&rig), vec![Some(3), Some(3), Some(4)]);
+        }
+
+        #[test]
+        fn a_gate_failure_settles_a_forward_whose_count_did_not_rise_and_goes() {
+            let (mut rig, run, payload, actions) = forward_rig(3);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: Some(3),
+            }));
+            assert!(forward(&rig, &run, &payload, &actions).is_err());
+            let (gate, gate_actions) = gate_failure();
+            rig.worker.on_send(Ok(3));
+            forward(&rig, &run, &gate, &gate_actions).unwrap();
+            assert_eq!(send_counts(&rig), vec![Some(3), Some(3)]);
             assert!(rig.names(&run).contains(&"gate_sent_back".to_string()));
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(!seen.sends["forward-comment c1"].pending());
+            assert!(!seen.sends["forward-comment c1"].typed);
+            set_prompts(&mut rig, 4);
+            rig.worker.on_send(Ok(4));
+            forward(&rig, &run, &payload, &actions).unwrap();
+            assert_eq!(send_counts(&rig), vec![Some(3), Some(3), Some(4)]);
+        }
+
+        #[test]
+        fn a_gate_failure_settles_a_forward_whose_count_rose_as_typed_and_goes() {
+            let (mut rig, run, payload, actions) = forward_rig(3);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: Some(3),
+            }));
+            assert!(forward(&rig, &run, &payload, &actions).is_err());
+            set_prompts(&mut rig, 4);
+            let (gate, gate_actions) = gate_failure();
+            rig.worker.on_send(Ok(4));
+            forward(&rig, &run, &gate, &gate_actions).unwrap();
+            assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(seen.sends["forward-comment c1"].typed);
+            assert!(seen.forwarded.contains("c1"));
+            forward(&rig, &run, &payload, &actions).unwrap();
+            assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
+        }
+
+        #[test]
+        fn a_gate_failure_records_a_body_edit_whose_count_rose_as_forwarded() {
+            let (mut rig, run, payload, _) = forward_rig(3);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: Some(3),
+            }));
+            let at = progress(&rig, &run, State::Building);
+            assert!(
+                send_once(
+                    &rig.ctx(),
+                    &at,
+                    session_id(SESSION).unwrap(),
+                    payload.forward.clone().unwrap().message,
+                    "forward-body-edit body-edit-forwarded 2026-10-04T10:15:00Z",
+                )
+                .is_err()
+            );
+            set_prompts(&mut rig, 4);
+            let (gate, gate_actions) = gate_failure();
+            rig.worker.on_send(Ok(4));
+            forward(&rig, &run, &gate, &gate_actions).unwrap();
+            assert!(
+                rig.steps(&run)
+                    .contains(&"body-edit-forwarded 2026-10-04T10:15:00Z".to_owned()),
+                "{:?}",
+                rig.steps(&run)
+            );
+            assert!(
+                rig.ctx()
+                    .seen(&run)
+                    .unwrap()
+                    .body_edits
+                    .contains("2026-10-04T10:15:00Z")
+            );
+        }
+
+        #[test]
+        fn a_gate_failure_settles_no_forward_while_the_session_shows_no_turn() {
+            let (mut rig, run, payload, actions) = forward_rig(3);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: Some(3),
+            }));
+            assert!(forward(&rig, &run, &payload, &actions).is_err());
+            rig.view = StoreView::builder().build();
+            let (gate, gate_actions) = gate_failure();
+            assert!(forward(&rig, &run, &gate, &gate_actions).is_err());
+            assert_eq!(send_counts(&rig), vec![Some(3)]);
+            assert!(
+                !rig.steps(&run)
+                    .iter()
+                    .any(|step| step.starts_with("send-refused ")),
+                "{:?}",
+                rig.steps(&run)
+            );
+            assert!(rig.ctx().seen(&run).unwrap().sends["forward-comment c1"].pending());
+        }
+
+        #[test]
+        fn a_gate_failure_waits_for_a_pending_send_that_is_not_a_forward() {
+            let (rig, run, payload, _) = forward_rig(3);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: Some(3),
+            }));
+            let at = progress(&rig, &run, State::Building);
+            assert!(
+                send_once(
+                    &rig.ctx(),
+                    &at,
+                    session_id(SESSION).unwrap(),
+                    payload.forward.clone().unwrap().message,
+                    "result-line-reminder 1",
+                )
+                .is_err()
+            );
+            let (gate, gate_actions) = gate_failure();
+            match forward(&rig, &run, &gate, &gate_actions) {
+                Err(RunError::SendPending { key }) => assert_eq!(key, "result-line-reminder 1"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(send_counts(&rig), vec![Some(3)]);
+            assert!(
+                !rig.steps(&run)
+                    .iter()
+                    .any(|step| step.starts_with("send-refused ")),
+                "{:?}",
+                rig.steps(&run)
+            );
         }
 
         mod send_once_recovery {
@@ -3843,9 +4095,15 @@ mod tests {
                     prompts: Some(3),
                 }));
                 assert!(forward(&rig, &run, &payload, &actions).is_err());
-                let (gate, gate_actions) = gate_failure();
+                let at = progress(&rig, &run, State::Building);
                 assert!(matches!(
-                    forward(&rig, &run, &gate, &gate_actions),
+                    send_once(
+                        &rig.ctx(),
+                        &at,
+                        session_id(SESSION).unwrap(),
+                        payload.forward.clone().unwrap().message,
+                        "result-line-reminder 1",
+                    ),
                     Err(RunError::SendPending { .. })
                 ));
                 assert!(

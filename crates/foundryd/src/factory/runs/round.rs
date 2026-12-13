@@ -96,6 +96,7 @@ pub(super) fn archive_old(
     if let Some(old) = old {
         match ctx.archive(old) {
             Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
+            Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
             Err(error) => return Err(error),
         }
     }
@@ -160,6 +161,60 @@ pub(super) struct RoundLaunch<'a> {
     pub(super) with_launch: Option<(Event, Cause)>,
 }
 
+const WORKSPACE_TRIES: usize = 3;
+
+fn give_up(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    kind: RoundKind,
+    k: u32,
+    target: Target,
+) -> Result<RoundStep, RunError> {
+    note_step(
+        ctx,
+        run,
+        kind,
+        &Step::RoundMachineGivenUp {
+            kind,
+            k,
+            machine: Some(target.to_string()),
+        },
+        kind.machine_given_up().trim_end(),
+    )?;
+    Ok(RoundStep::GivenUp)
+}
+
+fn give_up_archived(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    kind: RoundKind,
+    k: u32,
+    target: Target,
+    id: WorkspaceId,
+) -> Result<RoundStep, RunError> {
+    let tries = events
+        .iter()
+        .filter_map(step_text)
+        .filter(|step| {
+            matches!(Step::parse(step), Step::RoundWorkspace { kind: of, k: round, .. } if of == kind && round == k)
+        })
+        .count();
+    if tries >= WORKSPACE_TRIES {
+        return Ok(RoundStep::Stuck {
+            code: launch_failed(kind),
+            stop: Stop {
+                reason: LAUNCH_FAILED.into(),
+                detail: Some(format!(
+                    "workspace {id} was archived before the round started"
+                )),
+                ..Stop::default()
+            },
+        });
+    }
+    give_up(ctx, run, kind, k, target)
+}
+
 #[derive(Debug)]
 pub(super) enum RoundStep {
     GivenUp,
@@ -193,29 +248,22 @@ pub(super) fn carry_on(
         no_approval,
         with_launch,
     } = round;
-    if kind == RoundKind::Feedback {
+    let own_host = matches!(target, Target::Host(host) if ctx.project.host == Some(host));
+    if kind == RoundKind::Feedback && !own_host {
         fleet_machine(target)?;
     }
     if let Target::Machine(machine) = target
         && unreachable_long(ctx, machine)
     {
-        note_step(
-            ctx,
-            run,
-            kind,
-            &Step::RoundMachineGivenUp {
-                kind,
-                k,
-                machine: Some(target.to_string()),
-            },
-            kind.machine_given_up().trim_end(),
-        )?;
-        return Ok(RoundStep::GivenUp);
+        return give_up(ctx, run, kind, k, target);
     }
     let named = ctx.view.workspaces_named(ctx.project.id, &name);
     let record = match workspace {
         Some(id) => match named.iter().find(|record| record.body.id == id) {
             Some(record) => (*record).clone(),
+            None if ctx.view.archived(id) => {
+                return give_up_archived(ctx, run, events, kind, k, target, id);
+            }
             None => return Ok(RoundStep::AwaitingWorkspace),
         },
         None => {
@@ -233,7 +281,8 @@ pub(super) fn carry_on(
                 )?;
             }
             let id = match named.iter().find(|record| {
-                Target::Machine(record.owner) == target && record.body.setup.is_some()
+                (matches!(target, Target::Host(_)) || Target::Machine(record.owner) == target)
+                    && record.body.setup.is_some()
             }) {
                 Some(record) => record.body.id,
                 None => {
@@ -337,13 +386,20 @@ pub(super) fn carry_on(
     };
     ctx.held()?;
     if sending {
-        note_step(
-            ctx,
-            run,
-            kind,
-            &Step::RoundEndingSessions { kind, k },
-            kind.ending_sessions().trim_end(),
-        )?;
+        let noted = events
+            .iter()
+            .rev()
+            .find_map(step_text)
+            .is_some_and(|step| Step::parse(&step) == Step::RoundEndingSessions { kind, k });
+        if !noted {
+            note_step(
+                ctx,
+                run,
+                kind,
+                &Step::RoundEndingSessions { kind, k },
+                kind.ending_sessions().trim_end(),
+            )?;
+        }
         ctx.end_sessions(workspace)?;
     } else {
         note_step(
@@ -693,6 +749,54 @@ mod tests {
                 expected.truncate(1);
                 assert_eq!(written(&rig, &run), expected);
             }
+        }
+    }
+
+    mod round_recovery_gaps {
+        use foundry_proto::ids::WorkspaceId;
+
+        use super::super::{Records, archive_old};
+        use crate::factory::ledger::steps::RoundKind;
+        use crate::factory::runs::testing::{Rig, run_id};
+        use crate::factory::worker::{Call, WorkerError};
+
+        #[test]
+        fn a_workspace_the_machine_no_longer_holds_counts_as_archived() {
+            let old = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+            for kind in [RoundKind::Resume, RoundKind::Feedback] {
+                for records in [Records::Both, Records::Asked, Records::Nothing] {
+                    let rig = Rig::new();
+                    let run = run_id(1);
+                    rig.worker.on_archive(Err(WorkerError::Failed(format!(
+                        "workspace {old} is not a live workspace of this machine"
+                    ))));
+                    archive_old(&rig.ctx(), &run, kind, Some(old), 1, records).unwrap();
+                    assert!(
+                        rig.worker
+                            .calls()
+                            .contains(&Call::Archive { workspace: old })
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn an_archive_that_fails_for_another_reason_is_an_error() {
+            let old = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+            let rig = Rig::new();
+            rig.worker
+                .on_archive(Err(WorkerError::Failed("the worktree is busy".into())));
+            assert!(
+                archive_old(
+                    &rig.ctx(),
+                    &run_id(1),
+                    RoundKind::Feedback,
+                    Some(old),
+                    1,
+                    Records::Asked
+                )
+                .is_err()
+            );
         }
     }
 }

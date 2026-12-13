@@ -1834,22 +1834,16 @@ const LEFT_CREATE_REFUSED: &str = "its create was refused";
 /// A forced archive of `id`, where P1's answer that it is not a live workspace counts as done.
 fn archive_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     match ctx.archive(id) {
-        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(()),
+        Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => Ok(()),
         done => done,
     }
 }
 
 fn end_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     match ctx.end_sessions(id) {
-        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(()),
+        Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => Ok(()),
         done => done,
     }
-}
-
-/// Whether the worker's answer to an archive is P1's `WorkspaceError::Unknown`: the workspace
-/// "is not a live workspace of this machine".
-fn not_live(said: &str) -> bool {
-    said.contains("is not a live workspace of this machine")
 }
 
 /// The stop of a gate that could not run: the factory's words in the comment, what the worker
