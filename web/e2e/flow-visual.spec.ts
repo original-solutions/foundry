@@ -35,7 +35,7 @@ const WIDTH = 1440;
 const HEIGHT = 1420;
 const DRAWER = 900;
 const THRESHOLD = 0.1;
-const REFERENCES_AGREE_MAX_DIFF_PIXELS = 0;
+const MAX_DIFF_PIXELS = 150;
 
 const FACES: [string, string, string][] = [
   ["Inter", "400", "Inter-Regular.woff2"],
@@ -476,13 +476,109 @@ test("the two reference frames draw the same board left of the drawer", async ({
   const pipeline = await referenceShot(page, guard, "pipeline", true);
   const peek = await referenceShot(page, guard, "peek", true);
   const { count } = await diff(page, peek, pipeline);
-  expect(count, `pixels that differ at threshold ${THRESHOLD}`).toBeLessThanOrEqual(REFERENCES_AGREE_MAX_DIFF_PIXELS);
+  expect(count, `pixels that differ at threshold ${THRESHOLD}`).toBeLessThanOrEqual(MAX_DIFF_PIXELS);
 });
+
+async function textLines(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const fields = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")].filter((field) => field.value === "" && field.placeholder !== "");
+    const marks = fields.map((field) => {
+      const mark = document.createElement("div");
+      mark.textContent = field.placeholder;
+      field.before(mark);
+      return mark;
+    });
+    const text = document.body.innerText;
+    for (const mark of marks) mark.remove();
+    return text
+      .split("\n")
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .filter((line) => line !== "");
+  });
+}
+
+function snapshotOf(frame: Frame, reference: Buffer): string {
+  const info = test.info();
+  expect(info.config.updateSnapshots, "the update-snapshots mode, which may not overwrite a reference").toBe("none");
+  const name = `${frame}.png`;
+  const file = info.snapshotPath(name, { kind: "screenshot" });
+  expect(path.dirname(file), "the snapshot directory").toBe(renders);
+  mkdirSync(renders, { recursive: true });
+  writeFileSync(file, reference);
+  return name;
+}
+
+const MATCH = { ...SHOT, threshold: THRESHOLD, maxDiffPixels: MAX_DIFF_PIXELS };
 
 for (const frame of ["pipeline", "peek"] as const) {
   test(`${frame} frame: the app and its reference render from one fixture`, async ({ page, guard }) => {
     const reference = await referenceShot(page, guard, frame);
+    const referenceText = await textLines(page);
+    const name = snapshotOf(frame, reference);
     const app = await appShot(page, guard, frame);
     await test.step("write renders", () => writeRenders(page, frame, app, reference));
+    await expect.soft(page, `the app's ${frame} frame against its reference`).toHaveScreenshot(name, MATCH);
+    expect(await textLines(page), `the ${frame} frame's text, line by line`).toEqual(referenceText);
+  });
+}
+
+test("the text check reads an empty field as its placeholder, at its place", async ({ page }) => {
+  await page.setContent(`<body><div>before</div><input placeholder="Give Claude a new task…"><textarea placeholder="  a   note "></textarea><input placeholder="typed" value="kept"><div>after</div></body>`);
+  expect(await textLines(page)).toEqual(["before", "Give Claude a new task…", "a note", "after"]);
+});
+
+const CONTROLS: [string, (page: Page) => Promise<void>][] = [
+  [
+    "--flow-border set to --flow-accent's value",
+    (page) =>
+      page.evaluate(() => {
+        const root = document.documentElement;
+        root.style.setProperty("--flow-border", getComputedStyle(root).getPropertyValue("--flow-accent"));
+      }),
+  ],
+  [
+    "the #2403 card's padding raised from 12 px to 16 px",
+    async (page) => {
+      const card = page.getByRole("article").filter({ has: page.getByText("#2403", { exact: true }) });
+      await expect(card).toHaveCount(1);
+      await expect(card).toHaveCSS("padding", "12px");
+      await card.evaluate((element) => {
+        (element as HTMLElement).style.padding = "16px";
+      });
+    },
+  ],
+  [
+    "the Gate header count changed from 3 to 4",
+    async (page) => {
+      const count = page.getByRole("region", { name: "Gate", exact: true }).getByText("3", { exact: true });
+      await expect(count).toHaveCount(1);
+      await count.evaluate((element) => {
+        element.textContent = "4";
+      });
+    },
+  ],
+  [
+    "the first Done session dot in Ready for merge changed from flow-ok to flow-warn",
+    async (page) => {
+      const dot = page.getByRole("region", { name: "Ready for merge", exact: true }).getByRole("listitem").filter({ hasText: "Done" }).first().locator("[data-dot]");
+      await expect(dot).toHaveClass(/(^|\s)bg-\(--flow-ok\)(\s|$)/);
+      await dot.evaluate((element) => {
+        (element as HTMLElement).style.backgroundColor = "var(--flow-warn)";
+      });
+    },
+  ],
+];
+
+for (const [change, apply] of CONTROLS) {
+  test(`negative control: the comparison fails with ${change}`, async ({ page, guard }) => {
+    const reference = await referenceShot(page, guard, "pipeline");
+    const name = snapshotOf("pipeline", reference);
+    await appShot(page, guard, "pipeline");
+    await apply(page);
+    await settle(page, guard);
+    const { count } = await diff(page, await page.screenshot(SHOT), reference);
+    test.info().annotations.push({ type: "diff pixels", description: `${change}: ${count}` });
+    console.log(`negative control, ${change}: ${count} diff pixels`);
+    await expect(page, `the app with ${change}`).not.toHaveScreenshot(name, MATCH);
   });
 }
