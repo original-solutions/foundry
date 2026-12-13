@@ -220,7 +220,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
             Stop
           </button>
         )}
-        <span className="ml-auto font-[JetBrains_Mono,system-ui,sans-serif] text-[10px] text-(--flow-dim)">space peek · ↵ open · J/K next card</span>
+        <span className="ml-auto font-flow-hint text-[10px] text-(--flow-dim)">space peek · ↵ open · J/K next card</span>
       </div>
       {stoppable(card) && <StopDialog card={card} open={stopping} onOpenChange={setStopping} />}
     </aside>

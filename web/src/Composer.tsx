@@ -353,7 +353,7 @@ export function Composer({
               }
             />
             {flow && (
-              <span aria-hidden className="shrink-0 font-[JetBrains_Mono,system-ui,sans-serif] text-[11px] text-(--flow-dim)">
+              <span aria-hidden className="shrink-0 font-flow-hint text-[11px] text-(--flow-dim)">
                 ↵ start
               </span>
             )}
