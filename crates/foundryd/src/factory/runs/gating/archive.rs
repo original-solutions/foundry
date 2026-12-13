@@ -159,7 +159,7 @@ impl Gate<'_, '_> {
                 "gate-unseen",
                 Some(req.attempt),
             )?;
-            return Ok(Archive::Done);
+            return Ok(Archive::Waiting);
         }
         if !req.archiving {
             self.write(&Step::GateArchiving { k: req.k }, "gate-archiving", None)?;
@@ -226,7 +226,7 @@ impl Gate<'_, '_> {
         for (kind, req) in log
             .all_reqs()
             .filter(|(kind, req)| !kept(*kind, req))
-            .filter(|(_, req)| !req.archived && req.left.is_none())
+            .filter(|(_, req)| req.held())
         {
             self.archive_gate(kind, req, Mode::Exit)?;
         }
