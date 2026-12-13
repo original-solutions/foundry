@@ -946,6 +946,28 @@ impl Forward {
     }
 }
 
+pub(super) fn settle_pending_sends(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    step: CauseStep,
+    seen: &Seen,
+    session: SessionId,
+    key: &str,
+) -> Result<Option<String>, RunError> {
+    let prompts = ctx.view.session_turn(session).map(|turn| turn.prompts);
+    for (other, sent) in &seen.sends {
+        if other.as_str() == key || !sent.pending() {
+            continue;
+        }
+        if prompts.is_some_and(|prompts| prompts > sent.count) {
+            record_send_typed(ctx, run, step, other)?;
+            continue;
+        }
+        return Ok(Some(other.clone()));
+    }
+    Ok(None)
+}
+
 /// Records that the message under `key` is known typed: the step `send-typed <key>`, written
 /// by `step` of the runner.
 pub(super) fn record_send_typed(
@@ -1038,10 +1060,8 @@ fn send_once(
     if before.is_some_and(|sent| sent.typed) {
         return Ok(());
     }
-    if let Some(pending) = pending_send(&at.seen, key) {
-        return Err(RunError::SendPending {
-            key: pending.to_owned(),
-        });
+    if let Some(other) = settle_pending_sends(ctx, &at.run, at.step, &at.seen, session, key)? {
+        return Err(RunError::SendPending { key: other });
     }
     let may_have_typed = before.is_some_and(SendTries::may_have_typed);
     let count = match before {
@@ -1207,7 +1227,23 @@ pub fn stop_session(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError>
     let Some(workspace) = &at.worktree else {
         return Ok(());
     };
-    ctx.end_sessions(workspace_id(workspace)?)
+    let workspace = workspace_id(workspace)?;
+    if machine_gone(ctx, workspace, at.machine.as_deref()) {
+        return ctx.held().map(drop);
+    }
+    ctx.end_sessions(workspace)
+}
+
+pub(super) fn machine_gone(
+    ctx: &RunContext<'_>,
+    workspace: WorkspaceId,
+    machine: Option<&str>,
+) -> bool {
+    ctx.view
+        .session_of(workspace)
+        .map(|session| session.owner)
+        .or_else(|| machine.and_then(progress::parse_machine))
+        .is_some_and(|machine| round::unreachable_long(ctx, machine))
 }
 
 /// Why a run goes stuck. `reason` is the public one: a fixed factory line, the only text that
@@ -1659,6 +1695,65 @@ pub fn abandon(
         None,
     )?;
     Ok(at.launch_sent && at.thread_id.is_none())
+}
+
+const LABEL_REMOVED_CODE: &str = "label-removed";
+const ASSIGNEE_CHANGED_CODE: &str = "assignee-changed";
+
+pub(super) fn orphaned(ctx: &RunContext<'_>, detail: &IssueDetail) -> Option<&'static str> {
+    let held = detail.labels.iter().any(|label| {
+        matches!(
+            State::from_label(label),
+            Some(State::Triage | State::Building)
+        )
+    });
+    let identity = ctx.project.identity();
+    if !held {
+        Some(LABEL_REMOVED_CODE)
+    } else if detail
+        .assignees
+        .iter()
+        .any(|login| !identity.is_own_login(login))
+    {
+        Some(ASSIGNEE_CHANGED_CODE)
+    } else {
+        None
+    }
+}
+
+pub(super) fn wind_up_orphaned(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    step: CauseStep,
+    code: &str,
+    detail: &IssueDetail,
+) -> Result<(), RunError> {
+    ctx.held()?;
+    stop_session(ctx, &progress_from(run, step, seen, State::Triage))?;
+    let events = ctx.ledger.read(run)?;
+    for live in progress::live_workspaces(ctx, run, &events) {
+        if !live.gone(ctx) {
+            ctx.archive(live.id)?;
+        }
+    }
+    let identity = ctx.project.identity();
+    if detail
+        .assignees
+        .iter()
+        .any(|login| identity.is_own_login(login))
+    {
+        ctx.unassign(run.issue())?;
+    }
+    ctx.ledger.finish(
+        run,
+        Outcome::Stuck,
+        None,
+        None,
+        &Cause::new(step, code),
+        None,
+    )?;
+    Ok(())
 }
 
 /// Ends a run whose own merged pull request closed its issue, when no gate is left to finish
@@ -3930,6 +4025,92 @@ mod tests {
                 "{:?}",
                 rig.steps(&run)
             );
+        }
+
+        mod send_once_recovery {
+            use super::*;
+
+            #[test]
+            fn a_pending_send_the_turn_count_shows_typed_is_settled_and_the_next_send_goes() {
+                let (mut rig, run, payload, actions) = forward_rig(3);
+                rig.worker.on_send(Err(SendRefused::Failed {
+                    reason: "timed out".into(),
+                    prompts: Some(3),
+                }));
+                assert!(forward(&rig, &run, &payload, &actions).is_err());
+                set_prompts(&mut rig, 4);
+                rig.worker.on_send(Ok(4));
+                let (gate, gate_actions) = gate_failure();
+                forward(&rig, &run, &gate, &gate_actions).unwrap();
+                assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
+                assert!(
+                    rig.steps(&run)
+                        .contains(&"send-typed forward-comment c1".to_string())
+                );
+                assert!(rig.names(&run).contains(&"gate_sent_back".to_string()));
+            }
+
+            #[test]
+            fn a_settled_send_is_not_typed_again() {
+                let (mut rig, run, payload, actions) = forward_rig(3);
+                rig.worker.on_send(Err(SendRefused::Failed {
+                    reason: "timed out".into(),
+                    prompts: Some(3),
+                }));
+                assert!(forward(&rig, &run, &payload, &actions).is_err());
+                set_prompts(&mut rig, 4);
+                rig.worker.on_send(Ok(4));
+                let (gate, gate_actions) = gate_failure();
+                forward(&rig, &run, &gate, &gate_actions).unwrap();
+                forward(&rig, &run, &payload, &actions).unwrap();
+                assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
+            }
+
+            #[test]
+            fn a_pending_send_whose_session_shows_no_turn_still_holds_the_next_back() {
+                let (mut rig, run, payload, actions) = forward_rig(3);
+                rig.worker.on_send(Err(SendRefused::Failed {
+                    reason: "timed out".into(),
+                    prompts: Some(3),
+                }));
+                assert!(forward(&rig, &run, &payload, &actions).is_err());
+                rig.view = StoreView::builder().online(rig.machine).build();
+                let (gate, gate_actions) = gate_failure();
+                assert!(matches!(
+                    forward(&rig, &run, &gate, &gate_actions),
+                    Err(RunError::SendPending { key }) if key == "forward-comment c1"
+                ));
+                assert!(
+                    !rig.steps(&run)
+                        .contains(&"send-typed forward-comment c1".to_string())
+                );
+                assert_eq!(send_counts(&rig), vec![Some(3)]);
+            }
+
+            #[test]
+            fn a_pending_send_whose_count_has_not_risen_still_holds_the_next_back() {
+                let (rig, run, payload, actions) = forward_rig(3);
+                rig.worker.on_send(Err(SendRefused::Failed {
+                    reason: "timed out".into(),
+                    prompts: Some(3),
+                }));
+                assert!(forward(&rig, &run, &payload, &actions).is_err());
+                let at = progress(&rig, &run, State::Building);
+                assert!(matches!(
+                    send_once(
+                        &rig.ctx(),
+                        &at,
+                        session_id(SESSION).unwrap(),
+                        payload.forward.clone().unwrap().message,
+                        "result-line-reminder 1",
+                    ),
+                    Err(RunError::SendPending { .. })
+                ));
+                assert!(
+                    !rig.steps(&run)
+                        .contains(&"send-typed forward-comment c1".to_string())
+                );
+            }
         }
 
         /// A refusal that typed nothing leaves nothing pending: another send goes ahead.

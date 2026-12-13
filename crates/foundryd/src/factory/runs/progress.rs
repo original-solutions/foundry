@@ -303,6 +303,7 @@ pub struct Seen {
     pub sends: BTreeMap<String, SendTries>,
     /// A `pr_opened` since the run last entered `building` or had a gate sent back: the session's pull request waits for the gate.
     pub pr_reported: bool,
+    pub pr_reported_ms: Option<u64>,
     /// The ordinal in the newest `result-line-reminding` step: a reminder send was started.
     pub reminding: Option<u32>,
     /// A `result-line-reminded` step: the session has had its one reminder.
@@ -404,12 +405,12 @@ pub struct Seen {
     pub feedback_relaunches: u32,
     /// How many items the newest `feedback_relaunching` line names.
     pub feedback_last_items: usize,
-    /// When the run first reached `pr-open` since its last feedback relaunch (since it began, if
-    /// none), in epoch milliseconds: the gate pass that took it there. Feedback is read from
-    /// here. A feedback relaunch resets it to `None` and the next `pr-open` sets it; a trip
-    /// through `building` and back, or a re-gate pass on a moved base, does not move it.
+    /// Epoch ms of the first `pr-open` since the last feedback relaunch: the earlier of the newest
+    /// PR report and the gate pass (or the line's time). Issue comments are read from here, PR
+    /// comments and reviews from `pr_open_reached_ms`, the pass, as review-gate posts between them.
+    /// A feedback relaunch resets both; a trip to `building` or a re-gate does not move them.
     pub pr_open_since: Option<u64>,
-    pub building_since: Option<u64>,
+    pub pr_open_reached_ms: Option<u64>,
     /// The run on that `resumed_from`: this run's own id for a session that pushes to a pull
     /// request's branch (a re-gate's or feedback's, or one resumed onto an earlier attempt's open
     /// pull request), the earlier attempt's for a resume from its branch.
@@ -1072,10 +1073,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if matches!(to, Some(State::Triage | State::Building)) {
                     worked.since = Some(ms);
                 }
-                // The first time here since the last feedback relaunch: the moment of the pass
-                // that took the run here, else of this line.
+                // First since a feedback relaunch: the issue from report or pass, the PR from pass
                 if to == Some(State::PrOpen) && seen.pr_open_since.is_none() {
-                    seen.pr_open_since = Some(seen.pass.as_ref().map_or(ms, |pass| pass.at_ms));
+                    let reached = seen.pass.as_ref().map_or(ms, |pass| pass.at_ms);
+                    seen.pr_open_reached_ms = Some(reached);
+                    seen.pr_open_since =
+                        Some(seen.pr_reported_ms.map_or(reached, |r| r.min(reached)));
                 }
                 seen.state = to;
                 seen.relaunch = None;
@@ -1083,10 +1086,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.regate_passed = false;
                 seen.regate_sent_back = false;
                 if to == Some(State::Building) {
-                    seen.building_since = Some(ms);
                     seen.questions_posted = false;
                     seen.questions_commenting = None;
                     seen.pr_reported = false;
+                    seen.pr_reported_ms = None;
                     // A run that comes back to `building` has no pass: its gate failed again on
                     // a moved base, and the session has to finish a new run for it to be decided.
                     seen.pass = None;
@@ -1176,6 +1179,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     }
                     seen.last_pr = Some(PullRequest { pr, url });
                     seen.pr_reported = true;
+                    seen.pr_reported_ms = Some(ms);
                     // The clock goes on: unlike the runner, a reported pull request does not
                     // stop it. Only a gate that runs or checks that are waited for do.
                 }
@@ -1318,6 +1322,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // reported until the session reports it again, so it is time-limited, watched
                 // and read.
                 seen.pr_reported = false;
+                seen.pr_reported_ms = None;
                 // The stint the gate paused begins again; a run that is not building waits for
                 // its next state change to decide. A clock already running keeps the time it
                 // counted.
@@ -1447,6 +1452,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     message,
                 });
                 seen.pr_open_since = None;
+                seen.pr_open_reached_ms = None;
                 seen.feedback_last_items = items.len();
                 seen.feedback_sent.extend(items);
                 seen.feedback_relaunches = seen.feedback_relaunches.max(n);
@@ -1766,8 +1772,7 @@ pub(crate) fn newest_round_machine(seen: &Seen) -> Option<MachineId> {
 /// machine id, or the kind of a host): the machine its newest round named, when that round's
 /// workspace is the newest listed; else the machine its claim moved to; else the claim's. A
 /// resume or a moved claim whose setup has not started a session yet is named by the machine it
-/// was placed on, the one whose setup is to look at. Placement reads `pass::live_machine_of`,
-/// which ignores a moved claim.
+/// was placed on, the one whose setup is to look at.
 pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
     Some(match ledger_machine(seen)? {
         LedgerMachine::Round(machine) => machine.to_string(),
@@ -4686,6 +4691,139 @@ mod tests {
             );
         }
 
+        mod the_report_window {
+            use super::*;
+
+            const REPORT_URL: &str = "https://github.com/rawphp/softfac/pull/12";
+
+            fn reported(ms: u64) -> Line {
+                line(ms, "pr_opened", json!({"pr": 12, "url": REPORT_URL}))
+            }
+
+            fn sent_back(ms: u64) -> Line {
+                line(
+                    ms,
+                    "gate_sent_back",
+                    json!({"attempt": 1, "run_ordinal": 1}),
+                )
+            }
+
+            fn without_a_report() -> Vec<Line> {
+                vec![
+                    launched(1),
+                    checkout(3, BASE),
+                    command(4),
+                    passed(5),
+                    step(6, "gate-results-posted"),
+                    moved(7, "building", "pr-open"),
+                ]
+            }
+
+            #[test]
+            fn records_the_time_of_the_newest_report_and_clears_it_with_the_report() {
+                assert_eq!(seen_of(&[]).pr_reported_ms, None);
+                assert_eq!(seen_of(&[launched(1), reported(2)]).pr_reported_ms, Some(2));
+                assert_eq!(
+                    seen_of(&[launched(1), reported(2), reported(9)]).pr_reported_ms,
+                    Some(9)
+                );
+                let sent = seen_of(&[launched(1), reported(2), sent_back(4)]);
+                assert!(!sent.pr_reported);
+                assert_eq!(sent.pr_reported_ms, None);
+                let building = seen_of(&plus(&pass(), vec![moved(8, "pr-open", "building")]));
+                assert!(!building.pr_reported);
+                assert_eq!(building.pr_reported_ms, None);
+            }
+
+            #[test]
+            fn starts_at_the_report_when_it_came_before_the_gate_pass() {
+                let seen = seen_of(&pass());
+                assert_eq!(seen.pass.as_ref().map(|p| p.at_ms), Some(5));
+                assert_eq!(seen.pr_open_since, Some(2));
+            }
+
+            #[test]
+            fn starts_at_the_gate_pass_when_no_report_is_on_record() {
+                assert_eq!(seen_of(&without_a_report()).pr_open_since, Some(5));
+            }
+
+            #[test]
+            fn starts_at_the_gate_pass_when_it_is_earlier_than_the_report() {
+                let seen = seen_of(&[
+                    launched(1),
+                    checkout(3, BASE),
+                    command(4),
+                    passed(5),
+                    reported(6),
+                    moved(7, "building", "pr-open"),
+                ]);
+                assert_eq!(seen.pr_open_since, Some(5));
+            }
+
+            #[test]
+            fn starts_at_the_second_report_after_a_send_back() {
+                let seen = seen_of(&[
+                    launched(1),
+                    reported(2),
+                    checkout(3, BASE),
+                    command(4),
+                    sent_back(5),
+                    reported(10),
+                    checkout(11, BASE),
+                    command(12),
+                    passed(13),
+                    step(14, "gate-results-posted"),
+                    moved(15, "building", "pr-open"),
+                ]);
+                assert_eq!(seen.pr_reported_ms, Some(10));
+                assert_eq!(seen.pr_open_since, Some(10));
+            }
+
+            #[test]
+            fn starts_at_the_report_on_a_pr_open_reached_again_after_a_feedback_relaunch() {
+                let relaunched = plus(
+                    &pass(),
+                    vec![
+                        line(
+                            8,
+                            "feedback_relaunching",
+                            json!({"n": 1, "branch": "t3code/abc", "items": ["review:11"], "message": "Feedback 1 of 1"}),
+                        ),
+                        launched(9),
+                        moved(10, "pr-open", "building"),
+                    ],
+                );
+                let again = plus(
+                    &relaunched,
+                    vec![
+                        reported(20),
+                        checkout(21, BASE),
+                        command(22),
+                        passed(25),
+                        step(26, "gate-results-posted"),
+                        moved(27, "building", "pr-open"),
+                    ],
+                );
+                let seen = seen_of(&again);
+                assert_eq!(seen.pr_open_since, Some(20));
+                assert_eq!(seen.pr_open_reached_ms, Some(25));
+                let report_after_the_pass = plus(
+                    &relaunched,
+                    vec![
+                        checkout(21, BASE),
+                        command(22),
+                        passed(25),
+                        reported(26),
+                        step(27, "gate-results-posted"),
+                        moved(28, "building", "pr-open"),
+                    ],
+                );
+                let seen = seen_of(&report_after_the_pass);
+                assert_eq!(seen.pr_open_since, Some(25));
+                assert_eq!(seen.pr_open_reached_ms, Some(25));
+            }
+        }
+
         mod instructor_feedback {
             use super::*;
 
@@ -4818,28 +4956,23 @@ mod tests {
             }
 
             #[test]
-            fn reads_feedback_from_the_pass_the_run_reached_pr_open_on() {
+            fn reads_the_issue_from_the_report_and_the_pull_request_from_the_pass_the_run_reached_pr_open_on()
+             {
                 let seen = seen_of(&pass());
                 assert_eq!(seen.pass.as_ref().map(|p| p.at_ms), Some(5));
-                assert_eq!(seen.pr_open_since, Some(5));
+                assert_eq!(seen.pr_open_since, Some(2));
+                assert_eq!(seen.pr_open_reached_ms, Some(5));
                 assert_eq!(seen_of(&[]).pr_open_since, None);
+                assert_eq!(seen_of(&[]).pr_open_reached_ms, None);
                 // A pr-open with no pass on record is the line's own time.
                 assert_eq!(
                     seen_of(&[moved(40, "triage", "pr-open")]).pr_open_since,
                     Some(40)
                 );
-            }
-
-            #[test]
-            fn building_since_is_the_newest_move_to_building() {
-                assert_eq!(seen_of(&[]).building_since, None);
-                let built = [
-                    moved(40, "triage", "building"),
-                    moved(50, "building", "pr-open"),
-                ];
-                assert_eq!(seen_of(&built).building_since, Some(40));
-                let back = plus(&built, vec![moved(60, "pr-open", "building")]);
-                assert_eq!(seen_of(&back).building_since, Some(60));
+                assert_eq!(
+                    seen_of(&[moved(40, "triage", "pr-open")]).pr_open_reached_ms,
+                    Some(40)
+                );
             }
 
             #[test]
@@ -4858,7 +4991,8 @@ mod tests {
                         step(11, "gate-results-posted"),
                     ],
                 );
-                assert_eq!(seen_of(&regated).pr_open_since, Some(5));
+                assert_eq!(seen_of(&regated).pr_open_since, Some(2));
+                assert_eq!(seen_of(&regated).pr_open_reached_ms, Some(5));
                 let tripped = plus(
                     &regated,
                     vec![
@@ -4866,13 +5000,15 @@ mod tests {
                         moved(13, "building", "pr-open"),
                     ],
                 );
-                assert_eq!(seen_of(&tripped).pr_open_since, Some(5));
+                assert_eq!(seen_of(&tripped).pr_open_since, Some(2));
+                assert_eq!(seen_of(&tripped).pr_open_reached_ms, Some(5));
             }
 
             #[test]
             fn resets_the_cursor_on_a_feedback_relaunch_and_the_next_pr_open_sets_it_again() {
                 let decided = plus(&pass(), vec![deciding(8, 1, &["review:11"])]);
                 assert_eq!(seen_of(&decided).pr_open_since, None);
+                assert_eq!(seen_of(&decided).pr_open_reached_ms, None);
                 let building = plus(
                     &decided,
                     vec![launched(9), moved(10, "pr-open", "building")],
@@ -4880,6 +5016,7 @@ mod tests {
                 assert_eq!(seen_of(&building).pr_open_since, None);
                 let back = plus(&building, vec![moved(5_000, "building", "pr-open")]);
                 assert_eq!(seen_of(&back).pr_open_since, Some(5_000));
+                assert_eq!(seen_of(&back).pr_open_reached_ms, Some(5_000));
                 // Later trips through building and back (a failed re-gate) do not move it.
                 let tripped = plus(
                     &back,

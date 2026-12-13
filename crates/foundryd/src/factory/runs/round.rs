@@ -248,11 +248,13 @@ pub(super) fn carry_on(
         no_approval,
         with_launch,
     } = round;
-    let machine = match target {
-        Target::Host(host) if ctx.project.host == Some(host) => None,
-        _ => Some(fleet_machine(target)?),
-    };
-    if machine.is_some_and(|machine| unreachable_long(ctx, machine)) {
+    let own_host = matches!(target, Target::Host(host) if ctx.project.host == Some(host));
+    if kind == RoundKind::Feedback && !own_host {
+        fleet_machine(target)?;
+    }
+    if let Target::Machine(machine) = target
+        && unreachable_long(ctx, machine)
+    {
         return give_up(ctx, run, kind, k, target);
     }
     let named = ctx.view.workspaces_named(ctx.project.id, &name);

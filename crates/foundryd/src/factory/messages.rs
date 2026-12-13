@@ -1146,22 +1146,29 @@ pub fn checks_failure_text(sha: &str, failed: &[FailedCheck]) -> String {
         "The factory gate failed. A required check did not pass on commit {}. Fix the cause, commit, push, and reply when done. Do not weaken or skip the check.",
         short_sha(sha)
     );
-    for check in failed.iter().take(MAX_LISTED_CHECKS) {
-        text.push_str(&format!("\n\nCheck: {}", check_field(&check.name)));
+    let entries = failed.iter().take(MAX_LISTED_CHECKS).map(|check| {
+        let mut entry = format!("\n\nCheck: {}", check_field(&check.name));
         if !check.conclusion.is_empty() {
-            text.push_str(&format!("\nResult: {}", check_field(&check.conclusion)));
+            entry.push_str(&format!("\nResult: {}", check_field(&check.conclusion)));
         }
         if let Some(url) = &check.url {
-            text.push_str(&format!("\nDetails: {}", check_field(url)));
+            entry.push_str(&format!("\nDetails: {}", check_field(url)));
         }
-    }
-    if failed.len() > MAX_LISTED_CHECKS {
-        text.push_str(&format!(
-            "\n\nand {} more",
-            failed.len() - MAX_LISTED_CHECKS
-        ));
-    }
+        entry
+    });
+    list_then_more(&mut text, entries, failed.len());
     text
+}
+
+fn list_then_more(text: &mut String, entries: impl IntoIterator<Item = String>, total: usize) {
+    let mut shown = 0;
+    for entry in entries {
+        text.push_str(&entry);
+        shown += 1;
+    }
+    if total > shown {
+        text.push_str(&format!("\n\nand {} more", total - shown));
+    }
 }
 
 /// The message that sends failed required checks back into the build session: the failure
@@ -1271,13 +1278,11 @@ pub fn review_found_within(
         if shown > 0 {
             text.push('\n');
         }
-        for finding in &listed[..shown] {
-            text.push('\n');
-            text.push_str(finding);
-        }
-        if findings.len() > shown {
-            text.push_str(&format!("\n\nand {} more", findings.len() - shown));
-        }
+        list_then_more(
+            &mut text,
+            listed[..shown].iter().map(|finding| format!("\n{finding}")),
+            findings.len(),
+        );
         text
     };
     let shown = (0..=listed.len())
@@ -2220,6 +2225,36 @@ mod tests {
                     checks_failure_text(SHA, &[failed("gate", "failure", None)])
                 )
             );
+        }
+    }
+
+    mod listed_then_more {
+        use super::*;
+
+        fn listed(entries: &[&str], total: usize) -> String {
+            let mut text = String::from("head");
+            list_then_more(
+                &mut text,
+                entries.iter().map(|entry| format!("\n{entry}")),
+                total,
+            );
+            text
+        }
+
+        #[test]
+        fn the_listed_entries_then_how_many_more() {
+            assert_eq!(listed(&["a", "b"], 5), "head\na\nb\n\nand 3 more");
+        }
+
+        #[test]
+        fn every_entry_listed_says_no_more() {
+            assert_eq!(listed(&["a", "b"], 2), "head\na\nb");
+        }
+
+        #[test]
+        fn nothing_listed_counts_them_all() {
+            assert_eq!(listed(&[], 3), "head\n\nand 3 more");
+            assert_eq!(listed(&[], 0), "head");
         }
     }
 

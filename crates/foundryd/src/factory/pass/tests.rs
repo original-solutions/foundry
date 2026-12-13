@@ -61,6 +61,7 @@ struct Watched {
     late: Mutex<Vec<String>>,
     after_archive: Mutex<Option<ArchiveHook>>,
     place_from: Mutex<Option<PlaceHook>>,
+    host_create: Mutex<std::collections::VecDeque<Result<WorkspaceId, WorkerError>>>,
 }
 
 impl Watched {
@@ -74,7 +75,11 @@ impl Watched {
 impl Worker for Watched {
     fn create(&self, m: Target, r: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
         self.note("create");
-        self.inner.create(m, r)
+        let made = self.inner.create(m, r);
+        match m {
+            Target::Host(_) => self.host_create.lock().unwrap().pop_front().unwrap_or(made),
+            Target::Machine(_) => made,
+        }
     }
     fn start_session(
         &self,
@@ -223,6 +228,7 @@ struct Rig {
     memo: Memo,
     credential: Option<ActingAs>,
     host_online: Option<bool>,
+    claimed_at: Option<Target>,
     pool: Pool,
     pool_view: Option<Arc<dyn PoolView>>,
     zone: jiff::tz::TimeZone,
@@ -358,6 +364,7 @@ impl Rig {
                 late: Mutex::new(vec![]),
                 after_archive: Mutex::new(None),
                 place_from: Mutex::new(None),
+                host_create: Mutex::default(),
             },
             view: fleet(),
             guard: Box::new(AlwaysHeld(1)),
@@ -376,6 +383,7 @@ impl Rig {
             memo: Memo::default(),
             credential: None,
             host_online: None,
+            claimed_at: None,
             pool: Pool::NoGateway,
             pool_view: None,
             zone: jiff::tz::TimeZone::UTC,
@@ -470,7 +478,10 @@ impl Rig {
             .write(
                 &run,
                 &Event::Claimed {
-                    machine: builder_machine().to_string(),
+                    machine: self
+                        .claimed_at
+                        .unwrap_or(Target::Machine(builder_machine()))
+                        .to_string(),
                     github_user: LOGIN.into(),
                 },
                 &cause,
@@ -2004,7 +2015,8 @@ mod flow_board_fields {
         }
 
         #[test]
-        fn a_live_stuck_run_is_held_since_its_newest_stuck_and_named_by_its_issue() {
+        fn a_confirmed_stuck_run_the_pass_cannot_finish_is_held_since_its_newest_stuck_and_named_by_its_issue()
+         {
             let mut rig = Rig::new();
             let stuck = Event::Stuck {
                 reason: "no".into(),
@@ -2012,7 +2024,36 @@ mod flow_board_fields {
                 commits_ahead: None,
             };
             let (run, newest) = held_live(&mut rig, "factory:stuck", State::Stuck, &stuck);
-            let held = held_of(&mut rig, &run);
+            stamped(
+                &rig,
+                &run,
+                &Event::StepChanged {
+                    step: format!("approved {LABELED_AT}"),
+                },
+            );
+            rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER no_finish BEFORE INSERT ON factory_records \
+                     WHEN NEW.kind = 'run_event' AND NEW.record LIKE '%finished%' \
+                     BEGIN SELECT RAISE(ABORT, 'the write failed'); END;",
+                )
+                .unwrap();
+            let report = rig.pass();
+            let held = rig
+                .status()
+                .held_up
+                .into_iter()
+                .find(|h| h.run == run)
+                .unwrap_or_else(|| panic!("{run} is not held up: {report:?}"));
+            assert!(
+                rig.ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .all(|e| e.event != "finished"),
+                "{report:?}"
+            );
             assert_eq!(held.held_since, Some(newest), "{held:?}");
             assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
         }
@@ -2032,12 +2073,10 @@ mod flow_board_fields {
         #[test]
         fn a_live_held_run_whose_issue_title_is_unknown_names_none() {
             let mut rig = Rig::new();
-            let stuck = Event::Stuck {
-                reason: "no".into(),
-                branch: None,
-                commits_ahead: None,
+            let asked = Event::QuestionsPosted {
+                questions: "Which login?".into(),
             };
-            let (run, _) = held_live(&mut rig, "", State::Stuck, &stuck);
+            let (run, _) = held_live(&mut rig, "", State::NeedsInfo, &asked);
             let held = held_of(&mut rig, &run);
             assert_eq!(held.title, None, "{held:?}");
         }
@@ -2101,11 +2140,11 @@ mod flow_board_fields {
         }
 
         #[test]
-        fn a_finished_held_up_run_with_no_title_names_none() {
+        fn a_finished_held_up_run_with_no_title_is_named_by_its_issue() {
             let mut rig = Rig::new();
             let (run, _) = finished_held(&mut rig, None);
             let held = held_of(&mut rig, &run);
-            assert_eq!(held.title, None, "{held:?}");
+            assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
         }
 
         #[test]
@@ -3382,6 +3421,282 @@ mod a_gate_no_machine_can_take {
             "{said:?}"
         );
         assert_eq!(gate_infra.len(), 1, "{gate_infra:?}");
+    }
+}
+
+mod a_comment_made_while_the_gate_waits {
+    use std::sync::atomic::AtomicU64;
+
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::github::read::{Activity, Comment};
+    use crate::factory::ledger::system_ms;
+
+    struct Honouring {
+        hub: Arc<Hub>,
+        comments: Mutex<Vec<Comment>>,
+    }
+
+    impl Honouring {
+        fn hub(&self) -> &Hub {
+            &self.hub
+        }
+    }
+
+    impl crate::factory::github::Tracker for Honouring {
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, put_file, open_pull_request);
+
+        fn mark_pr_ready(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<(), crate::factory::github::TrackerError> {
+            Ok(())
+        }
+
+        fn mark_pr_draft(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<(), crate::factory::github::TrackerError> {
+            Ok(())
+        }
+
+        fn pr_feedback(
+            &self,
+            _: &str,
+            _: u64,
+            since: &str,
+            floor: &str,
+            _: &[String],
+        ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
+        {
+            assert!(!since.is_empty() && !floor.is_empty());
+            Ok(vec![])
+        }
+
+        fn activity_since(
+            &self,
+            _: &str,
+            _: u64,
+            since: &str,
+            _: &[String],
+        ) -> Result<Activity, crate::factory::github::TrackerError> {
+            let comments = self
+                .comments
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|comment| comment.created_at.as_str() > since)
+                .cloned()
+                .collect();
+            Ok(Activity {
+                comments,
+                body_edit: None,
+                dropped: vec![],
+            })
+        }
+    }
+
+    impl crate::factory::github::Commenting for Honouring {
+        fn hide(&self, text: &str) -> String {
+            text.to_owned()
+        }
+    }
+
+    fn pass_with(rig: &mut Rig, tracker: &Honouring) -> PassReport {
+        let world = World {
+            credential: None,
+            project: &rig.project,
+            lease: &rig.lease,
+            guard: rig.guard.as_ref(),
+            tracker,
+            worker: &rig.worker,
+            view: &rig.view,
+            ledger: &rig.ledger,
+            store: &rig.store,
+            me: me(),
+            shared: &rig.shared,
+            book: &rig.book,
+            clock: &*rig.clock,
+            pool: &rig.pool,
+            zone: &rig.zone,
+        };
+        run(&world, &mut rig.memo)
+    }
+
+    fn said_of(report: &PassReport, run: &RunId) -> Vec<String> {
+        report
+            .runs
+            .iter()
+            .filter(|(r, _)| r == run)
+            .map(|(_, s)| s.clone())
+            .collect()
+    }
+
+    fn github_time(ms: u64) -> String {
+        let text = crate::factory::ledger::format_ts(ms);
+        format!("{}Z", &text[..19])
+    }
+
+    fn write_at(rig: &Rig, run: &RunId, event: Event) {
+        rig.ledger
+            .write(run, &event, &Cause::new(CauseStep::Start, "test"))
+            .unwrap();
+    }
+
+    fn events_named(rig: &Rig, run: &RunId, name: &str) -> Vec<serde_json::Value> {
+        rig.store
+            .lock()
+            .unwrap()
+            .run_events(run)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.event == name)
+            .map(|event| event.data)
+            .collect()
+    }
+
+    fn assert_not_forwarded(rig: &Rig, run: &RunId) {
+        assert!(events_named(rig, run, "comment_forwarded").is_empty());
+        let steps: Vec<String> = events_named(rig, run, "step_changed")
+            .iter()
+            .filter_map(|data| data["step"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !steps.iter().any(|step| step.contains("forward-comment")),
+            "{steps:?}"
+        );
+    }
+
+    #[test]
+    fn is_read_by_the_first_pr_open_read_once_the_gate_has_passed() {
+        let t0 = system_ms();
+        let now = Arc::new(AtomicU64::new(t0));
+        let mut rig = Rig::new();
+        let wall = now.clone();
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(move || wall.load(Ordering::SeqCst)));
+        rig.fleet_settings(|f| f.max_gates = 1);
+        rig.book.seed(
+            other_project(),
+            Held {
+                runs: 0,
+                gates: 1,
+                ..Held::default()
+            },
+        );
+        let run = building_with_report(&mut rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+            question: None,
+            api_error: None,
+        }));
+        let tracker = Honouring {
+            hub: rig.hub.clone(),
+            comments: Mutex::new(Vec::new()),
+        };
+
+        now.store(t0 + 10_000, Ordering::SeqCst);
+        let report = pass_with(&mut rig, &tracker);
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            said_of(&report, &run)
+                .iter()
+                .any(|s| s.contains("gate: Queued")),
+            "{report:?}"
+        );
+        assert_eq!(events_named(&rig, &run, "pr_opened").len(), 1);
+
+        let comment_at = t0 + 40_000;
+        tracker.comments.lock().unwrap().push(Comment {
+            id: "9001".into(),
+            author: "tom".into(),
+            created_at: github_time(comment_at),
+            body: "please use a better name".into(),
+        });
+        rig.hub
+            .edit(5, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+        rig.clock.advance(crate::factory::pass::SNAPSHOT_EVERY);
+        now.store(t0 + 50_000, Ordering::SeqCst);
+        let report = pass_with(&mut rig, &tracker);
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            said_of(&report, &run)
+                .iter()
+                .any(|s| s.contains("gate: Queued")),
+            "{report:?}"
+        );
+        assert_not_forwarded(&rig, &run);
+
+        rig.book.seed(
+            other_project(),
+            Held {
+                runs: 0,
+                gates: 0,
+                ..Held::default()
+            },
+        );
+        now.store(t0 + 90_000, Ordering::SeqCst);
+        let report = pass_with(&mut rig, &tracker);
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(
+            said.iter()
+                .any(|s| s.contains("gate: ") && !s.contains("gate: Queued")),
+            "{report:?}"
+        );
+        assert_not_forwarded(&rig, &run);
+
+        now.store(t0 + 95_000, Ordering::SeqCst);
+        write_at(
+            &rig,
+            &run,
+            Event::GateCommand {
+                attempt: 1,
+                command: "cargo test".into(),
+                exit_code: 0,
+                duration_ms: 1000,
+            },
+        );
+        now.store(t0 + 100_000, Ordering::SeqCst);
+        for step in [
+            format!("gate-passed {SHA} 1"),
+            "build-session-ended".to_string(),
+            "build-archiving".to_string(),
+            "build-archived".to_string(),
+            "gate-results-posted".to_string(),
+        ] {
+            write_at(&rig, &run, Event::StepChanged { step });
+        }
+        write_at(
+            &rig,
+            &run,
+            Event::StateChanged {
+                from: State::Building,
+                to: State::PrOpen,
+            },
+        );
+        rig.hub
+            .edit(5, |issue| issue.labels = vec!["factory:pr-open".into()]);
+
+        now.store(t0 + 110_000, Ordering::SeqCst);
+        let report = pass_with(&mut rig, &tracker);
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            said_of(&report, &run)
+                .iter()
+                .any(|s| s.starts_with("feedback: Decided")),
+            "{report:?}"
+        );
+        let decisions = events_named(&rig, &run, "feedback_relaunching");
+        assert!(!decisions.is_empty(), "{report:?}");
+        for decision in &decisions {
+            assert_eq!(decision["items"], serde_json::json!(["issue-comment:9001"]));
+        }
     }
 }
 
@@ -8852,7 +9167,7 @@ mod the_held_up_runs_of_the_status {
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
-                title: None,
+                title: Some("Issue 5".into()),
             }]
         );
     }
@@ -8876,7 +9191,7 @@ mod the_held_up_runs_of_the_status {
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
                 held_since: said_at(&rig, &run, "questions_posted"),
-                title: None,
+                title: Some("Issue 5".into()),
             }]
         );
     }
@@ -8903,7 +9218,7 @@ mod the_held_up_runs_of_the_status {
                 approved_at: None,
                 machine: None,
                 held_since: None,
-                title: None,
+                title: Some("Issue 5".into()),
             }]
         );
     }
@@ -9609,7 +9924,7 @@ mod the_held_up_runs_of_the_status {
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
-                title: None,
+                title: Some("Issue 300".into()),
             }]
         );
     }
@@ -15306,5 +15621,1196 @@ mod hold_lifecycle {
             Some(&1),
             "the launched session is still held"
         );
+    }
+}
+
+mod a_sent_back_run_whose_gate_session_is_still_open {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+
+    const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
+
+    fn gate_workspace() -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0x6a7))
+    }
+
+    fn gate_session() -> SessionId {
+        SessionId(uuid::Uuid::from_u128(0x6e1))
+    }
+
+    fn step(rig: &Rig, run: &RunId, text: &str) {
+        rig.ledger
+            .write(
+                run,
+                &Event::StepChanged { step: text.into() },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+    }
+
+    fn lines(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .iter()
+            .filter(|event| event.event == "step_changed")
+            .filter_map(|event| event.data["step"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn show_idle_at_turn_two(rig: &mut Rig) {
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    review: true,
+                    ..Default::default()
+                },
+            )
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Idle).at(3),
+            )
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 2,
+                prompts: 2,
+                question: false,
+            })
+            .workspace(workspace_record(
+                builder_machine(),
+                gate_workspace(),
+                "fac/5-1-g1",
+            ))
+            .session(session_record(
+                builder_machine(),
+                gate_session(),
+                gate_workspace(),
+                SessionState::Finished,
+            ))
+            .build();
+    }
+
+    fn wedged(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.ledger
+            .write(
+                &run,
+                &Event::PrOpened {
+                    pr: 12,
+                    url: format!("https://github.com/{REPO}/pull/12"),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        let machine = builder_machine();
+        let gate = gate_workspace();
+        for text in [
+            "turn-read 1".to_owned(),
+            format!("gate-session-requested 1 1 {SHA} main {machine} [\"It works.\"]"),
+            format!("gate-created 1 {gate}"),
+            format!("gate-session-started 1 {}", gate_session()),
+            "gate-receipt-passed 1".to_owned(),
+            format!("gate-passed {SHA} 16"),
+            format!("review-session-requested 1 2 {SHA} {machine} {gate}"),
+            "review-session-started 2".to_owned(),
+            "gate-ended 2 10".to_owned(),
+            "gate-archived 2".to_owned(),
+            format!("review-saved 2 open 1 3 {SHA} 1 0 0 {COMMENT}"),
+            "gate-failing 1 review".to_owned(),
+            "gate-sending 1 1".to_owned(),
+            "send-intent gate-failure 1 1 50".to_owned(),
+            "send-typed gate-failure 1 1".to_owned(),
+        ] {
+            step(rig, &run, &text);
+        }
+        rig.ledger
+            .write(
+                &run,
+                &Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        show_idle_at_turn_two(rig);
+        for _ in 0..2 {
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: format!("Fixed.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                question: None,
+                api_error: None,
+            }));
+        }
+        assert!(gating::gate_running(&rig.ledger.read(&run).unwrap()));
+        run
+    }
+
+    #[test]
+    fn the_gate_workspace_is_archived_and_the_next_pass_reads_the_sessions_next_turn() {
+        let mut rig = Rig::new();
+        let run = wedged(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let after_archive = lines(&rig, &run);
+        assert!(
+            after_archive.iter().any(|l| l == "gate-archived 1"),
+            "{after_archive:?}"
+        );
+        assert!(
+            !after_archive.iter().any(|l| l == "turn-read 2"),
+            "{after_archive:?}"
+        );
+        assert!(rig.worker.inner.calls().contains(&Call::Archive {
+            workspace: gate_workspace()
+        }));
+        assert!(!gating::gate_running(&rig.ledger.read(&run).unwrap()));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let read = lines(&rig, &run);
+        assert!(
+            read.iter().any(|l| l == "turn-read 2"),
+            "{read:?} {report:?}"
+        );
+    }
+}
+
+mod pass_routing_recovery {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::ledger::system_ms;
+    use crate::factory::messages::TIME_LIMIT;
+
+    const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+
+    fn write(rig: &Rig, run: &RunId, event: Event) {
+        rig.ledger
+            .write(run, &event, &Cause::new(CauseStep::Start, "test"))
+            .unwrap();
+    }
+
+    fn step(rig: &Rig, run: &RunId, text: &str) {
+        write(rig, run, Event::StepChanged { step: text.into() });
+    }
+
+    fn said_of(report: &PassReport, run: &RunId) -> String {
+        report
+            .runs
+            .iter()
+            .find(|(r, _)| r == run)
+            .map(|(_, said)| said.clone())
+            .unwrap_or_else(|| panic!("the pass says nothing of the run: {report:?}"))
+    }
+
+    fn events_of(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .iter()
+            .map(|e| e.event.clone())
+            .collect()
+    }
+
+    fn two_hours_ago(rig: &mut Rig, make: impl FnOnce(&mut Rig) -> RunId) -> RunId {
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+        let run = make(rig);
+        rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+        run
+    }
+
+    fn pending_round(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        write(
+            rig,
+            &run,
+            Event::FeedbackRelaunching {
+                n: 1,
+                branch: "fac/5-1".into(),
+                items: vec!["a".into()],
+                message: "fix it".into(),
+            },
+        );
+        run
+    }
+
+    #[test]
+    fn a_feedback_round_that_is_stopped_by_hand_goes_stuck() {
+        let mut rig = Rig::new();
+        let run = pending_round(&mut rig);
+        write(
+            &rig,
+            &run,
+            Event::StopRequested {
+                by: "operator".into(),
+            },
+        );
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), "stuck: stopped by hand");
+        assert_eq!(events_of(&rig, &run).last().unwrap(), "finished");
+    }
+
+    #[test]
+    fn a_feedback_round_that_hangs_past_the_time_limit_goes_stuck_for_it() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, pending_round);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), format!("stuck: {TIME_LIMIT}"));
+        assert_eq!(events_of(&rig, &run).last().unwrap(), "finished");
+    }
+
+    #[test]
+    fn a_run_whose_report_starts_the_gate_forwards_no_comment_in_the_same_pass() {
+        let mut rig = Rig::new();
+        let run = building_with_report(&mut rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+            question: None,
+            api_error: None,
+        }));
+        rig.hub
+            .comment_as(5, "tom", "please also handle the empty case");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.contains("gate: "), "{said}");
+        assert!(!said.contains("forward"), "{said}");
+        let activity_reads = rig
+            .hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+            .count();
+        assert_eq!(activity_reads, 0, "{said}");
+    }
+
+    #[test]
+    fn a_fleet_gate_waiting_before_its_checkout_past_the_time_limit_goes_stuck_for_it() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| {
+            let run = building_with_report(rig);
+            write(
+                rig,
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: format!("https://github.com/{REPO}/pull/12"),
+                },
+            );
+            step(
+                rig,
+                &run,
+                &format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+            );
+            run
+        });
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), format!("stuck: {TIME_LIMIT}"));
+        let events = events_of(&rig, &run);
+        assert_eq!(
+            events[events.len() - 3..],
+            ["stuck", "state_changed", "finished"]
+        );
+    }
+
+    fn a_checked_out_gate(rig: &Rig, run: &RunId, attempt: u32) {
+        write(
+            rig,
+            run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(
+            rig,
+            run,
+            &format!(
+                "gate-requested {attempt} {attempt} {SHA} {SHA} {}",
+                builder_machine()
+            ),
+        );
+        step(
+            rig,
+            run,
+            &format!(
+                "gate-created {attempt} {}",
+                WorkspaceId(uuid::Uuid::from_u128(0x6a0 + u128::from(attempt)))
+            ),
+        );
+        write(
+            rig,
+            run,
+            Event::GateCheckout {
+                attempt,
+                dir: format!("fac/5-1-g{attempt}"),
+                sha: SHA.into(),
+                base_sha: SHA.into(),
+            },
+        );
+    }
+
+    fn is_left_to_its_gate(rig: &mut Rig, run: &RunId) {
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, run);
+        assert!(said.starts_with("gate: "), "{said}");
+        assert!(!said.contains(TIME_LIMIT), "{said}");
+        let events = events_of(rig, run);
+        assert!(
+            !events.iter().any(|e| e == "stuck" || e == "finished"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_fleet_gate_past_its_checkout_past_the_time_limit_is_left_to_the_gate() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| {
+            let run = building_with_report(rig);
+            a_checked_out_gate(rig, &run, 1);
+            run
+        });
+        is_left_to_its_gate(&mut rig, &run);
+    }
+
+    #[test]
+    fn a_fleet_gate_checked_out_after_a_send_back_past_the_time_limit_is_left_to_the_gate() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| {
+            let run = building_with_report(rig);
+            a_checked_out_gate(rig, &run, 1);
+            write(
+                rig,
+                &run,
+                Event::GateCommand {
+                    attempt: 1,
+                    command: "cargo test".into(),
+                    exit_code: 1,
+                    duration_ms: 1000,
+                },
+            );
+            step(rig, &run, "gate-failing 1 command");
+            write(
+                rig,
+                &run,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            );
+            a_checked_out_gate(rig, &run, 2);
+            run
+        });
+        is_left_to_its_gate(&mut rig, &run);
+    }
+
+    #[test]
+    fn a_building_run_whose_gate_is_in_flight_while_a_resume_has_it_forwards_no_comment() {
+        let mut rig = Rig::new();
+        let run = building_with_report(&mut rig);
+        write(
+            &rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(
+            &rig,
+            &run,
+            &format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+        );
+        write(
+            &rig,
+            &run,
+            Event::SessionInterrupted {
+                resumes: 1,
+                relaunch: false,
+                run_ordinal: Some(1),
+                branch: Some("fac/5-1".into()),
+                t3_error: None,
+                ended_in_pass: 1,
+            },
+        );
+        write(
+            &rig,
+            &run,
+            Event::SessionLaunched {
+                thread_id: SessionId(uuid::Uuid::from_u128(0x56)).to_string(),
+                worktree: None,
+                branch: Some("fac/5-1".into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: None,
+                base: Some("main".into()),
+                title: None,
+            },
+        );
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Working).at(2),
+            )
+            .build();
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.hub
+            .comment_as(5, "tom", "please also handle the empty case");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert_eq!(said, "build: Running");
+        let activity_reads = rig
+            .hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+            .count();
+        assert_eq!(activity_reads, 0, "{said}");
+    }
+
+    fn finish(rig: &Rig, run: &RunId) {
+        write(
+            rig,
+            run,
+            Event::Finished {
+                outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        );
+    }
+
+    fn seeded_with_a_run_and_a_gate_waiting(rig: &Rig) -> RunId {
+        let run = rig.run_in(3, 1, State::Building);
+        rig.book.seed(
+            project_id(),
+            Held {
+                runs: 1,
+                gates: 0,
+                queued: vec![super::book::Waited {
+                    run: RunId::new(REPO, 4, 1).unwrap(),
+                    attempt: 1,
+                    review: false,
+                    ms: 1,
+                    login: LOGIN.into(),
+                }],
+                ..Held::default()
+            },
+        );
+        assert_eq!(rig.book.runs_free(3), 2);
+        assert_eq!(rig.book.queued().len(), 1);
+        run
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_clears_what_the_book_was_seeded_with() {
+        let mut rig = Rig::new();
+        let run = seeded_with_a_run_and_a_gate_waiting(&rig);
+        finish(&rig, &run);
+        rig.lease = LeaseState::NoToken;
+        rig.pass();
+        assert_eq!(rig.book.runs_free(3), 3);
+        assert!(rig.book.queued().is_empty(), "{:?}", rig.book.queued());
+    }
+
+    #[test]
+    fn a_pass_whose_guard_fails_clears_what_the_book_was_seeded_with() {
+        let mut rig = Rig::new();
+        let run = seeded_with_a_run_and_a_gate_waiting(&rig);
+        finish(&rig, &run);
+        rig.guard = Box::new(Lost);
+        rig.pass();
+        assert_eq!(rig.book.runs_free(3), 3);
+        assert!(rig.book.queued().is_empty(), "{:?}", rig.book.queued());
+    }
+
+    fn mover() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x3))
+    }
+
+    fn place_on_host(slotless: bool) -> crate::factory::worker::HostPlace {
+        crate::factory::worker::HostPlace {
+            workspace: "fac/5-1".into(),
+            waits_on: None,
+            rested: false,
+            slotless,
+            excused: Vec::new(),
+            power: None,
+            workspaces: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_slotless_triage_run_is_not_a_slot_freed_for_its_issue_s_claim() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let holder = rig.run_in(6, 1, State::Building);
+        rig.hub.issue(6, &["factory:building"]);
+        rig.hub.edit(6, |i| i.assignees = vec![LOGIN.into()]);
+        rig.worker
+            .inner
+            .on_host_place(&holder, place_on_host(false));
+        let slotless = rig.run_in(5, 1, State::Triage);
+        rig.hub.ready(5);
+        rig.worker
+            .inner
+            .on_host_place(&slotless, place_on_host(true));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            rig.hub
+                .writes()
+                .iter()
+                .all(|w| !w.contains("foundry:claim")),
+            "{:?}",
+            rig.hub.writes()
+        );
+        assert_eq!(
+            waiting_reason(&report, 5).as_deref(),
+            Some(super::super::NO_SLOT),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_run_in_stuck_is_finished() {
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:stuck"]);
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let cause = Cause::new(CauseStep::Start, "test");
+        for event in [
+            Event::Claimed {
+                machine: builder_machine().to_string(),
+                github_user: LOGIN.into(),
+            },
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+            Event::Stuck {
+                reason: "it could not go on".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+            Event::StateChanged {
+                from: State::Triage,
+                to: State::Stuck,
+            },
+        ] {
+            rig.ledger.write(&run, &event, &cause).unwrap();
+        }
+        assert_finished_stuck_unwritten(&mut rig, &run, "it could not go on", false);
+    }
+
+    fn assert_finished_stuck_unwritten(rig: &mut Rig, run: &RunId, reason: &str, retryable: bool) {
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let events = rig.ledger.read(run).unwrap();
+        let finished = events
+            .iter()
+            .find(|e| e.event == "finished")
+            .unwrap_or_else(|| panic!("{:?} {report:?}", events_of(rig, run)));
+        assert_eq!(finished.data["outcome"], "stuck");
+        assert!(
+            rig.hub.writes().iter().all(|w| !w.contains("issues/5")),
+            "{:?}",
+            rig.hub.writes()
+        );
+        assert!(
+            rig.hub.lock().issues[&5]
+                .labels
+                .iter()
+                .any(|l| l == "factory:stuck")
+        );
+        rig.pass();
+        let status = rig.status();
+        assert!(status.runs.iter().all(|r| &r.run != run), "{status:?}");
+        let held = status
+            .held_up
+            .iter()
+            .find(|h| &h.run == run)
+            .unwrap_or_else(|| panic!("{:?}", status.held_up));
+        let stuck_ms = rig
+            .store
+            .lock()
+            .unwrap()
+            .run_events(run)
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e.event == "stuck")
+            .map(|e| e.ms);
+        assert_eq!(held.kind, HeldUpKind::Stuck, "{held:?}");
+        assert_eq!(held.reason, reason, "{held:?}");
+        assert_eq!(held.retryable, retryable, "{held:?}");
+        assert!(held.held_since.is_some(), "{held:?}");
+        assert_eq!(held.held_since, stuck_ms, "{held:?}");
+        assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
+    }
+
+    fn unconfirmed_in_triage(rig: &Rig) -> RunId {
+        rig.hub.issue(5, &["factory:stuck"]);
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        for event in [
+            Event::Claimed {
+                machine: builder_machine().to_string(),
+                github_user: LOGIN.into(),
+            },
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+        ] {
+            write(rig, &run, event);
+        }
+        run
+    }
+
+    #[test]
+    fn an_unconfirmed_run_with_a_stuck_line_in_triage_is_finished() {
+        let mut rig = Rig::new();
+        let run = unconfirmed_in_triage(&rig);
+        write(
+            &rig,
+            &run,
+            Event::Stuck {
+                reason: "it could not go on".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+        );
+        assert_finished_stuck_unwritten(&mut rig, &run, "it could not go on", false);
+    }
+
+    #[test]
+    fn an_unconfirmed_run_whose_stuck_path_began_in_triage_is_finished() {
+        let mut rig = Rig::new();
+        let run = unconfirmed_in_triage(&rig);
+        step(
+            &rig,
+            &run,
+            r#"stuck-stop {"code":"label-removed","stop":{"reason":"a person moved it"}}"#,
+        );
+        assert_finished_stuck_unwritten(&mut rig, &run, "a person moved it", true);
+    }
+
+    #[test]
+    fn a_feedback_round_whose_stop_by_hand_already_went_stuck_is_carried_out() {
+        let mut rig = Rig::new();
+        let run = pending_round(&mut rig);
+        for event in [
+            Event::StopRequested {
+                by: "operator".into(),
+            },
+            Event::Stuck {
+                reason: "stopped by hand".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+            Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            },
+        ] {
+            write(&rig, &run, event);
+        }
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), "stuck: stopped by hand");
+        assert_eq!(events_of(&rig, &run).last().unwrap(), "finished");
+    }
+
+    #[test]
+    fn a_run_whose_report_queues_its_gate_for_a_slot_forwards_no_comment_while_it_waits() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 1);
+        let fleet = rig.book.ticket(other_project());
+        assert!(rig.book.begin(
+            fleet,
+            Held {
+                gates: 1,
+                ..Held::default()
+            }
+        ));
+        let run = building_with_report(&mut rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+            question: None,
+            api_error: None,
+        }));
+        rig.hub
+            .comment_as(5, "tom", "please also handle the empty case");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.contains("gate: Queued"), "{said}");
+        let activity_reads = rig
+            .hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+            .count();
+        assert_eq!(activity_reads, 0, "{said}");
+    }
+
+    fn book_refreshed_by(rig: &mut Rig, lose: impl FnOnce(&mut Rig)) {
+        let kept = rig.run_in(3, 1, State::Building);
+        let ended = rig.run_in(4, 1, State::Building);
+        rig.book.seed(
+            project_id(),
+            Held {
+                runs: 2,
+                ..Held::default()
+            },
+        );
+        assert_eq!(rig.book.runs_free(3), 1);
+        finish(rig, &ended);
+        lose(rig);
+        rig.pass();
+        assert_eq!(rig.book.runs_free(3), 2, "{kept:?} still holds its slot");
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_keeps_the_slot_of_a_run_still_live() {
+        book_refreshed_by(&mut Rig::new(), |rig| rig.lease = LeaseState::NoToken);
+    }
+
+    #[test]
+    fn a_pass_whose_guard_fails_keeps_the_slot_of_a_run_still_live() {
+        book_refreshed_by(&mut Rig::new(), |rig| rig.guard = Box::new(Lost));
+    }
+
+    fn gate_slot_free_after(rig: &mut Rig, gate_ends: bool, lose: impl FnOnce(&mut Rig)) -> bool {
+        let run = rig.run_in(3, 1, State::Building);
+        step(
+            rig,
+            &run,
+            &format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+        );
+        rig.book.seed(
+            project_id(),
+            Held {
+                runs: 1,
+                gates: 1,
+                ..Held::default()
+            },
+        );
+        if gate_ends {
+            finish(rig, &run);
+        }
+        lose(rig);
+        rig.pass();
+        let other = rig.book.ticket(other_project());
+        rig.book.take_gate(other, 1, None)
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_frees_the_gate_slot_of_a_run_that_finished() {
+        assert!(gate_slot_free_after(&mut Rig::new(), true, |rig| {
+            rig.lease = LeaseState::NoToken;
+        }));
+    }
+
+    #[test]
+    fn a_pass_whose_guard_fails_frees_the_gate_slot_of_a_run_that_finished() {
+        assert!(gate_slot_free_after(&mut Rig::new(), true, |rig| {
+            rig.guard = Box::new(Lost);
+        }));
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_keeps_the_gate_slot_of_a_gate_in_flight() {
+        assert!(!gate_slot_free_after(&mut Rig::new(), false, |rig| {
+            rig.lease = LeaseState::NoToken;
+        }));
+    }
+
+    #[test]
+    fn a_pass_whose_guard_fails_keeps_the_gate_slot_of_a_gate_in_flight() {
+        assert!(!gate_slot_free_after(&mut Rig::new(), false, |rig| {
+            rig.guard = Box::new(Lost);
+        }));
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_frees_the_slot_of_a_run_its_host_refused() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let run = rig.run_in(3, 1, State::Building);
+        rig.worker.inner.on_host_place(&run, place_on_host(true));
+        rig.book.seed(
+            project_id(),
+            Held {
+                runs: 1,
+                ..Held::default()
+            },
+        );
+        rig.lease = LeaseState::NoToken;
+        rig.pass();
+        assert_eq!(rig.book.runs_free(3), 3);
+    }
+
+    #[test]
+    fn a_live_run_whose_claim_moved_shows_the_machine_it_moved_to() {
+        let mut rig = Rig::new();
+        let run = rig.run_in(5, 1, State::Building);
+        rig.hub.issue(5, &["factory:building"]);
+        rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+        step(&rig, &run, &format!("claim-moved {}", mover()));
+        rig.pass();
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert_eq!(live.machine, mover(), "{live:?}");
+    }
+}
+
+mod a_host_project_s_resume {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+
+    fn said_of(report: &PassReport, run: &RunId) -> String {
+        report
+            .runs
+            .iter()
+            .find(|(r, _)| r == run)
+            .map(|(_, said)| said.clone())
+            .unwrap_or_else(|| panic!("the pass says nothing of the run: {report:?}"))
+    }
+
+    fn create_targets(rig: &Rig) -> Vec<Target> {
+        rig.worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { target, .. } => Some(target),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn interrupted_with_its_resume_owed(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        rig.view = StoreView::builder()
+            .online(me())
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(
+                    builder_machine(),
+                    session,
+                    workspace,
+                    SessionState::Unreachable,
+                )
+                .at(3),
+            )
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 1,
+                prompts: 2,
+                question: false,
+            })
+            .unreachable(
+                builder_machine(),
+                crate::factory::runs::progress::UNREACHABLE_FOR,
+            )
+            .build();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(create_targets(rig).is_empty(), "{report:?}");
+        rig.view = fleet();
+        let asked = "resume-archive-asked 1".to_owned();
+        if !steps_of(rig, &run).contains(&asked) {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(create_targets(rig).is_empty(), "{report:?}");
+        }
+        let steps = steps_of(rig, &run);
+        assert!(steps.contains(&asked), "{steps:?}");
+        run
+    }
+
+    fn interrupted_at_the_host_with_its_resume_owed(rig: &mut Rig) -> RunId {
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        interrupted_with_its_resume_owed(rig)
+    }
+
+    #[test]
+    fn it_waits_while_the_host_does_not_answer() {
+        let mut rig = Rig::new();
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
+        rig.host_online = Some(false);
+        let before = rig.ledger.read(&run).unwrap().len();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("the resume waits for host vims"), "{said}");
+        assert_eq!(rig.ledger.read(&run).unwrap().len(), before, "{said}");
+        assert!(create_targets(&rig).is_empty(), "{said}");
+    }
+
+    fn steps_of(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == "step_changed")
+            .filter_map(|e| e.data["step"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn it_asks_no_claim_room_and_waits_in_its_own_create_at_the_host() {
+        let mut rig = Rig::new();
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
+        rig.worker.inner.on_room(Err("no room for a claim".into()));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Host(HostKind::Vims)],
+            "{said}"
+        );
+        let steps = steps_of(&rig, &run);
+        assert!(
+            !steps.iter().any(|s| s.starts_with("resume-workspace")),
+            "{said}: {steps:?}"
+        );
+
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Host(HostKind::Vims), Target::Host(HostKind::Vims)],
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_create_the_host_holds_for_room_spends_nothing_and_is_asked_again_until_it_is_made() {
+        let mut rig = Rig::new();
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
+        for _ in 0..2 {
+            rig.worker
+                .host_create
+                .lock()
+                .unwrap()
+                .push_back(Err(WorkerError::Unreachable("waits for room".into())));
+        }
+        let made = WorkspaceId(uuid::Uuid::from_u128(0x7e1));
+        rig.worker.host_create.lock().unwrap().push_back(Ok(made));
+        let at_host = format!("resume-machine 1 {}", Target::Host(HostKind::Vims));
+        for passes in 1..=2 {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let said = said_of(&report, &run);
+            assert_eq!(
+                create_targets(&rig),
+                vec![Target::Host(HostKind::Vims); passes],
+                "{said}"
+            );
+            let steps = steps_of(&rig, &run);
+            assert_eq!(
+                steps
+                    .iter()
+                    .filter(|s| s.starts_with("resume-machine "))
+                    .collect::<Vec<_>>(),
+                vec![&at_host],
+                "{said}: {steps:?}"
+            );
+            assert!(
+                !steps
+                    .iter()
+                    .any(|s| s.starts_with("resume-workspace") || s.contains("given-up")),
+                "{said}: {steps:?}"
+            );
+        }
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Host(HostKind::Vims); 3],
+            "{said}"
+        );
+        let steps = steps_of(&rig, &run);
+        assert!(
+            steps.contains(&format!("resume-workspace 1 {made}")),
+            "{said}: {steps:?}"
+        );
+        assert!(
+            !steps.iter().any(|s| s.contains("given-up")),
+            "{said}: {steps:?}"
+        );
+    }
+
+    #[test]
+    fn it_is_placed_at_the_host_when_the_host_answers_with_room() {
+        let mut rig = Rig::new();
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Host(HostKind::Vims)],
+            "{said}"
+        );
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+        let picked = format!("resume-machine 1 {}", Target::Host(HostKind::Vims));
+        let steps = steps_of(&rig, &run);
+        assert!(steps.contains(&picked), "{said}: {steps:?}");
+    }
+
+    #[test]
+    fn a_project_with_no_host_places_it_on_a_fleet_machine() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("resume: "), "{said}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Machine(builder_machine())],
+            "{said}"
+        );
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+    }
+
+    #[test]
+    fn a_run_claimed_on_a_fleet_machine_before_the_host_was_turned_on_resumes_on_the_fleet() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig);
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("resume: "), "{said}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Machine(builder_machine())],
+            "{said}"
+        );
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+        let picked = format!("resume-machine 1 {}", builder_machine());
+        let steps = steps_of(&rig, &run);
+        assert!(steps.contains(&picked), "{said}: {steps:?}");
+    }
+
+    fn a_claim_moved_off_a_fleet_machine_long_gone(host_online: bool, room: Option<&str>) {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(host_online);
+        if let Some(why) = room {
+            rig.worker.inner.on_room(Err(why.into()));
+        }
+        let gone = MachineId(uuid::Uuid::from_u128(0x7a2));
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let cause = Cause::new(CauseStep::Start, "test");
+        let step = |step: &str| Event::StepChanged { step: step.into() };
+        for event in [
+            step(&format!("approved {LABELED_AT}")),
+            Event::Claimed {
+                machine: gone.to_string(),
+                github_user: LOGIN.into(),
+            },
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+            step("launch-model opus"),
+            step("workspace-requested fac/5-1"),
+        ] {
+            rig.ledger.write(&run, &event, &cause).unwrap();
+        }
+        rig.hub.issue(5, &["factory:triage"]);
+        rig.hub
+            .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 0))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .unreachable(gone, Duration::from_secs(15 * 60))
+            .build();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        let moved = format!("claim-moved {}", builder_machine());
+        assert!(steps_of(&rig, &run).contains(&moved), "{said}");
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+    }
+
+    #[test]
+    fn a_claim_moved_off_a_fleet_machine_long_gone_is_still_placed_on_the_fleet() {
+        a_claim_moved_off_a_fleet_machine_long_gone(true, None);
+    }
+
+    #[test]
+    fn a_claim_moved_off_a_fleet_machine_long_gone_does_not_wait_on_a_silent_or_full_host() {
+        a_claim_moved_off_a_fleet_machine_long_gone(false, Some("no room on the host"));
     }
 }
