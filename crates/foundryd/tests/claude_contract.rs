@@ -2329,8 +2329,8 @@ mod account_directories {
             return;
         };
         assert_ne!(
-            a.canonicalize().ok(),
-            b.canonicalize().ok(),
+            a.canonicalize().unwrap_or_else(|_| a.clone()),
+            b.canonicalize().unwrap_or_else(|_| b.clone()),
             "{ACCOUNT_A} and {ACCOUNT_B} name one directory"
         );
         let first = signed_in(ACCOUNT_A, &a);
