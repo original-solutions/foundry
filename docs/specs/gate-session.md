@@ -28,7 +28,7 @@ Exit criterion: on foundry, of the first 10 pull requests that reach `factory:pr
 
 `review_gate: true` in `.dw/config.yml` turns this spec on. The key is the one P2b cut 2 loads. Absent or false, a run is unchanged: `ci-gate.md` and P2's gate stand, the build session still runs `factory.gate`, and there is no receipt.
 
-`limits.review_rounds` loads with it, default 5. `gate_in_ci` keeps its meaning. It chooses where the suite runs. It does not turn the receipt or the gate session on or off.
+`limits.review_rounds` loads with it, default 10. `gate_in_ci` keeps its meaning. It chooses where the suite runs. It does not turn the receipt or the gate session on or off.
 
 With `review_gate` on, a Vims project's gate session and review session are placed on a fleet machine, never on the Vims host. A local suite for that project stays on the Vims host, in the gate workspace it uses today. The fleet session is placed only after that suite exits 0, at the same commit. The workspace fetch uses the login the placement carries, including when that project's fleet factory is off.
 
@@ -218,7 +218,7 @@ A later `FACTORY-DONE` on the same commit, after a failed receipt, a red suite, 
 | Head moves during the review session, during the local setup, or after review-gate has posted | 1 `gate_retries`, no `review_rounds`. The result is dropped. A failing setup exit on that old commit spends nothing more |
 | A check result for a commit whose receipt failure is already recorded | nothing |
 
-The fifth receipt failure or open review sticks `review-rounds-spent`. When the last one is a receipt failure, the comment lists the failed blocks and has no review URL. `review-no-progress` compares saved review rounds only, not receipt failures. `gate_retries` exhausted by a red suite or a moved head sticks the run with the gate reason, as today.
+With the default, the tenth receipt failure or open review sticks `review-rounds-spent`. When the last one is a receipt failure, the comment lists the failed blocks and has no review URL. `review-no-progress` compares saved review rounds only, not receipt failures. `gate_retries` exhausted by a red suite or a moved head sticks the run with the gate reason, as today.
 
 ## Ready
 
@@ -254,5 +254,5 @@ It posts the results comment, including `review-gate: round <n>, 5/5`, moves the
 - A local attempt runs `provision` and `gate` once. The session starts only after exit 0. Ready does not read GitHub checks.
 - A write outside `.factory/`, or a commit in the gate worktree, sticks `gate-session-wrote`. The workspace is kept.
 - A second `FACTORY-DONE` on the same commit after a send-back sticks `gate-no-change`.
-- The fifth receipt failure sticks `review-rounds-spent` with the failed blocks and no review URL. A red suite with no `gate_retries` left sticks with the gate reason.
+- With the default, the tenth receipt failure sticks `review-rounds-spent` with the failed blocks and no review URL. A red suite with no `gate_retries` left sticks with the gate reason.
 - A worker that does not serve the new read is not placed.
