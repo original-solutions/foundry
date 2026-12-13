@@ -3083,6 +3083,58 @@ mod tests {
             }
 
             #[test]
+            fn an_unknown_workspace_refused_by_the_fleet_router_records_a_refusal() {
+                use crate::api::Api;
+                use crate::factory::fleet::FleetWorker;
+                use crate::factory::ledger::testing::open_store;
+                use crate::sessions::{Config, Sessions};
+                use crate::sync::{Peers, ws::WsDialer};
+                use crate::terminals::Terminals;
+                use crate::workspaces::Workspaces;
+
+                let (rig, run, now) = unlisted_with_live_session_long_after_its_workspace();
+                let (dir, store) = open_store();
+                let data = dir.path();
+                let me = rig.machine;
+                let peers = Peers::new(me, store.clone(), Arc::new(WsDialer { port: 0 }));
+                let terminals = Arc::new(Terminals::new(
+                    me,
+                    store.clone(),
+                    data,
+                    data.join("no-holder"),
+                ));
+                let workspaces =
+                    Arc::new(Workspaces::new(me, store.clone(), data, terminals.clone()));
+                let sessions = Arc::new(Sessions::new(
+                    me,
+                    store.clone(),
+                    terminals.clone(),
+                    data,
+                    Config {
+                        claude: Vec::new(),
+                        claude_json: data.join(".claude.json"),
+                        hook_port: 0,
+                        gateway_url: None,
+                    },
+                ));
+                let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
+                let worker = FleetWorker::new(api, runtime.handle().clone());
+                let ctx = RunContext {
+                    calls: Calls::new(&rig.tracker, &worker, rig.guard.as_ref()),
+                    ..rig.ctx()
+                };
+
+                assert!(matches!(
+                    reconcile(&ctx, &run).unwrap(),
+                    ReconcileStep::Waiting { .. }
+                ));
+                assert_eq!(refusals(&rig, &run), vec![now.load(AtomicOrdering::SeqCst)]);
+            }
+
+            #[test]
             fn a_live_session_in_a_workspace_made_long_ago_that_the_fleet_does_not_list_is_asked_until_refused_for_unreachable_for()
              {
                 let (rig, run, now) = unlisted_with_live_session_long_after_its_workspace();
