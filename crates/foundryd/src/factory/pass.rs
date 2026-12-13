@@ -199,8 +199,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim, HeldUp, HeldUpKind, HostKind,
-    IssueRef, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode, Waiting,
+    ActingAs, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp,
+    HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode,
+    Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -474,6 +475,7 @@ struct Failure {
     /// A refusal at the `gh` seam: the log said it once, when the pause began, so the pass
     /// writes no warning of its own.
     logged: bool,
+    paused: bool,
 }
 
 impl From<&str> for Failure {
@@ -487,14 +489,17 @@ impl From<String> for Failure {
         Failure {
             text,
             logged: false,
+            paused: false,
         }
     }
 }
 
 impl From<TrackerError> for Failure {
     fn from(error: TrackerError) -> Self {
+        let paused = matches!(error, TrackerError::Paused { .. });
         Failure {
-            logged: matches!(error, TrackerError::Paused { .. }),
+            logged: paused,
+            paused,
             text: error.to_string(),
         }
     }
@@ -680,6 +685,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         report,
         memo,
         titles: BTreeMap::new(),
+        notes: BTreeMap::new(),
         ticket,
     };
     match one.go() {
@@ -846,7 +852,9 @@ fn failed(
     if let Some(listed) = world.worker.host().and_then(|host| host.to_remove()) {
         results.to_remove = listed;
     }
-    if memo.failures >= IDLE_AFTER_FAILURES {
+    if failure.paused {
+        results.idle = Some(error.clone());
+    } else if memo.failures >= IDLE_AFTER_FAILURES {
         results.idle = Some(format!(
             "{} passes in a row failed; the last: {error}",
             memo.failures
@@ -936,8 +944,15 @@ struct Pass<'a, 'w> {
     memo: &'a mut Memo,
     /// Each issue's title, from the listings read.
     titles: BTreeMap<u64, String>,
+    notes: BTreeMap<RunId, String>,
     /// The pass's hold on the book, taken before the lease was checked.
     ticket: Ticket,
+}
+
+const NOTE_CHARS: usize = 200;
+
+fn capped(text: &str) -> String {
+    text.chars().take(NOTE_CHARS).collect()
 }
 
 /// Why no machine can take a claim: `waiting behind <names>` or `waiting behind <n> gate(s)` when
@@ -1079,7 +1094,11 @@ impl<'a, 'w> Pass<'a, 'w> {
     }
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
-        self.report.runs.push((run.clone(), said.into()));
+        let said = said.into();
+        if said.starts_with("error: ") || said.starts_with("the resume waits for ") {
+            self.notes.insert(run.clone(), said.clone());
+        }
+        self.report.runs.push((run.clone(), said));
     }
 
     fn title(&self, issue: u64) -> String {
@@ -1670,6 +1689,15 @@ impl<'a, 'w> Pass<'a, 'w> {
         run: &RunId,
         may_place: bool,
     ) -> Result<String, RunError> {
+        Ok(format!("gate: {:?}", self.gate_step(ctx, run, may_place)?))
+    }
+
+    fn gate_step(
+        &mut self,
+        ctx: &RunContext<'_>,
+        run: &RunId,
+        may_place: bool,
+    ) -> Result<GateStep, RunError> {
         let book = self.world.book;
         let ticket = self.ticket();
         let taken = may_place && book.take_gate(ticket, self.settings.fleet.max_gates, Some(run));
@@ -1690,10 +1718,22 @@ impl<'a, 'w> Pass<'a, 'w> {
         if !matches!(step, GateStep::Queued | GateStep::Waiting { .. }) {
             book.leave(ticket, run);
         }
-        if let GateStep::BackingOff { .. } = step {
-            self.results.gate_infra.push(run.clone());
+        match &step {
+            GateStep::BackingOff { passes_left } => {
+                self.results.gate_infra.push(run.clone());
+                self.results.gate_infra_detail.push(GateInfraDetail {
+                    run: run.clone(),
+                    reason: String::new(),
+                    failures: 0,
+                    passes_left: *passes_left,
+                });
+            }
+            GateStep::Waiting { reason } => {
+                self.notes.insert(run.clone(), reason.clone());
+            }
+            _ => {}
         }
-        Ok(format!("gate: {step:?}"))
+        Ok(step)
     }
 
     /// The feedback step of a run in `pr-open`, or one a round owns.
@@ -1709,6 +1749,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                 | ReconcileStep::Skipped { .. }
                 | ReconcileStep::Archived { .. } => {}
                 other => return Ok(format!("reconcile: {other:?}")),
+            }
+            if gating::pr_open_unfinished(&k.events) {
+                let step = self.gate_step(&ctx, run, false)?;
+                match step {
+                    GateStep::Stuck { .. }
+                    | GateStep::Ended
+                    | GateStep::Abandoned
+                    | GateStep::NeedsInfo => return Ok(format!("gate: {step:?}")),
+                    GateStep::NotReady => {}
+                    other => self.note(run, format!("gate: {other:?}")),
+                }
             }
         }
         if feedback::round_pending(&k.events) {
@@ -1749,6 +1800,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             step = again?;
         }
         if let FeedbackStep::Waiting { reason } = &step {
+            self.notes.insert(run.clone(), reason.clone());
             let waiting = Waiting {
                 issue: run.issue(),
                 title: self.title(run.issue()),
@@ -2235,6 +2287,16 @@ impl<'a, 'w> Pass<'a, 'w> {
         let unfinished: BTreeSet<RunId> = known.iter().map(|k| k.info.id.clone()).collect();
         for k in &known {
             let run = k.info.id.clone();
+            if let Some(detail) = self
+                .results
+                .gate_infra_detail
+                .iter_mut()
+                .find(|detail| detail.run == run)
+                && let Some((reason, failures)) = gating::could_not_run(&k.events)
+            {
+                detail.reason = world.tracker.hide(&reason);
+                detail.failures = failures;
+            }
             match k.info.state {
                 Some(State::Stuck | State::NeedsInfo) => {
                     let kind = if k.info.state == Some(State::Stuck) {
@@ -2256,7 +2318,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         run,
                     });
                 }
-                _ if k.info.unreadable || !k.info.confirmed => {}
+                _ if k.info.unreadable => self.results.unreadable.push(run),
+                _ if !k.info.confirmed => {}
                 state => {
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
                     let place = world
@@ -2289,14 +2352,31 @@ impl<'a, 'w> Pass<'a, 'w> {
                         &k.events,
                         super::runs::progress::next_gate_attempt(&k.seen),
                     );
+                    let gate_work = gating::gate_work(&k.events);
+                    let mut workspaces = workspaces_of(&k.seen);
+                    for id in gate_work.workspaces {
+                        if !workspaces.contains(&id) {
+                            workspaces.push(id);
+                        }
+                    }
+                    let mut sessions: Vec<SessionId> = session_of(&k.seen).into_iter().collect();
+                    for id in gate_work.sessions {
+                        if !sessions.contains(&id) {
+                            sessions.push(id);
+                        }
+                    }
+                    let note = self
+                        .notes
+                        .get(&run)
+                        .map(|text| capped(&world.tracker.hide(text)));
                     self.results.live(LiveRun {
                         title: self.title(run.issue()),
                         step: state.map_or("claimed", State::name).to_owned(),
                         machine,
                         gate_retries_used: used,
                         minutes_used: minutes_used(&k.seen, now_ms, &excused),
-                        workspaces: workspaces_of(&k.seen),
-                        sessions: session_of(&k.seen).into_iter().collect(),
+                        workspaces,
+                        sessions,
                         // A run whose create the host refused holds no slot, as `holding` counts.
                         holds_slot: holds_run_slot(&k.info, place.as_ref()),
                         holds_gate: gating::gate_holds_slot(&k.events),
@@ -2309,6 +2389,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         gate_at: k.seen.gate_checkout_ms,
                         activity,
                         activity_since,
+                        note,
+                        limits_minutes: Some(self.config.limits.minutes).filter(|m| *m > 0),
+                        stop_requested: k.seen.stop_requested,
+                        gate_machine: gate_work.machine,
                         run,
                     });
                 }

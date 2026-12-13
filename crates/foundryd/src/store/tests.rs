@@ -1674,6 +1674,8 @@ fn status_body(project: ProjectId, pass: u64, generation: u64) -> FactoryStatus 
         credential: None,
         pool: None,
         typical_minutes: None,
+        unreadable: vec![],
+        gate_infra_detail: vec![],
     }
 }
 

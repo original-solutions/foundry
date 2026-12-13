@@ -775,6 +775,24 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub typical_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<RunId>>"))]
+    pub unreadable: Vec<RunId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<GateInfraDetail>>")
+    )]
+    pub gate_infra_detail: Vec<GateInfraDetail>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct GateInfraDetail {
+    pub run: RunId,
+    pub reason: String,
+    pub failures: u32,
+    pub passes_left: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -939,6 +957,18 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub activity_since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub limits_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub stop_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub gate_machine: Option<MachineId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1745,6 +1775,10 @@ pub(crate) mod tests {
                 gate_at: None,
                 activity: None,
                 activity_since: None,
+                note: None,
+                limits_minutes: None,
+                stop_requested: false,
+                gate_machine: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -1791,6 +1825,8 @@ pub(crate) mod tests {
             credential: None,
             pool: None,
             typical_minutes: None,
+            unreadable: vec![],
+            gate_infra_detail: vec![],
         }
     }
 
@@ -2615,6 +2651,8 @@ pub(crate) mod tests {
                         credential: None,
                         pool: None,
                         typical_minutes: None,
+                        unreadable: vec![],
+                        gate_infra_detail: vec![],
                     }),
                 },
             ),
@@ -4136,6 +4174,149 @@ pub(crate) mod tests {
                 pub gate_infra: Vec<RunId>,
                 pub finished: Vec<FinishedRun>,
                 pub foreign: Vec<ForeignClaim>,
+            }
+        }
+    }
+
+    mod run_notes_and_gate_detail {
+        use super::*;
+
+        const BEFORE_RUN: &str = r#"{"run":"original-solutions__foundry__129__1","title":"feat: the shared types","step":"building","machine":"2adbf5e7-c151-48fb-a4c4-476578179f16","gate_retries_used":1,"minutes_used":42,"workspaces":[],"sessions":[],"holds_slot":true,"holds_gate":false,"relaunching":false,"gating":true,"pr_url":"https://github.com/original-solutions/foundry/pull/9","claimed_at":1000}"#;
+
+        fn before_status() -> String {
+            format!(
+                r#"{{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[{BEFORE_RUN}],"held_up":[],"gate_infra":["original-solutions__foundry__129__1"],"finished":[],"foreign":[],"credential":null,"typical_minutes":40}}"#
+            )
+        }
+
+        fn bare_run() -> LiveRun {
+            serde_json::from_str(BEFORE_RUN).unwrap()
+        }
+
+        fn bare_status() -> FactoryStatus {
+            serde_json::from_str(&before_status()).unwrap()
+        }
+
+        #[test]
+        fn a_live_run_written_before_the_notes_reads_them_as_empty() {
+            let read = bare_run();
+            assert_eq!(read.note, None);
+            assert_eq!(read.limits_minutes, None);
+            assert!(!read.stop_requested);
+            assert_eq!(read.gate_machine, None);
+            assert!(read.gating);
+            assert_eq!(read.claimed_at, Some(1000));
+        }
+
+        #[test]
+        fn a_status_written_before_the_details_reads_them_as_empty() {
+            let read = bare_status();
+            assert!(read.unreadable.is_empty());
+            assert!(read.gate_infra_detail.is_empty());
+            assert_eq!(read.gate_infra.len(), 1);
+            assert_eq!(read.typical_minutes, Some(40));
+            assert_eq!(read.runs[0].note, None);
+        }
+
+        #[test]
+        fn values_whose_new_fields_are_empty_write_none_of_their_keys() {
+            let run = serde_json::to_value(bare_run()).unwrap();
+            for key in ["note", "limits_minutes", "stop_requested", "gate_machine"] {
+                assert!(run.get(key).is_none(), "{key}: {run}");
+            }
+            let status = serde_json::to_value(bare_status()).unwrap();
+            for key in ["unreadable", "gate_infra_detail"] {
+                assert!(status.get(key).is_none(), "{key}: {status}");
+            }
+            assert_eq!(serde_json::to_string(&bare_run()).unwrap(), BEFORE_RUN);
+        }
+
+        #[test]
+        fn a_live_run_with_its_notes_set_round_trips() {
+            let machine = MachineId::random();
+            let run = LiveRun {
+                note: Some("the gate waits: no machine is free".into()),
+                limits_minutes: Some(180),
+                stop_requested: true,
+                gate_machine: Some(machine),
+                ..bare_run()
+            };
+            assert_round_trip(&run);
+            let json = serde_json::to_value(&run).unwrap();
+            assert_eq!(json["note"], "the gate waits: no machine is free", "{json}");
+            assert_eq!(json["limits_minutes"], 180, "{json}");
+            assert_eq!(json["stop_requested"], true, "{json}");
+            assert_eq!(json["gate_machine"], machine.to_string(), "{json}");
+        }
+
+        #[test]
+        fn a_status_with_its_unreadable_runs_and_gate_details_round_trips() {
+            let run = new_run("original-solutions/foundry", 129, 1);
+            let status = FactoryStatus {
+                unreadable: vec![new_run("original-solutions/foundry", 140, 1)],
+                gate_infra_detail: vec![GateInfraDetail {
+                    run: run.clone(),
+                    reason: "the clone failed".into(),
+                    failures: 2,
+                    passes_left: 4,
+                }],
+                ..bare_status()
+            };
+            assert_round_trip(&status);
+            let json = serde_json::to_value(&status).unwrap();
+            assert_eq!(
+                json["unreadable"][0], "original-solutions__foundry__140__1",
+                "{json}"
+            );
+            assert_eq!(json["gate_infra_detail"][0]["reason"], "the clone failed");
+            assert_eq!(json["gate_infra_detail"][0]["failures"], 2);
+            assert_eq!(json["gate_infra_detail"][0]["passes_left"], 4);
+            assert_eq!(json["gate_infra_detail"][0]["run"], run.to_string());
+        }
+
+        #[test]
+        fn a_status_with_the_new_fields_reads_in_a_build_from_before_them() {
+            let status = FactoryStatus {
+                unreadable: vec![new_run("original-solutions/foundry", 140, 1)],
+                gate_infra_detail: vec![GateInfraDetail {
+                    run: new_run("original-solutions/foundry", 129, 1),
+                    reason: "the clone failed".into(),
+                    failures: 2,
+                    passes_left: 4,
+                }],
+                ..bare_status()
+            };
+            let json = serde_json::to_string(&status).unwrap();
+            let read: before::FactoryStatus = serde_json::from_str(&json).unwrap();
+            assert_eq!(read.gate_infra.len(), 1);
+            assert_eq!(read.runs[0].minutes_used, 42);
+        }
+
+        mod before {
+            #![allow(dead_code)]
+            use serde::Deserialize;
+
+            use crate::factory::RunId;
+            use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+
+            #[derive(Debug, Deserialize)]
+            pub struct LiveRun {
+                pub run: RunId,
+                pub title: String,
+                pub step: String,
+                pub machine: MachineId,
+                pub gate_retries_used: u32,
+                pub minutes_used: u64,
+                pub workspaces: Vec<WorkspaceId>,
+                pub sessions: Vec<SessionId>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct FactoryStatus {
+                pub project: ProjectId,
+                pub pass: u64,
+                pub runs: Vec<LiveRun>,
+                pub gate_infra: Vec<RunId>,
             }
         }
     }
