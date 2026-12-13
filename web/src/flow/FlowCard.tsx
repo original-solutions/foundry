@@ -159,7 +159,7 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
 
 function Progress({ card, typical }: { card: Placed; typical: number | undefined }) {
   const live = liveOf(card);
-  if (!live || typical === undefined || typical <= 0 || (card.column !== "building" && card.column !== "gate")) return null;
+  if (!live || card.waitsForGateSlot || typical === undefined || typical <= 0 || (card.column !== "building" && card.column !== "gate")) return null;
   const share = Math.min(live.minutes_used / typical, 1);
   const warn = card.column === "gate" || live.minutes_used > typical;
   return (
