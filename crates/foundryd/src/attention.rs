@@ -3058,6 +3058,101 @@ mod tests {
         }
     }
 
+    mod account_setting {
+        use foundry_proto::factory::{IdentityKey, Provider};
+        use foundry_proto::settings::SessionDefaults;
+
+        use super::*;
+
+        fn who(n: u8) -> IdentityKey {
+            IdentityKey::new("acme", &format!("dev{n}@acme.dev"))
+        }
+
+        fn overwritten(world: &mut World, key: SettingKey, kept: SettingValue, lost: SettingValue) {
+            let by = world.peer;
+            world.settings.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(kept),
+                    lost: Some(lost),
+                    lost_stamp: Stamp { seq: 2, by },
+                },
+            );
+        }
+
+        #[test]
+        fn each_overwritten_account_setting_is_named_with_both_of_its_values() {
+            let mut world = World::new();
+            let claude = Provider::Claude;
+            overwritten(
+                &mut world,
+                SettingKey::AccountOrder(claude),
+                SettingValue::AccountOrder(vec![who(2), who(1)]),
+                SettingValue::AccountOrder(Vec::new()),
+            );
+            overwritten(
+                &mut world,
+                SettingKey::AccountDisabled(claude),
+                SettingValue::AccountDisabled([who(1)].into()),
+                SettingValue::AccountDisabled([who(1), who(2)].into()),
+            );
+            overwritten(
+                &mut world,
+                SettingKey::AccountRemoved(claude),
+                SettingValue::AccountRemoved([who(3)].into()),
+                SettingValue::AccountRemoved(BTreeSet::new()),
+            );
+            overwritten(
+                &mut world,
+                SettingKey::AccountDefaults,
+                SettingValue::AccountDefaults(SessionDefaults {
+                    provider: claude,
+                    model: "sonnet".into(),
+                    effort: "max".into(),
+                }),
+                SettingValue::AccountDefaults(SessionDefaults {
+                    provider: claude,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                }),
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 4, "{items:?}");
+            let find = |key: &str| {
+                items
+                    .iter()
+                    .find(|item| item.id.ends_with(key))
+                    .unwrap_or_else(|| panic!("{key} in {items:?}"))
+                    .what
+                    .clone()
+            };
+            for (key, text) in [
+                (
+                    "account_order:claude",
+                    "edited the claude account order: kept acme/dev2@acme.dev, \
+                     acme/dev1@acme.dev; replaced none",
+                ),
+                (
+                    "account_disabled:claude",
+                    "edited the disabled claude accounts: kept acme/dev1@acme.dev; replaced \
+                     acme/dev1@acme.dev, acme/dev2@acme.dev",
+                ),
+                (
+                    "account_removed:claude",
+                    "edited the removed claude accounts: kept acme/dev3@acme.dev; replaced none",
+                ),
+                (
+                    "account_defaults",
+                    "edited the session defaults: kept claude sonnet at max effort; replaced \
+                     claude opus at high effort",
+                ),
+            ] {
+                let what = find(key);
+                assert!(what.contains(text), "{what}");
+            }
+        }
+    }
+
     #[test]
     fn every_stored_schedule_item_is_shown_even_when_its_two_values_read_the_same() {
         use foundry_proto::ids::ScheduleId;
