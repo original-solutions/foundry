@@ -331,8 +331,8 @@ async fn reading(
             }
             continue;
         }
-        let taken = match serde_json::from_str::<PeerMessage>(&text) {
-            Ok(PeerMessage::FactoryRecords { records, .. }) => {
+        let taken = match factory::arrived(&text) {
+            Some(Ok(records)) => {
                 if factory_refused.is_none() {
                     let ends = catching
                         .as_ref()
@@ -348,11 +348,10 @@ async fn reading(
                 }
                 Ok(())
             }
-            Ok(message) => take(inner, peer, speak, message).await,
             // A factory message this build cannot read, such as one holding a kind a newer
             // build writes, is refused as a factory record the store refuses is. On a link that
             // carries no factory record it is dropped, as one that can be read is.
-            Err(error) if factory::is_message(&text) => {
+            Some(Err(error)) => {
                 if factory::carried(speak) {
                     factory_refused.get_or_insert_with(|| {
                         refuse_factory(
@@ -363,7 +362,10 @@ async fn reading(
                 }
                 Ok(())
             }
-            Err(error) => Err(format!("a message from {peer} could not be read: {error}")),
+            None => match serde_json::from_str::<PeerMessage>(&text) {
+                Ok(message) => take(inner, peer, speak, message).await,
+                Err(error) => Err(format!("a message from {peer} could not be read: {error}")),
+            },
         };
         match taken {
             Ok(()) => inner.heard_from(peer),

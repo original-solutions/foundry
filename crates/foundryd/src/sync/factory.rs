@@ -44,6 +44,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
+use serde::Deserialize;
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
@@ -51,6 +52,7 @@ use super::link::send_text;
 use super::{BATCH, Inner, TICK, WARN_EVERY, lock, on_store};
 #[cfg(test)]
 use crate::store::Applied;
+use crate::store::factory::{Arrived, ToStore};
 use crate::store::{Store, StoreError};
 
 /// The most bytes of records, as JSON, one factory message carries, past its first record. A
@@ -70,11 +72,23 @@ pub(super) fn carried(speak: u16) -> bool {
     speak >= FACTORY_SINCE
 }
 
-/// Whether `text`, a message from a peer that could not be read, is a factory message: only
-/// its `type` is read.
-pub(super) fn is_message(text: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(text)
-        .is_ok_and(|message| message["type"] == "factory_records")
+pub(super) fn arrived(text: &str) -> Option<Result<Vec<Arrived>, serde_json::Error>> {
+    #[derive(Deserialize)]
+    struct Tag {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Message {
+        #[serde(rename = "protocol")]
+        _protocol: u16,
+        records: Vec<Arrived>,
+    }
+
+    let tag = serde_json::from_str::<Tag>(text).ok()?;
+    (tag.kind.as_deref() == Some("factory_records"))
+        .then(|| serde_json::from_str::<Message>(text).map(|message| message.records))
 }
 
 pub(super) async fn versions(
@@ -196,9 +210,10 @@ impl Catching {
 
     /// Whether a factory message from `peer` that was taken in full, holding `records`, ends
     /// the catch-up: a record of the peer's at or above the end was in it.
-    pub(super) fn ends_with(&self, peer: MachineId, records: &[FactoryRecord]) -> bool {
+    pub(super) fn ends_with<R: ToStore>(&self, peer: MachineId, records: &[R]) -> bool {
         records
             .iter()
+            .map(ToStore::record)
             .any(|record| record.owner == peer && record.version >= self.end)
     }
 }
@@ -417,11 +432,11 @@ const TAKE_CHUNK: usize = 250;
 /// A link in a protocol before [`FACTORY_SINCE`] carries no factory record, so one that
 /// arrives on it is dropped, and a record of a kind the link's protocol does not carry
 /// ([`FactoryBody::since`]) is dropped the same way.
-pub(super) async fn take(
+pub(super) async fn take<R: ToStore + Send + 'static>(
     inner: &Inner,
     peer: MachineId,
     speak: u16,
-    records: Vec<FactoryRecord>,
+    records: Vec<R>,
 ) -> Result<(), String> {
     if !carried(speak) {
         tracing::debug!("sync: {peer} sent factory records on a protocol {speak} link; dropped");
@@ -429,10 +444,11 @@ pub(super) async fn take(
     }
     let mut kept = Vec::with_capacity(records.len());
     for record in records {
-        if record.body.since() > speak {
+        let body = &record.record().body;
+        if body.since() > speak {
             tracing::debug!(
                 "sync: {peer} sent a {} factory record on a protocol {speak} link; dropped",
-                record.body.kind()
+                body.kind()
             );
             continue;
         }

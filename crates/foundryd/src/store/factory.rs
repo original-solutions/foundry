@@ -21,6 +21,8 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 
 use super::db::{Db, Touched};
 
@@ -47,6 +49,52 @@ fn run_key_range(repo: &str) -> Option<(String, String, String)> {
 /// any character.
 fn range(prefix: &str) -> (String, String) {
     (format!("{prefix}/"), format!("{prefix}0"))
+}
+
+pub struct Arrived {
+    record: FactoryRecord,
+    json: String,
+}
+
+impl Arrived {
+    pub fn read(json: serde_json::Value) -> Result<Self, serde_json::Error> {
+        let record = FactoryRecord::deserialize(&json)?;
+        Ok(Self {
+            record,
+            json: json.to_string(),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Arrived {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::read(serde_json::Value::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+pub trait ToStore {
+    fn record(&self) -> &FactoryRecord;
+    fn arrived_as(&self) -> Option<&str>;
+}
+
+impl ToStore for FactoryRecord {
+    fn record(&self) -> &FactoryRecord {
+        self
+    }
+
+    fn arrived_as(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl ToStore for Arrived {
+    fn record(&self) -> &FactoryRecord {
+        &self.record
+    }
+
+    fn arrived_as(&self) -> Option<&str> {
+        Some(&self.json)
+    }
 }
 
 pub fn relay_read<T>(caller: &str, read: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
@@ -316,9 +364,9 @@ impl Store {
         Ok(applied.get())
     }
 
-    pub fn apply_factory_batch(
+    pub fn apply_factory_batch<R: ToStore>(
         &mut self,
-        records: &[FactoryRecord],
+        records: &[R],
         from: MachineId,
         mut on_stored: impl FnMut(&FactoryRecord),
         mut on_not_owner: impl FnMut(&FactoryRecord),
@@ -331,7 +379,7 @@ impl Store {
         let from_str = from.to_string();
         let touched = if records
             .iter()
-            .all(|record| matches!(record.body, FactoryBody::RunEvent(_)))
+            .all(|record| matches!(record.record().body, FactoryBody::RunEvent(_)))
         {
             Touched::RunEvents
         } else {
@@ -341,14 +389,21 @@ impl Store {
             let mut stored = Vec::new();
             let mut buf = Vec::with_capacity(512);
             let outcome: Result<(), StoreError> = (|| {
-                for (idx, record) in records.iter().enumerate() {
+                for (idx, arrived) in records.iter().enumerate() {
+                    let record = arrived.record();
                     if record.owner != from {
                         on_not_owner(record);
                         continue;
                     }
                     #[cfg(test)]
                     super::fault_on(faults, super::Op::ApplyFactory)?;
-                    match apply_factory_in_tx(tx, record, &from_str, &mut buf)? {
+                    match apply_factory_in_tx(
+                        tx,
+                        record,
+                        arrived.arrived_as(),
+                        &from_str,
+                        &mut buf,
+                    )? {
                         Applied::Stored => stored.push(idx),
                         Applied::Stale => {}
                         Applied::NotOwner => on_not_owner(record),
@@ -362,7 +417,7 @@ impl Store {
             }
         })?;
         for i in stored {
-            on_stored(&records[i]);
+            on_stored(records[i].record());
         }
         outcome
     }
@@ -449,7 +504,8 @@ impl Store {
                 version,
                 body,
             };
-            let applied = apply_factory_in_tx(tx, &record, &owner.to_string(), &mut Vec::new())?;
+            let applied =
+                apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
             Ok((version, applied))
         })
     }
@@ -1314,6 +1370,7 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
 fn apply_factory_in_tx(
     tx: &Transaction<'_>,
     record: &FactoryRecord,
+    arrived_as: Option<&str>,
     owner: &str,
     buf: &mut Vec<u8>,
 ) -> Result<Applied, StoreError> {
@@ -1357,9 +1414,14 @@ fn apply_factory_in_tx(
         Some((_, held_version)) if version <= held_version => return Ok(Applied::Stale),
         _ => {}
     }
-    buf.clear();
-    serde_json::to_writer(&mut *buf, record)?;
-    let json = std::str::from_utf8(buf).expect("serde_json emits valid utf-8");
+    let json = match arrived_as {
+        Some(json) => json,
+        None => {
+            buf.clear();
+            serde_json::to_writer(&mut *buf, record)?;
+            std::str::from_utf8(buf).expect("serde_json emits valid utf-8")
+        }
+    };
     tx.prepare_cached(
         "INSERT INTO factory_records (kind, id, owner, version, record)
          VALUES (?1, ?2, ?3, ?4, ?5)
