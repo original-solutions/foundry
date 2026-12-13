@@ -1,6 +1,6 @@
 # 62. The board's lens lives in the route, and the board is one element
 
-Status: accepted, 2026-12-01
+Status: superseded by docs/specs/flow-board.md
 
 ## Context
 
@@ -14,5 +14,4 @@ A reload or a shared link must land on the same lens. The board's head can hold 
 
 - `web/src/Board.tsx`: `Lens`
 - `web/src/Board.tsx`: `Board`
-- `web/src/pages.tsx`: `BoardRoute`
 - `web/src/routing.ts`: `rootSearch`

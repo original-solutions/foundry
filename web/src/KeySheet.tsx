@@ -12,7 +12,6 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
       [[mod, "J"], "Go to the next terminal that needs you"],
       [[mod, "F"], "Find in the open terminal"],
       [[mod, "\\"], "Open a terminal beside this one, or close the split"],
-      [[mod, "B"], "Open or close the Sessions list"],
       [[mod, ","], "Settings"],
       [["Esc"], "Close what is on top: a dialog, sheet or card"],
       [["?"], "This list"],
@@ -23,13 +22,6 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
     keys: [
       [[mod, "Enter"], "Start the task"],
       [["Esc"], "Leave the board's empty task line"],
-    ],
-  },
-  {
-    where: "The Sessions list",
-    keys: [
-      [["↑", "↓"], "Move through the Sessions list"],
-      [["Home", "End"], "The first or the last in the Sessions list"],
     ],
   },
   {

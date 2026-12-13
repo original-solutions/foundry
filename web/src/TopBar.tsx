@@ -74,7 +74,7 @@ export function TopBar({
           const current = place.current(path);
           const n = marks[place.mark];
           return (
-            <Link key={place.to} to={place.to} aria-current={current ? "page" : undefined} className={`${destination} ${current ? viewLook.on : viewLook.off}`}>
+            <Link key={place.to} to={place.to as "/"} aria-current={current ? "page" : undefined} className={`${destination} ${current ? viewLook.on : viewLook.off}`}>
               {place.name}
               {n > 0 && (
                 <>

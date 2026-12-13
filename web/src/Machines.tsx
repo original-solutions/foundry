@@ -236,7 +236,7 @@ function MachineCard({
 
       <States glyphs={all.map((r) => r.glyph)} />
 
-      <Link to="/" search={{ machine: machine.id }} className="mx-4 mt-2 mb-3 self-start text-xs text-sky-300 hover:underline">
+      <Link to="/" className="mx-4 mt-2 mb-3 self-start text-xs text-sky-300 hover:underline">
         {`${plural(machine.workspaces.length, "workspace")} · ${plural(sessions, "session")}`}
       </Link>
     </article>

@@ -333,7 +333,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
    7. peek and keyboard;
    8. the fixture and the pixel test;
    9. Settings · Factory `Status` section.
-3. The last issue points `/` at the new page, renames the `Board` link to `Flow`, and deletes everything the table above drops, with its tests. It renames `docs/feature-map/board.md` to `flow.md` and rewrites it from its own drive. It removes `factory.md`'s page sections and moves the `Status` lines to `settings-factory.md`.
+3. The page now lives at `/`, and the `Board` link is renamed `Flow` (#1268). #1269 and #1270 finish the step. #1269 renames `docs/feature-map/board.md` to `flow.md` and rewrites it from its own drive, removes `factory.md`'s page sections and moves the `Status` lines to `settings-factory.md`. #1270 deletes everything the table above drops, with its tests.
 
 ## Pixel test
 

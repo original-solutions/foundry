@@ -15,7 +15,6 @@ import { button, pressed } from "./Modal";
 import { NextSteps, offersNext } from "./NextSteps";
 import { words } from "./labels";
 import { reply } from "./reply";
-import { SessionsIcon } from "./SessionList";
 import { StepsIcon } from "./StepsPanel";
 import { TabStrip } from "./TabStrip";
 import { TerminalMenuButton } from "./TerminalMenu";
@@ -36,7 +35,6 @@ const SNUG = 640;
 export function TerminalHeader({
   id,
   located,
-  onSessions,
   onJump,
   onChanges,
   onSteps,
@@ -50,7 +48,6 @@ export function TerminalHeader({
 }: {
   id?: string;
   located?: Located;
-  onSessions: () => void;
   onJump: () => void;
   onChanges: (workspace: string) => void;
   onSteps?: () => void;
@@ -78,14 +75,6 @@ export function TerminalHeader({
       className={`relative min-h-11 min-w-0 flex-1 flex-wrap items-center ${fit === "tight" ? "gap-x-2" : "gap-x-3"} border-b border-neutral-800 bg-neutral-900 px-3 text-sm ${apart ? "" : "md:flex-nowrap"} ${beside ? "hidden opacity-60 transition-opacity hover:opacity-100 md:flex" : "flex"}`}
     >
       {onClosePane && !beside && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-sky-400/70" />}
-      <button
-        type="button"
-        aria-label="Sessions"
-        onClick={onSessions}
-        className="-ml-1 shrink-0 rounded p-1.5 text-neutral-300 hover:bg-neutral-800 pointer-coarse:p-3 md:hidden"
-      >
-        <SessionsIcon className="size-4" />
-      </button>
       {located ? (
         <>
           <div className={`flex h-11 min-w-0 flex-1 items-center gap-2 ${apart ? "" : "md:max-w-64 md:grow-0 md:basis-auto"}`}>
