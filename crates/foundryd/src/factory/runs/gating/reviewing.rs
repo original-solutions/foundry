@@ -1,6 +1,6 @@
 use super::{
-    ARCHIVE_TRIES, Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req,
-    ReqKind, end_call, end_live_in, end_session_in, live, session_shown,
+    ARCHIVE_TRIES, Archive, GATE_CUT_OFF, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log,
+    Mode, Req, ReqKind, end_call, end_session_in, end_surfacing_refusal_in, live, session_shown,
 };
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
@@ -19,7 +19,7 @@ use crate::factory::worker::{
     FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::BODY_PATH;
-use crate::workspaces::ReviewSetup;
+use crate::workspaces::{ReviewSetup, review_result};
 
 fn words(stuck: Stuck) -> &'static str {
     match stuck {
@@ -89,10 +89,25 @@ impl Gate<'_, '_> {
         if let Some(req) = log
             .reviews
             .reqs
+            .last()
+            .filter(|req| req.attempt == attempt && req.cut_short(&log))
+        {
+            return self.could_not_run_as(
+                ReqKind::Review,
+                &log,
+                attempt,
+                req.k,
+                GATE_CUT_OFF,
+                None,
+            );
+        }
+        if let Some(req) = log
+            .reviews
+            .reqs
             .iter()
             .rev()
             .find(|req| req.attempt == attempt && !req.cnr)
-            .filter(|req| !req.session)
+            .filter(|req| !req.session && (req.ended.is_some() || req.held()))
             .cloned()
         {
             if req.ended.is_none() {
@@ -115,8 +130,25 @@ impl Gate<'_, '_> {
             );
         };
         if live(session_shown(self.ctx, gate_req)?) {
-            end_live_in(self.ctx, gate_req)?;
-            return Ok(GateStep::NotReady);
+            return match end_surfacing_refusal_in(self.ctx, gate_req) {
+                Ok(()) => Ok(GateStep::NotReady),
+                Err(error @ RunError::Worker(_)) => {
+                    self.write(
+                        &Step::GateEndRefused { k: gate_req.k },
+                        "gate-end-refused",
+                        None,
+                    )?;
+                    if gate_req.end_refused + 1 >= ARCHIVE_TRIES {
+                        return self.archive_stuck(
+                            "gate-end-refused",
+                            "a gate session could not be ended",
+                            &error.to_string(),
+                        );
+                    }
+                    Err(error)
+                }
+                Err(error) => Err(error),
+            };
         }
         self.review_in_session(pass, turn, gate_req, &log)
     }
@@ -452,8 +484,15 @@ impl Gate<'_, '_> {
             .reviews
             .reqs
             .iter()
-            .filter(|req| req.attempt == pass.attempt && !req.archived && req.left.is_none())
+            .filter(|req| req.attempt == pass.attempt && req.held())
         {
+            if !req.dropped {
+                self.write(
+                    &Step::ReviewDropped { k: req.k },
+                    "review-dropped",
+                    Some(req.attempt),
+                )?;
+            }
             if req.session {
                 end_session_in(self.ctx, req)?;
             }
@@ -552,7 +591,9 @@ impl Gate<'_, '_> {
                 .is_some_and(|file| file.exit == i64::from(code))
         });
         let findings = file.as_ref().map_or(&[][..], |file| &file.findings[..]);
-        let stale = file.as_ref().is_some_and(|file| file.exit == review::STALE);
+        let stale = file
+            .as_ref()
+            .is_some_and(|file| file.exit == i64::from(review_result::STALE));
         let outcome = outcome.map(|outcome| match outcome {
             Outcome::CouldNotRun { saved: Some(saved) }
                 if !stale && saved.head.eq_ignore_ascii_case(&req.sha) =>

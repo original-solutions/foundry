@@ -1772,8 +1772,7 @@ pub(crate) fn newest_round_machine(seen: &Seen) -> Option<MachineId> {
 /// machine id, or the kind of a host): the machine its newest round named, when that round's
 /// workspace is the newest listed; else the machine its claim moved to; else the claim's. A
 /// resume or a moved claim whose setup has not started a session yet is named by the machine it
-/// was placed on, the one whose setup is to look at. Placement reads `pass::live_machine_of`,
-/// which ignores a moved claim.
+/// was placed on, the one whose setup is to look at.
 pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
     Some(match ledger_machine(seen)? {
         LedgerMachine::Round(machine) => machine.to_string(),

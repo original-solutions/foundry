@@ -48,6 +48,8 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
 
     fn program(&self) -> PathBuf;
 
+    fn reviews(&self) -> PathBuf;
+
     fn start(
         &self,
         workspace: WorkspaceId,
@@ -134,6 +136,10 @@ impl RoundHost for LiveHost {
 
     fn program(&self) -> PathBuf {
         self.workspaces.review_program()
+    }
+
+    fn reviews(&self) -> PathBuf {
+        self.workspaces.data_dir().join("reviews")
     }
 
     fn start(
@@ -244,6 +250,7 @@ impl Round {
 #[derive(Clone)]
 pub(crate) struct Rounds {
     host: Arc<dyn RoundHost>,
+    swept: Arc<tokio::sync::OnceCell<()>>,
     rounds: Arc<Mutex<HashMap<WorkspaceId, Round>>>,
     limit: Duration,
     nudge_every: Duration,
@@ -254,6 +261,7 @@ impl Rounds {
     pub(crate) fn new(host: Arc<dyn RoundHost>) -> Self {
         Self {
             host,
+            swept: Arc::default(),
             rounds: Arc::default(),
             limit: REVIEW_LIMIT,
             nudge_every: NUDGE_EVERY,
@@ -325,6 +333,7 @@ impl Rounds {
             effort,
             review,
             host: self.host.clone(),
+            swept: self.swept.clone(),
             progress: progress.clone(),
             stopped: stopped.clone(),
             limit: self.limit,
@@ -351,6 +360,7 @@ struct Job {
     effort: String,
     review: ReviewSetup,
     host: Arc<dyn RoundHost>,
+    swept: Arc<tokio::sync::OnceCell<()>>,
     progress: Arc<Mutex<Progress>>,
     stopped: Arc<AtomicBool>,
     limit: Duration,
@@ -397,6 +407,7 @@ async fn run(job: Job) {
         project,
         ref review,
         ref host,
+        ref swept,
         ..
     } = job;
     let worktree = match host.prepare(workspace, review.clone()).await {
@@ -414,7 +425,21 @@ async fn run(job: Job) {
         }
     };
     let program = host.program();
-    let prepared = child(&program, "prepare", &worktree, &env).await;
+    let folder = if review.base_sha.is_empty() {
+        None
+    } else {
+        swept.get_or_init(|| sweep(host.reviews())).await;
+        match Folder::make(&host.reviews(), workspace).await {
+            Ok(folder) => Some(folder),
+            Err(error) => {
+                tracing::warn!(%workspace, %error, "a review round's folder could not be made");
+                return job.ends(Phase::Lost, "the review round's folder could not be made");
+            }
+        }
+    };
+    let tree = folder.as_ref().map(Folder::tree);
+    let tree = tree.as_deref();
+    let prepared = child(&program, "prepare", &worktree, tree, &env).await;
     if prepared != Some(0) {
         return job.ends(Phase::Done, &exited("prepare", prepared));
     }
@@ -452,7 +477,7 @@ async fn run(job: Job) {
     };
     let reviewed = tokio::time::timeout(job.limit, async {
         tokio::select! {
-            code = child(&program, "review", &worktree, &tokenless) => code,
+            code = child(&program, "review", &worktree, tree, &tokenless) => code,
             never = watcher.watch() => match never {},
         }
     })
@@ -469,8 +494,59 @@ async fn run(job: Job) {
         return job.ends(Phase::Lost, why);
     }
     job.set(Phase::Posting);
-    child(&program, "post", &worktree, &env).await;
+    child(&program, "post", &worktree, tree, &env).await;
     job.set(Phase::Done);
+}
+
+async fn sweep(reviews: PathBuf) {
+    match tokio::fs::remove_dir_all(&reviews).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            path = %reviews.display(),
+            %error,
+            "review round folders left by an earlier run cannot be removed"
+        ),
+    }
+}
+
+struct Folder(PathBuf);
+
+impl Folder {
+    async fn make(reviews: &Path, workspace: WorkspaceId) -> std::io::Result<Self> {
+        let mine = reviews.join(workspace.to_string());
+        match tokio::fs::remove_dir_all(&mine).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        tokio::fs::create_dir_all(&mine).await?;
+        let folder = mine.join(uuid::Uuid::new_v4().to_string());
+        tokio::fs::create_dir(&folder).await?;
+        Ok(Folder(folder))
+    }
+
+    fn tree(&self) -> PathBuf {
+        self.0.join("tree")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let folder = std::mem::take(&mut self.0);
+        let remove = move || {
+            if let Err(error) = std::fs::remove_dir_all(&folder)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(folder = %folder.display(), %error, "a review round's folder was not removed");
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(remove);
+            }
+            Err(_) => remove(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -626,9 +702,10 @@ async fn child(
     program: &Path,
     mode: &str,
     worktree: &Path,
+    tree: Option<&Path>,
     env: &[(String, String)],
 ) -> Option<i32> {
-    let (code, said) = run_program(program, mode, worktree, env).await;
+    let (code, said) = run_program(program, mode, worktree, tree, env).await;
     if code != Some(0) {
         tracing::warn!(mode, ?code, stderr = %said, "a review round's program did not exit 0");
     }
@@ -639,16 +716,19 @@ fn program_command(
     program: &Path,
     mode: &str,
     worktree: &Path,
+    tree: Option<&Path>,
     env: &[(String, String)],
 ) -> Command {
     let mut command = Command::new(program);
+    command.arg("review-round").arg(mode).arg(REVIEW_REQUEST);
+    if let Some(tree) = tree {
+        command.arg(tree);
+    }
     command
-        .arg("review-round")
-        .arg(mode)
-        .arg(REVIEW_REQUEST)
         .current_dir(worktree)
         .env_remove(REVIEW_TOKEN_VAR)
         .env_remove("GH_TOKEN")
+        .env_remove(crate::git_auth::TOKEN_VAR)
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -661,9 +741,10 @@ async fn run_program(
     program: &Path,
     mode: &str,
     worktree: &Path,
+    tree: Option<&Path>,
     env: &[(String, String)],
 ) -> (Option<i32>, String) {
-    let spawned = program_command(program, mode, worktree, env).spawn();
+    let spawned = program_command(program, mode, worktree, tree, env).spawn();
     match spawned {
         Ok(child) => match child.wait_with_output().await {
             Ok(output) => (output.status.code(), hidden_tail(&output.stderr, env)),
@@ -713,6 +794,7 @@ mod tests {
     struct Host {
         worktree: PathBuf,
         program: PathBuf,
+        reviews: PathBuf,
         prepares: AtomicUsize,
         ended: AtomicUsize,
         no_checkout: AtomicBool,
@@ -777,6 +859,10 @@ mod tests {
 
         fn program(&self) -> PathBuf {
             self.program.clone()
+        }
+
+        fn reviews(&self) -> PathBuf {
+            self.reviews.clone()
         }
 
         fn start(
@@ -861,7 +947,7 @@ mod tests {
             std::fs::write(
                 &program,
                 format!(
-                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
+                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\n[ -n \"$4\" ] && mkdir -p \"$4\"\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
                     log = log.display(),
                     release = release.display(),
                     kill = kill.display(),
@@ -873,6 +959,7 @@ mod tests {
             let host = Arc::new(Host {
                 worktree: std::fs::canonicalize(&worktree).unwrap(),
                 program,
+                reviews: std::fs::canonicalize(dir.path()).unwrap().join("reviews"),
                 prepares: AtomicUsize::new(0),
                 ended: AtomicUsize::new(0),
                 no_checkout: AtomicBool::new(false),
@@ -1001,7 +1088,7 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let env = vec![("GITHUB_TOKEN".to_owned(), TOKEN.to_owned())];
-        let (code, said) = run_program(&program, "post", dir.path(), &env).await;
+        let (code, said) = run_program(&program, "post", dir.path(), None, &env).await;
         assert_eq!(code, Some(6));
         assert!(
             said.ends_with("foundryd review-round: post said ***"),
@@ -1236,9 +1323,15 @@ mod tests {
     #[test]
     fn a_review_round_program_never_inherits_either_github_token() {
         let tokenless = vec![("ANTHROPIC_API_KEY".to_owned(), "k".to_owned())];
-        let command = program_command(Path::new("foundryd"), "review", Path::new("/"), &tokenless);
+        let command = program_command(
+            Path::new("foundryd"),
+            "review",
+            Path::new("/"),
+            None,
+            &tokenless,
+        );
         let envs: Vec<_> = command.as_std().get_envs().collect();
-        for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        for name in ["GITHUB_TOKEN", "GH_TOKEN", crate::git_auth::TOKEN_VAR] {
             assert!(
                 envs.contains(&(std::ffi::OsStr::new(name), None)),
                 "{name}: {envs:?}"
@@ -1739,6 +1832,304 @@ mod tests {
             assert!(!stops[1].load(Ordering::SeqCst));
             drop(stops);
             rig.release();
+        }
+    }
+
+    mod clean_folder {
+        use super::*;
+
+        fn start_with_base(head: &str, k: u32) -> ReviewStart {
+            let mut start = Rig::start_of(head, k);
+            start.review.base_sha = OTHER.into();
+            start
+        }
+
+        fn begin(rig: &Rig) {
+            rig.rounds.begin(rig.workspace, start_with_base(HEAD, 1));
+        }
+
+        fn mine(rig: &Rig) -> PathBuf {
+            rig.host.reviews.join(rig.workspace.to_string())
+        }
+
+        fn folders(rig: &Rig) -> Vec<PathBuf> {
+            let mut found: Vec<PathBuf> = std::fs::read_dir(mine(rig))
+                .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+                .unwrap_or_default();
+            found.sort();
+            found
+        }
+
+        fn line(rig: &Rig, mode: &str, tree: &Path, token: &str) -> String {
+            format!(
+                "review-round {mode} .factory/review-request.json {}|{}|{token}",
+                tree.display(),
+                rig.host.worktree.display()
+            )
+        }
+
+        async fn until_gone(path: &Path) {
+            for _ in 0..1_000 {
+                if !path.exists() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("{} was never removed", path.display());
+        }
+
+        async fn until_prepared(rig: &Rig) -> PathBuf {
+            for _ in 0..1_000 {
+                if let Some(first) = rig.log().first() {
+                    let args = first.split('|').next().unwrap();
+                    let tree = Path::new(args.rsplit(' ').next().unwrap());
+                    let folder = tree.parent().unwrap().to_path_buf();
+                    assert_eq!(folder.parent(), Some(mine(rig).as_path()), "{first}");
+                    return folder;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("prepare never ran");
+        }
+
+        #[tokio::test]
+        async fn a_round_with_a_base_sha_gives_each_step_one_fresh_worktree_path_and_removes_its_folder_when_done()
+         {
+            let rig = Rig::new(0);
+            begin(&rig);
+            rig.until_reviewing().await;
+            let found = folders(&rig);
+            assert_eq!(found.len(), 1, "{found:?}");
+            let folder = found[0].clone();
+            let tree = folder.join("tree");
+            assert!(tree.is_dir());
+            assert_eq!(rig.log()[0], line(&rig, "prepare", &tree, TOKEN));
+            assert_eq!(rig.log()[1], line(&rig, "review", &tree, "unset"));
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(rig.log()[2], line(&rig, "post", &tree, TOKEN));
+            until_gone(&folder).await;
+        }
+
+        #[tokio::test]
+        async fn a_second_round_gets_a_new_folder_and_never_the_first_one() {
+            let rig = Rig::new(0);
+            begin(&rig);
+            rig.until_reviewing().await;
+            let first = folders(&rig);
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            std::fs::remove_file(rig.dir.path().join("release")).unwrap();
+            rig.rounds.begin(rig.workspace, start_with_base(HEAD, 2));
+            for _ in 0..1_000 {
+                if rig.log().len() >= 5 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let second = folders(&rig);
+            assert_eq!(second.len(), 1, "{second:?}");
+            assert_ne!(first, second);
+            rig.release();
+        }
+
+        fn stale_in_another_workspace(rig: &Rig) -> PathBuf {
+            let stale = rig
+                .host
+                .reviews
+                .join(WorkspaceId::random().to_string())
+                .join("round");
+            std::fs::create_dir_all(stale.join("tree")).unwrap();
+            std::fs::write(stale.join("tree").join("kept"), "x").unwrap();
+            stale
+        }
+
+        #[tokio::test]
+        async fn the_first_round_after_a_start_sweeps_every_folder_a_crash_left_in_reviews() {
+            let rig = Rig::new(0);
+            let stale = stale_in_another_workspace(&rig);
+            let rounds = Rounds::new(rig.host.clone());
+            assert!(stale.exists());
+            rounds.begin(rig.workspace, start_with_base(HEAD, 1));
+            until_prepared(&rig).await;
+            assert!(!stale.exists());
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_later_round_leaves_the_folders_of_other_rounds_in_place() {
+            let rig = Rig::new(0);
+            begin(&rig);
+            rig.until_reviewing().await;
+            let running = folders(&rig)[0].clone();
+            let other = WorkspaceId::random();
+            rig.rounds.begin(other, start_with_base(HEAD, 1));
+            let other = other.to_string();
+            for _ in 0..1_000 {
+                if rig.log().iter().any(|line| line.contains(&other)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(rig.log().iter().any(|line| line.contains(&other)));
+            assert!(running.join("tree").is_dir());
+            rig.release();
+        }
+
+        fn live_host_over(data: &Path, scratch: &Path) -> LiveHost {
+            let me = foundry_proto::ids::MachineId::random();
+            let store = Arc::new(Mutex::new(
+                crate::store::Store::open(scratch.join("foundry.db")).unwrap(),
+            ));
+            let terminals = Arc::new(crate::terminals::Terminals::new(
+                me,
+                store.clone(),
+                scratch,
+                scratch.join("no-holder"),
+            ));
+            let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+                me,
+                store.clone(),
+                data,
+                terminals.clone(),
+            ));
+            let sessions = Arc::new(crate::sessions::Sessions::new(
+                me,
+                store,
+                terminals,
+                scratch,
+                crate::sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: scratch.join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: None,
+                },
+            ));
+            LiveHost::new(workspaces, sessions)
+        }
+
+        #[test]
+        fn the_live_host_keeps_round_folders_in_reviews_under_the_data_folder() {
+            let dir = tempfile::tempdir().unwrap();
+            let data = std::fs::canonicalize(dir.path()).unwrap();
+            std::fs::write(data.join("foundry.db-sibling"), "kept").unwrap();
+            let host = Arc::new(live_host_over(&data, &data));
+            assert_eq!(host.reviews(), data.join("reviews"));
+            let _rounds = Rounds::new(host);
+            assert!(data.join("foundry.db-sibling").exists());
+        }
+
+        #[test]
+        fn a_relative_data_folder_still_gives_an_absolute_reviews_path() {
+            let dir = tempfile::tempdir().unwrap();
+            let relative = Path::new("a-relative-foundry-home-that-is-never-made");
+            let host = live_host_over(relative, dir.path());
+            let reviews = host.reviews();
+            assert!(reviews.is_absolute(), "{}", reviews.display());
+            assert_eq!(
+                reviews,
+                std::env::current_dir()
+                    .unwrap()
+                    .join(relative)
+                    .join("reviews")
+            );
+            assert!(!relative.exists());
+        }
+
+        #[tokio::test]
+        async fn a_leftover_folder_is_swept_before_the_round_starts() {
+            let rig = Rig::new(0);
+            rig.rounds.swept.get_or_init(|| async {}).await;
+            let stale = mine(&rig).join("stale");
+            std::fs::create_dir_all(stale.join("tree")).unwrap();
+            std::fs::write(stale.join("tree").join("kept"), "x").unwrap();
+            begin(&rig);
+            let folder = until_prepared(&rig).await;
+            assert_ne!(folder, stale);
+            assert!(!stale.exists());
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn the_folder_is_removed_when_prepare_fails() {
+            let rig = Rig::new(3);
+            begin(&rig);
+            let folder = until_prepared(&rig).await;
+            rig.until(HEAD, ReviewState::Done).await;
+            until_gone(&folder).await;
+        }
+
+        #[tokio::test]
+        async fn the_folder_is_removed_when_the_review_is_lost() {
+            let rig = Rig::new(0);
+            begin(&rig);
+            rig.until_reviewing().await;
+            let folder = folders(&rig)[0].clone();
+            rig.kill_review();
+            rig.release();
+            rig.until(HEAD, ReviewState::Lost).await;
+            until_gone(&folder).await;
+        }
+
+        #[tokio::test]
+        async fn the_folder_is_removed_when_the_session_does_not_start() {
+            let rig = Rig::new(0);
+            rig.host.start_fails.store(true, Ordering::SeqCst);
+            begin(&rig);
+            let folder = until_prepared(&rig).await;
+            rig.until(HEAD, ReviewState::Lost).await;
+            until_gone(&folder).await;
+        }
+
+        #[tokio::test]
+        async fn the_folder_is_removed_when_the_round_times_out() {
+            let mut rig = Rig::new(0);
+            rig.rounds.limit = Duration::from_millis(300);
+            begin(&rig);
+            let folder = until_prepared(&rig).await;
+            rig.until(HEAD, ReviewState::TimedOut).await;
+            until_gone(&folder).await;
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn the_folder_is_removed_when_the_round_is_stopped() {
+            let rig = Rig::new(0);
+            begin(&rig);
+            rig.until_reviewing().await;
+            let folder = folders(&rig)[0].clone();
+            assert!(rig.rounds.stop(rig.workspace));
+            until_gone(&folder).await;
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_folder_that_cannot_be_made_is_lost_and_runs_nothing() {
+            let rig = Rig::new(0);
+            std::fs::write(&rig.host.reviews, "a file").unwrap();
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Lost).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(rig.log().is_empty());
+            assert!(rig.host.started.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_round_with_no_base_sha_keeps_its_line_and_makes_no_folder() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(
+                rig.log(),
+                [
+                    rig.line("prepare", TOKEN),
+                    rig.line("review", "unset"),
+                    rig.line("post", TOKEN)
+                ]
+            );
+            assert!(!rig.host.reviews.exists());
         }
     }
 }
