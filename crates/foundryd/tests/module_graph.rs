@@ -1477,3 +1477,18 @@ mod one_owner_round {
         assert_eq!(spellings("the session's Stop hook", &HOOK_NAMES), 0);
     }
 }
+
+mod git_auth_owners {
+    use super::*;
+
+    #[test]
+    fn only_git_auth_pins_a_git_call_to_one_repo() {
+        for needle in ["GIT_DIR", "GIT_COMMON_DIR"] {
+            assert_eq!(
+                files_with_string(needle),
+                set(&["git_auth.rs"]),
+                "{needle}: point a git call at one repository with git_auth::in_repo"
+            );
+        }
+    }
+}
