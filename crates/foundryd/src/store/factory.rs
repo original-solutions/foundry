@@ -2297,6 +2297,34 @@ mod accounts {
         expected.sort_by_key(|account| (account.owner, account.id));
         assert_eq!(store.accounts().unwrap(), expected);
     }
+
+    #[test]
+    fn an_account_row_this_build_cannot_read_is_left_out_and_the_others_are_listed() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let (kept, spoiled) = (AccountId::random(), AccountId::random());
+        let readable = account(owner, kept, "kept@x.io");
+        store
+            .apply_factory(&record(owner, 1, readable.clone()), owner)
+            .unwrap();
+        store
+            .apply_factory(
+                &record(owner, 2, account(owner, spoiled, "gone@x.io")),
+                owner,
+            )
+            .unwrap();
+        let changed = store
+            .db
+            .conn()
+            .execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'account' AND id = ?1",
+                rusqlite::params![spoiled.to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert_eq!(store.accounts().unwrap(), vec![readable.clone()]);
+        assert_eq!(store.accounts().unwrap(), vec![readable]);
+    }
 }
 
 #[cfg(test)]

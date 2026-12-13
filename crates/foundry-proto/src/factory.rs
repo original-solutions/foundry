@@ -4561,6 +4561,36 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_status_or_provider_from_a_later_build_reads_as_unknown_alone_and_in_a_record() {
+            let owner = MachineId::random();
+            let mut json = serde_json::to_value(bare(owner)).unwrap();
+            json["status"] = "something_new".into();
+            json["provider"] = "other".into();
+            let read: AccountRecord = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(read.status, AccountStatus::Unknown);
+            assert_eq!(read.provider, Provider::Unknown);
+            assert_eq!(read.email, "tom@example.com");
+
+            let mut record = serde_json::to_value(FactoryRecord {
+                owner,
+                version: 4,
+                body: FactoryBody::Account(bare(owner)),
+            })
+            .unwrap();
+            assert_eq!(record["kind"], "account", "{record}");
+            record["body"]["status"] = "something_new".into();
+            record["body"]["provider"] = "other".into();
+            let read: FactoryRecord = serde_json::from_value(record).unwrap();
+            match read.body {
+                FactoryBody::Account(account) => {
+                    assert_eq!(account.status, AccountStatus::Unknown);
+                    assert_eq!(account.provider, Provider::Unknown);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
         fn an_account_round_trips_and_is_written_with_its_fields() {
             let owner = MachineId::random();
             let account = account(owner);

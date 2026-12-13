@@ -1895,15 +1895,55 @@ mod factory_events {
             assert!(texts.is_empty(), "sent once: {texts:?}");
         }
 
+        fn spoil_account(served: &Served, id: AccountId, record: &str) {
+            let conn = rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+            let changed = conn
+                .execute(
+                    "UPDATE factory_records SET record = ?1 WHERE kind = 'account' AND id = ?2",
+                    rusqlite::params![record, id.to_string()],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_account_row_this_build_cannot_read_leaves_the_state_and_the_socket_serving_the_rest()
+         {
+            let served = serve().await;
+            let other = MachineId::random();
+            let kept = account(other, AccountId::random(), "kept@x.io");
+            let spoiled = AccountId::random();
+            served.write_account(other, kept.clone());
+            served.write_account(other, account(other, spoiled, "gone@x.io"));
+            spoil_account(&served, spoiled, "{}");
+
+            assert_eq!(listed(served.state_over_http().await), vec![kept.clone()]);
+            let mut socket = served.events().await;
+            let fresh = account(served.me, AccountId::random(), "fresh@x.io");
+            served.write_account(served.me, fresh.clone());
+            let seen = loop {
+                let accounts = next_state(&mut socket).await;
+                if accounts.iter().any(|account| account.id == fresh.id) {
+                    break accounts;
+                }
+            };
+            let mut expected = vec![kept, fresh];
+            expected.sort_by_key(|account| (account.owner, account.id));
+            assert_eq!(seen, expected);
+        }
+
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn an_uncached_events_read_reuses_accounts_until_a_factory_record_changes() {
             let served = serve().await;
-            served.write_account(served.me, account(served.me, AccountId::random(), "a@x.io"));
+            let id = AccountId::random();
+            served.write_account(served.me, account(served.me, id, "a@x.io"));
             let first = load_events_meta(&served.api).await.unwrap();
+            spoil_account(&served, id, "{}");
             write_workspace(&served);
             let second = load_events_meta(&served.api).await.unwrap();
             assert_ne!(first.revision, second.revision);
             assert!(Arc::ptr_eq(&first.accounts, &second.accounts));
+            assert_eq!(second.accounts.len(), 1);
             served.write_account(served.me, account(served.me, AccountId::random(), "b@x.io"));
             let third = load_events_meta(&served.api).await.unwrap();
             assert!(!Arc::ptr_eq(&second.accounts, &third.accounts));
