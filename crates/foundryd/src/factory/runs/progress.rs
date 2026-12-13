@@ -712,11 +712,13 @@ struct Worked {
     since: Option<u64>,
     /// The periods `ms` was added from since the last reset, as (start, end).
     periods: Vec<(u64, u64)>,
+    woken: bool,
 }
 
 impl Worked {
     /// Adds the stint that is running up to `at`, and stops counting.
     fn stop(&mut self, at: u64) {
+        self.woken = false;
         if let Some(since) = self.since.take() {
             let spent = elapsed_ms(since, at);
             if spent > 0 {
@@ -729,6 +731,19 @@ impl Worked {
     /// A gate began or the wait for checks began.
     fn hold(&mut self, at: u64) {
         self.stop(at);
+    }
+
+    fn resume(&mut self, at: u64) {
+        if self.since.is_none() {
+            self.since = Some(at);
+            self.woken = true;
+        }
+    }
+
+    fn turn_read(&mut self, at: u64) {
+        if self.woken {
+            self.stop(at);
+        }
     }
 }
 
@@ -817,6 +832,11 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 if let Step::TurnRead { n } = typed {
                     seen.turn_read = Some(seen.turn_read.map_or(n, |read| read.max(n)));
+                    let reminder_sent_for_it =
+                        !seen.reminded && seen.reminding.is_some_and(|k| u64::from(k) == n);
+                    if !reminder_sent_for_it {
+                        worked.turn_read(ms);
+                    }
                 }
                 match placement_step(&typed) {
                     Some(PlacementStep::Round {
@@ -867,6 +887,11 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     && let Some(sent) = seen.sends.get_mut(key)
                 {
                     sent.typed = true;
+                }
+                if matches!(typed, Step::GateSending { .. } | Step::SendTyped { .. })
+                    && working(seen.state)
+                {
+                    worked.resume(ms);
                 }
                 if typed == Step::GateResultsPosted {
                     seen.gate_commenting = None;
@@ -1150,6 +1175,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.reminding = None;
                 seen.reminded = false;
                 seen.paused = None;
+                if working(seen.state) {
+                    worked.resume(ms);
+                }
             }
             names::WORKTREE_REMOVED | names::WORKTREE_REMOVE_FAILED => seen.worktree_done = true,
             names::STUCK => {
@@ -1225,6 +1253,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // run that ended has ended. Like a forward's, only a newer run drops the wait.
                 if let (false, Some(ordinal)) = (relaunch, ordinal) {
                     waits.await_run(ordinal, true);
+                }
+                if !relaunch && working(seen.state) {
+                    worked.resume(ms);
                 }
             }
             names::SESSION_RATE_LIMITED => {
@@ -2798,6 +2829,221 @@ mod tests {
                 ])
                 .stop_requested
             );
+        }
+    }
+
+    mod clock_resume_and_daemon_visibility {
+        use super::*;
+
+        const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+
+        fn building_to_pr() -> Vec<Line> {
+            vec![
+                line(0, "claimed", json!({})),
+                moved(0, "ready", "triage"),
+                moved(0, "triage", "building"),
+                line(
+                    10 * MINUTE,
+                    "pr_opened",
+                    json!({"pr": 12, "url": "https://github.com/rawphp/softfac/pull/12"}),
+                ),
+            ]
+        }
+
+        fn ci_waiting() -> Line {
+            step(12 * MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main"))
+        }
+
+        fn checkout() -> Line {
+            line(
+                12 * MINUTE,
+                "gate_checkout",
+                json!({"attempt": 1, "dir": "/d", "sha": HEAD, "base_sha": ""}),
+            )
+        }
+
+        fn gate_passed() -> Line {
+            step(12 * MINUTE, &format!("gate-passed {HEAD} 1"))
+        }
+
+        fn interrupted(ms: u64, relaunch: bool) -> Line {
+            line(
+                ms,
+                "session_interrupted",
+                json!({"resumes": 1, "run_ordinal": 1, "branch": "fac/8-1", "relaunch": relaunch, "ended_in_pass": 0}),
+            )
+        }
+
+        fn held_then(hold: Line, then: Vec<Line>) -> Seen {
+            seen_of(&plus(&plus(&building_to_pr(), vec![hold]), then))
+        }
+
+        #[test]
+        fn a_resume_after_the_clock_was_held_starts_it_again() {
+            for hold in [ci_waiting(), checkout(), gate_passed()] {
+                let seen = held_then(hold, vec![interrupted(30 * MINUTE, false)]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE);
+                assert_eq!(seen.working_since, Some(30 * MINUTE));
+            }
+        }
+
+        #[test]
+        fn a_relaunch_interruption_leaves_the_clock_to_the_launch_that_follows() {
+            let interrupted_only = held_then(ci_waiting(), vec![interrupted(30 * MINUTE, true)]);
+            assert_eq!(interrupted_only.working_since, None);
+            let relaunched = held_then(
+                ci_waiting(),
+                vec![interrupted(30 * MINUTE, true), launched(31 * MINUTE)],
+            );
+            assert_eq!(relaunched.worked_ms, 12 * MINUTE);
+            assert_eq!(relaunched.working_since, Some(31 * MINUTE));
+        }
+
+        #[test]
+        fn a_session_launched_after_the_clock_was_held_starts_it_again() {
+            for hold in [ci_waiting(), checkout(), gate_passed()] {
+                let seen = held_then(hold, vec![launched(40 * MINUTE)]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE);
+                assert_eq!(seen.working_since, Some(40 * MINUTE));
+            }
+        }
+
+        #[test]
+        fn a_send_that_wakes_the_session_after_the_clock_was_held_starts_it_again() {
+            for send in ["gate-sending 1 1", "send-typed forward-comment c1"] {
+                for hold in [ci_waiting(), checkout(), gate_passed()] {
+                    let seen = held_then(hold, vec![step(50 * MINUTE, send)]);
+                    assert_eq!(seen.worked_ms, 12 * MINUTE, "{send}");
+                    assert_eq!(seen.working_since, Some(50 * MINUTE), "{send}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_clock_already_running_keeps_its_start() {
+            for then in [
+                interrupted(5 * MINUTE, false),
+                launched(5 * MINUTE),
+                step(5 * MINUTE, "gate-sending 1 1"),
+                step(5 * MINUTE, "send-typed forward-comment c1"),
+            ] {
+                let seen = seen_of(&plus(&building_to_pr(), vec![then]));
+                assert_eq!(seen.worked_ms, 0);
+                assert_eq!(seen.working_since, Some(0));
+            }
+        }
+
+        #[test]
+        fn a_run_that_is_not_working_is_not_started() {
+            for then in [
+                interrupted(40 * MINUTE, false),
+                launched(40 * MINUTE),
+                step(40 * MINUTE, "gate-sending 1 1"),
+                step(40 * MINUTE, "send-typed forward-comment c1"),
+            ] {
+                let seen = held_then(
+                    ci_waiting(),
+                    vec![moved(20 * MINUTE, "building", "pr-open"), then],
+                );
+                assert_eq!(seen.working_since, None);
+            }
+        }
+
+        fn wakes(ms: u64) -> [Line; 4] {
+            [
+                interrupted(ms, false),
+                launched(ms),
+                step(ms, "gate-sending 1 1"),
+                step(ms, "send-typed forward-comment c1"),
+            ]
+        }
+
+        #[test]
+        fn a_woken_turn_read_while_the_hold_is_open_holds_the_clock_again() {
+            for hold in [ci_waiting(), checkout(), gate_passed()] {
+                for (k, wake) in wakes(30 * MINUTE).into_iter().enumerate() {
+                    let seen = held_then(
+                        hold.clone(),
+                        vec![
+                            wake,
+                            step(32 * MINUTE, "turn-read 5"),
+                            step(90 * MINUTE, &format!("gate-passed {HEAD} 2")),
+                        ],
+                    );
+                    assert_eq!(seen.worked_ms, 14 * MINUTE, "wake {k}");
+                    assert_eq!(seen.working_since, None, "wake {k}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_turn_read_once_the_hold_ended_leaves_the_clock_running() {
+            let sent_back = line(
+                31 * MINUTE,
+                "gate_sent_back",
+                json!({"attempt": 1, "run_ordinal": 1}),
+            );
+            let seen = held_then(
+                ci_waiting(),
+                vec![
+                    step(30 * MINUTE, "send-typed forward-comment c1"),
+                    sent_back,
+                    step(32 * MINUTE, "turn-read 5"),
+                ],
+            );
+            assert_eq!(seen.worked_ms, 13 * MINUTE);
+            assert_eq!(seen.working_since, Some(31 * MINUTE));
+        }
+
+        #[test]
+        fn a_turn_read_with_no_wake_leaves_the_clock_as_it_was() {
+            let running = seen_of(&plus(
+                &building_to_pr(),
+                vec![step(11 * MINUTE, "turn-read 5")],
+            ));
+            assert_eq!(running.working_since, Some(0));
+            let held = held_then(ci_waiting(), vec![step(20 * MINUTE, "turn-read 5")]);
+            assert_eq!(held.worked_ms, 12 * MINUTE);
+            assert_eq!(held.working_since, None);
+        }
+
+        fn reminded(ms: u64, n: u64) -> Vec<Line> {
+            vec![
+                step(ms, &format!("result-line-reminding {n}")),
+                step(ms, &format!("send-typed result-line-reminder {n}")),
+                step(ms, &format!("turn-read {n}")),
+                step(ms, "result-line-reminded"),
+            ]
+        }
+
+        #[test]
+        fn the_turn_read_of_a_reminded_turn_leaves_a_woken_clock_running_for_the_answer() {
+            for hold in [ci_waiting(), checkout(), gate_passed()] {
+                for (k, wake) in wakes(30 * MINUTE).into_iter().enumerate() {
+                    let reminded_only = held_then(
+                        hold.clone(),
+                        plus(std::slice::from_ref(&wake), reminded(33 * MINUTE, 5)),
+                    );
+                    assert_eq!(reminded_only.worked_ms, 12 * MINUTE, "wake {k}");
+                    assert_eq!(reminded_only.working_since, Some(30 * MINUTE), "wake {k}");
+                    let answered = held_then(
+                        hold.clone(),
+                        plus(
+                            &plus(&[wake], reminded(33 * MINUTE, 5)),
+                            vec![step(40 * MINUTE, "turn-read 6")],
+                        ),
+                    );
+                    assert_eq!(answered.worked_ms, 22 * MINUTE, "wake {k}");
+                    assert_eq!(answered.working_since, None, "wake {k}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_reminder_that_wakes_a_held_clock_keeps_it_running_for_the_answer() {
+            let seen = held_then(ci_waiting(), reminded(30 * MINUTE, 5));
+            assert_eq!(seen.worked_ms, 12 * MINUTE);
+            assert_eq!(seen.working_since, Some(30 * MINUTE));
         }
     }
 
