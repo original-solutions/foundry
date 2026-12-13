@@ -35,7 +35,7 @@ const WIDTH = 1440;
 const HEIGHT = 1420;
 const DRAWER = 900;
 const THRESHOLD = 0.1;
-const MAX_DIFF_PIXELS = 150;
+const MAX_DIFF_PIXELS = 8;
 
 const FACES: [string, string, string][] = [
   ["Inter", "400", "Inter-Regular.woff2"],
