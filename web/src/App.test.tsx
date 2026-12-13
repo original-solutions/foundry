@@ -1345,7 +1345,7 @@ describe("App", () => {
     act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [run] } })));
     act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "stuck", { model: "sonnet", version: 2 }) })));
     await waitFor(() => expect(screen.getByText("Quiet 10+ min")).toBeDefined());
-    expect(document.title).toBe("Foundry");
+    await waitFor(() => expect(document.title).toBe("Foundry"));
     expect(shown).toEqual([]);
     vi.restoreAllMocks();
   });
