@@ -221,8 +221,7 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
-    Seen, build_name, newest_round_machine, read_placement, read_progress, session_of,
-    stuck_machine, workspaces_of,
+    Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
@@ -540,12 +539,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // A step that ran before the panic may have recorded a run that holds a slot: the
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
-            if let Ok(known) = known_of(world.ledger, &world.project.repo) {
-                world.book.finish(
-                    ticket,
-                    Pass::holding(&known, Some(world.view), Some(world.worker)),
-                );
-            }
+            finish_from_ledger(world, ticket);
             // The panic's own text is left out: it may quote what a call answered.
             failed(
                 world,
@@ -566,11 +560,30 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     failed(world, memo, PassReport::default(), pass, error.into())
 }
 
+fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
+    match known_of(world.ledger, &world.project.repo) {
+        Ok(known) => world.book.finish(
+            ticket,
+            Pass::holding(&known, Some(world.view), Some(world.worker)),
+        ),
+        Err(error) => tracing::warn!(
+            project = %world.project.id,
+            "factory: the book was not set from the ledger: {error}"
+        ),
+    }
+}
+
+fn refresh_book(world: &World<'_>, ticket: Ticket, pass: u64) {
+    finish_from_ledger(world, ticket);
+    world.book.prune(ticket, pass);
+}
+
 fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> PassReport {
     let mut report = PassReport::default();
     let project = world.project.id;
     if matches!(world.lease, LeaseState::NoToken) {
         world.book.stop_waiting(ticket);
+        refresh_book(world, ticket, pass);
         let why = NotHolding::NoToken {
             login: world.project.login.clone(),
         };
@@ -600,6 +613,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         memo.failures = 0;
         memo.failed = None;
         world.book.stop_waiting(ticket);
+        refresh_book(world, ticket, pass);
         not_holding(world, &mut report, pass);
         return report;
     };
@@ -1237,7 +1251,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 );
                 continue;
             }
-            if !k.info.confirmed {
+            let stuck = k.info.state == Some(State::Stuck)
+                || k.seen.stuck.is_some()
+                || k.seen.stuck_stop.is_some();
+            if !k.info.confirmed && !stuck {
                 continue;
             }
             let pending = feedback::round_pending(&k.events);
@@ -1318,14 +1335,16 @@ impl<'a, 'w> Pass<'a, 'w> {
         stepped
     }
 
-    /// Whether `run` is on a host and its create was refused, so it holds no slot.
-    fn slotless(&self, run: &RunId) -> bool {
-        let place = self
-            .world
+    fn place(&self, run: &RunId) -> Option<HostPlace> {
+        self.world
             .project
             .host
-            .and_then(|_| self.world.worker.host()?.host_place(run));
-        refused_on_host(place.as_ref())
+            .and_then(|_| self.world.worker.host()?.host_place(run))
+    }
+
+    /// Whether `run` is on a host and its create was refused, so it holds no slot.
+    fn slotless(&self, run: &RunId) -> bool {
+        refused_on_host(self.place(run).as_ref())
     }
 
     /// The runs in the order a pass works them. On a host the order is, stable: a run at rest
@@ -1533,10 +1552,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
             let unmade = !gating::gate_holds_slot(&k.events);
-            // An unmade gate's wait and an open gate session's turn run on the run's clock:
-            // `limits.minutes` ends them as it does a build, and the time limit ends the gate
-            // session before the run goes stuck.
-            if (unmade || gating::gate_session_running(&k.events))
+            if (unmade || gating::gate_session_running(&k.events) || k.seen.working_since.is_some())
                 && let Some(said) = self.time_limit(&ctx, k)?
             {
                 return Ok(said);
@@ -1545,13 +1561,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             // host not yet made holds none, so the pass takes one for it to be made with.
             return self.gate(&ctx, run, unmade);
         }
-        if k.seen.stop_requested && matches!(state, Some(State::Building | State::Stuck)) {
-            match stop::advance(&ctx, run)? {
-                StopStep::Skipped { .. } => {}
-                StopStep::GateHolds => return self.gate(&ctx, run, true),
-                StopStep::Stuck { .. } => return Ok("stuck: stopped by hand".into()),
-                other => return Ok(format!("stop: {other:?}")),
-            }
+        if let Some(said) = self.stop_by_hand(&ctx, k)? {
+            return Ok(said);
         }
         if let Some(said) = self.time_limit(&ctx, k)? {
             return Ok(said);
@@ -1616,12 +1627,15 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(State::Building) => {
                 let step = building::advance(&ctx, run)?;
                 let mut said = format!("build: {step:?}");
-                if let BuildStep::ReadyForGate { .. } = step {
+                let gated = matches!(step, BuildStep::ReadyForGate { .. });
+                if gated {
                     said = format!("{said}; {}", self.gate(&ctx, run, true)?);
                 }
-                let forwarded = feedback::forward(&ctx, run)?;
-                if forwarded.comments > 0 || forwarded.body_edit {
-                    said = format!("{said}; forwarded {forwarded:?}");
+                if !gated && !gating::gate_running(&k.events) {
+                    let forwarded = feedback::forward(&ctx, run)?;
+                    if forwarded.comments > 0 || forwarded.body_edit {
+                        said = format!("{said}; forwarded {forwarded:?}");
+                    }
                 }
                 Ok(said)
             }
@@ -1630,6 +1644,22 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             Some(other) => Ok(format!("left in {}", other.label())),
         }
+    }
+
+    fn stop_by_hand(
+        &mut self,
+        ctx: &RunContext<'_>,
+        k: &Known,
+    ) -> Result<Option<String>, RunError> {
+        if !k.seen.stop_requested || !matches!(k.info.state, Some(State::Building | State::Stuck)) {
+            return Ok(None);
+        }
+        Ok(match stop::advance(ctx, &k.info.id)? {
+            StopStep::Skipped { .. } => None,
+            StopStep::GateHolds => Some(self.gate(ctx, &k.info.id, true)?),
+            StopStep::Stuck { .. } => Some("stuck: stopped by hand".into()),
+            other => Some(format!("stop: {other:?}")),
+        })
     }
 
     /// The gate step of `run`, with what it says.
@@ -1679,6 +1709,16 @@ impl<'a, 'w> Pass<'a, 'w> {
                 | ReconcileStep::Skipped { .. }
                 | ReconcileStep::Archived { .. } => {}
                 other => return Ok(format!("reconcile: {other:?}")),
+            }
+        }
+        if feedback::round_pending(&k.events) {
+            if let Some(said) = self.stop_by_hand(&ctx, k)? {
+                return Ok(said);
+            }
+            if k.info.state == Some(State::Building)
+                && let Some(said) = self.time_limit(&ctx, k)?
+            {
+                return Ok(said);
             }
         }
         let book = self.world.book;
@@ -1884,7 +1924,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let freed = of_issue
                 .iter()
                 .filter(|k| {
-                    holds_slot(&k.info)
+                    holds_run_slot(&k.info, self.place(&k.info.id).as_ref())
                         && matches!(k.info.state, None | Some(State::Triage))
                         && !k.info.session
                 })
@@ -2347,6 +2387,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                         })
                         .map(|events| read_progress(&events))
                         .ok();
+                    let title = Some(done.run.title.clone())
+                        .filter(|title| !title.is_empty())
+                        .or_else(|| {
+                            Some(self.title(done.run.run.issue())).filter(|title| !title.is_empty())
+                        });
                     self.results.held_up.push(HeldUp {
                         run: done.run.run.clone(),
                         kind,
@@ -2362,7 +2407,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
                         machine: progress.as_ref().and_then(stuck_machine),
                         held_since: progress.as_ref().and_then(|seen| held_since(kind, seen)),
-                        title: Some(done.run.title.clone()).filter(|title| !title.is_empty()),
+                        title,
                     });
                 }
             }
@@ -2606,10 +2651,10 @@ impl PassResults {
     }
 }
 
-/// The machine of a run's newest workspace: the machine its newest round named, when that
-/// round's workspace is the newest listed; otherwise the claim's. `None` when neither parses.
-fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
-    newest_round_machine(seen).or_else(|| seen.machine.as_deref().and_then(machine_id))
+fn live_machine_of(seen: &Seen) -> Option<MachineId> {
+    super::runs::progress::run_machine(seen)
+        .as_deref()
+        .and_then(machine_id)
 }
 
 /// A machine id as the ledger writes one.
