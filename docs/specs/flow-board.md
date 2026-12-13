@@ -372,7 +372,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 
 **References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds. The `Peek Drawer`'s `box-shadow` is removed for these two shots only, since it darkens the board left of the drawer. No pixel may differ.
 
-**Match.** The test writes each reference render to the snapshot path (a `snapshotPathTemplate` under `web/test-results/flow-visual/`, never committed), then calls `expect(page).toHaveScreenshot(name, { threshold: 0.1, maxDiffPixels: N })` on the app. N is measured in the pixel-test pull request, once the app renders: it is half the diff pixel count of the smallest negative control below. The same pull request records N here, and it may not exceed 150. As a second check, the whitespace-normalised lines of `document.body.innerText` on the app equal those of the reference page. The text check treats an empty `input` or `textarea` as its `placeholder` text, at that element's place in the DOM, and normalises nothing else. The comparison also checks both images are exactly 1440 × 1420 and fails with the sizes when they are not. On a mismatch, the actual image, the reference and the diff are written under `web/test-results/`, which CI already uploads on failure.
+**Match.** The test writes each reference render to the snapshot path (a `snapshotPathTemplate` under `web/test-results/flow-visual/`, never committed), then calls `expect(page).toHaveScreenshot(name, { threshold: 0.1, maxDiffPixels: N })` on the app. N is 150: half the diff pixel count of the smallest negative control below, which is 748 (so 374), capped at 150. As a second check, the whitespace-normalised lines of `document.body.innerText` on the app equal those of the reference page. The text check treats an empty `input` or `textarea` as its `placeholder` text, at that element's place in the DOM, and normalises nothing else. The comparison also checks both images are exactly 1440 × 1420 and fails with the sizes when they are not. On a mismatch, the actual image, the reference and the diff are written under `web/test-results/`, which CI already uploads on failure.
 
 **Negative controls.** The same spec has four more cases. Each changes one thing on the rendered app and asserts that the comparison fails:
 - `--flow-border` set to the value of `--flow-accent`;
@@ -384,7 +384,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 
 The spec sets `updateSnapshots: "none"` for itself, so `--update-snapshots` cannot overwrite a baseline with the app's own render.
 
-A builder iterates until the test passes. It does not loosen the thresholds, edit the HTML references, change `updateSnapshots` or skip the negative controls.
+A builder iterates until the test passes, and changes app code only. It never changes the thresholds, the HTML references, `updateSnapshots` or the negative controls.
 
 ## Out of scope
 
