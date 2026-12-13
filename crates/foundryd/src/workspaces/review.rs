@@ -659,7 +659,9 @@ impl Round<'_> {
     }
 
     fn step_one(&self, state: Option<&State>) -> Result<Option<Posted>, u8> {
-        self.unchanged(state)?;
+        if let Err(code) = self.unchanged(state) {
+            return state.and_then(unread_round).map(Some).ok_or(code);
+        }
         Ok(state.and_then(|state| self.settled_on_head(state)))
     }
 
@@ -1429,6 +1431,14 @@ fn saved_summary(state: &State) -> Option<Posted> {
             url,
         },
     ))
+}
+
+fn unread_round(state: &State) -> Option<Posted> {
+    let posted = saved_summary(state).filter(|posted| posted.code == OPEN)?;
+    Some(Posted {
+        code: NO_CHANGE,
+        ..posted
+    })
 }
 
 fn is_word(text: &str) -> bool {
