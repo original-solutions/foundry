@@ -214,6 +214,9 @@ pub enum Step {
         why: String,
     },
     ReconcileSessionEnded,
+    ReconcileEndRefused {
+        workspace: String,
+    },
     ReconcileArchiving {
         workspace: String,
     },
@@ -932,6 +935,9 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("build-left", Some(rest)) => Some(Step::BuildLeft {
             why: rest.to_owned(),
         }),
+        ("reconcile-end-refused", Some(rest)) => Some(Step::ReconcileEndRefused {
+            workspace: rest.to_owned(),
+        }),
         ("reconcile-archiving", Some(rest)) => Some(Step::ReconcileArchiving {
             workspace: rest.to_owned(),
         }),
@@ -1205,6 +1211,9 @@ impl fmt::Display for Step {
             }
             Step::BuildLeft { why } => write!(f, "build-left {why}"),
             Step::ReconcileSessionEnded => f.write_str("reconcile-session-ended"),
+            Step::ReconcileEndRefused { workspace } => {
+                write!(f, "reconcile-end-refused {workspace}")
+            }
             Step::ReconcileArchiving { workspace } => write!(f, "reconcile-archiving {workspace}"),
             Step::ReconcileArchived { workspace } => write!(f, "reconcile-archived {workspace}"),
             Step::ReconcileLeft { workspace, why } => {
@@ -1469,6 +1478,7 @@ mod tests {
                 Step::BuildArchiveWaiting { .. } => "BuildArchiveWaiting",
                 Step::BuildLeft { .. } => "BuildLeft",
                 Step::ReconcileSessionEnded => "ReconcileSessionEnded",
+                Step::ReconcileEndRefused { .. } => "ReconcileEndRefused",
                 Step::ReconcileArchiving { .. } => "ReconcileArchiving",
                 Step::ReconcileArchived { .. } => "ReconcileArchived",
                 Step::ReconcileLeft { .. } => "ReconcileLeft",
@@ -1537,7 +1547,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 106);
+            assert_eq!(distinct.len(), 107);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1969,6 +1979,9 @@ mod tests {
                     why: "its machine is gone".into(),
                 },
                 Step::ReconcileSessionEnded,
+                Step::ReconcileEndRefused {
+                    workspace: "a1".into(),
+                },
                 Step::ReconcileArchiving {
                     workspace: "a1".into(),
                 },
@@ -2046,7 +2059,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 106);
+            assert_eq!(named.len(), 107);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2652,6 +2665,7 @@ pub(crate) mod end_forms {
         "BuildArchiveWaiting",
         "BuildLeft",
         "ReconcileSessionEnded",
+        "ReconcileEndRefused",
         "ReconcileArchiving",
         "ReconcileArchived",
         "ReconcileLeft",
@@ -2775,6 +2789,10 @@ pub(crate) mod end_forms {
         ("BuildLeft", "build-left "),
         ("BuildLeft", "build-left x y"),
         ("ReconcileSessionEnded", "reconcile-session-ended"),
+        (
+            "ReconcileEndRefused",
+            "reconcile-end-refused 00000000-0000-0000-0000-000000000f11",
+        ),
         (
             "ReconcileArchiving",
             "reconcile-archiving 00000000-0000-0000-0000-000000000f11",
@@ -2987,6 +3005,8 @@ pub(crate) mod end_forms {
         ("ReconcileSessionEnded", "reconcile-session-ended x"),
         ("ReconcileSessionEnded", "reconcile-session-endedx"),
         ("ReconcileSessionEnded", "Reconcile-session-ended"),
+        ("ReconcileEndRefused", "reconcile-end-refused"),
+        ("ReconcileEndRefused", "reconcile-end-refusedx abc"),
         ("ReconcileArchiving", "reconcile-archiving"),
         ("ReconcileArchiving", "reconcile-archivingx abc"),
         ("ReconcileArchiving", "Reconcile-archiving abc"),
@@ -2999,8 +3019,9 @@ pub(crate) mod end_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_six_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 26);
+    fn every_form_is_tagged_with_one_of_the_twenty_seven_names_and_every_name_has_an_accepted_form()
+    {
+        assert_eq!(NAMES.len(), 27);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

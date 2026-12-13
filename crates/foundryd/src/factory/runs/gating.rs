@@ -1524,6 +1524,7 @@ impl Log {
             Step::BuildArchiveFailed => self.build_failed += 1,
             Step::BuildArchived => self.build_archived = true,
             Step::ReconcileSessionEnded
+            | Step::ReconcileEndRefused { .. }
             | Step::ReconcileArchiving { .. }
             | Step::ReconcileArchived { .. }
             | Step::ReconcileLeft { .. }

@@ -85,17 +85,17 @@
 //!    snapshot shows is judged again on a live read before the run is stopped, since the
 //!    snapshot's search can trail a write.
 //!
-//! The end of a run (a merged or closed pull request, a closed issue) winds its workspaces up
-//! BEFORE the run is finished, because the ledger takes no line after: the session is ended
-//! (`reconcile-session-ended`), then each workspace the fleet shows under a name of the run
-//! (`fac/<N>-<attempt>`, `-r<k>`, `-f<k>`, `-g<k>`) is archived by force, `reconcile-archiving
-//! <id>` recorded before the call and `reconcile-archived <id>` after, and only then `end_run`,
-//! `abandon` or `end_own_merge` writes the summary line. A workspace already answered is not
-//! asked again, and a pass cut short carries on. A machine the fleet shows unreachable for as
-//! long as `progress::UNREACHABLE_FOR` (15 minutes; a gate's for `gate::MACHINE_GONE_AFTER`, 5)
-//! is recorded left (`reconcile-left <id> its machine is gone`) with no call; one that does not
-//! answer a call yet is waited for. A failure of a call is an error with the run not finished,
-//! and the next pass carries on.
+//! The end of a run (a merged or closed pull request, a closed issue, or a run orphaned by a
+//! lost label, through `wind_up_orphaned`) winds its workspaces up BEFORE the run is finished, as
+//! the ledger takes no line after: the session is ended (`reconcile-session-ended`), then each
+//! workspace the fleet shows under a name of the run (`fac/<N>-<attempt>`, `-r<k>`, `-f<k>`,
+//! `-g<k>`) is archived by force, `reconcile-archiving <id>` before the call and
+//! `reconcile-archived <id>` after; only then does `end_run`, `abandon` or `end_own_merge` write
+//! the summary. An answered workspace is not asked again; a pass cut short carries on. A machine
+//! unreachable for `progress::UNREACHABLE_FOR` (15 minutes; a gate's `gate::MACHINE_GONE_AFTER`)
+//! is left (`reconcile-left <id> its machine is gone`) with no call; one not answering is waited
+//! for. An end the router refuses as it holds no record of the workspace is recorded once,
+//! `reconcile-end-refused <id>` (a later launch clears it), and counts done UNREACHABLE_FOR on.
 //!
 //! Where it differs from the runner:
 //!
@@ -175,7 +175,7 @@
 //!   does, for `building::advance` to end; the end of a run found by the label check (a closed
 //!   issue with the text unchanged) is this step's, and ends it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
@@ -185,13 +185,13 @@ use foundry_proto::state::SessionState;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE, live_workspaces, pending_relaunch,
-    read_progress, step_text, watched_text_stop,
+    Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, live_workspaces,
+    pending_relaunch, read_progress, step_text, watched_text_stop,
 };
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
-    issue_detail, moved_on_by_closing, progress_from, recorded_decision, session_id,
+    issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_decision, session_id,
     without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
@@ -608,7 +608,14 @@ fn pr_open(
     };
     let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
     if pull.as_ref().is_none_or(|pull| !pull.open) {
-        if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
+        if let Wound::Waiting(workspaces) = wind_up(
+            ctx,
+            run,
+            events,
+            seen,
+            CauseStep::Watch,
+            NoRecord::CountEnded,
+        )? {
             return Ok(ReconcileStep::Waiting { workspaces });
         }
         let bare = without_session(seen);
@@ -708,7 +715,14 @@ fn closed_step(
     match closing {
         Closing::PersonsMove => abandoned(ctx, run, events, seen).map(Some),
         Closing::OwnMerge(pull) => {
-            if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
+            if let Wound::Waiting(workspaces) = wind_up(
+                ctx,
+                run,
+                events,
+                seen,
+                CauseStep::Watch,
+                NoRecord::CountEnded,
+            )? {
                 return Ok(Some(ReconcileStep::Waiting { workspaces }));
             }
             end_own_merge(ctx, run, &without_session(seen), CauseStep::Watch, &pull)?;
@@ -779,7 +793,14 @@ fn abandoned(
     events: &[RunEvent],
     seen: &Seen,
 ) -> Result<ReconcileStep, RunError> {
-    if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
+    if let Wound::Waiting(workspaces) = wind_up(
+        ctx,
+        run,
+        events,
+        seen,
+        CauseStep::Watch,
+        NoRecord::CountEnded,
+    )? {
         return Ok(ReconcileStep::Waiting { workspaces });
     }
     abandon(ctx, run, &without_session(seen), CauseStep::Watch)?;
@@ -787,17 +808,24 @@ fn abandoned(
 }
 
 /// What winding up the workspaces of a run that ends came to.
-enum Wound {
+pub(super) enum Wound {
     /// Every workspace is archived or left, and the session is ended.
     Done,
     /// A machine did not answer: asked again next pass, nothing finished.
     Waiting(Vec<WorkspaceId>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoRecord {
+    CountEnded,
+    AskItsMachine,
+}
+
 /// What the ledger records of a run's winding up.
 #[derive(Default)]
 struct Recorded {
     session_ended: bool,
+    end_refused: BTreeMap<String, u64>,
     /// The workspaces whose archive was about to be asked for.
     archiving: BTreeSet<String>,
     /// The workspaces archived or left.
@@ -807,9 +835,23 @@ struct Recorded {
 impl Recorded {
     fn read(events: &[RunEvent]) -> Self {
         let mut recorded = Self::default();
-        for step in events.iter().filter_map(step_text) {
+        for event in events {
+            if event.event == names::SESSION_LAUNCHED {
+                recorded.session_ended = false;
+                recorded.end_refused.clear();
+            }
+            let Some(step) = step_text(event) else {
+                continue;
+            };
             match Step::parse(&step) {
                 Step::ReconcileSessionEnded => recorded.session_ended = true,
+                Step::LaunchSending | Step::LaunchSendingResumed { .. } => {
+                    recorded.session_ended = false;
+                    recorded.end_refused.clear();
+                }
+                Step::ReconcileEndRefused { workspace } => {
+                    recorded.end_refused.entry(workspace).or_insert(event.ms);
+                }
                 Step::ReconcileArchiving { workspace } => {
                     recorded.archiving.insert(workspace);
                 }
@@ -824,15 +866,16 @@ impl Recorded {
 }
 
 /// The run's session ended, then every workspace of it the fleet shows archived by force, each
-/// recorded before it is asked and each once. A machine unreachable for as long as its
-/// workspaces are kept for is left with no call; one that does not answer yet is waited for.
-/// A failed call is an error, and the next pass carries on from the ledger.
-fn wind_up(
+/// recorded before it is asked and each once. A machine gone is left with no call, one that does
+/// not answer is waited for, and an end the router refuses for want of the workspace's record
+/// counts done UNREACHABLE_FOR after its `reconcile-end-refused`. A failed call is an error.
+pub(super) fn wind_up(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
     seen: &Seen,
     step: CauseStep,
+    no_record: NoRecord,
 ) -> Result<Wound, RunError> {
     ctx.held()?;
     let live = live_workspaces(ctx, run, events);
@@ -840,10 +883,14 @@ fn wind_up(
     if !recorded.session_ended {
         let at = progress_from(run, step, seen, State::Triage);
         let session = at.thread_id.is_some() || at.launch_sent;
-        if let (true, Some(own)) = (session, own_workspace(&at, &live))
-            && end_sessions_in(ctx, own)? == EndAsked::Waiting
-        {
-            return Ok(Wound::Waiting(vec![own.id]));
+        if let (true, Some(id)) = (session, own_workspace_id(&at)) {
+            let asked = match own_workspace(&at, &live) {
+                Some(own) => end_sessions_in(ctx, own)?,
+                None => end_unlisted(ctx, run, id, &at, (&recorded, step), no_record)?,
+            };
+            if asked != EndAsked::Done {
+                return Ok(Wound::Waiting(vec![id]));
+            }
         }
         ctx.write_step(
             run,
@@ -876,25 +923,86 @@ enum Archived {
 enum EndAsked {
     Done,
     Waiting,
+    Unrouted,
 }
 
-fn own_workspace<'a>(at: &Progress, live: &'a [Live]) -> Option<&'a Live> {
+fn own_workspace_id(at: &Progress) -> Option<WorkspaceId> {
     at.worktree
         .as_deref()
         .and_then(|worktree| workspace_id(worktree).ok())
-        .and_then(|id| live.iter().find(|live| live.id == id))
+}
+
+fn own_workspace<'a>(at: &Progress, live: &'a [Live]) -> Option<&'a Live> {
+    own_workspace_id(at).and_then(|id| live.iter().find(|live| live.id == id))
 }
 
 fn end_sessions_in(ctx: &RunContext<'_>, live: &Live) -> Result<EndAsked, RunError> {
     if live.gone(ctx) {
         return Ok(EndAsked::Done);
     }
-    match ctx.end_sessions(live.id) {
+    ask_end_sessions(ctx, live.id)
+}
+
+fn end_unlisted(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    id: WorkspaceId,
+    at: &Progress,
+    (recorded, step): (&Recorded, CauseStep),
+    no_record: NoRecord,
+) -> Result<EndAsked, RunError> {
+    let machine = at.machine.as_deref();
+    let gone = match ctx.view.session_of(id) {
+        Some(session) => session.body.state.is_ended() || machine_gone(ctx, id, machine),
+        None => match no_record {
+            NoRecord::CountEnded => true,
+            NoRecord::AskItsMachine => {
+                ctx.view.archived(id)
+                    || Target::claimed_host(machine).is_some()
+                    || machine_gone(ctx, id, machine)
+            }
+        },
+    };
+    if gone {
+        return Ok(EndAsked::Done);
+    }
+    let asked = ask_end_sessions(ctx, id)?;
+    if asked != EndAsked::Unrouted {
+        return Ok(asked);
+    }
+    let workspace = id.0.to_string();
+    let Some(&first) = recorded.end_refused.get(&workspace) else {
+        ctx.write_step(
+            run,
+            &Step::ReconcileEndRefused { workspace },
+            &Cause::new(step, "reconcile-end-refused"),
+        )?;
+        return Ok(EndAsked::Waiting);
+    };
+    let refused_for = u64::try_from(UNREACHABLE_FOR.as_millis()).unwrap_or(u64::MAX);
+    Ok(
+        if ctx.ledger.now_ms() >= first.saturating_add(refused_for) {
+            EndAsked::Done
+        } else {
+            EndAsked::Waiting
+        },
+    )
+}
+
+fn ask_end_sessions(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<EndAsked, RunError> {
+    match ctx.end_sessions(id) {
         Ok(()) => Ok(EndAsked::Done),
         Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(EndAsked::Done),
+        Err(RunError::Worker(WorkerError::Unreachable(said))) if not_routed(&said) => {
+            Ok(EndAsked::Unrouted)
+        }
         Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(EndAsked::Waiting),
         Err(error) => Err(error),
     }
+}
+
+fn not_routed(said: &str) -> bool {
+    said.contains("has not reached this machine yet")
 }
 
 /// Whether the worker's answer to an archive is P1's "is not a live workspace of this machine".
@@ -1050,7 +1158,7 @@ fn end_kept_session(
     }
     Ok(match end_sessions_in(ctx, workspace)? {
         EndAsked::Done => ReconcileStep::Unchanged,
-        EndAsked::Waiting => ReconcileStep::Waiting {
+        EndAsked::Waiting | EndAsked::Unrouted => ReconcileStep::Waiting {
             workspaces: vec![workspace.id],
         },
     })
@@ -2748,7 +2856,7 @@ mod tests {
                 with_feedback_workspace(&mut rig, None);
                 rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
-                assert_eq!(archive_calls(&rig), vec![fws()]);
+                assert_eq!(calls(&rig), vec![Call::Archive { workspace: fws() }]);
                 assert!(rig.finished(&run));
                 let finished = outcome(&rig, &run);
                 assert_eq!(finished["outcome"], "pr-open");
@@ -2902,6 +3010,172 @@ mod tests {
                     steps_starting(&rig, &run, "reconcile-left"),
                     vec![format!("reconcile-left {FEEDBACK_WS} its machine is gone")]
                 );
+            }
+
+            #[test]
+            fn a_merged_pull_request_of_a_host_run_whose_build_workspace_the_host_let_go_ends_with_no_end_call()
+             {
+                let (mut rig, run) = (Rig::on_fake(), run_id(1));
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                built_at(&mut rig, &run, "vims");
+                rig.write(&run, pr_opened());
+                rig.moved(&run, State::Building, State::PrOpen);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:pr-open"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[]);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                rig.view = StoreView::builder().online(rig.machine).build();
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "refused".into(),
+                    )));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert!(calls(&rig).is_empty(), "{:?}", calls(&rig));
+                assert!(rig.finished(&run));
+            }
+
+            #[test]
+            fn a_merged_pull_request_ends_a_live_session_whose_workspace_the_fleet_does_not_list_yet()
+             {
+                let (mut rig, run) = pr_open_run();
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .session(session_record(
+                        rig.machine,
+                        foundry_proto::ids::SessionId(uuid::Uuid::parse_str(SESSION).unwrap()),
+                        ws(),
+                        foundry_proto::state::SessionState::Idle,
+                    ))
+                    .build();
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
+                assert!(rig.finished(&run));
+            }
+
+            fn unlisted_with_live_session_long_after_its_workspace() -> (Rig, RunId, Arc<AtomicU64>)
+            {
+                let (mut rig, run) = pr_open_run();
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .session(session_record(
+                        rig.machine,
+                        foundry_proto::ids::SessionId(uuid::Uuid::parse_str(SESSION).unwrap()),
+                        ws(),
+                        foundry_proto::state::SessionState::Idle,
+                    ))
+                    .build();
+                let latest = rig
+                    .ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .map(|e| e.ms)
+                    .max()
+                    .unwrap();
+                let now = Arc::new(AtomicU64::new(latest + 3 * refused_for()));
+                let read = now.clone();
+                rig.ledger = rig
+                    .ledger
+                    .clone()
+                    .with_wall(Arc::new(move || read.load(AtomicOrdering::SeqCst)));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                (rig, run, now)
+            }
+
+            #[test]
+            fn an_unknown_workspace_refused_by_the_fleet_router_records_a_refusal() {
+                use crate::api::Api;
+                use crate::factory::fleet::FleetWorker;
+                use crate::factory::ledger::testing::open_store;
+                use crate::sessions::{Config, Sessions};
+                use crate::sync::{Peers, ws::WsDialer};
+                use crate::terminals::Terminals;
+                use crate::workspaces::Workspaces;
+
+                let (rig, run, now) = unlisted_with_live_session_long_after_its_workspace();
+                let (dir, store) = open_store();
+                let data = dir.path();
+                let me = rig.machine;
+                let peers = Peers::new(me, store.clone(), Arc::new(WsDialer { port: 0 }));
+                let terminals = Arc::new(Terminals::new(
+                    me,
+                    store.clone(),
+                    data,
+                    data.join("no-holder"),
+                ));
+                let workspaces =
+                    Arc::new(Workspaces::new(me, store.clone(), data, terminals.clone()));
+                let sessions = Arc::new(Sessions::new(
+                    me,
+                    store.clone(),
+                    terminals.clone(),
+                    data,
+                    Config {
+                        claude: Vec::new(),
+                        claude_json: data.join(".claude.json"),
+                        hook_port: 0,
+                        gateway_url: None,
+                    },
+                ));
+                let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
+                let worker = FleetWorker::new(api, runtime.handle().clone());
+                let ctx = RunContext {
+                    calls: Calls::new(&rig.tracker, &worker, rig.guard.as_ref()),
+                    ..rig.ctx()
+                };
+
+                assert!(matches!(
+                    reconcile(&ctx, &run).unwrap(),
+                    ReconcileStep::Waiting { .. }
+                ));
+                assert_eq!(refusals(&rig, &run), vec![now.load(AtomicOrdering::SeqCst)]);
+            }
+
+            #[test]
+            fn a_live_session_in_a_workspace_made_long_ago_that_the_fleet_does_not_list_is_asked_until_refused_for_unreachable_for()
+             {
+                let (rig, run, now) = unlisted_with_live_session_long_after_its_workspace();
+                refuse_the_end(&rig);
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Waiting { .. }));
+                assert!(!rig.finished(&run));
+                let first = refusals(&rig, &run)[0];
+                now.store(first + refused_for() - 1, AtomicOrdering::SeqCst);
+                refuse_the_end(&rig);
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Waiting { .. }));
+                assert!(!rig.finished(&run));
+                now.store(first + refused_for(), AtomicOrdering::SeqCst);
+                refuse_the_end(&rig);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }; 3]);
+                assert_eq!(refusals(&rig, &run), vec![first]);
+                assert!(rig.finished(&run));
+            }
+
+            #[test]
+            fn an_end_call_that_is_not_answered_on_an_online_machine_is_waited_for_with_no_refusal_recorded()
+             {
+                for said in [
+                    "the link to m went down before it answered; the call may have run there",
+                    "the link to m is down",
+                ] {
+                    let (rig, run, now) = unlisted_with_live_session_long_after_its_workspace();
+                    let start = now.load(AtomicOrdering::SeqCst);
+                    for later in [0, 2 * refused_for()] {
+                        now.store(start + later, AtomicOrdering::SeqCst);
+                        rig.worker.on_end_sessions(Err(
+                            crate::factory::worker::WorkerError::Unreachable(said.into()),
+                        ));
+                        assert!(
+                            matches!(pass(&rig, &run), ReconcileStep::Waiting { .. }),
+                            "{said}"
+                        );
+                    }
+                    assert!(refusals(&rig, &run).is_empty(), "{said}");
+                    assert!(!rig.finished(&run), "{said}");
+                }
             }
 
             #[test]
@@ -4081,6 +4355,11 @@ mod tests {
                         assert!(recorded.session_ended, "{text:?}");
                         assert!(recorded.archiving.is_empty() && recorded.done.is_empty());
                     }
+                    "ReconcileEndRefused" => {
+                        let id = text.strip_prefix("reconcile-end-refused ").unwrap();
+                        assert_eq!(recorded.end_refused.keys().collect::<Vec<_>>(), [id]);
+                        assert!(!recorded.session_ended && recorded.done.is_empty());
+                    }
                     "ReconcileArchiving" => {
                         let id = text.strip_prefix("reconcile-archiving ").unwrap();
                         assert_eq!(recorded.archiving.iter().collect::<Vec<_>>(), [id]);
@@ -4113,7 +4392,8 @@ mod tests {
                 assert!(
                     !recorded.session_ended
                         && recorded.archiving.is_empty()
-                        && recorded.done.is_empty(),
+                        && recorded.done.is_empty()
+                        && recorded.end_refused.is_empty(),
                     "{variant}: {text:?}"
                 );
             }
@@ -4130,7 +4410,8 @@ mod tests {
                     assert!(
                         !recorded.session_ended
                             && recorded.archiving.is_empty()
-                            && recorded.done.is_empty(),
+                            && recorded.done.is_empty()
+                            && recorded.end_refused.is_empty(),
                         "{text:?}"
                     );
                 }
