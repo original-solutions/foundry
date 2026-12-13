@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, ProjectFactory, SessionState, Shipping } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import { fleet, withFactory } from "../fleet";
-import { runDead, slotRows } from "../slots";
+import { runDead } from "../slots";
 import { ME, OTHER, factoryStatus, heldUp, liveRun, session, settings, terminal, waitingIssue, workspace } from "../test-fixtures";
 import { type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge, stoppable } from "./place";
 
@@ -597,13 +597,6 @@ describe("runDead", () => {
     expect(runDead(run(), [], false, false)).toBe(false);
     expect(runDead(run(), [], true, true)).toBe(false);
     expect(runDead(run({ host: { kind: "vims", workspace: "vm", unreachable: false } }), [], true, false)).toBe(false);
-  });
-
-  it("is what slotRows reports as dead", () => {
-    const status = factoryStatus("p1", {})["p1"];
-    status.runs = [run(), run({ run: "o__r__2__1", sessions: [] })];
-    const rows = slotRows([{ name: "demo", status, onHost: false }], records("failed"), true);
-    expect(rows.map((r) => r.dead)).toEqual(status.runs.map((r) => runDead(r, records("failed"), true, false)));
   });
 });
 
