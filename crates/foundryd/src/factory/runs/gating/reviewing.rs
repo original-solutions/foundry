@@ -659,10 +659,9 @@ impl Gate<'_, '_> {
                 Some(saved)
                     if saved.status == "open"
                         && saved.head.eq_ignore_ascii_case(&req.sha)
-                        && !log
-                            .saved
-                            .iter()
-                            .any(|round| round.saved.head.eq_ignore_ascii_case(&req.sha)) =>
+                        && !log.saved.iter().any(|round| {
+                            round.k != req.k && round.saved.head.eq_ignore_ascii_case(&req.sha)
+                        }) =>
                 {
                     Outcome::Findings {
                         saved,

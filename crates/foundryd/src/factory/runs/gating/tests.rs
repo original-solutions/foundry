@@ -15109,6 +15109,38 @@ mod review_session {
             }
 
             #[test]
+            fn a_send_back_held_up_after_the_round_is_saved_still_sends_it_back_on_the_next_pass() {
+                let mut flow = Flow::ci();
+                flow.started();
+                let head = flow.head.clone();
+                flow.posts_round(BOT, "open", 3, &head);
+                let step = flow.finishes(ReviewState::Done, Some(bare(9)));
+                assert_eq!(step, GateStep::BackingOff { passes_left: 1 });
+                begin(&mut flow);
+                flow.rig
+                    .worker
+                    .on_archive(Err(WorkerError::Unreachable("no route".into())));
+                let state = format!("review-gate-state: round 1 head {head} settled 0\n");
+                let step = flow.finishes(
+                    ReviewState::Done,
+                    Some(tail(&head, 14, "open", 1, (1, 0), &state)),
+                );
+                assert_eq!(step, GateStep::NotReady, "{:?}", flow.rig.steps(&flow.run));
+                assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
+                assert!(sends(&flow.rig).is_empty());
+                assert_eq!(
+                    flow.go(),
+                    sent_back_at(1),
+                    "{:?}",
+                    flow.rig.steps(&flow.run)
+                );
+                assert_eq!(step_count(&flow.rig, &flow.run, "review-saved "), 1);
+                assert_eq!(sends(&flow.rig), vec![sent(1, found(1, (1, 0)))]);
+                assert_eq!(flow.rounds(), 1);
+                assert!(!flow.rig.sim.labels().contains(&"factory:stuck".to_string()));
+            }
+
+            #[test]
             fn exit_14_on_a_posted_round_never_read_that_spends_the_last_round_is_stuck_as_review_rounds_spent()
              {
                 let mut flow = Flow::ci();
