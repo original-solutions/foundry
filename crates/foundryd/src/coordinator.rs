@@ -91,7 +91,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost, UnendedRun,
+    HostKind, HostOptions, HostRun, HostSettings, IdentityKey, PoolMode, Power, ProjectHost,
+    Provider, UnendedRun,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
@@ -162,7 +163,7 @@ pub enum CoordinatorError {
     NotLinked(MachineId),
     /// The acting machine's link speaks a protocol older than the edit needs: one before
     /// [`ANSWERS_SINCE`] answers no edit, and one before a [`Family`]'s [`Family::since`] carries
-    /// no setting of that family (factory, host, schedule, skill or lesson), which are the only
+    /// no setting of that family (factory, host, schedule, skill, lesson or account), which are the only
     /// edits [`ANSWERS_SINCE`] or later refuses this way.
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
@@ -240,6 +241,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Schedule => "a schedule",
         Family::Skill => "a skill",
         Family::Lesson => "a lesson",
+        Family::Account => "an account setting",
     }
 }
 
@@ -1165,7 +1167,7 @@ impl Coordinator {
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
     fn uncarried(&self, acting: MachineId, edit: &Edit, held: PoolMode) -> Option<u16> {
         // A plain setting needs only a link that answers edits, which `send_edit` checks; a
-        // factory, host, schedule, skill or lesson setting needs the protocol that first carries it.
+        // factory, host, schedule, skill, lesson or account setting needs its first protocol.
         let needs = edit.key().setting().since();
         if needs <= ANSWERS_SINCE {
             return None;
@@ -1525,6 +1527,9 @@ fn breaks(
     if let Some(verdict) = lesson_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(verdict) = account_verdict(held, edit) {
+        return Ok(verdict);
+    }
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
@@ -1793,6 +1798,71 @@ fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
             Verdict::Breaks(Refusal::of("holds no skill with that id", None))
         }),
         _ => None,
+    }
+}
+
+fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
+    if !edit.key().setting().is_account() {
+        return None;
+    }
+    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, Some("account"))));
+    let provider = match edit {
+        Edit::SetAccountOrder { provider, .. }
+        | Edit::AppendAccount { provider, .. }
+        | Edit::SetDisabledAccounts { provider, .. }
+        | Edit::DisableAccount { provider, .. }
+        | Edit::SetRemovedAccounts { provider, .. }
+        | Edit::RemoveAccount { provider, .. } => *provider,
+        Edit::SetAccountDefaults { defaults } => defaults.provider,
+        _ => return None,
+    };
+    if provider == Provider::Unknown {
+        return breaks("names a provider this build does not know");
+    }
+    let accounts = held.accounts.providers.get(&provider);
+    let changed = |held: Option<&BTreeSet<IdentityKey>>, identity: &IdentityKey, on: bool| {
+        let mut set = held.cloned().unwrap_or_default();
+        if on {
+            set.insert(identity.clone());
+        } else {
+            set.remove(identity);
+        }
+        set
+    };
+    match edit {
+        Edit::SetAccountOrder { order, .. } => {
+            let distinct: BTreeSet<&IdentityKey> = order.iter().collect();
+            if distinct.len() != order.len() {
+                return breaks("the order lists an account more than once");
+            }
+            Some(Verdict::Holds(edit.clone()))
+        }
+        Edit::AppendAccount { identity, .. } => {
+            let mut order = accounts.map(|held| held.order.clone()).unwrap_or_default();
+            if !order.contains(identity) {
+                order.push(identity.clone());
+            }
+            Some(Verdict::Holds(Edit::SetAccountOrder { provider, order }))
+        }
+        Edit::DisableAccount {
+            identity, disabled, ..
+        } => Some(Verdict::Holds(Edit::SetDisabledAccounts {
+            provider,
+            disabled: changed(accounts.map(|held| &held.disabled), identity, *disabled),
+        })),
+        Edit::RemoveAccount {
+            identity, removed, ..
+        } => Some(Verdict::Holds(Edit::SetRemovedAccounts {
+            provider,
+            removed: changed(accounts.map(|held| &held.removed), identity, *removed),
+        })),
+        Edit::SetAccountDefaults { defaults } => {
+            if defaults.model.trim().is_empty() || defaults.effort.trim().is_empty() {
+                return breaks("the defaults name no model or no effort");
+            }
+            Some(Verdict::Holds(edit.clone()))
+        }
+        _ => Some(Verdict::Holds(edit.clone())),
     }
 }
 
@@ -10727,7 +10797,11 @@ mod tests {
         fn a_split_that_edits_the_order_on_both_sides_leaves_an_overwritten_item() {
             let start = holding(&[1, 2]);
             let a = numbered(&start, &set_order(&[2, 1]), id(A));
-            let b = numbered(&numbered(&start, &set_host(1), id(B)), &set_order(&[1, 2, 3]), id(B));
+            let b = numbered(
+                &numbered(&start, &set_host(1), id(B)),
+                &set_order(&[1, 2, 3]),
+                id(B),
+            );
             let out = merged(&a, &b);
             assert_eq!(order_of(&out), ids(&[1, 2, 3]));
             assert_eq!(
@@ -10739,7 +10813,13 @@ mod tests {
                 }
             );
             assert_eq!(*out.account_seen, [(id(A), 3), (id(B), 4)].into());
-            let dismissed = numbered(&out, &Edit::Dismiss { setting: order_key() }, id(A));
+            let dismissed = numbered(
+                &out,
+                &Edit::Dismiss {
+                    setting: order_key(),
+                },
+                id(A),
+            );
             assert!(dismissed.overwritten.is_empty());
         }
 
@@ -10989,7 +11069,12 @@ mod tests {
             assert_eq!(claude.removed, set_of(&[3]));
             assert_eq!(settings.accounts.defaults, Some(defaults("sonnet", "max")));
             for (key, _) in &values {
-                crate::coordinator::put(&mut settings, &StampKey::Setting(key.clone()), None, stamp);
+                crate::coordinator::put(
+                    &mut settings,
+                    &StampKey::Setting(key.clone()),
+                    None,
+                    stamp,
+                );
             }
             assert!(settings.accounts.is_empty(), "{:?}", settings.accounts);
         }

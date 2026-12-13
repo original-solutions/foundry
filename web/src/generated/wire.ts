@@ -2,6 +2,8 @@ export type AccountId = string;
 
 export type AccountRecord = { id: AccountId, owner: MachineId, provider: Provider, identity: IdentityKey, email: string, plan?: Plan, directory: string, default_login?: boolean, status: AccountStatus, at_limit?: AtLimit, removed?: boolean, };
 
+export type AccountSettings = { providers?: { [key in Provider]?: ProviderAccounts }, defaults?: SessionDefaults, };
+
 export type AccountStatus = "ready" | "signed_out" | "at_limit" | "failed" | "unknown";
 
 export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind": "login", login: string, text?: string, };
@@ -110,6 +112,8 @@ export type ProjectId = string;
 
 export type Provider = "claude" | "unknown";
 
+export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, };
+
 export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body: T, };
 
 export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "unknown";
@@ -128,6 +132,8 @@ export type ScheduleId = string;
 
 export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, };
 
+export type SessionDefaults = { provider: Provider, model: string, effort: string, };
+
 export type SessionId = string;
 
 export type SessionState = "starting" | "working" | "waiting_for_you" | "idle" | "finished" | "failed" | "stuck" | "unreachable";
@@ -138,9 +144,9 @@ export type SessionTask = { "kind": "manual" } | { "kind": "factory", run: RunId
 
 export type SettingKey = string;
 
-export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson };
+export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson } | { "setting": "account_order", "value": Array<IdentityKey> } | { "setting": "account_disabled", "value": Array<IdentityKey> } | { "setting": "account_removed", "value": Array<IdentityKey> } | { "setting": "account_defaults", "value": SessionDefaults };
 
-export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, };
+export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, accounts?: AccountSettings, account_seen?: { [key in MachineId]: number }, };
 
 export type Skill = { id: SkillId, name: string, description: string, digest: string, size: number, files: number, };
 

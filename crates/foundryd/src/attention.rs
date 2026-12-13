@@ -76,8 +76,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, Keyboard, ManualWorkspace,
-    NotHolding, RunId, SessionTask, Target,
+    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
+    ManualWorkspace, NotHolding, RunId, SessionTask, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -681,6 +681,16 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     None => "a skill lesson".to_owned(),
                 }
             }
+            SettingKey::AccountOrder(provider) => {
+                format!("the {} account order", provider.as_str())
+            }
+            SettingKey::AccountDisabled(provider) => {
+                format!("the disabled {} accounts", provider.as_str())
+            }
+            SettingKey::AccountRemoved(provider) => {
+                format!("the removed {} accounts", provider.as_str())
+            }
+            SettingKey::AccountDefaults => "the session defaults".to_owned(),
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -1163,6 +1173,25 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             skill.digest.chars().take(8).collect::<String>()
         ),
         Some(SettingValue::Lesson(lesson)) => format!("a lesson for {}", lesson.skill),
+        Some(SettingValue::AccountOrder(order)) => identities(order),
+        Some(SettingValue::AccountDisabled(accounts) | SettingValue::AccountRemoved(accounts)) => {
+            identities(accounts)
+        }
+        Some(SettingValue::AccountDefaults(defaults)) => format!(
+            "{} {} at {} effort",
+            defaults.provider.as_str(),
+            defaults.model,
+            defaults.effort
+        ),
+    }
+}
+
+fn identities<'a>(accounts: impl IntoIterator<Item = &'a IdentityKey>) -> String {
+    let listed: Vec<&str> = accounts.into_iter().map(IdentityKey::as_str).collect();
+    if listed.is_empty() {
+        "none".to_owned()
+    } else {
+        listed.join(", ")
     }
 }
 

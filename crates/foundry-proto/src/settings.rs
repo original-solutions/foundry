@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -6,7 +6,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::factory::{
-    FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
+    FactorySettings, HostKind, HostSettings, IdentityKey, Priority, ProjectFactory, ProjectHost,
+    Provider,
 };
 use crate::hex::Hex;
 use crate::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
@@ -100,6 +101,104 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub lesson_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "AccountSettings::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<AccountSettings>")
+    )]
+    pub accounts: AccountSettings,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub account_seen: Box<BTreeMap<MachineId, u64>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AccountSettings {
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "known_providers"
+    )]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<Provider, ProviderAccounts>>")
+    )]
+    pub providers: BTreeMap<Provider, ProviderAccounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub defaults: Option<SessionDefaults>,
+}
+
+impl AccountSettings {
+    pub fn is_empty(&self) -> bool {
+        self.providers.values().all(ProviderAccounts::is_empty) && self.defaults.is_none()
+    }
+
+    pub fn session_defaults(&self) -> SessionDefaults {
+        self.defaults.clone().unwrap_or_else(|| SessionDefaults {
+            provider: Provider::Claude,
+            model: "opus".into(),
+            effort: "high".into(),
+        })
+    }
+}
+
+fn known_providers<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<BTreeMap<Provider, ProviderAccounts>, D::Error> {
+    let read = BTreeMap::<String, serde_json::Value>::deserialize(input)?;
+    let mut known = BTreeMap::new();
+    for (name, held) in read {
+        let Some(provider) = known_provider(&name) else {
+            continue;
+        };
+        let held = ProviderAccounts::deserialize(held).map_err(serde::de::Error::custom)?;
+        if !held.is_empty() {
+            known.insert(provider, held);
+        }
+    }
+    Ok(known)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ProviderAccounts {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<IdentityKey>>")
+    )]
+    pub order: Vec<IdentityKey>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeSet<IdentityKey>>")
+    )]
+    pub disabled: BTreeSet<IdentityKey>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeSet<IdentityKey>>")
+    )]
+    pub removed: BTreeSet<IdentityKey>,
+}
+
+impl ProviderAccounts {
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty() && self.disabled.is_empty() && self.removed.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct SessionDefaults {
+    pub provider: Provider,
+    pub model: String,
+    pub effort: String,
 }
 
 fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
@@ -193,6 +292,7 @@ impl SharedSettings {
             Family::Schedule => &self.schedule_seen,
             Family::Skill => &self.skill_seen,
             Family::Lesson => &self.lesson_seen,
+            Family::Account => &self.account_seen,
         }
     }
 
@@ -203,6 +303,7 @@ impl SharedSettings {
             Family::Schedule => &mut self.schedule_seen,
             Family::Skill => &mut self.skill_seen,
             Family::Lesson => &mut self.lesson_seen,
+            Family::Account => &mut self.account_seen,
         }
     }
 
@@ -220,6 +321,7 @@ impl SharedSettings {
             Family::Schedule => self.schedules.clear(),
             Family::Skill => self.skills.clear(),
             Family::Lesson => self.lessons.clear(),
+            Family::Account => self.accounts = AccountSettings::default(),
         }
         self.seen_mut(family).clear();
     }
@@ -328,6 +430,10 @@ pub enum SettingKey {
     Schedule(ScheduleId),
     Skill(SkillId),
     Lesson(LessonId),
+    AccountOrder(Provider),
+    AccountDisabled(Provider),
+    AccountRemoved(Provider),
+    AccountDefaults,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -337,15 +443,17 @@ pub enum Family {
     Schedule,
     Skill,
     Lesson,
+    Account,
 }
 
 impl Family {
-    pub const ALL: [Family; 5] = [
+    pub const ALL: [Family; 6] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
         Family::Skill,
         Family::Lesson,
+        Family::Account,
     ];
 
     pub fn since(self) -> u16 {
@@ -355,6 +463,7 @@ impl Family {
             Family::Schedule => crate::messages::SCHEDULES_SINCE,
             Family::Skill => crate::messages::SKILLS_SINCE,
             Family::Lesson => crate::messages::LESSONS_SINCE,
+            Family::Account => crate::messages::ACCOUNTS_SINCE,
         }
     }
 
@@ -365,6 +474,7 @@ impl Family {
             Family::Schedule => "schedule",
             Family::Skill => "skill",
             Family::Lesson => "lesson",
+            Family::Account => "account",
         }
     }
 }
@@ -378,6 +488,10 @@ impl SettingKey {
             Self::Schedule(_) => Some(Family::Schedule),
             Self::Skill(_) => Some(Family::Skill),
             Self::Lesson(_) => Some(Family::Lesson),
+            Self::AccountOrder(_)
+            | Self::AccountDisabled(_)
+            | Self::AccountRemoved(_)
+            | Self::AccountDefaults => Some(Family::Account),
         }
     }
 
@@ -399,6 +513,10 @@ impl SettingKey {
 
     pub fn is_lesson(&self) -> bool {
         self.family() == Some(Family::Lesson)
+    }
+
+    pub fn is_account(&self) -> bool {
+        self.family() == Some(Family::Account)
     }
 
     pub fn is_plain(&self) -> bool {
@@ -440,6 +558,12 @@ impl fmt::Display for SettingKey {
             Self::Schedule(id) => write!(f, "schedule:{id}"),
             Self::Skill(id) => write!(f, "skill:{id}"),
             Self::Lesson(id) => write!(f, "lesson:{id}"),
+            Self::AccountOrder(provider) => write!(f, "account_order:{}", provider.as_str()),
+            Self::AccountDisabled(provider) => {
+                write!(f, "account_disabled:{}", provider.as_str())
+            }
+            Self::AccountRemoved(provider) => write!(f, "account_removed:{}", provider.as_str()),
+            Self::AccountDefaults => f.write_str("account_defaults"),
         }
     }
 }
@@ -453,6 +577,7 @@ impl FromStr for SettingKey {
         match text {
             "priority" => return Ok(Self::Priority),
             "factory" => return Ok(Self::Factory),
+            "account_defaults" => return Ok(Self::AccountDefaults),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -467,6 +592,15 @@ impl FromStr for SettingKey {
                 .parse::<LessonId>()
                 .map(Self::Lesson)
                 .map_err(|_| refused()),
+            "account_order" => known_provider(rest)
+                .map(Self::AccountOrder)
+                .ok_or_else(refused),
+            "account_disabled" => known_provider(rest)
+                .map(Self::AccountDisabled)
+                .ok_or_else(refused),
+            "account_removed" => known_provider(rest)
+                .map(Self::AccountRemoved)
+                .ok_or_else(refused),
             "host" => match rest.parse::<HostKind>() {
                 Ok(kind) => Ok(Self::Host(kind)),
                 Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
@@ -474,6 +608,12 @@ impl FromStr for SettingKey {
             _ => Err(refused()),
         }
     }
+}
+
+fn known_provider(text: &str) -> Option<Provider> {
+    [Provider::Claude]
+        .into_iter()
+        .find(|provider| provider.as_str() == text)
 }
 
 impl fmt::Display for StampKey {
@@ -570,6 +710,10 @@ pub enum SettingValue {
     Schedule(Schedule),
     Skill(Skill),
     Lesson(Lesson),
+    AccountOrder(Vec<IdentityKey>),
+    AccountDisabled(BTreeSet<IdentityKey>),
+    AccountRemoved(BTreeSet<IdentityKey>),
+    AccountDefaults(SessionDefaults),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -653,6 +797,35 @@ pub enum Edit {
     RemoveLesson {
         id: LessonId,
     },
+    SetAccountOrder {
+        provider: Provider,
+        order: Vec<IdentityKey>,
+    },
+    AppendAccount {
+        provider: Provider,
+        identity: IdentityKey,
+    },
+    SetDisabledAccounts {
+        provider: Provider,
+        disabled: BTreeSet<IdentityKey>,
+    },
+    DisableAccount {
+        provider: Provider,
+        identity: IdentityKey,
+        disabled: bool,
+    },
+    SetRemovedAccounts {
+        provider: Provider,
+        removed: BTreeSet<IdentityKey>,
+    },
+    RemoveAccount {
+        provider: Provider,
+        identity: IdentityKey,
+        removed: bool,
+    },
+    SetAccountDefaults {
+        defaults: SessionDefaults,
+    },
 }
 
 impl Edit {
@@ -670,29 +843,38 @@ impl Edit {
     }
 
     pub fn key(&self) -> StampKey {
-        let setting = match self {
-            Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
-            Self::RemoveMachine { id } => SettingKey::Machine(*id),
-            Self::Priority { .. } => SettingKey::Priority,
-            Self::SetProject { project } => SettingKey::Project(project.id),
-            Self::RemoveProject { id } => SettingKey::Project(*id),
-            Self::SetLimits { machine, .. } | Self::RemoveLimits { machine } => {
-                SettingKey::Limits(*machine)
-            }
-            Self::Dismiss { setting } => return StampKey::Overwritten(setting.clone()),
-            Self::SetFactory { .. } => SettingKey::Factory,
-            Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
-            Self::SetHost { settings } => SettingKey::Host(settings.kind()),
-            Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
-            Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
-            Self::PauseSchedule { id, .. }
-            | Self::ScheduleFired { id, .. }
-            | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
-            Self::PutSkill { skill } => SettingKey::Skill(skill.id),
-            Self::RemoveSkill { id } => SettingKey::Skill(*id),
-            Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
-            Self::ExportLesson { id } | Self::RemoveLesson { id } => SettingKey::Lesson(*id),
-        };
+        let setting =
+            match self {
+                Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
+                Self::RemoveMachine { id } => SettingKey::Machine(*id),
+                Self::Priority { .. } => SettingKey::Priority,
+                Self::SetProject { project } => SettingKey::Project(project.id),
+                Self::RemoveProject { id } => SettingKey::Project(*id),
+                Self::SetLimits { machine, .. } | Self::RemoveLimits { machine } => {
+                    SettingKey::Limits(*machine)
+                }
+                Self::Dismiss { setting } => return StampKey::Overwritten(setting.clone()),
+                Self::SetFactory { .. } => SettingKey::Factory,
+                Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
+                Self::SetHost { settings } => SettingKey::Host(settings.kind()),
+                Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
+                Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
+                Self::PauseSchedule { id, .. }
+                | Self::ScheduleFired { id, .. }
+                | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
+                Self::PutSkill { skill } => SettingKey::Skill(skill.id),
+                Self::RemoveSkill { id } => SettingKey::Skill(*id),
+                Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
+                Self::ExportLesson { id } | Self::RemoveLesson { id } => SettingKey::Lesson(*id),
+                Self::SetAccountOrder { provider, .. } | Self::AppendAccount { provider, .. } => {
+                    SettingKey::AccountOrder(*provider)
+                }
+                Self::SetDisabledAccounts { provider, .. }
+                | Self::DisableAccount { provider, .. } => SettingKey::AccountDisabled(*provider),
+                Self::SetRemovedAccounts { provider, .. }
+                | Self::RemoveAccount { provider, .. } => SettingKey::AccountRemoved(*provider),
+                Self::SetAccountDefaults { .. } => SettingKey::AccountDefaults,
+            };
         StampKey::Setting(setting)
     }
 
@@ -719,9 +901,24 @@ impl Edit {
             }
             Self::PutSkill { skill } => EditValue::Sets(SettingValue::Skill(skill.clone())),
             Self::AddLesson { lesson } => EditValue::Sets(SettingValue::Lesson(lesson.clone())),
-            Self::PauseSchedule { .. } | Self::ScheduleFired { .. } | Self::ExportLesson { .. } => {
-                EditValue::AdjustsHeld
+            Self::SetAccountOrder { order, .. } => {
+                EditValue::Sets(SettingValue::AccountOrder(order.clone()))
             }
+            Self::SetDisabledAccounts { disabled, .. } => {
+                EditValue::Sets(SettingValue::AccountDisabled(disabled.clone()))
+            }
+            Self::SetRemovedAccounts { removed, .. } => {
+                EditValue::Sets(SettingValue::AccountRemoved(removed.clone()))
+            }
+            Self::SetAccountDefaults { defaults } => {
+                EditValue::Sets(SettingValue::AccountDefaults(defaults.clone()))
+            }
+            Self::PauseSchedule { .. }
+            | Self::ScheduleFired { .. }
+            | Self::ExportLesson { .. }
+            | Self::AppendAccount { .. }
+            | Self::DisableAccount { .. }
+            | Self::RemoveAccount { .. } => EditValue::AdjustsHeld,
             Self::RemoveLesson { .. }
             | Self::RemoveSkill { .. }
             | Self::RemoveSchedule { .. }
@@ -1458,6 +1655,8 @@ pub(crate) mod tests {
             skill_seen: Box::default(),
             lessons: BTreeMap::new(),
             lesson_seen: Box::default(),
+            accounts: AccountSettings::default(),
+            account_seen: Box::default(),
         }
     }
 
@@ -4827,14 +5026,20 @@ pub(crate) mod tests {
                 .insert(StampKey::Setting(key.clone()), Stamp { seq, by: mac });
             settings.stamps.insert(
                 StampKey::Overwritten(key.clone()),
-                Stamp { seq: seq + 4, by: mac },
+                Stamp {
+                    seq: seq + 4,
+                    by: mac,
+                },
             );
             settings.overwritten.insert(
                 key,
                 Overwritten {
                     kept: Some(kept),
                     lost: Some(lost),
-                    lost_stamp: Stamp { seq: seq - 1, by: vps },
+                    lost_stamp: Stamp {
+                        seq: seq - 1,
+                        by: vps,
+                    },
                 },
             );
         }
@@ -4926,7 +5131,7 @@ pub(crate) mod tests {
             }
             assert_eq!(Family::Account.since(), ACCOUNTS_SINCE);
             assert_eq!(Family::Account.name(), "account");
-            assert!(ACCOUNTS_SINCE <= PROTOCOL);
+            const { assert!(ACCOUNTS_SINCE <= PROTOCOL) };
         }
 
         #[test]
@@ -5012,7 +5217,10 @@ pub(crate) mod tests {
                 let json = serde_json::to_value(&edit).unwrap();
                 assert_eq!(json["kind"], kind, "{json}");
                 assert_eq!(
-                    Edit::Dismiss { setting: key.clone() }.key(),
+                    Edit::Dismiss {
+                        setting: key.clone()
+                    }
+                    .key(),
                     StampKey::Overwritten(key)
                 );
             }
@@ -5191,8 +5399,7 @@ pub(crate) mod tests {
             assert_eq!(read.skills, settings.skills);
             let whole = serde_json::to_string(&settings).unwrap();
             assert!(
-                serde_json::from_str::<super::lesson_setting::v12::SharedSettings>(&whole)
-                    .is_err()
+                serde_json::from_str::<super::lesson_setting::v12::SharedSettings>(&whole).is_err()
             );
         }
 
