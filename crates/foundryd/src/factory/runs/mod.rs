@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId, TurnMode};
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::Machine;
 
 use super::config::ProjectConfig;
@@ -1137,19 +1137,11 @@ pub(super) fn machine_gone(
     workspace: WorkspaceId,
     machine: Option<&str>,
 ) -> bool {
-    workspace_owner(ctx, workspace, machine)
-        .is_some_and(|machine| round::unreachable_long(ctx, machine))
-}
-
-pub(super) fn workspace_owner(
-    ctx: &RunContext<'_>,
-    workspace: WorkspaceId,
-    machine: Option<&str>,
-) -> Option<MachineId> {
     ctx.view
         .session_of(workspace)
         .map(|session| session.owner)
         .or_else(|| machine.and_then(progress::parse_machine))
+        .is_some_and(|machine| round::unreachable_long(ctx, machine))
 }
 
 /// Why a run goes stuck. `reason` is the public one: a fixed factory line, the only text that
@@ -2353,6 +2345,30 @@ pub(crate) mod testing {
 
     fn identity_hider() -> Hider {
         Arc::new(|text: &str| text.to_string())
+    }
+
+    pub const NOT_ROUTED: &str = "the record of what /api/workspaces/x/factory/end names has not \
+        reached this machine yet, so its owner is not known; nothing was sent";
+
+    pub fn refused_for() -> u64 {
+        u64::try_from(progress::UNREACHABLE_FOR.as_millis()).unwrap()
+    }
+
+    pub fn refuse_the_end(rig: &Rig) {
+        rig.worker
+            .on_end_sessions(Err(WorkerError::Unreachable(NOT_ROUTED.into())));
+    }
+
+    pub fn refusals(rig: &Rig, run: &RunId) -> Vec<u64> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                progress::step_text(e).is_some_and(|step| step.starts_with("reconcile-end-refused"))
+            })
+            .map(|e| e.ms)
+            .collect()
     }
 
     /// Everything a step of a run needs, built from fakes.
@@ -6075,6 +6091,20 @@ mod tests {
             Call::EndSessions { workspace: ws() }
         }
 
+        fn session_launched() -> Event {
+            Event::SessionLaunched {
+                thread_id: SESSION.into(),
+                worktree: Some(WORKSPACE.into()),
+                branch: Some("fac/8-1".into()),
+                model_instance: None,
+                model: Some("opus".into()),
+                model_options: None,
+                resumed_from: None::<ResumedFrom>,
+                base: Some("main".into()),
+                title: Some("Make it faster".into()),
+            }
+        }
+
         fn archived() -> Call {
             Call::Archive { workspace: ws() }
         }
@@ -6156,29 +6186,6 @@ mod tests {
             assert!(rig.finished(run));
         }
 
-        fn refused_for() -> u64 {
-            u64::try_from(progress::UNREACHABLE_FOR.as_millis()).unwrap()
-        }
-
-        fn refuse_the_end(rig: &Rig) {
-            rig.worker.on_end_sessions(Err(WorkerError::Unreachable(
-                "its owner is not known; nothing was sent".into(),
-            )));
-        }
-
-        fn refusals(rig: &Rig, run: &RunId) -> Vec<u64> {
-            rig.ledger
-                .read(run)
-                .unwrap()
-                .iter()
-                .filter(|e| {
-                    progress::step_text(e)
-                        .is_some_and(|step| step.starts_with("reconcile-end-refused"))
-                })
-                .map(|e| e.ms)
-                .collect()
-        }
-
         fn unlisted_with_no_record() -> (Rig, RunId, std::sync::Arc<std::sync::atomic::AtomicU64>) {
             let (mut rig, run) = orphaned_in_triage();
             rig.view = StoreView::builder().online(machine()).build();
@@ -6233,20 +6240,7 @@ mod tests {
                 assert!(wind_up(&rig, &run).is_err());
                 let first = refusals(&rig, &run)[0];
                 if launched == "session launched" {
-                    rig.write(
-                        &run,
-                        Event::SessionLaunched {
-                            thread_id: SESSION.into(),
-                            worktree: Some(WORKSPACE.into()),
-                            branch: Some("fac/8-1".into()),
-                            model_instance: None,
-                            model: Some("opus".into()),
-                            model_options: None,
-                            resumed_from: None::<ResumedFrom>,
-                            base: Some("main".into()),
-                            title: Some("Make it faster".into()),
-                        },
-                    );
+                    rig.write(&run, session_launched());
                 } else {
                     rig.step(&run, launched);
                 }
@@ -6270,6 +6264,7 @@ mod tests {
                 Err(RunError::Worker(WorkerError::Unreachable(_)))
             ));
             assert_eq!(rig.worker.calls(), vec![ended()]);
+            assert!(refusals(&rig, &run).is_empty());
             assert!(
                 !rig.steps(&run)
                     .contains(&"reconcile-session-ended".to_string())
@@ -6320,20 +6315,7 @@ mod tests {
                     .on_archive(Err(WorkerError::Failed("the disk is full".into())));
                 assert!(wind_up(&rig, &run).is_err());
                 if launched == "session launched" {
-                    rig.write(
-                        &run,
-                        Event::SessionLaunched {
-                            thread_id: SESSION.into(),
-                            worktree: Some(WORKSPACE.into()),
-                            branch: Some("fac/8-1".into()),
-                            model_instance: None,
-                            model: Some("opus".into()),
-                            model_options: None,
-                            resumed_from: None::<ResumedFrom>,
-                            base: Some("main".into()),
-                            title: Some("Make it faster".into()),
-                        },
-                    );
+                    rig.write(&run, session_launched());
                 } else {
                     rig.step(&run, launched);
                 }
