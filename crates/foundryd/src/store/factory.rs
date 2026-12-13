@@ -2328,7 +2328,13 @@ mod accounts {
     fn an_unreadable_account_row_read_before_the_others_is_warned_of_once_and_they_are_listed() {
         let (_dir, mut store) = open();
         let owner = MachineId::random();
-        let spoiled = AccountId::random();
+        let mut ids = [
+            AccountId::random(),
+            AccountId::random(),
+            AccountId::random(),
+        ];
+        ids.sort_by_key(ToString::to_string);
+        let [spoiled, low, high] = ids;
         store
             .apply_factory(
                 &record(owner, 1, account(owner, spoiled, "gone@x.io")),
@@ -2336,8 +2342,8 @@ mod accounts {
             )
             .unwrap();
         let mut readable = Vec::new();
-        for (version, email) in [(2, "a@x.io"), (3, "b@x.io")] {
-            let kept = account(owner, AccountId::random(), email);
+        for (version, id, email) in [(2, high, "b@x.io"), (3, low, "a@x.io")] {
+            let kept = account(owner, id, email);
             store
                 .apply_factory(&record(owner, version, kept.clone()), owner)
                 .unwrap();
@@ -2356,8 +2362,7 @@ mod accounts {
             .db
             .conn()
             .query_row(
-                "SELECT id FROM factory_records WHERE rowid = \
-                 (SELECT min(rowid) FROM factory_records WHERE kind = 'account')",
+                "SELECT id FROM factory_records WHERE kind = 'account'",
                 [],
                 |row| row.get(0),
             )
