@@ -2243,6 +2243,18 @@ mod optional_gateway {
     }
 }
 
+mod account_directories {
+    use super::*;
+
+    #[test]
+    fn the_printed_email_hides_its_local_part() {
+        assert_eq!(masked("jane.doe@example.com"), "***@example.com");
+        assert_eq!(masked("a@b@example.com"), "***@example.com");
+        assert_eq!(masked("no-at-sign"), "***");
+        assert_eq!(masked(""), "***");
+    }
+}
+
 mod resume {
     use super::*;
 
