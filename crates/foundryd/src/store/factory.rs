@@ -2505,3 +2505,307 @@ mod perf_factory_batch {
         assert_eq!(finished, std::collections::BTreeSet::from([run1]));
     }
 }
+
+#[cfg(test)]
+mod arrived_as_sent {
+    use foundry_proto::factory::{
+        AccountRecord, AccountStatus, FactoryBody, FactoryRecord, FactoryStatus, HostRun,
+        HostRunBody, HostSession, IdentityKey, Keyboard, MachineHeld, ManualWorkspace, Plan,
+        PoolLine, PoolState, Power, Provider, RunEvent, RunId, SessionSteps, SessionTask,
+        SessionTurn, VimsRun,
+    };
+    use foundry_proto::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
+    use foundry_proto::state::SessionState;
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::{Arrived, ToStore};
+    use crate::store::Store;
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn account(owner: MachineId) -> FactoryBody {
+        FactoryBody::Account(AccountRecord {
+            id: AccountId::random(),
+            owner,
+            provider: Provider::Claude,
+            identity: IdentityKey::new("org-1", "a@x.io"),
+            email: "a@x.io".into(),
+            plan: Plan::default(),
+            directory: "/home/tom/.foundry/accounts/a".into(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        })
+    }
+
+    fn status() -> FactoryBody {
+        FactoryBody::Status(FactoryStatus {
+            project: ProjectId::random(),
+            pass: 1,
+            holds: true,
+            generation: 1,
+            not_holding: None,
+            idle: None,
+            owner_ignored: false,
+            ready: vec![],
+            feedback_waiting: vec![],
+            runs: vec![],
+            held_up: vec![],
+            gate_infra: vec![],
+            finished: vec![],
+            foreign: vec![],
+            to_remove: vec![],
+            credential: None,
+            pool: Some(PoolLine {
+                state: PoolState::Free,
+                horizon: None,
+                reason: None,
+            }),
+            typical_minutes: None,
+            unreadable: vec![],
+            gate_infra_detail: vec![],
+        })
+    }
+
+    fn host_session(owner: MachineId) -> FactoryBody {
+        FactoryBody::HostSession(HostSession {
+            session: SessionId::random(),
+            generation: 1,
+            owner,
+            workspace: WorkspaceId::random(),
+            project: ProjectId::random(),
+            task: SessionTask::Manual,
+            state: SessionState::Starting,
+            offset: 0,
+            prompts: 0,
+            steps: SessionSteps::default(),
+            sent: None,
+            acted: None,
+            keyboard: Keyboard::Factory,
+            open: None,
+            power: Power::Running,
+            pane: None,
+            stop_pending: false,
+            prompt_unconfirmed: false,
+            fresh_resume: false,
+            failure: None,
+            attempts: Default::default(),
+        })
+    }
+
+    fn manual_workspace(owner: MachineId) -> FactoryBody {
+        FactoryBody::ManualWorkspace(ManualWorkspace {
+            workspace: WorkspaceId::random(),
+            owner,
+            vims_id: None,
+            name: "foundry-manual-ab12".into(),
+            project: ProjectId::random(),
+            branch: "tom/relay-check".into(),
+            source: "tpl_foundry@sha256:aa".into(),
+            vcpu: Some(4),
+            power: Power::Running,
+            created: None,
+            setup_failed: false,
+            removal_asked: false,
+            removed: false,
+        })
+    }
+
+    fn every_kind(owner: MachineId) -> Vec<(FactoryBody, &'static str, Value)> {
+        let run = RunId::new("acme/later", 1, 1).unwrap();
+        vec![
+            (
+                FactoryBody::RunEvent(RunEvent {
+                    run: run.clone(),
+                    generation: 1,
+                    ts: "2026-12-14T00:00:00Z".into(),
+                    ms: 1,
+                    event: "step".into(),
+                    data: json!({}),
+                    cause: None,
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (status(), "/body/pool/state", json!("draining")),
+            (
+                FactoryBody::Held(MachineHeld::default()),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::Turn(SessionTurn {
+                    session: SessionId::random(),
+                    workspace: WorkspaceId::random(),
+                    project: ProjectId::random(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::HostRun(HostRun {
+                    run,
+                    generation: 1,
+                    body: HostRunBody::Vims(VimsRun::default()),
+                }),
+                "/body/turn_mode",
+                json!("batch"),
+            ),
+            (host_session(owner), "/body/power", json!("hibernating")),
+            (manual_workspace(owner), "/body/power", json!("hibernating")),
+            (account(owner), "/body/status", json!("disabled")),
+        ]
+    }
+
+    fn sent(owner: MachineId, version: u64, body: FactoryBody, at: &str, value: Value) -> Value {
+        let mut json = serde_json::to_value(FactoryRecord {
+            owner,
+            version,
+            body,
+        })
+        .unwrap();
+        let (parent, key) = at.rsplit_once('/').unwrap();
+        json.pointer_mut(parent)
+            .and_then(Value::as_object_mut)
+            .unwrap()
+            .insert(key.to_owned(), value);
+        json
+    }
+
+    fn stored(store: &Store, kind: &str) -> Value {
+        let json: String = store
+            .db
+            .conn()
+            .query_row(
+                "SELECT record FROM factory_records WHERE kind = ?1",
+                [kind],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum UpgradedStatus {
+        Ready,
+        SignedOut,
+        AtLimit,
+        Failed,
+        Disabled,
+    }
+
+    #[derive(Deserialize)]
+    struct UpgradedAccount {
+        status: UpgradedStatus,
+    }
+
+    #[derive(Deserialize)]
+    struct Upgraded {
+        body: UpgradedAccount,
+    }
+
+    #[test]
+    fn an_account_status_this_build_does_not_know_is_stored_as_it_arrived_and_read_as_unknown() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let json = sent(owner, 1, account(owner), "/body/status", json!("disabled"));
+        let arrived = Arrived::read(json.clone()).unwrap();
+        let mut stored_kinds = Vec::new();
+        store
+            .apply_factory_batch(
+                std::slice::from_ref(&arrived),
+                owner,
+                |record| stored_kinds.push(record.body.kind()),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(stored_kinds, vec!["account"]);
+
+        let held = stored(&store, "account");
+        assert_eq!(held["body"]["status"], "disabled");
+        assert_eq!(held, json);
+        let upgraded: Upgraded = serde_json::from_value(held).unwrap();
+        assert_eq!(upgraded.body.status, UpgradedStatus::Disabled);
+
+        let FactoryBody::Account(in_memory) = &arrived.record().body else {
+            panic!("an account arrived as {:?}", arrived.record().body);
+        };
+        assert_eq!(in_memory.status, AccountStatus::Unknown);
+        let accounts = store.accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].status, AccountStatus::Unknown);
+    }
+
+    #[test]
+    fn every_kind_is_stored_as_it_arrived_and_read_as_this_build_reads_it() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let mut arrived = Vec::new();
+        let mut sent_as = Vec::new();
+        for (version, (body, at, value)) in (1..).zip(every_kind(owner)) {
+            let kind = body.kind();
+            let json = sent(owner, version, body, at, value);
+            arrived.push(Arrived::read(json.clone()).unwrap());
+            sent_as.push((kind, json));
+        }
+        let mut stored_versions = Vec::new();
+        store
+            .apply_factory_batch(
+                &arrived,
+                owner,
+                |record| stored_versions.push(record.version),
+                |record| panic!("refused {record:?}"),
+            )
+            .unwrap();
+        assert_eq!(stored_versions, (1..=8).collect::<Vec<u64>>());
+
+        for (kind, json) in &sent_as {
+            assert_eq!(&stored(&store, kind), json, "{kind}");
+        }
+        let read_today: Vec<FactoryRecord> = sent_as
+            .iter()
+            .map(|(_, json)| serde_json::from_value(json.clone()).unwrap())
+            .collect();
+        assert_eq!(
+            store.factory_since(owner, 0, usize::MAX).unwrap(),
+            read_today
+        );
+        assert_eq!(
+            arrived
+                .iter()
+                .map(|a| a.record().clone())
+                .collect::<Vec<_>>(),
+            read_today
+        );
+    }
+
+    #[test]
+    fn a_record_this_machine_wrote_is_stored_as_this_build_writes_it() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let record = FactoryRecord {
+            owner,
+            version: 1,
+            body: account(owner),
+        };
+        store
+            .apply_factory_batch(std::slice::from_ref(&record), owner, |_| {}, |_| {})
+            .unwrap();
+        assert_eq!(
+            stored(&store, "account"),
+            serde_json::to_value(&record).unwrap()
+        );
+        assert_eq!(ToStore::record(&record), &record);
+    }
+}

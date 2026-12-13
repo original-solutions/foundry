@@ -1702,4 +1702,71 @@ mod tests {
             assert_eq!(held(&peers, peer), vec![2, 3]);
         }
     }
+
+    mod arrived_as_sent {
+        use foundry_proto::factory::AccountStatus;
+        use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL, PeerMessage};
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        fn frame(records: Vec<Value>) -> String {
+            json!({"type": "factory_records", "protocol": PROTOCOL, "records": records}).to_string()
+        }
+
+        #[tokio::test]
+        async fn a_factory_message_is_stored_as_its_records_arrived() {
+            let data = tempfile::tempdir().unwrap();
+            let store = Store::open(data.path().join("foundry.db")).unwrap();
+            let peers = Peers::new(
+                MachineId::random(),
+                Arc::new(Mutex::new(store)),
+                Arc::new(NoDial),
+            );
+            let peer = MachineId::random();
+            let mut record = serde_json::to_value(super::accounts::account(1)).unwrap();
+            record["owner"] = json!(peer);
+            record["body"]["owner"] = json!(peer);
+            record["body"]["status"] = json!("disabled");
+
+            let Some(Ok(records)) = arrived(&frame(vec![record.clone()])) else {
+                panic!("a factory message was not read");
+            };
+            take(&peers.inner, peer, ACCOUNTS_SINCE, records)
+                .await
+                .unwrap();
+
+            let raw: String = rusqlite::Connection::open(data.path().join("foundry.db"))
+                .unwrap()
+                .query_row(
+                    "SELECT record FROM factory_records WHERE kind = 'account'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), record);
+            let accounts = lock(&peers.inner.store).accounts().unwrap();
+            assert_eq!(accounts.len(), 1);
+            assert_eq!(accounts[0].status, AccountStatus::Unknown);
+        }
+
+        #[test]
+        fn only_a_factory_message_is_read_for_its_records() {
+            let records = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: Vec::new(),
+            };
+            assert!(arrived(&serde_json::to_string(&records).unwrap()).is_none());
+            assert!(arrived("not a message").is_none());
+            assert!(matches!(arrived(&frame(Vec::new())), Some(Ok(records)) if records.is_empty()));
+            assert!(matches!(
+                arrived(&frame(vec![json!({"owner": "not a machine"})])),
+                Some(Err(_))
+            ));
+            assert!(matches!(
+                arrived(r#"{"type": "factory_records", "records": "none"}"#),
+                Some(Err(_))
+            ));
+        }
+    }
 }
