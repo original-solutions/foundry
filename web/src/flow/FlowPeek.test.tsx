@@ -214,12 +214,20 @@ describe("flow peek stage track", () => {
         expect(stageTime(name)).toBeNull();
       }
     });
-    const line = stageLine(current);
-    if (at > 0) {
-      expect(line?.className).toContain("border-dashed");
-      expect(line?.className).toContain("border-(--flow-warn)");
-    }
-    for (const name of order.slice(1, at)) expect(stageLine(name)?.className).not.toContain("border-dashed");
+    expect(stageLine("Claimed")).toBeNull();
+    order.slice(1).forEach((name, i) => {
+      const line = stageLine(name)?.className ?? "";
+      if (i === at) {
+        expect(line).toContain("border-dashed");
+        expect(line).toContain("border-t-2");
+        expect(line).toContain("border-(--flow-warn)");
+      } else {
+        expect(line).not.toContain("border-dashed");
+        expect(line).not.toContain("flow-warn");
+        expect(line).toContain("h-px");
+        expect(line).toContain("bg-(--flow-border)");
+      }
+    });
   });
 
   it("reads Claimed → Built → Gate → Merge with HH:MM times in the browser's zone", async () => {
@@ -326,13 +334,16 @@ describe("flow peek workspace", () => {
     expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/t2");
   });
 
-  it("spins a busy row's loader as the card's activity does, so reduced motion stills it", async () => {
+  it("draws every session row's loader still, busy or idle", async () => {
     const idle = sessionRow("idle", { terminal: "t3", session: "s3" });
-    await peek(placed({ terminals: [sessionRow("working"), idle], lead: idle }));
-    const spin = (row: HTMLElement) => row.querySelector("[data-icon=loader] svg")?.getAttribute("class") ?? "";
-    expect(spin(rows()[0])).toContain("flow-activity-spin");
-    expect(spin(rows()[0])).not.toContain("animate-spin");
-    expect(spin(rows()[1])).not.toContain("flow-activity-spin");
+    await peek(placed({ terminals: [sessionRow("working"), sessionRow("starting", { terminal: "t4", session: "s4" }), idle], lead: idle }));
+    const loaders = rows().map((row) => row.querySelector("[data-icon=loader] svg"));
+    expect(loaders).toHaveLength(3);
+    for (const svg of loaders) {
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("class") ?? "").not.toContain("flow-activity-spin");
+      expect(svg?.getAttribute("class") ?? "").not.toContain("animate-spin");
+    }
   });
 
   it("follows the card's terminals: a row that appears expands, and a row that leaves gives way to the most urgent", async () => {

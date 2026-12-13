@@ -318,6 +318,14 @@ describe("need you strokes", () => {
     expect(card.className).toContain("outline-(--flow-border)");
     expect(card.className).not.toContain("outline-(--flow-err-line)");
   });
+
+  it("keeps the card stroke on an alert card whose reason is err", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("factory_idle", { project: "p0" })));
+    expect(card.querySelector("[data-reason]")?.className).toContain("text-(--flow-err)");
+    expect(card.className).toContain("outline-(--flow-border)");
+    expect(card.className).not.toContain("outline-(--flow-err-line)");
+  });
 });
 
 describe("need you actions", () => {
