@@ -763,6 +763,9 @@ impl Round<'_> {
 
     fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
         self.unchanged(state)?;
+        if let Some(saved) = state.and_then(|state| self.settled_on_head(state)) {
+            return Ok(saved);
+        }
         let branch = self.branch();
         self.make_branch(&branch)?;
         self.post_unless_saved(self.review(&branch), state)
