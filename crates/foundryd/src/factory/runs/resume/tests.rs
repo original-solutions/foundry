@@ -1935,7 +1935,7 @@ mod foundry {
             .build();
         assert_eq!(
             pass(&rig, &run),
-            ResumeStep::NeedsMachine(Placing::MovedClaim)
+            ResumeStep::NeedsMachine(Placing::MovedClaim { avoid: Vec::new() })
         );
         assert_eq!(event_count(&rig, &run), 5);
         rig.worker.on_create(Ok(fresh()));
@@ -2031,7 +2031,7 @@ mod foundry {
             .build();
         assert!(matches!(
             pass(&rig, &run),
-            ResumeStep::NeedsMachine(Placing::MovedClaim)
+            ResumeStep::NeedsMachine(Placing::MovedClaim { avoid }) if avoid.is_empty()
         ));
         assert!(placed(&rig.ctx(), &run, Target::Machine(m1())).is_err());
         assert!(create_calls(&rig).is_empty());
@@ -2716,7 +2716,7 @@ mod review_cycle_1 {
             .build();
         assert!(matches!(
             pass(&rig, &run),
-            ResumeStep::NeedsMachine(Placing::MovedClaim)
+            ResumeStep::NeedsMachine(Placing::MovedClaim { avoid }) if avoid.is_empty()
         ));
         let before = resume_steps(&rig, &run);
         let host = Target::Host(foundry_proto::factory::HostKind::Vims);
@@ -2749,7 +2749,7 @@ mod review_cycle_1 {
             .build();
         assert!(matches!(
             pass(&rig, &run),
-            ResumeStep::NeedsMachine(Placing::MovedClaim)
+            ResumeStep::NeedsMachine(Placing::MovedClaim { avoid }) if avoid.is_empty()
         ));
         assert!(resume_steps(&rig, &run).contains(&format!("claim-moved-given-up {}", m2())));
         assert!(placed(&rig.ctx(), &run, Target::Machine(m2())).is_err());
@@ -3569,7 +3569,7 @@ mod review_cycle_2 {
             .build();
         assert!(matches!(
             pass(&rig, &run),
-            ResumeStep::NeedsMachine(Placing::MovedClaim)
+            ResumeStep::NeedsMachine(Placing::MovedClaim { avoid }) if avoid.is_empty()
         ));
         assert!(placed(&rig.ctx(), &run, Target::Machine(m2())).is_err());
         rig.view = StoreView::builder()
@@ -3931,7 +3931,7 @@ mod review_cycle_2 {
             .build();
         assert!(matches!(
             pass(&rig, &run),
-            ResumeStep::NeedsMachine(Placing::MovedClaim)
+            ResumeStep::NeedsMachine(Placing::MovedClaim { avoid }) if avoid.is_empty()
         ));
     }
 
@@ -6383,7 +6383,11 @@ mod resume_recovery_gaps {
     }
 
     fn needs_a_machine() -> ResumeStep {
-        ResumeStep::NeedsMachine(Placing::MovedClaim)
+        ResumeStep::NeedsMachine(Placing::MovedClaim { avoid: Vec::new() })
+    }
+
+    fn needs_a_machine_avoiding(avoid: Vec<MachineId>) -> ResumeStep {
+        ResumeStep::NeedsMachine(Placing::MovedClaim { avoid })
     }
 
     fn moved_to(machine: MachineId, workspace: WorkspaceId) -> ResumeStep {
@@ -6480,7 +6484,7 @@ mod resume_recovery_gaps {
             .online(m2())
             .workspace(workspace_record(m1(), old(), BRANCH).gone())
             .build();
-        assert_eq!(pass(&rig, &run), needs_a_machine());
+        assert_eq!(pass(&rig, &run), needs_a_machine_avoiding(vec![m1()]));
         rig.worker.on_create(Ok(fresh()));
         assert_eq!(placed_on(&rig, &run, m2()), moved_to(m2(), fresh()));
         assert_eq!(create_calls(&rig).len(), 1);
@@ -6731,7 +6735,7 @@ mod resume_recovery_gaps {
             .online(m2())
             .workspace(workspace_record(m1(), old(), BRANCH).gone())
             .build();
-        assert_eq!(pass(&rig, &run), needs_a_machine());
+        assert_eq!(pass(&rig, &run), needs_a_machine_avoiding(vec![m1()]));
         for _ in 0..2 {
             assert_eq!(
                 placed_on(&rig, &run, m1()),
@@ -6758,7 +6762,7 @@ mod resume_recovery_gaps {
             .workspace(workspace_record(m1(), old(), BRANCH))
             .workspace(workspace_record(m2(), fresh(), BRANCH).gone())
             .build();
-        assert_eq!(pass(&rig, &run), needs_a_machine());
+        assert_eq!(pass(&rig, &run), needs_a_machine_avoiding(vec![m2()]));
         assert_eq!(create_calls(&rig).len(), 1);
         assert_eq!(
             placed_on(&rig, &run, m2()),
@@ -6782,7 +6786,7 @@ mod resume_recovery_gaps {
             .workspace(workspace_record(m1(), old(), BRANCH).gone())
             .workspace(workspace_record(m2(), fresh(), BRANCH))
             .build();
-        assert_eq!(pass(&rig, &run), needs_a_machine());
+        assert_eq!(pass(&rig, &run), needs_a_machine_avoiding(vec![m1()]));
         assert!(
             resume_steps(&rig, &run).contains(&format!("claim-moved-given-up {}", m2())),
             "{:?}",

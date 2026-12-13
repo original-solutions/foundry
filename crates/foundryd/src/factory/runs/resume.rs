@@ -423,10 +423,10 @@ pub enum Wait {
 }
 
 /// What the pass places a run for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Placing {
     Resume { resumes: u32 },
-    MovedClaim,
+    MovedClaim { avoid: Vec<MachineId> },
 }
 
 /// One pass over `run`, which builds or is claimed. See the module's words.
@@ -853,6 +853,19 @@ fn created_on(events: &[RunEvent], workspace: &str) -> (Option<MachineId>, bool)
         }
     }
     (created, moved_since)
+}
+
+pub(crate) fn claim_avoids(
+    view: &dyn FleetView,
+    events: &[RunEvent],
+    seen: &Seen,
+) -> Vec<MachineId> {
+    seen.machine
+        .as_deref()
+        .and_then(parse_machine)
+        .map_or_else(Vec::new, |claimed_on| {
+            kept_branches(view, events, claimed_on)
+        })
 }
 
 fn kept_branches(
@@ -2198,7 +2211,9 @@ fn moved_claim(
             (true, kept_branches(ctx.view, events, claimed_on))
         }
     };
-    let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim);
+    let needs_a_machine = ResumeStep::NeedsMachine(Placing::MovedClaim {
+        avoid: kept.clone(),
+    });
     if moved.is_none() && !rescued {
         if ctx
             .view

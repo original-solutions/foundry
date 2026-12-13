@@ -1155,6 +1155,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                         let record = view.session_of(workspace)?;
                         (record.body.id == id).then_some((record.owner, record.version))
                     });
+                    let placed = Self::placed(k, waiting);
+                    let left = placed.filter(|machine| {
+                        waiting.is_some_and(|(_, claim)| claim)
+                            && view.is_some_and(|view| {
+                                resume::claim_avoids(view, &k.events, &k.seen).contains(machine)
+                            })
+                    });
                     Placing {
                         run: k.info.id.clone(),
                         launches,
@@ -1163,7 +1170,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         state: k.info.state,
                         placements,
                         given_up,
-                        placed: Self::placed(k, waiting),
+                        placed: placed.filter(|_| left.is_none()),
+                        left,
                         gate: gating::gate_session_workspace(&k.info.id, &k.events),
                     }
                 })
@@ -1577,7 +1585,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {}
                 ResumeStep::NeedsMachine(placing) => {
                     if let (Some(kind), resume::Placing::Resume { .. }) =
-                        (world.project.host, placing)
+                        (world.project.host, &placing)
                         && k.seen.machine.as_deref().and_then(|m| m.parse().ok())
                             == Some(Target::Host(kind))
                     {
@@ -1589,12 +1597,22 @@ impl<'a, 'w> Pass<'a, 'w> {
                         let target = Target::Host(kind);
                         return Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?));
                     }
-                    return match placing::place_run(
-                        world.view,
-                        world.shared,
-                        &world.project.login,
-                        reserved,
-                    ) {
+                    let placed = match &placing {
+                        resume::Placing::MovedClaim { avoid } => placing::place_moved_claim(
+                            world.view,
+                            world.shared,
+                            &world.project.login,
+                            reserved,
+                            avoid,
+                        ),
+                        resume::Placing::Resume { .. } => placing::place_run(
+                            world.view,
+                            world.shared,
+                            &world.project.login,
+                            reserved,
+                        ),
+                    };
+                    return match placed {
                         // Its machine is reserved now, whatever the ledger shows of it later.
                         Ok(target) => {
                             Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?))

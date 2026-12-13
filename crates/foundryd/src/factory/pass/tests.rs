@@ -6414,6 +6414,7 @@ mod the_book {
                 placements: 2,
                 given_up,
                 placed: (!given_up).then_some(machine),
+                left: None,
                 gate: None,
             }],
             ..Held::default()
@@ -14911,6 +14912,7 @@ mod gate_queue {
                 placements: 0,
                 given_up: false,
                 placed: None,
+                left: None,
                 gate: None,
             }],
             ..Held::default()
@@ -15547,6 +15549,7 @@ mod hold_lifecycle {
                 placements,
                 given_up: false,
                 placed,
+                left: None,
                 gate: None,
             }],
             ..Held::default()
@@ -16989,5 +16992,28 @@ mod a_claim_placed_away_from_its_archived_workspace {
             .filter_map(|e| e.data["machine"].as_str().map(str::to_owned))
             .collect();
         assert_eq!(machines, vec![builder_machine().to_string()], "{said}");
+    }
+
+    #[test]
+    fn the_slot_the_claim_held_on_the_builder_before_the_archive_is_let_go() {
+        let mut rig = Rig::new();
+        rig.shared.limits.insert(builder_machine(), limits(1));
+        let run = claimed_with_its_workspace_archived_on_the_builder(&mut rig);
+        rig.view = builder_only();
+        seed(&rig.book, &rig.ledger, project_id(), REPO, LOGIN).unwrap();
+        assert_eq!(
+            rig.book
+                .lock()
+                .counted(&rig.view)
+                .get(&builder_machine())
+                .copied(),
+            Some(1)
+        );
+        rig.hub.ready(6);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        let claim = RunId::new(REPO, 6, 1).unwrap();
+        assert_eq!(report.claimed, vec![claim], "{said}: {report:?}");
     }
 }

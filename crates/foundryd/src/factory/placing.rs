@@ -313,10 +313,36 @@ pub fn place_claim(
             on,
             &settings.limits,
             kept,
+            &[],
             for_gates,
             Need::Run,
         )
     })?;
+    Ok(Target::Machine(machine))
+}
+
+pub fn place_moved_claim(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+    reserved: &mut Reserved<'_>,
+    avoid: &[MachineId],
+) -> Result<Target, Vec<String>> {
+    let machine = reserved
+        .choose(view, |on, for_gates| {
+            pick(
+                view,
+                settings,
+                login,
+                on,
+                &settings.limits,
+                &[],
+                avoid,
+                for_gates,
+                Need::Run,
+            )
+        })
+        .map_err(|refused| refused.reasons)?;
     Ok(Target::Machine(machine))
 }
 
@@ -389,7 +415,7 @@ pub fn place_check(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, on, &limits, &[], kept, need)
+    pick(view, settings, login, on, &limits, &[], &[], kept, need)
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -414,6 +440,7 @@ fn pick(
     on: &Count<'_>,
     limits: &BTreeMap<MachineId, Limits>,
     kept: &[Kept],
+    avoid: &[MachineId],
     for_gates: &ForGates,
     need: Need,
 ) -> Result<MachineId, Refused> {
@@ -426,6 +453,16 @@ fn pick(
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
+        if avoid.contains(&machine) {
+            refused.insert(
+                machine,
+                format!(
+                    "{}: keeps the claim's archived workspace",
+                    name(settings, machine)
+                ),
+            );
+            continue;
+        }
         // An offline machine is left to `place`, which says so: what it last said it holds may
         // be out of date.
         let online = view.online(target);

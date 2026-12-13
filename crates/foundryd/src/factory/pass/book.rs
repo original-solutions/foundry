@@ -112,6 +112,7 @@ pub(super) struct Placing {
     pub(super) placements: usize,
     pub(super) given_up: bool,
     pub(super) placed: Option<MachineId>,
+    pub(super) left: Option<MachineId>,
     pub(super) gate: Option<String>,
 }
 
@@ -455,6 +456,9 @@ impl BookState {
             let Some(now) = held.placing.iter().find(|p| &p.run == run) else {
                 return false;
             };
+            if now.left == Some(hold.machine) && now.launches == hold.launches {
+                return false;
+            }
             if now.launches > hold.launches {
                 if now.launches > hold.launches + 1 {
                     return false;
