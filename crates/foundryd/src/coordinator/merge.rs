@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::PoolMode;
+use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
 use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE};
 use foundry_proto::settings::{
-    Edit, EditId, EditValue, Family, Overwritten, Schedule, SettingKey, SettingValue,
-    SharedSettings, Stamp, StampKey,
+    Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Schedule, SettingKey,
+    SettingValue, SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
 
@@ -134,6 +134,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Schedule => copy.schedules.clone_from(&held.schedules),
         Family::Skill => copy.skills.clone_from(&held.skills),
         Family::Lesson => copy.lessons.clone_from(&held.lessons),
+        Family::Account => copy.accounts.clone_from(&held.accounts),
     }
     *copy.seen_mut(family) = family_seen(held, family);
     let of_family = |key: &SettingKey| key.family() == Some(family);
@@ -357,6 +358,8 @@ fn same_settings_with_seens(
         skill_seen: _,
         lessons,
         lesson_seen: _,
+        accounts,
+        account_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -374,6 +377,7 @@ fn same_settings_with_seens(
         && schedules == &b.schedules
         && skills == &b.skills
         && lessons == &b.lessons
+        && accounts == &b.accounts
         && Family::ALL
             .into_iter()
             .all(|family| &family_seens[&family][side] == b.seen_of(family))
@@ -403,6 +407,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         skill_seen,
         lessons,
         lesson_seen,
+        accounts,
+        account_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -425,6 +431,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && skill_seen == &b.skill_seen
         && lessons == &b.lessons
         && lesson_seen == &b.lesson_seen
+        && accounts == &b.accounts
+        && account_seen == &b.account_seen
 }
 
 fn higher_of_each(
@@ -534,6 +542,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         skill_seen: _,
         lessons,
         lesson_seen: _,
+        accounts,
+        account_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -556,6 +566,20 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     plain.extend(schedules.keys().map(|id| SettingKey::Schedule(*id)));
     plain.extend(skills.keys().map(|id| SettingKey::Skill(*id)));
     plain.extend(lessons.keys().map(|id| SettingKey::Lesson(*id)));
+    for (provider, held) in &accounts.providers {
+        if !held.order.is_empty() {
+            plain.push(SettingKey::AccountOrder(*provider));
+        }
+        if !held.disabled.is_empty() {
+            plain.push(SettingKey::AccountDisabled(*provider));
+        }
+        if !held.removed.is_empty() {
+            plain.push(SettingKey::AccountRemoved(*provider));
+        }
+    }
+    if accounts.defaults.is_some() {
+        plain.push(SettingKey::AccountDefaults);
+    }
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
     keys
@@ -607,6 +631,29 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .map(SettingValue::Schedule),
         SettingKey::Skill(id) => settings.skills.get(id).cloned().map(SettingValue::Skill),
         SettingKey::Lesson(id) => settings.lessons.get(id).cloned().map(SettingValue::Lesson),
+        SettingKey::AccountOrder(provider) => settings
+            .accounts
+            .providers
+            .get(provider)
+            .filter(|held| !held.order.is_empty())
+            .map(|held| SettingValue::AccountOrder(held.order.clone())),
+        SettingKey::AccountDisabled(provider) => settings
+            .accounts
+            .providers
+            .get(provider)
+            .filter(|held| !held.disabled.is_empty())
+            .map(|held| SettingValue::AccountDisabled(held.disabled.clone())),
+        SettingKey::AccountRemoved(provider) => settings
+            .accounts
+            .providers
+            .get(provider)
+            .filter(|held| !held.removed.is_empty())
+            .map(|held| SettingValue::AccountRemoved(held.removed.clone())),
+        SettingKey::AccountDefaults => settings
+            .accounts
+            .defaults
+            .clone()
+            .map(SettingValue::AccountDefaults),
     };
     value.map(Value::Setting)
 }
@@ -704,6 +751,33 @@ pub(super) fn put(
                 settings.lessons.remove(id);
             }
         },
+        StampKey::Setting(SettingKey::AccountOrder(provider)) => {
+            let order = match value {
+                Some(Value::Setting(SettingValue::AccountOrder(order))) => order,
+                _ => Vec::new(),
+            };
+            put_accounts(settings, *provider, |held| held.order = order);
+        }
+        StampKey::Setting(SettingKey::AccountDisabled(provider)) => {
+            let disabled = match value {
+                Some(Value::Setting(SettingValue::AccountDisabled(disabled))) => disabled,
+                _ => BTreeSet::new(),
+            };
+            put_accounts(settings, *provider, |held| held.disabled = disabled);
+        }
+        StampKey::Setting(SettingKey::AccountRemoved(provider)) => {
+            let removed = match value {
+                Some(Value::Setting(SettingValue::AccountRemoved(removed))) => removed,
+                _ => BTreeSet::new(),
+            };
+            put_accounts(settings, *provider, |held| held.removed = removed);
+        }
+        StampKey::Setting(SettingKey::AccountDefaults) => {
+            settings.accounts.defaults = match value {
+                Some(Value::Setting(SettingValue::AccountDefaults(defaults))) => Some(defaults),
+                _ => None,
+            };
+        }
         StampKey::Overwritten(inner) => match value {
             Some(Value::Item(item)) => {
                 settings.overwritten.insert(inner.clone(), item);
@@ -717,6 +791,18 @@ pub(super) fn put(
         settings.stamps.remove(key);
     } else {
         settings.stamps.insert(key.clone(), stamp);
+    }
+}
+
+fn put_accounts(
+    settings: &mut SharedSettings,
+    provider: Provider,
+    change: impl FnOnce(&mut ProviderAccounts),
+) {
+    let held = settings.accounts.providers.entry(provider).or_default();
+    change(held);
+    if held.is_empty() {
+        settings.accounts.providers.remove(&provider);
     }
 }
 
