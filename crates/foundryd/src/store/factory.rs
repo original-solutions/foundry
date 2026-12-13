@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, HostSession, MachineHeld,
-    ManualWorkspace, RunEvent, RunId, SessionTurn,
+    AccountRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, HostSession,
+    MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
@@ -932,6 +932,25 @@ impl Store {
             .find(|held| held.workspace == workspace))
     }
 
+    pub fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        let mut query = self
+            .db
+            .read("SELECT id, record FROM factory_records WHERE kind = 'account'")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut accounts = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            match decode_row("account", &id, &json)? {
+                FactoryBody::Account(account) => accounts.push(account),
+                other => return Err(wrong_kind_of("account", &id, &other)),
+            }
+        }
+        accounts.sort_by_key(|account| (account.owner, account.id));
+        Ok(accounts)
+    }
+
     fn manual_workspaces_in(
         &self,
         from: &str,
@@ -1312,11 +1331,15 @@ fn apply_factory_in_tx(
         | FactoryBody::HostSession(HostSession { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
-        FactoryBody::Held(_) | FactoryBody::Turn(_) | FactoryBody::ManualWorkspace(_) => {}
+        FactoryBody::Held(_)
+        | FactoryBody::Turn(_)
+        | FactoryBody::ManualWorkspace(_)
+        | FactoryBody::Account(_) => {}
     }
     match &record.body {
         FactoryBody::HostSession(HostSession { owner, .. })
         | FactoryBody::ManualWorkspace(ManualWorkspace { owner, .. })
+        | FactoryBody::Account(AccountRecord { owner, .. })
             if *owner != record.owner =>
         {
             return Ok(Applied::NotOwner);
@@ -2267,12 +2290,10 @@ mod accounts {
         }
         let id = expected[0].id;
         store
-            .apply_factory(
-                &record(a, 5, account(a, id, "newest@x.io")),
-                a,
-            )
+            .apply_factory(&record(a, 5, account(a, id, "newest@x.io")), a)
             .unwrap();
         expected[0].email = "newest@x.io".into();
+        expected[0].identity = IdentityKey::new("org-1", "newest@x.io");
         expected.sort_by_key(|account| (account.owner, account.id));
         assert_eq!(store.accounts().unwrap(), expected);
     }

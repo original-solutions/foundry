@@ -5,7 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
 use crate::state::SessionState;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
@@ -442,6 +442,8 @@ pub enum FactoryBody {
     HostSession(HostSession),
     #[serde(rename = "host_workspace")]
     ManualWorkspace(ManualWorkspace),
+    #[serde(rename = "account")]
+    Account(AccountRecord),
 }
 
 impl FactoryBody {
@@ -454,6 +456,7 @@ impl FactoryBody {
             Self::HostRun(_) => "host_run",
             Self::HostSession(_) => "host_session",
             Self::ManualWorkspace(_) => "host_workspace",
+            Self::Account(_) => "account",
         }
     }
 
@@ -461,6 +464,7 @@ impl FactoryBody {
         match self {
             Self::HostRun(_) => crate::messages::HOSTS_SINCE,
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
+            Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::FACTORY_SINCE
             }
@@ -490,6 +494,7 @@ impl FactoryRecord {
             FactoryBody::ManualWorkspace(workspace) => {
                 format!("{}/{}", workspace.workspace, self.owner)
             }
+            FactoryBody::Account(account) => account.id.to_string(),
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -689,6 +694,181 @@ pub enum Keyboard {
 pub struct OpenMessage {
     pub n: u64,
     pub ended: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(type = "string"))]
+#[serde(transparent)]
+pub struct IdentityKey(String);
+
+impl IdentityKey {
+    pub fn new(org_id: &str, email: &str) -> Self {
+        Self(format!("{org_id}/{email}"))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for IdentityKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    #[default]
+    Claude,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AccountStatus {
+    Ready,
+    SignedOut,
+    AtLimit,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AtLimit {
+    pub session: SessionId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub subscription: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub tier: Option<String>,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.subscription.is_none() && self.tier.is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AccountRecord {
+    pub id: AccountId,
+    pub owner: MachineId,
+    pub provider: Provider,
+    pub identity: IdentityKey,
+    pub email: String,
+    #[serde(default, skip_serializing_if = "Plan::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Plan>"))]
+    pub plan: Plan,
+    pub directory: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub default_login: bool,
+    pub status: AccountStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub at_limit: Option<AtLimit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub removed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthStatus {
+    SignedIn(SignIn),
+    SignedOut,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignIn {
+    pub identity: IdentityKey,
+    pub email: String,
+    pub plan: Plan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthStatusError {
+    Unreadable,
+    NoLoggedIn,
+    Missing(&'static str),
+    Invalid(&'static str),
+}
+
+impl fmt::Display for AuthStatusError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable => {
+                f.write_str("auth status is not a JSON object of the expected shape")
+            }
+            Self::NoLoggedIn => f.write_str("auth status has no loggedIn"),
+            Self::Missing(field) => write!(f, "auth status says loggedIn but has no {field}"),
+            Self::Invalid(field) => write!(
+                f,
+                "auth status has an {field} that cannot be part of an identity key"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AuthStatusError {}
+
+#[derive(Deserialize)]
+struct RawAuthStatus {
+    #[serde(rename = "loggedIn")]
+    logged_in: Option<bool>,
+    email: Option<String>,
+    #[serde(rename = "orgId")]
+    org_id: Option<String>,
+    #[serde(rename = "subscriptionType")]
+    subscription_type: Option<Value>,
+    #[serde(rename = "planTier")]
+    plan_tier: Option<Value>,
+}
+
+fn display_field(value: Option<Value>) -> Option<String> {
+    match value? {
+        Value::String(text) if !text.is_empty() => Some(text),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+pub fn read_auth_status(text: &str) -> Result<AuthStatus, AuthStatusError> {
+    let raw: RawAuthStatus = serde_json::from_str(text).map_err(|_| AuthStatusError::Unreadable)?;
+    match raw.logged_in {
+        None => return Err(AuthStatusError::NoLoggedIn),
+        Some(false) => return Ok(AuthStatus::SignedOut),
+        Some(true) => {}
+    }
+    let email = raw
+        .email
+        .filter(|email| !email.is_empty())
+        .ok_or(AuthStatusError::Missing("email"))?;
+    let org_id = raw
+        .org_id
+        .filter(|org_id| !org_id.is_empty())
+        .ok_or(AuthStatusError::Missing("orgId"))?;
+    if org_id.contains('/') {
+        return Err(AuthStatusError::Invalid("orgId"));
+    }
+    Ok(AuthStatus::SignedIn(SignIn {
+        identity: IdentityKey::new(&org_id, &email),
+        email,
+        plan: Plan {
+            subscription: display_field(raw.subscription_type),
+            tier: display_field(raw.plan_tier),
+        },
+    }))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2459,6 +2639,7 @@ pub(crate) mod tests {
             "host_run",
             "host_session",
             "host_workspace",
+            "account",
         ];
         assert_eq!(records().len(), kinds.len());
         for (record, kind) in records().into_iter().zip(kinds) {
@@ -4471,7 +4652,9 @@ pub(crate) mod tests {
         #[test]
         fn an_unknown_extra_field_is_ignored_and_the_raw_json_is_not_kept() {
             let plain = signed_in(&measured(""));
-            let extra = signed_in(&measured(r#","accessToken":"sk-ant-oat01-SECRET","next":{"a":1}"#));
+            let extra = signed_in(&measured(
+                r#","accessToken":"sk-ant-oat01-SECRET","next":{"a":1}"#,
+            ));
             assert_eq!(plain, extra);
             let shown = format!("{extra:?}");
             assert!(!shown.contains("SECRET"), "{shown}");
@@ -4506,7 +4689,10 @@ pub(crate) mod tests {
             assert_eq!(refused, AuthStatusError::Missing("email"));
             let shown = refused.to_string();
             assert!(shown.contains("email"), "{shown}");
-            assert!(!shown.contains(ORG) && !shown.contains("Secret Org"), "{shown}");
+            assert!(
+                !shown.contains(ORG) && !shown.contains("Secret Org"),
+                "{shown}"
+            );
 
             let empty_email = format!(r#"{{"loggedIn":true,"email":"","orgId":"{ORG}"}}"#);
             assert_eq!(
@@ -4554,7 +4740,10 @@ pub(crate) mod tests {
                     "{text}: {refused:?}"
                 );
                 let shown = refused.to_string();
-                assert!(!shown.contains("SECRET") && !shown.contains("tom@"), "{shown}");
+                assert!(
+                    !shown.contains("SECRET") && !shown.contains("tom@"),
+                    "{shown}"
+                );
                 assert!(!shown.contains("not json"), "{shown}");
             }
             assert_eq!(

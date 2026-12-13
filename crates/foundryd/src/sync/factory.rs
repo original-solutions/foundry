@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ACCOUNTS_SINCE, FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -130,10 +130,11 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const HELD_BACK: [(&str, u16); 3] = [
+const HELD_BACK: [(&str, u16); 4] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
+    ("account", ACCOUNTS_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1527,9 +1528,7 @@ mod tests {
         }
     }
     mod accounts {
-        use foundry_proto::factory::{
-            AccountRecord, AccountStatus, IdentityKey, Plan, Provider,
-        };
+        use foundry_proto::factory::{AccountRecord, AccountStatus, IdentityKey, Plan, Provider};
         use foundry_proto::ids::AccountId;
         use foundry_proto::messages::ACCOUNTS_SINCE;
 
@@ -1669,14 +1668,8 @@ mod tests {
         async fn a_link_below_accounts_since_is_sent_no_account_record_but_the_others_and_the_cursor_moves_past()
          {
             let (_data, peers) = mine(vec![event(1, 10), account(2), event(3, 10)]);
-            assert_eq!(
-                sent_to(&peers, ACCOUNTS_SINCE - 1).await,
-                (vec![1, 3], 3)
-            );
-            assert_eq!(
-                sent_to(&peers, ACCOUNTS_SINCE).await,
-                (vec![1, 2, 3], 3)
-            );
+            assert_eq!(sent_to(&peers, ACCOUNTS_SINCE - 1).await, (vec![1, 3], 3));
+            assert_eq!(sent_to(&peers, ACCOUNTS_SINCE).await, (vec![1, 2, 3], 3));
         }
 
         #[tokio::test]
@@ -1687,7 +1680,13 @@ mod tests {
                 &peers.inner,
                 peer,
                 ACCOUNTS_SINCE - 1,
-                vec![owned_by(peer, account(1)), FactoryRecord { owner: peer, ..event(2, 10) }],
+                vec![
+                    owned_by(peer, account(1)),
+                    FactoryRecord {
+                        owner: peer,
+                        ..event(2, 10)
+                    },
+                ],
             )
             .await
             .unwrap();

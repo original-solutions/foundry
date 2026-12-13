@@ -6,13 +6,14 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use serde_json::Value;
 
+use crate::factory::tests::accounts::account;
 use crate::factory::tests::host_sessions::{
     bare_session, bare_workspace, host_session, manual_workspace,
 };
 use crate::factory::tests::{held, status, vims_status};
 use crate::factory::{
-    ActingAs, FactorySettings, FactoryStatus, GatewayKeys, HostSettings, MachineHeld, NotHolding,
-    Priority, ProjectHost, UnendedRun, VimsSettings,
+    AccountRecord, ActingAs, FactorySettings, FactoryStatus, GatewayKeys, HostSettings,
+    MachineHeld, NotHolding, Priority, ProjectHost, UnendedRun, VimsSettings,
 };
 use crate::ids::{
     LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId, TerminalId, WorkspaceId,
@@ -61,6 +62,7 @@ fn decls() -> BTreeMap<String, String> {
     collect.visit::<UnendedRun>();
     collect.visit::<Priority>();
     collect.visit::<MachineHeld>();
+    collect.visit::<AccountRecord>();
     collect.visit::<GatewayKeys>();
     collect.visit::<HostSettings>();
     collect.visit::<VimsSettings>();
@@ -391,6 +393,7 @@ fn sent() -> Vec<UiMessage> {
             status: [(mac, MachineStatus::Online), (vps, MachineStatus::Unknown)].into(),
             acting: Some(mac),
             capabilities: [(mac, Capabilities::of(PROTOCOL))].into(),
+            accounts: vec![account(mac), account(vps)],
         },
         UiMessage::State {
             protocol: PROTOCOL,
@@ -402,6 +405,7 @@ fn sent() -> Vec<UiMessage> {
             status: BTreeMap::new(),
             acting: None,
             capabilities: BTreeMap::new(),
+            accounts: vec![],
         },
         UiMessage::Record {
             protocol: PROTOCOL,
