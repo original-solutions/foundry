@@ -2,10 +2,10 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
-import { fleet, locate, type MachineView } from "./fleet";
+import { emptyState, fleet, locate, type MachineView } from "./fleet";
 import { TerminalActions, TerminalMenu, TerminalMenuButton, useTerminalActions, WorkspaceMenu, type Context } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { fakeDaemon, json, renderApp } from "./test-utils";
+import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
 
 type Answer = Response | Promise<Response>;
 
@@ -278,3 +278,38 @@ async function showCard(records: AnyRecord[], rows = ["t1"]) {
     "/",
   );
 }
+
+describe("the End dialog of a session with a conversation", () => {
+  const talked = (conversation: string) => {
+    const r = session(ME, "s1", "w1", "t1", "working", { model: "sonnet" });
+    return { ...r, body: { ...r.body, conversation } } as AnyRecord;
+  };
+  async function ending(conversation: string) {
+    daemon();
+    const records = live.map((r) => (r.kind === "session" ? talked(conversation) : r));
+    const machines = fleet(records, settings(), {}, [ME]);
+    const state = { ...emptyState, synced: true, records };
+    await renderApp(
+      withFleet(
+        <TerminalActions machines={machines} stale={false} current="t1" onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalMenuButton id="t1" />
+        </TerminalActions>,
+        { state, sent: state, machines },
+      ),
+      "/terminals/t1",
+    );
+    fireEvent.keyDown(more(), { key: "Enter" });
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End sonnet…" }));
+    return screen.findByRole("dialog", { name: "End sonnet?" });
+  }
+
+  it("says it can be resumed for 7 days", async () => {
+    const dialog = await ending("c1");
+    expect(dialog.textContent).toMatch(/^End sonnet\?You can resume it for 7 days\. It is in the middle of a turn/);
+  });
+
+  it("says nothing of resuming when the session has no conversation", async () => {
+    const dialog = await ending("");
+    expect(dialog.textContent).not.toMatch(/resume/);
+  });
+});

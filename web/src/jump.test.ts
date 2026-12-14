@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
 import { destinations, newWorkspace, search, type Command, type Destination } from "./jump";
+import type { AnyRecord } from "./api";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
 const machines = () =>
@@ -163,5 +164,66 @@ describe("issue and pull request numbers", () => {
     statuses.p1.runs[0] = { ...statuses.p1.runs[0], pr_url: "https://github.com/o/r/pull/1300" };
     const all = destinations(withFactory(fleet(records, settings()), statuses));
     for (const query of ["#1285", "1285", "#1300", "1300"]) expect(search(all, query).map((d) => d.key), query).toContain("t1");
+  });
+});
+
+describe("settled sessions in the palette", () => {
+  const NOW = 1_800_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+  const talked = (owner: string, id: string, w: string, t: string, state: "idle" | "failed" | "finished", since: number, extra: { name?: string; version?: number; model?: string } = {}): AnyRecord => {
+    const r = session(owner, id, w, t, state, { since, name: extra.name, version: extra.version, model: extra.model });
+    return { ...r, body: { ...r.body, conversation: `c-${id}` } } as AnyRecord;
+  };
+  const records = () => [
+    sample(ME, 1),
+    sample(OTHER, 1),
+    workspace(ME, "w1", "fix login"),
+    terminal(ME, "t1", "w1", "running"),
+    session(ME, "s1", "w1", "t1", "working"),
+    terminal(ME, "t5", "w1", "exited", { deleted: true }),
+    talked(ME, "s5", "w1", "t5", "failed", NOW - 2 * DAY, { version: 3 }),
+    terminal(ME, "t6", "w1", "exited", { deleted: true }),
+    talked(ME, "s6", "w1", "t6", "idle", NOW - 3 * 60 * 60 * 1000, { version: 7, name: "auth spike", model: "sonnet" }),
+    workspace(OTHER, "w2", "tidy readme", { deleted: true }),
+    terminal(OTHER, "t7", "w2", "exited", { deleted: true }),
+    talked(OTHER, "s7", "w2", "t7", "finished", NOW - 5 * 60 * 1000),
+  ];
+  const view = (online?: string[], at = NOW) =>
+    fleet(records(), settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "mini", address: "b", key: "" }] }), {}, online, undefined, { now: at });
+
+  it("lists each settled session after the live terminals, newest record first per machine, as name, model and how long ago it ended", () => {
+    const all = destinations(view(), [], undefined, NOW);
+    expect(all.map((d) => d.title)).toEqual([
+      "fix login / opus",
+      "auth spike · sonnet · ended 3h ago",
+      "fix login · opus · ended 2d ago",
+      "tidy readme · opus · ended 5m ago",
+      "New shell in fix login",
+    ]);
+    expect(all[1]).toMatchObject({ kind: "settled", key: "settled:s6", terminal: "t6", machine: "studio", unreachable: false });
+  });
+
+  it("never says Failed on a settled entry, though its session ended failed", () => {
+    const failed = destinations(view(), [], undefined, NOW).find((d) => d.key === "settled:s5");
+    expect(JSON.stringify(failed)).not.toMatch(/Failed/i);
+  });
+
+  it("keeps the settled entries for an empty query, and finds one by its name, workspace, model or machine", () => {
+    const all = destinations(view(), [], undefined, NOW);
+    expect(search(all, "").filter((d) => d.kind === "settled")).toHaveLength(3);
+    expect(search(all, "auth").map((d) => d.key)).toEqual(["settled:s6"]);
+    expect(search(all, "login sonnet").map((d) => d.key)).toEqual(["settled:s6"]);
+    expect(search(all, "mini").map((d) => d.key)).toEqual(["settled:s7"]);
+  });
+
+  it("marks an entry whose owner is unreachable", () => {
+    const all = destinations(view([ME]), [], undefined, NOW);
+    expect(all.find((d) => d.key === "settled:s7")).toMatchObject({ unreachable: true });
+    expect(all.find((d) => d.key === "settled:s6")).toMatchObject({ unreachable: false });
+  });
+
+  it("drops an entry once its 7 days have passed", () => {
+    const later = NOW + 5 * DAY + 1;
+    expect(destinations(view(undefined, later), [], undefined, later).filter((d) => d.kind === "settled").map((d) => d.key)).toEqual(["settled:s6", "settled:s7"]);
   });
 });
