@@ -14,10 +14,14 @@ Copies of the shared settings meet in `merge`, and a copy from a peer is merged 
 - When both copies hold a schedule, the later `fired` holds, and a difference only in `fired` or `armed` raises no "setting overwritten" item.
 - A lesson never raises a "setting overwritten" item, and when both copies hold it, its `exported` is the OR of the two.
 - Numbered ids are forgotten relative to the newest id held, not to `seq`, so every copy forgets the same ones.
+- A provider's `returned` entries, which name the re-add that last took each identity out of the Removed set, are the union of both copies. Each entry also holds `vouched`, the stamp of the last Removed set an acting machine at `RE_ADDS_SINCE` numbered while it held that entry. The entry with the later stamp holds, and at the same stamp the later `vouched` holds. A copy from before `RE_ADDS_SINCE` is taken as holding this machine's entries. An entry counts as known only while the provider's Removed stamp is no later than its own `vouched`: a later Removed set came from a machine that did not hold that entry, through whichever copy it arrived, and may have changed the identity. A Removed set this machine numbers raises `vouched` only on entries that are known when it numbers it, so an unknown entry stays unknown. A re-removal is held back only by a known re-add other than its own, so an unknown entry leaves it as it was before `RE_ADDS_SINCE`.
 
 ## Code
 
 - `crates/foundryd/src/coordinator/merge.rs`: `with_copy`
 - `crates/foundryd/src/coordinator/merge.rs`: `keep_keys`
+- `crates/foundryd/src/coordinator/merge.rs`: `keep_returned`
+- `crates/foundryd/src/coordinator/merge.rs`: `vouch`
+- `crates/foundryd/src/coordinator/merge.rs`: `known`
 - `crates/foundryd/src/coordinator/merge.rs`: `merge`
 - `crates/foundryd/src/coordinator/merge.rs`: `forget_old`

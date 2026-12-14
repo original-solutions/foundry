@@ -2,7 +2,7 @@
 //! a folder is marked trusted so the trust prompt does not stop a session, and the keys that
 //! type a session's first prompt.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -11,10 +11,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{AuthStatus, AuthStatusError, SignIn, read_auth_status};
+use foundry_proto::factory::{
+    AccountRecord, AccountStatus, AuthStatus, AuthStatusError, FactoryBody, IdentityKey, Provider,
+    SignIn, read_auth_status,
+};
+use foundry_proto::ids::{AccountId, MachineId};
+use foundry_proto::settings::SharedSettings;
 use serde_json::{Map, Value, json};
 
 use crate::file_stamp::FileStamp;
+use crate::store::{Store, StoreError};
+use crate::sync::on_store;
 
 use super::SessionError;
 use super::state::Hook;
@@ -593,12 +600,193 @@ pub(crate) async fn logged_in(
     }
 }
 
+type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
+
+pub fn default_location(config_dir: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let set = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    set(config_dir).or_else(|| set(home).map(|home| home.join(".claude")))
+}
+
+fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus> {
+    if record.status == AccountStatus::AtLimit {
+        return None;
+    }
+    let status = match answer {
+        Ok(Ok(sign_in)) if sign_in.identity == record.identity => AccountStatus::Ready,
+        Ok(Ok(_)) | Err(LoggedOut::NotLoggedIn) => AccountStatus::SignedOut,
+        Ok(Err(_)) | Err(LoggedOut::Unchecked) => return None,
+    };
+    (status != record.status).then_some(status)
+}
+
+pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
+    settings
+        .accounts
+        .providers
+        .get(&Provider::Claude)
+        .map(|held| held.removed.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+    move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
+}
+
+struct Held {
+    me: MachineId,
+    store: Arc<Mutex<Store>>,
+    default_dir: Option<PathBuf>,
+}
+
+impl Held {
+    fn at_default(&self) -> impl Fn(&AccountRecord) -> bool + use<> {
+        let dir = self
+            .default_dir
+            .as_ref()
+            .map(|dir| dir.display().to_string());
+        move |record| record.default_login && dir.as_deref() == Some(record.directory.as_str())
+    }
+
+    async fn directories(&self) -> Vec<(AccountId, PathBuf)> {
+        let (me, at_default) = (self.me, self.at_default());
+        let read = on_store(&self.store, move |store| store.accounts()).await;
+        match read {
+            Ok(records) => records
+                .into_iter()
+                .filter(live_here(me))
+                .filter(|record| !at_default(record))
+                .map(|record| (record.id, PathBuf::from(record.directory)))
+                .collect(),
+            Err(error) => {
+                tracing::debug!(%error, "the accounts were not read to check their logins");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn settle(&self, id: AccountId, answer: Answer) {
+        let me = self.me;
+        let written = on_store(&self.store, move |store| -> Result<(), StoreError> {
+            let held = store
+                .accounts()?
+                .into_iter()
+                .filter(live_here(me))
+                .find(|record| record.id == id);
+            if let Some(record) = held
+                && let Some(status) = status_after(&record, &answer)
+            {
+                store.write_own_factory(
+                    me,
+                    FactoryBody::Account(AccountRecord { status, ..record }),
+                )?;
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(error) = written {
+            tracing::warn!(%error, "an account's login status could not be written");
+        }
+    }
+
+    async fn default_answer(&self, answer: Answer) {
+        let (me, dir, at_default) = (self.me, self.default_dir.clone(), self.at_default());
+        let written = on_store(&self.store, move |store| -> Result<(), StoreError> {
+            let removed = removed_claude(&store.settings()?);
+            let (defaults, others): (Vec<AccountRecord>, Vec<AccountRecord>) = store
+                .accounts()?
+                .into_iter()
+                .filter(live_here(me))
+                .partition(|record| at_default(record));
+            let signed_out = |store: &mut Store, defaults: Vec<AccountRecord>| {
+                for record in defaults {
+                    if let Some(status) = status_after(&record, &answer) {
+                        store.write_own_factory(
+                            me,
+                            FactoryBody::Account(AccountRecord { status, ..record }),
+                        )?;
+                    }
+                }
+                Ok::<(), StoreError>(())
+            };
+            let (Ok(Ok(sign_in)), Some(dir)) = (&answer, dir) else {
+                return signed_out(store, defaults);
+            };
+            if defaults
+                .iter()
+                .any(|record| record.identity == sign_in.identity)
+                || removed.contains(&sign_in.identity)
+                || others
+                    .iter()
+                    .any(|record| record.identity == sign_in.identity)
+            {
+                return signed_out(store, defaults);
+            }
+            let mut defaults = defaults.into_iter();
+            let record = match defaults.next() {
+                Some(kept) => AccountRecord {
+                    identity: sign_in.identity.clone(),
+                    email: sign_in.email.clone(),
+                    plan: sign_in.plan.clone(),
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    ..kept
+                },
+                None => AccountRecord {
+                    id: AccountId::random(),
+                    owner: me,
+                    provider: Provider::Claude,
+                    identity: sign_in.identity.clone(),
+                    email: sign_in.email.clone(),
+                    plan: sign_in.plan.clone(),
+                    directory: dir.display().to_string(),
+                    default_login: true,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                },
+            };
+            store.write_own_factory(me, FactoryBody::Account(record))?;
+            signed_out(store, defaults.collect())
+        })
+        .await;
+        if let Err(error) = written {
+            tracing::warn!(%error, "the default login's account could not be written");
+        }
+    }
+
+    async fn removals(&self) {
+        let me = self.me;
+        let marked = on_store(&self.store, move |store| -> Result<(), StoreError> {
+            let removed = removed_claude(&store.settings()?);
+            let owed: Vec<AccountRecord> = store
+                .accounts()?
+                .into_iter()
+                .filter(live_here(me))
+                .filter(|record| removed.contains(&record.identity))
+                .collect();
+            for record in owed {
+                let record = AccountRecord {
+                    removed: true,
+                    ..record
+                };
+                store.write_own_factory(me, FactoryBody::Account(record))?;
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(error) = marked {
+            tracing::warn!(%error, "the removed accounts could not be marked; trying again at the next change");
+        }
+    }
+}
+
 pub struct Login {
     claude: Vec<String>,
     own_login: bool,
     every: Duration,
     began: AtomicU64,
     last: Mutex<(u64, Option<LoggedOut>)>,
+    held: OnceLock<Held>,
 }
 
 impl Login {
@@ -609,32 +797,96 @@ impl Login {
             every: LOGIN_EVERY,
             began: AtomicU64::new(0),
             last: Mutex::new((0, None)),
+            held: OnceLock::new(),
         }
+    }
+
+    pub fn hold(&self, me: MachineId, store: Arc<Mutex<Store>>, default_dir: Option<PathBuf>) {
+        let _ = self.held.set(Held {
+            me,
+            store,
+            default_dir,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn default_dir(&self) -> Option<PathBuf> {
+        self.held.get().and_then(|held| held.default_dir.clone())
     }
 
     pub fn logged_out(&self) -> Option<LoggedOut> {
         self.last.lock().unwrap_or_else(PoisonError::into_inner).1
     }
 
-    pub async fn check(&self) -> Result<(), SessionError> {
+    async fn ask(&self) -> Answer {
         let began = self.began.fetch_add(1, Ordering::SeqCst) + 1;
-        let answer = logged_in(&self.claude, None).await.map(|_| ());
+        let answer = logged_in(&self.claude, None).await;
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if began > last.0 {
-            *last = (began, answer.err());
+            *last = (began, answer.as_ref().err().copied());
         }
-        answer.map_err(|out| SessionError::Refused(out.said().to_owned()))
+        answer
+    }
+
+    pub async fn check(&self) -> Result<(), SessionError> {
+        self.ask()
+            .await
+            .map(|_| ())
+            .map_err(|out| SessionError::Refused(out.said().to_owned()))
+    }
+
+    pub(crate) async fn round(&self) {
+        if self.own_login {
+            let answer = self.ask().await;
+            if let Some(held) = self.held.get() {
+                held.default_answer(answer).await;
+            }
+        }
+        let Some(held) = self.held.get() else {
+            return;
+        };
+        for (id, dir) in held.directories().await {
+            let answer = logged_in(&self.claude, Some(&dir)).await;
+            held.settle(id, answer).await;
+        }
+    }
+
+    pub(crate) async fn removals(&self) {
+        if let Some(held) = self.held.get() {
+            held.removals().await;
+        }
     }
 
     pub async fn run(self: Arc<Self>) {
-        if !self.own_login {
+        if !self.own_login && self.held.get().is_none() {
             return std::future::pending().await;
         }
+        let mut changes = self.held.get().map(|held| {
+            held.store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .changes()
+        });
+        self.removals().await;
         let mut every = tokio::time::interval(self.every);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            every.tick().await;
-            let _ = self.check().await;
+            let changed = async {
+                match changes.as_mut() {
+                    Some(changes) => changes.changed().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = every.tick() => self.round().await,
+                open = changed => {
+                    if open {
+                        self.removals().await;
+                    } else {
+                        changes = None;
+                    }
+                }
+            }
         }
     }
 }
@@ -2421,5 +2673,709 @@ mod unsettle {
     #[test]
     fn resume_args_name_the_conversation_right_after_the_resume_flag() {
         assert_eq!(resume_args("conv-a"), ["--resume", "conv-a"]);
+    }
+}
+
+#[cfg(test)]
+mod account_checks {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use foundry_proto::factory::{
+        AccountRecord, AccountStatus, AtLimit, FactoryBody, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::{AccountId, MachineId, SessionId};
+    use foundry_proto::settings::SharedSettings;
+
+    use super::*;
+    use crate::store::Store;
+
+    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000002";
+
+    fn identity(email: &str) -> IdentityKey {
+        IdentityKey::new(ORG, email)
+    }
+
+    fn signed_in(email: &str) -> String {
+        format!(
+            r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","orgName":"Org","subscriptionType":"max","planTier":"default_claude_max_5x"}}"#
+        )
+    }
+
+    struct Rig {
+        root: tempfile::TempDir,
+        me: MachineId,
+        store: Arc<std::sync::Mutex<Store>>,
+        login: Arc<Login>,
+    }
+
+    impl Rig {
+        fn new(gateway: Option<&str>) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let mut store = Store::open(root.path().join("foundry.db")).unwrap();
+            let mut held: SharedSettings = store.settings().unwrap();
+            held.seq += 1;
+            store.apply_settings(held).unwrap();
+            let store = Arc::new(std::sync::Mutex::new(store));
+            let script = root.path().join("claude");
+            std::fs::write(
+                &script,
+                "#!/bin/sh\n\
+                 here=$(dirname \"$0\")\n\
+                 [ \"$*\" = 'auth status --json' ] || exit 7\n\
+                 case \"$CLAUDE_CONFIG_DIR\" in\n\
+                   \"$here\"/*) at=\"$CLAUDE_CONFIG_DIR\" name=\"$at\" ;;\n\
+                   *) at=\"$here/default\" name=default ;;\n\
+                 esac\n\
+                 echo \"start $name\" >> \"$here/asked\"\n\
+                 sleep 0.1\n\
+                 echo \"end $name\" >> \"$here/asked\"\n\
+                 if [ -f \"$at/status.json\" ]; then cat \"$at/status.json\"; exit 0; fi\n\
+                 printf '%s' '{\"loggedIn\": false}'\n\
+                 exit 1\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut login = Login::new(
+                vec![script.to_string_lossy().into_owned()],
+                gateway.map(str::to_owned),
+            );
+            login.every = Duration::from_millis(50);
+            let default = root.path().join("default");
+            std::fs::create_dir_all(&default).unwrap();
+            login.hold(me, store.clone(), Some(default));
+            Self {
+                root,
+                me,
+                store,
+                login: Arc::new(login),
+            }
+        }
+
+        fn default_location(&self) -> PathBuf {
+            self.root.path().join("default")
+        }
+
+        fn answer(&self, at: &Path, text: Option<&str>) {
+            let file = at.join("status.json");
+            match text {
+                Some(text) => std::fs::write(file, text).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+        }
+
+        fn asked(&self) -> Vec<String> {
+            std::fs::read_to_string(self.root.path().join("asked"))
+                .map(|text| text.lines().map(str::to_owned).collect())
+                .unwrap_or_default()
+        }
+
+        fn account(&self, email: &str, status: AccountStatus) -> AccountRecord {
+            let id = AccountId::random();
+            let directory = self.root.path().join("accounts").join(id.to_string());
+            std::fs::create_dir_all(&directory).unwrap();
+            AccountRecord {
+                id,
+                owner: self.me,
+                provider: Provider::Claude,
+                identity: identity(email),
+                email: email.into(),
+                plan: Plan::default(),
+                directory: directory.display().to_string(),
+                default_login: false,
+                status,
+                at_limit: None,
+                removed: false,
+            }
+        }
+
+        fn write(&self, record: &AccountRecord) {
+            self.store
+                .lock()
+                .unwrap()
+                .write_own_factory(self.me, FactoryBody::Account(record.clone()))
+                .unwrap();
+        }
+
+        fn records(&self) -> Vec<AccountRecord> {
+            self.store.lock().unwrap().accounts().unwrap()
+        }
+
+        fn record(&self, id: AccountId) -> AccountRecord {
+            self.records()
+                .into_iter()
+                .find(|record| record.id == id)
+                .unwrap()
+        }
+
+        fn version(&self) -> u64 {
+            self.store
+                .lock()
+                .unwrap()
+                .highest_factory_version(self.me)
+                .unwrap()
+                .unwrap_or(0)
+        }
+
+        fn removed_set(&self, emails: &[&str]) {
+            let mut store = self.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.accounts
+                .providers
+                .entry(Provider::Claude)
+                .or_default()
+                .removed = emails.iter().map(|email| identity(email)).collect();
+            store.apply_settings(held).unwrap();
+        }
+
+        fn other_setting_changed(&self) {
+            let mut store = self.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.accounts
+                .providers
+                .entry(Provider::Claude)
+                .or_default()
+                .disabled
+                .insert(identity("unrelated@example.com"));
+            store.apply_settings(held).unwrap();
+        }
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "waited for {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[test]
+    fn the_default_location_is_claude_config_dir_when_set_and_else_dot_claude_in_home() {
+        let os = |v: &str| Some(OsString::from(v));
+        assert_eq!(
+            default_location(os("/cfg"), os("/home/me")),
+            Some(PathBuf::from("/cfg"))
+        );
+        assert_eq!(
+            default_location(os(""), os("/home/me")),
+            Some(PathBuf::from("/home/me/.claude"))
+        );
+        assert_eq!(
+            default_location(None, os("/home/me")),
+            Some(PathBuf::from("/home/me/.claude"))
+        );
+        assert_eq!(default_location(None, None), None);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_check_keeps_the_previous_status_and_writes_nothing() {
+        let rig = Rig::new(Some("http://gateway"));
+        for (status, answer) in [
+            (AccountStatus::Ready, "not json"),
+            (AccountStatus::SignedOut, "{}"),
+            (
+                AccountStatus::Ready,
+                r#"{"loggedIn":true,"authMethod":"oauth_token"}"#,
+            ),
+        ] {
+            let record = rig.account("a@example.com", status);
+            rig.answer(Path::new(&record.directory), Some(answer));
+            rig.write(&record);
+            let before = rig.version();
+
+            rig.login.round().await;
+
+            assert_eq!(rig.record(record.id).status, status, "{answer}");
+            assert_eq!(rig.version(), before, "{answer}");
+            let mut gone = record;
+            gone.removed = true;
+            rig.write(&gone);
+        }
+    }
+
+    #[tokio::test]
+    async fn not_logged_in_sets_signed_out_with_a_new_version() {
+        let rig = Rig::new(Some("http://gateway"));
+        let record = rig.account("a@example.com", AccountStatus::Ready);
+        rig.write(&record);
+        let before = rig.version();
+
+        rig.login.round().await;
+
+        assert_eq!(rig.record(record.id).status, AccountStatus::SignedOut);
+        assert!(rig.version() > before);
+        let again = rig.version();
+        rig.login.round().await;
+        assert_eq!(rig.version(), again);
+    }
+
+    #[tokio::test]
+    async fn a_directory_signed_in_again_as_its_identity_is_ready_and_as_another_is_signed_out() {
+        let rig = Rig::new(Some("http://gateway"));
+        let back = rig.account("a@example.com", AccountStatus::SignedOut);
+        rig.answer(
+            Path::new(&back.directory),
+            Some(&signed_in("a@example.com")),
+        );
+        rig.write(&back);
+        let other = rig.account("b@example.com", AccountStatus::Ready);
+        rig.answer(
+            Path::new(&other.directory),
+            Some(&signed_in("c@example.com")),
+        );
+        rig.write(&other);
+
+        rig.login.round().await;
+
+        assert_eq!(rig.record(back.id).status, AccountStatus::Ready);
+        assert_eq!(rig.record(other.id).status, AccountStatus::SignedOut);
+    }
+
+    #[tokio::test]
+    async fn a_check_never_clears_at_limit() {
+        let rig = Rig::new(Some("http://gateway"));
+        let at_limit = Some(AtLimit {
+            session: SessionId::random(),
+            name: "work".into(),
+        });
+        for answer in [Some(signed_in("a@example.com")), None] {
+            let mut record = rig.account("a@example.com", AccountStatus::AtLimit);
+            record.at_limit.clone_from(&at_limit);
+            rig.answer(Path::new(&record.directory), answer.as_deref());
+            rig.write(&record);
+            let before = rig.version();
+
+            rig.login.round().await;
+
+            let held = rig.record(record.id);
+            assert_eq!(held.status, AccountStatus::AtLimit, "{answer:?}");
+            assert_eq!(held.at_limit, at_limit, "{answer:?}");
+            assert_eq!(rig.version(), before, "{answer:?}");
+            let mut gone = record;
+            gone.removed = true;
+            rig.write(&gone);
+        }
+    }
+
+    #[tokio::test]
+    async fn each_live_directory_of_this_machine_is_checked_in_turn_under_its_own_folder() {
+        let rig = Rig::new(Some("http://gateway"));
+        let first = rig.account("a@example.com", AccountStatus::Ready);
+        let second = rig.account("b@example.com", AccountStatus::Ready);
+        let mut gone = rig.account("c@example.com", AccountStatus::Ready);
+        gone.removed = true;
+        for record in [&first, &second, &gone] {
+            rig.write(record);
+        }
+
+        rig.login.round().await;
+
+        let asked = rig.asked();
+        assert_eq!(asked.len(), 4, "{asked:?}");
+        for pair in asked.chunks(2) {
+            let at = pair[0].strip_prefix("start ").unwrap();
+            assert_eq!(pair[1], format!("end {at}"), "{asked:?}");
+        }
+        let checked: BTreeSet<&str> = asked
+            .iter()
+            .filter_map(|line| line.strip_prefix("start "))
+            .collect();
+        assert_eq!(
+            checked,
+            BTreeSet::from([first.directory.as_str(), second.directory.as_str()])
+        );
+    }
+
+    #[tokio::test]
+    async fn with_a_gateway_the_default_location_is_neither_checked_nor_published() {
+        let rig = Rig::new(Some("http://gateway"));
+        rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+
+        rig.login.round().await;
+
+        assert!(rig.asked().is_empty());
+        assert!(rig.records().is_empty());
+        assert_eq!(rig.login.logged_out(), None);
+    }
+
+    #[tokio::test]
+    async fn with_no_gateway_the_default_sign_in_is_published_once_as_the_default_login() {
+        let rig = Rig::new(None);
+        rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+
+        let task = tokio::spawn(rig.login.clone().run());
+        until("the default login", || !rig.records().is_empty()).await;
+        until("a second round", || rig.asked().len() >= 4).await;
+        task.abort();
+
+        let records = rig.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        let record = &records[0];
+        assert!(record.default_login);
+        assert!(!record.removed);
+        assert_eq!(record.owner, rig.me);
+        assert_eq!(record.provider, Provider::Claude);
+        assert_eq!(record.identity, identity("a@example.com"));
+        assert_eq!(record.email, "a@example.com");
+        assert_eq!(record.plan.subscription.as_deref(), Some("max"));
+        assert_eq!(record.status, AccountStatus::Ready);
+        assert_eq!(
+            record.directory,
+            rig.default_location().display().to_string()
+        );
+        assert!(
+            rig.asked().iter().all(|line| line.ends_with(" default")),
+            "the default login is checked once a round, in the daemon's own environment"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_default_login_signing_out_marks_its_record_and_raises_the_item_while_a_directory_does_not()
+     {
+        let rig = Rig::new(None);
+        rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+        rig.login.round().await;
+        let default = rig.records().pop().unwrap();
+        let account = rig.account("b@example.com", AccountStatus::Ready);
+        rig.write(&account);
+
+        rig.login.round().await;
+
+        assert_eq!(rig.login.logged_out(), None);
+        assert_eq!(rig.record(account.id).status, AccountStatus::SignedOut);
+        assert_eq!(rig.record(default.id).status, AccountStatus::Ready);
+
+        rig.answer(&rig.default_location(), None);
+        rig.login.round().await;
+
+        assert_eq!(rig.login.logged_out(), Some(LoggedOut::NotLoggedIn));
+        assert_eq!(rig.record(default.id).status, AccountStatus::SignedOut);
+        assert_eq!(rig.records().len(), 2);
+
+        rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+        rig.login.round().await;
+
+        assert_eq!(rig.login.logged_out(), None);
+        assert_eq!(rig.record(default.id).status, AccountStatus::Ready);
+        assert_eq!(rig.records().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_default_location_signed_in_as_another_identity_publishes_it_in_place_of_the_old() {
+        let rig = Rig::new(None);
+        rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+        rig.login.round().await;
+        let old = rig.records().pop().unwrap();
+        rig.answer(&rig.default_location(), None);
+        rig.login.round().await;
+        let before = rig.version();
+
+        rig.answer(&rig.default_location(), Some(&signed_in("b@example.com")));
+        rig.login.round().await;
+
+        let records = rig.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        let new = &records[0];
+        assert_eq!(new.id, old.id);
+        assert_eq!(new.identity, identity("b@example.com"));
+        assert_eq!(new.email, "b@example.com");
+        assert!(new.default_login);
+        assert_eq!(new.status, AccountStatus::Ready);
+        assert!(rig.version() > before);
+    }
+
+    #[tokio::test]
+    async fn a_default_sign_in_already_held_here_or_in_the_removed_set_is_not_published() {
+        let rig = Rig::new(None);
+        let held = rig.account("a@example.com", AccountStatus::Ready);
+        rig.answer(
+            Path::new(&held.directory),
+            Some(&signed_in("a@example.com")),
+        );
+        rig.write(&held);
+        rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+
+        rig.login.round().await;
+
+        assert_eq!(rig.records().len(), 1);
+
+        rig.removed_set(&["b@example.com"]);
+        rig.answer(&rig.default_location(), Some(&signed_in("b@example.com")));
+        rig.login.round().await;
+
+        assert!(
+            rig.records()
+                .iter()
+                .all(|record| record.identity != identity("b@example.com"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_removed_set_marks_this_machines_records_and_keeps_every_directory() {
+        let rig = Rig::new(None);
+        rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+        rig.login.round().await;
+        let default = rig.records().pop().unwrap();
+        let mut moved = rig.account("a@example.com", AccountStatus::SignedOut);
+        moved.default_login = false;
+        let kept = rig.account("b@example.com", AccountStatus::Ready);
+        rig.answer(
+            Path::new(&kept.directory),
+            Some(&signed_in("b@example.com")),
+        );
+        rig.write(&moved);
+        rig.write(&kept);
+        rig.login.removals().await;
+        let before = rig.version();
+
+        rig.removed_set(&["a@example.com"]);
+        rig.login.removals().await;
+
+        assert!(rig.record(default.id).removed);
+        assert!(rig.record(moved.id).removed);
+        assert!(!rig.record(kept.id).removed);
+        assert!(rig.version() > before);
+        assert!(rig.default_location().join("status.json").is_file());
+        assert!(Path::new(&moved.directory).is_dir());
+        assert_eq!(rig.record(default.id).directory, default.directory);
+
+        let marked = rig.version();
+        rig.login.round().await;
+        rig.login.removals().await;
+        assert_eq!(rig.version(), marked);
+        assert_eq!(
+            rig.records()
+                .iter()
+                .filter(|record| record.default_login)
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn the_removed_set_held_at_start_is_applied_by_a_machine_that_was_offline() {
+        let rig = Rig::new(Some("http://gateway"));
+        let record = rig.account("a@example.com", AccountStatus::Ready);
+        rig.write(&record);
+        rig.removed_set(&["a@example.com"]);
+
+        let task = tokio::spawn(rig.login.clone().run());
+        until("the record marked", || rig.record(record.id).removed).await;
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_running_check_marks_records_when_the_removed_set_changes() {
+        let rig = Rig::new(Some("http://gateway"));
+        let record = rig.account("a@example.com", AccountStatus::Ready);
+        rig.write(&record);
+        let login = Login::new(rig.login.claude.clone(), Some("http://gateway".into()));
+        login.hold(rig.me, rig.store.clone(), Some(rig.default_location()));
+        let login = Arc::new(login);
+
+        let task = tokio::spawn(login.run());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!rig.record(record.id).removed);
+        rig.removed_set(&["a@example.com"]);
+        until("the record marked", || rig.record(record.id).removed).await;
+        task.abort();
+    }
+
+    mod review_round_one {
+        use foundry_proto::factory::FactoryRecord;
+
+        use super::*;
+
+        fn fresh(rig: &Rig) -> Login {
+            let login = Login::new(rig.login.claude.clone(), Some("http://gateway".into()));
+            login.hold(rig.me, rig.store.clone(), Some(rig.default_location()));
+            login
+        }
+
+        fn live_defaults(rig: &Rig) -> Vec<AccountRecord> {
+            rig.records()
+                .into_iter()
+                .filter(|record| record.default_login && !record.removed)
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_default_login_record_whose_folder_is_not_the_default_location_is_checked_in_its_own_folder()
+         {
+            let rig = Rig::new(None);
+            rig.answer(&rig.default_location(), Some(&signed_in("b@example.com")));
+            let mut moved = rig.account("a@example.com", AccountStatus::SignedOut);
+            moved.default_login = true;
+            rig.answer(
+                Path::new(&moved.directory),
+                Some(&signed_in("a@example.com")),
+            );
+            rig.write(&moved);
+
+            rig.login.round().await;
+
+            assert_eq!(rig.record(moved.id).status, AccountStatus::Ready);
+            assert!(
+                rig.asked().contains(&format!("start {}", moved.directory)),
+                "{:?}",
+                rig.asked()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_live_record_the_removed_set_names_is_marked_by_a_running_check_as_by_one_just_started()
+         {
+            let rig = Rig::new(Some("http://gateway"));
+            rig.removed_set(&["a@example.com"]);
+            rig.login.removals().await;
+            let running = rig.account("a@example.com", AccountStatus::Ready);
+            rig.write(&running);
+
+            rig.other_setting_changed();
+            rig.login.removals().await;
+
+            assert!(rig.record(running.id).removed);
+
+            let restarted = rig.account("a@example.com", AccountStatus::Ready);
+            rig.write(&restarted);
+            fresh(&rig).removals().await;
+
+            assert!(rig.record(restarted.id).removed);
+        }
+
+        #[tokio::test]
+        async fn a_removal_that_lands_with_a_re_add_in_one_settings_change_still_marks_the_record()
+        {
+            let rig = Rig::new(Some("http://gateway"));
+            rig.removed_set(&["a@example.com"]);
+            rig.login.removals().await;
+            let record = rig.account("a@example.com", AccountStatus::Ready);
+            rig.write(&record);
+            rig.removed_set(&[]);
+            rig.removed_set(&["a@example.com"]);
+
+            rig.login.removals().await;
+
+            assert!(rig.record(record.id).removed);
+        }
+
+        #[tokio::test]
+        async fn another_machines_records_are_neither_checked_nor_marked() {
+            let rig = Rig::new(Some("http://gateway"));
+            let other = MachineId::random();
+            let theirs = AccountRecord {
+                owner: other,
+                ..rig.account("a@example.com", AccountStatus::Ready)
+            };
+            rig.store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: other,
+                        version: 1,
+                        body: FactoryBody::Account(theirs.clone()),
+                    },
+                    other,
+                )
+                .unwrap();
+            rig.removed_set(&["a@example.com"]);
+
+            rig.login.round().await;
+            rig.login.removals().await;
+            fresh(&rig).removals().await;
+
+            assert!(rig.asked().is_empty(), "{:?}", rig.asked());
+            assert_eq!(rig.record(theirs.id), theirs);
+            assert_eq!(
+                rig.store
+                    .lock()
+                    .unwrap()
+                    .highest_factory_version(other)
+                    .unwrap(),
+                Some(1)
+            );
+        }
+
+        #[tokio::test]
+        async fn the_default_location_signed_in_as_one_identity_after_another_keeps_one_default_login()
+         {
+            let rig = Rig::new(None);
+            for email in ["a@example.com", "b@example.com", "c@example.com"] {
+                rig.answer(&rig.default_location(), Some(&signed_in(email)));
+                rig.login.round().await;
+                rig.login.round().await;
+
+                let defaults = live_defaults(&rig);
+                assert_eq!(defaults.len(), 1, "{defaults:?}");
+                assert_eq!(defaults[0].identity, identity(email));
+                assert_eq!(defaults[0].email, email);
+                assert_eq!(defaults[0].status, AccountStatus::Ready);
+                assert_eq!(
+                    defaults[0].directory,
+                    rig.default_location().display().to_string()
+                );
+            }
+            assert_eq!(rig.records().len(), 1, "{:?}", rig.records());
+        }
+
+        #[tokio::test]
+        async fn the_default_location_signed_in_as_an_identity_held_elsewhere_signs_its_record_out_and_adds_none()
+         {
+            let rig = Rig::new(None);
+            rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+            rig.login.round().await;
+            let default = live_defaults(&rig).pop().unwrap();
+            let held = rig.account("b@example.com", AccountStatus::Ready);
+            rig.answer(
+                Path::new(&held.directory),
+                Some(&signed_in("b@example.com")),
+            );
+            rig.write(&held);
+
+            rig.answer(&rig.default_location(), Some(&signed_in("b@example.com")));
+            rig.login.round().await;
+
+            assert_eq!(rig.records().len(), 2, "{:?}", rig.records());
+            let after = rig.record(default.id);
+            assert_eq!(after.identity, identity("a@example.com"));
+            assert_eq!(after.status, AccountStatus::SignedOut);
+        }
+
+        #[tokio::test]
+        async fn a_record_going_at_limit_while_its_check_runs_stays_at_limit() {
+            let rig = Rig::new(Some("http://gateway"));
+            let record = rig.account("a@example.com", AccountStatus::Ready);
+            rig.answer(
+                Path::new(&record.directory),
+                Some(&signed_in("b@example.com")),
+            );
+            rig.write(&record);
+            let at_limit = AccountRecord {
+                status: AccountStatus::AtLimit,
+                at_limit: Some(AtLimit {
+                    session: SessionId::random(),
+                    name: "work".into(),
+                }),
+                ..record.clone()
+            };
+
+            let round = rig.login.round();
+            let hit = async {
+                until("the check to start", || !rig.asked().is_empty()).await;
+                rig.write(&at_limit);
+                rig.version()
+            };
+            let ((), written) = tokio::join!(round, hit);
+
+            assert_eq!(rig.record(record.id), at_limit);
+            assert_eq!(rig.version(), written);
+        }
     }
 }

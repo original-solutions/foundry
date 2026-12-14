@@ -729,3 +729,28 @@ describe("need you review fixes", () => {
     expect(screen.queryByText("Could not read what needs you")).toBeNull();
   });
 });
+
+describe("need you actions on a phone", () => {
+  const classes = (e: HTMLElement) => e.className.split(" ");
+
+  it("makes every action 40px tall below md, and only the primary one grows to fill the row", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [item("run_stuck", { retryable: true, issue_url: "https://github.com/o/r/issues/42" })]));
+    const retry = within(card).getByRole("button", { name: "Retry" });
+    const changes = within(card).getByRole("button", { name: "Changes" });
+    expect(retry.hasAttribute("data-primary")).toBe(true);
+    expect(classes(retry)).toContain("max-md:h-10");
+    expect(classes(changes)).toContain("max-md:h-10");
+    expect(classes(retry)).toContain("max-md:flex-1");
+    expect(classes(changes)).not.toContain("max-md:flex-1");
+    expect(classes(retry)).toContain("h-[26px]");
+  });
+
+  it("gives a primary link the same phone height and growth", async () => {
+    fakeDaemon({});
+    const card = await showCard(sessionCard("waiting_for_you", [item("session_waiting", { terminal: "t1" })]));
+    const open = within(card).getByRole("link", { name: "Open" });
+    expect(classes(open)).toContain("max-md:h-10");
+    expect(classes(open)).toContain("max-md:flex-1");
+  });
+});

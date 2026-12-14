@@ -62,7 +62,9 @@ pub const ACCOUNTS_SINCE: u16 = 24;
 
 pub const ARBITER_SINCE: u16 = 25;
 
-pub const ISSUE_SEARCH_SINCE: u16 = 26;
+pub const RE_ADDS_SINCE: u16 = 26;
+
+pub const ISSUE_SEARCH_SINCE: u16 = 27;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -639,12 +641,23 @@ mod tests {
         }
     }
 
+    mod re_adds {
+        use super::super::*;
+
+        #[test]
+        fn a_conditional_re_removal_needs_the_protocol_after_the_arbiter_and_this_build_speaks_it()
+        {
+            assert_eq!(RE_ADDS_SINCE, ARBITER_SINCE + 1);
+            const { assert!(PROTOCOL >= RE_ADDS_SINCE) };
+        }
+    }
+
     mod issue_search {
         use super::super::*;
 
         #[test]
-        fn an_issue_search_needs_the_protocol_after_the_arbiter_and_this_build_speaks_it() {
-            assert_eq!(ISSUE_SEARCH_SINCE, ARBITER_SINCE + 1);
+        fn an_issue_search_needs_the_protocol_after_re_adds_and_this_build_speaks_it() {
+            assert_eq!(ISSUE_SEARCH_SINCE, RE_ADDS_SINCE + 1);
             assert_eq!(PROTOCOL, ISSUE_SEARCH_SINCE);
         }
     }

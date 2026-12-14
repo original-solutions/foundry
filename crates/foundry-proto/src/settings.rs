@@ -188,11 +188,57 @@ pub struct ProviderAccounts {
         ts(optional, as = "Option<BTreeSet<IdentityKey>>")
     )]
     pub removed: BTreeSet<IdentityKey>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<IdentityKey, Returned>>")
+    )]
+    pub returned: BTreeMap<IdentityKey, Returned>,
 }
 
 impl ProviderAccounts {
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty() && self.disabled.is_empty() && self.removed.is_empty()
+        self.order.is_empty()
+            && self.disabled.is_empty()
+            && self.removed.is_empty()
+            && self.returned.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct Returned {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub re_add: Option<ReAddId>,
+    pub stamp: Stamp,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub vouched: Stamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(type = "string"))]
+#[serde(transparent)]
+pub struct ReAddId(pub uuid::Uuid);
+
+impl ReAddId {
+    pub fn random() -> Self {
+        Self(uuid::Uuid::new_v4())
+    }
+}
+
+impl fmt::Display for ReAddId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for ReAddId {
+    type Err = uuid::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        uuid::Uuid::parse_str(text).map(Self)
     }
 }
 
@@ -290,6 +336,12 @@ impl SharedSettings {
                     }
                 }
             }
+        }
+        if protocol < crate::messages::RE_ADDS_SINCE {
+            for held in copy.accounts.providers.values_mut() {
+                held.returned.clear();
+            }
+            copy.accounts.providers.retain(|_, held| !held.is_empty());
         }
         copy
     }
@@ -833,6 +885,8 @@ pub enum Edit {
         provider: Provider,
         identity: IdentityKey,
         removed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        re_add: Option<ReAddId>,
     },
     SetAccountDefaults {
         defaults: SessionDefaults,
@@ -5207,6 +5261,7 @@ pub(crate) mod tests {
                         provider: claude,
                         identity: identity(1),
                         removed: true,
+                        re_add: None,
                     },
                     SettingKey::AccountRemoved(claude),
                     EditValue::AdjustsHeld,
@@ -5479,6 +5534,130 @@ pub(crate) mod tests {
                 let json = serde_json::to_value(&value).unwrap();
                 assert_eq!(json["setting"], name, "{json}");
                 assert_round_trip(&value);
+            }
+        }
+
+        mod re_adds {
+            use super::*;
+            use crate::messages::RE_ADDS_SINCE;
+
+            fn re_added() -> SharedSettings {
+                let mut settings = settings_with_accounts();
+                let stamp = Stamp {
+                    seq: 66,
+                    by: settings.machines[0].id,
+                };
+                let held = settings
+                    .accounts
+                    .providers
+                    .entry(Provider::Claude)
+                    .or_default();
+                held.returned.insert(
+                    identity(1),
+                    Returned {
+                        re_add: Some(ReAddId::random()),
+                        stamp,
+                        vouched: Stamp {
+                            seq: 67,
+                            by: stamp.by,
+                        },
+                    },
+                );
+                settings
+            }
+
+            #[test]
+            fn a_remove_account_without_a_re_add_reads_as_none_and_is_written_without_one() {
+                let json = format!(
+                    r#"{{"kind":"remove_account","provider":"claude","identity":"{}","removed":true}}"#,
+                    identity(1)
+                );
+                let edit: Edit = serde_json::from_str(&json).unwrap();
+                assert_eq!(
+                    edit,
+                    Edit::RemoveAccount {
+                        provider: Provider::Claude,
+                        identity: identity(1),
+                        removed: true,
+                        re_add: None,
+                    }
+                );
+                let written = serde_json::to_value(&edit).unwrap();
+                assert!(written.get("re_add").is_none(), "{written}");
+            }
+
+            #[test]
+            fn a_remove_account_with_a_re_add_is_written_and_read_back() {
+                let mark = ReAddId::random();
+                let edit = Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity(1),
+                    removed: true,
+                    re_add: Some(mark),
+                };
+                assert_round_trip(&edit);
+                let json = serde_json::to_value(&edit).unwrap();
+                assert_eq!(json["re_add"], mark.to_string(), "{json}");
+                assert_eq!(mark.to_string().parse::<ReAddId>().unwrap(), mark);
+            }
+
+            #[test]
+            fn the_re_adds_are_held_with_the_provider_and_read_back() {
+                let settings = re_added();
+                let json = serde_json::to_value(&settings).unwrap();
+                assert_eq!(
+                    json["accounts"]["providers"]["claude"]["returned"][identity(1).to_string()]["stamp"]
+                        ["seq"],
+                    66,
+                    "{json}"
+                );
+                assert_eq!(
+                    json["accounts"]["providers"]["claude"]["returned"][identity(1).to_string()]["vouched"]
+                        ["seq"],
+                    67,
+                    "{json}"
+                );
+                let read: SharedSettings = serde_json::from_value(json).unwrap();
+                assert_eq!(read, settings);
+            }
+
+            #[test]
+            fn a_copy_for_a_protocol_below_re_adds_holds_none() {
+                let settings = re_added();
+                let copy = settings.for_protocol(RE_ADDS_SINCE - 1);
+                assert!(
+                    copy.accounts
+                        .providers
+                        .values()
+                        .all(|held| held.returned.is_empty())
+                );
+                let json = serde_json::to_value(&copy).unwrap();
+                assert!(!json.to_string().contains("returned"), "{json}");
+                assert!(!json.to_string().contains("vouched"), "{json}");
+                assert_eq!(settings.for_protocol(RE_ADDS_SINCE), settings);
+            }
+
+            #[test]
+            fn a_provider_holding_only_re_adds_is_dropped_for_a_protocol_below_re_adds() {
+                let mut settings = SharedSettings::default();
+                settings.accounts.providers.insert(
+                    Provider::Claude,
+                    ProviderAccounts {
+                        returned: [(
+                            identity(1),
+                            Returned {
+                                re_add: None,
+                                stamp: Stamp::NONE,
+                                vouched: Stamp::NONE,
+                            },
+                        )]
+                        .into(),
+                        ..ProviderAccounts::default()
+                    },
+                );
+                assert!(!settings.accounts.providers[&Provider::Claude].is_empty());
+                let copy = settings.for_protocol(RE_ADDS_SINCE - 1);
+                assert!(copy.accounts.providers.is_empty());
             }
         }
     }

@@ -96,15 +96,15 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
-    SKILLS_SINCE,
+    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
+    SCHEDULES_SINCE, SKILLS_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Schedule,
-    SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
+    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, ReAddId, Returned,
+    Schedule, SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
@@ -128,7 +128,7 @@ mod merge;
 
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
-use merge::{Value, put, with_copy};
+use merge::{Value, known, put, vouch, with_copy};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -1102,22 +1102,33 @@ impl Coordinator {
                 if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
                     return Ok(Numbering::Numbered(*stamp));
                 }
-                let (edit, enabled) = if id.is_some() {
+                let (edit, enabled, returned) = if id.is_some() {
                     match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
-                        Verdict::Holds(edit) => (edit, None),
+                        Verdict::Holds(edit) => (edit, None, None),
                         Verdict::Removes {
                             provider,
                             removed,
                             disabled,
+                            returned,
                         } => (
                             Edit::SetRemovedAccounts { provider, removed },
-                            Some((provider, disabled)),
+                            disabled.map(|disabled| (provider, disabled)),
+                            returned.map(|(identity, re_add)| (provider, identity, re_add)),
                         ),
                         Verdict::Breaks(refusal) => return Err(Unnumbered::Breaks(refusal)),
                         Verdict::Ask(turn_on) => return Ok(Numbering::Ask(turn_on)),
                     }
                 } else {
-                    (edit, None)
+                    let returned = match &edit {
+                        Edit::RemoveAccount {
+                            provider,
+                            identity,
+                            removed: false,
+                            re_add,
+                        } => Some((*provider, identity.clone(), *re_add)),
+                        _ => None,
+                    };
+                    (edit, None, returned)
                 };
                 let mut next = numbered(&held, &edit, me);
                 let stamp = Stamp {
@@ -1131,6 +1142,22 @@ impl Coordinator {
                         Some(Value::Setting(SettingValue::AccountDisabled(disabled))),
                         stamp,
                     );
+                }
+                vouch(&held, &mut next, stamp);
+                if let Some((provider, identity, re_add)) = returned {
+                    next.accounts
+                        .providers
+                        .entry(provider)
+                        .or_default()
+                        .returned
+                        .insert(
+                            identity,
+                            Returned {
+                                re_add,
+                                stamp,
+                                vouched: stamp,
+                            },
+                        );
                 }
                 if let Some(id) = id {
                     remember(&mut next, id, stamp);
@@ -1199,6 +1226,18 @@ impl Coordinator {
         };
         let needs = if changes_pool(edit, held) {
             needs.max(POOL_SINCE)
+        } else {
+            needs
+        };
+        let needs = if matches!(
+            edit,
+            Edit::RemoveAccount {
+                removed: true,
+                re_add: Some(_),
+                ..
+            }
+        ) {
+            needs.max(RE_ADDS_SINCE)
         } else {
             needs
         };
@@ -1475,7 +1514,8 @@ enum Verdict {
     Removes {
         provider: Provider,
         removed: BTreeSet<IdentityKey>,
-        disabled: BTreeSet<IdentityKey>,
+        disabled: Option<BTreeSet<IdentityKey>>,
+        returned: Option<(IdentityKey, Option<ReAddId>)>,
     },
     /// A rule is broken, for this fixed phrase and the field it names.
     Breaks(Refusal),
@@ -1878,23 +1918,44 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
             disabled: changed(accounts.map(|held| &held.disabled), identity, *disabled),
         })),
         Edit::RemoveAccount {
-            identity, removed, ..
+            identity,
+            removed,
+            re_add,
+            ..
         } => {
             let held_removed = accounts.map(|held| &held.removed);
+            let re_added_since = *removed
+                && re_add.is_some()
+                && accounts
+                    .and_then(|held| held.returned.get(identity))
+                    .is_some_and(|returned| {
+                        returned.re_add != *re_add && known(held, provider, returned)
+                    });
+            if re_added_since {
+                return Some(Verdict::Holds(Edit::SetRemovedAccounts {
+                    provider,
+                    removed: held_removed.cloned().unwrap_or_default(),
+                }));
+            }
             let in_removed = held_removed.is_some_and(|set| set.contains(identity));
             let removed_after = changed(held_removed, identity, *removed);
             let held_disabled = accounts.map(|held| &held.disabled);
-            if held_disabled.is_some_and(|set| set.contains(identity)) && (*removed || in_removed) {
-                return Some(Verdict::Removes {
+            let disabled = (held_disabled.is_some_and(|set| set.contains(identity))
+                && (*removed || in_removed))
+                .then(|| changed(held_disabled, identity, false));
+            let returned = (!*removed).then(|| (identity.clone(), *re_add));
+            if disabled.is_none() && returned.is_none() {
+                return Some(Verdict::Holds(Edit::SetRemovedAccounts {
                     provider,
                     removed: removed_after,
-                    disabled: changed(held_disabled, identity, false),
-                });
+                }));
             }
-            Some(Verdict::Holds(Edit::SetRemovedAccounts {
+            Some(Verdict::Removes {
                 provider,
                 removed: removed_after,
-            }))
+                disabled,
+                returned,
+            })
         }
         Edit::SetAccountDefaults { defaults } => {
             if defaults.model.trim().is_empty() || defaults.effort.trim().is_empty() {
@@ -10583,6 +10644,7 @@ mod tests {
                 provider: CLAUDE,
                 identity: who(n),
                 removed,
+                re_add: None,
             }
         }
 
@@ -10627,6 +10689,12 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal),
                 Verdict::Ask(_) => panic!("asked Vims about an account setting"),
+                Verdict::Removes {
+                    provider,
+                    removed,
+                    disabled: None,
+                    ..
+                } => Ok(Edit::SetRemovedAccounts { provider, removed }),
                 Verdict::Removes { .. } => {
                     panic!("took an account out of disabled for an account setting")
                 }
@@ -10812,6 +10880,7 @@ mod tests {
                     provider: unknown,
                     identity: who(1),
                     removed: true,
+                    re_add: None,
                 },
                 Edit::SetAccountDefaults {
                     defaults: SessionDefaults {
@@ -11313,6 +11382,483 @@ mod tests {
                 assert_eq!(after, left);
                 assert_eq!(after.removed, set_of(&[1]));
                 assert_eq!(after.disabled, set_of(&[2]));
+            }
+        }
+
+        mod re_added_since {
+            use foundry_proto::messages::RE_ADDS_SINCE;
+
+            use super::*;
+
+            fn un_remove(n: u8, re_add: ReAddId) -> Edit {
+                Edit::RemoveAccount {
+                    provider: CLAUDE,
+                    identity: who(n),
+                    removed: false,
+                    re_add: Some(re_add),
+                }
+            }
+
+            fn re_remove(n: u8, re_add: ReAddId) -> Edit {
+                Edit::RemoveAccount {
+                    provider: CLAUDE,
+                    identity: who(n),
+                    removed: true,
+                    re_add: Some(re_add),
+                }
+            }
+
+            fn removed_of(held: &SharedSettings) -> BTreeSet<IdentityKey> {
+                held.accounts
+                    .providers
+                    .get(&CLAUDE)
+                    .map(|held| held.removed.clone())
+                    .unwrap_or_default()
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_leaves_an_identity_another_machine_re_added_since() {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert!(removed_of(&coordinator.held().await.unwrap()).is_empty());
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_an_identity_nobody_re_added_since() {
+                let (_dir, coordinator) = alone();
+                let b = ReAddId::random();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[test]
+            fn an_un_remove_s_verdict_names_the_re_add_it_records_and_a_held_re_removal_none() {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                let mut held =
+                    numbered(&base(), &judged(&base(), &remove(1, true)).unwrap(), id(A));
+                assert_eq!(removed_of(&held), set_of(&[1]));
+                let store = lock(&coordinator.store);
+                match breaks(&store, &held, &un_remove(1, b), &facts()).unwrap() {
+                    Verdict::Removes {
+                        removed,
+                        disabled: None,
+                        returned,
+                        ..
+                    } => {
+                        assert!(removed.is_empty());
+                        assert_eq!(returned, Some((who(1), Some(b))));
+                    }
+                    _ => panic!("an un-remove names no re-add to record"),
+                }
+                let stamp = Stamp {
+                    seq: held.seq,
+                    by: id(A),
+                };
+                held.accounts
+                    .providers
+                    .get_mut(&CLAUDE)
+                    .unwrap()
+                    .returned
+                    .insert(
+                        who(1),
+                        Returned {
+                            re_add: Some(c),
+                            stamp,
+                            vouched: stamp,
+                        },
+                    );
+                assert!(matches!(
+                    breaks(&store, &held, &re_remove(1, b), &facts()).unwrap(),
+                    Verdict::Holds(_)
+                ));
+            }
+
+            fn returned_of(held: &SharedSettings, n: u8) -> Option<Option<ReAddId>> {
+                held.accounts
+                    .providers
+                    .get(&CLAUDE)
+                    .and_then(|held| held.returned.get(&who(n)))
+                    .map(|returned| returned.re_add)
+            }
+
+            async fn take_an_un_remove_an_older_coordinator_numbered(
+                coordinator: &Coordinator,
+                n: u8,
+            ) {
+                take_an_un_remove_an_older_coordinator_numbered_through(
+                    coordinator,
+                    n,
+                    RE_ADDS_SINCE - 1,
+                )
+                .await;
+            }
+
+            async fn take_an_un_remove_an_older_coordinator_numbered_through(
+                coordinator: &Coordinator,
+                n: u8,
+                speak: u16,
+            ) {
+                let held = coordinator.held().await.unwrap();
+                let mut removed = removed_of(&held);
+                removed.remove(&who(n));
+                let copy = numbered(
+                    &held,
+                    &Edit::SetRemovedAccounts {
+                        provider: CLAUDE,
+                        removed,
+                    },
+                    id(B),
+                )
+                .for_protocol(RE_ADDS_SINCE - 1);
+                coordinator.take_settings(id(B), speak, copy).await.unwrap();
+            }
+
+            #[tokio::test]
+            async fn an_un_remove_without_an_id_leaves_the_owed_re_removal_unconditional() {
+                let (_dir, coordinator) = alone();
+                let b = ReAddId::random();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(remove(1, false)).await.unwrap();
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_an_identity_no_machine_has_re_added() {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_is_not_held_by_a_re_add_of_another_identity() {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(remove(2, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(2, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_after_an_un_remove_an_older_coordinator_numbered() {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                take_an_un_remove_an_older_coordinator_numbered(&coordinator, 1).await;
+                assert!(removed_of(&coordinator.held().await.unwrap()).is_empty());
+
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            async fn a_known_re_add_then_an_un_remove_an_older_coordinator_numbered(
+                speak: u16,
+            ) -> (tempfile::TempDir, Arc<Coordinator>) {
+                let (dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                take_an_un_remove_an_older_coordinator_numbered_through(&coordinator, 1, speak)
+                    .await;
+                assert!(removed_of(&coordinator.held().await.unwrap()).is_empty());
+                (dir, coordinator)
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_after_an_un_remove_an_older_coordinator_numbered_reached_it_through_a_newer_peer()
+             {
+                let (_dir, coordinator) =
+                    a_known_re_add_then_an_un_remove_an_older_coordinator_numbered(RE_ADDS_SINCE)
+                        .await;
+
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_after_an_un_remove_an_older_coordinator_numbered_and_another_removal_since()
+             {
+                for speak in [RE_ADDS_SINCE - 1, RE_ADDS_SINCE] {
+                    let (_dir, coordinator) =
+                        a_known_re_add_then_an_un_remove_an_older_coordinator_numbered(speak).await;
+                    coordinator.edit(remove(2, true)).await.unwrap();
+
+                    coordinator
+                        .edit(re_remove(1, ReAddId::random()))
+                        .await
+                        .unwrap();
+
+                    assert_eq!(
+                        removed_of(&coordinator.held().await.unwrap()),
+                        set_of(&[1, 2]),
+                        "speak {speak}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_leaves_an_identity_re_added_before_another_removal_this_machine_numbered()
+             {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+                coordinator.edit(remove(2, true)).await.unwrap();
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[2]));
+            }
+
+            async fn take_from(coordinator: &Coordinator, peer: &Coordinator) {
+                coordinator
+                    .take_settings(peer.me, RE_ADDS_SINCE, peer.held().await.unwrap())
+                    .await
+                    .unwrap();
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_after_a_peer_that_never_held_the_re_add_numbers_a_removal_over_an_older_coordinator_s_un_remove()
+             {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                let held = coordinator.held().await.unwrap();
+                let mut removed = removed_of(&held);
+                removed.remove(&who(1));
+                let older = numbered(
+                    &held,
+                    &Edit::SetRemovedAccounts {
+                        provider: CLAUDE,
+                        removed,
+                    },
+                    id(B),
+                )
+                .for_protocol(RE_ADDS_SINCE - 1);
+                let (_peer_dir, peer) = alone();
+                peer.take_settings(id(B), RE_ADDS_SINCE - 1, older)
+                    .await
+                    .unwrap();
+                peer.edit(remove(2, true)).await.unwrap();
+
+                take_from(&coordinator, &peer).await;
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[2]));
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(
+                    removed_of(&coordinator.held().await.unwrap()),
+                    set_of(&[1, 2])
+                );
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_leaves_an_identity_a_peer_re_added_since() {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                let (_peer_dir, peer) = alone();
+                take_from(&peer, &coordinator).await;
+                peer.edit(un_remove(1, c)).await.unwrap();
+
+                take_from(&coordinator, &peer).await;
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert!(removed_of(&coordinator.held().await.unwrap()).is_empty());
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_leaves_an_identity_re_added_before_a_removal_a_peer_numbered()
+             {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+                let (_peer_dir, peer) = alone();
+                take_from(&peer, &coordinator).await;
+                peer.edit(remove(2, true)).await.unwrap();
+
+                take_from(&coordinator, &peer).await;
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[2]));
+            }
+
+            #[tokio::test]
+            async fn a_removed_set_an_older_coordinator_numbered_makes_the_re_adds_held_unknown() {
+                let (_dir, coordinator) = alone();
+                let b = ReAddId::random();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(remove(2, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                assert_eq!(
+                    returned_of(&coordinator.held().await.unwrap(), 1),
+                    Some(Some(b))
+                );
+
+                take_an_un_remove_an_older_coordinator_numbered(&coordinator, 2).await;
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn a_merge_keeps_the_later_vouch_of_the_same_re_add() {
+                let (_dir, coordinator) = alone();
+                let c = ReAddId::random();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+                let earlier = coordinator.held().await.unwrap();
+                coordinator.edit(remove(2, true)).await.unwrap();
+                let later = coordinator.held().await.unwrap();
+                let vouched = later.accounts.providers[&CLAUDE].returned[&who(1)];
+                assert!(
+                    vouched.vouched > earlier.accounts.providers[&CLAUDE].returned[&who(1)].vouched
+                );
+
+                for out in [merge(&earlier, &later), merge(&later, &earlier)] {
+                    assert_eq!(out.accounts.providers[&CLAUDE].returned[&who(1)], vouched);
+                    assert!(known(
+                        &out,
+                        CLAUDE,
+                        &out.accounts.providers[&CLAUDE].returned[&who(1)]
+                    ));
+                }
+            }
+
+            #[tokio::test]
+            async fn a_remove_made_after_the_re_add_stands_and_the_owed_re_removal_changes_nothing()
+            {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+
+                coordinator.edit(remove(1, true)).await.unwrap();
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn a_re_removal_with_an_id_needs_an_acting_machine_that_speaks_re_adds() {
+                let (_dir, coordinator) = alone();
+                let b = ReAddId::random();
+                lock(&coordinator.speaks).insert(id(B), RE_ADDS_SINCE - 1);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &re_remove(1, b), Default::default()),
+                    Some(RE_ADDS_SINCE - 1)
+                );
+                assert_eq!(
+                    coordinator.uncarried(id(B), &un_remove(1, b), Default::default()),
+                    None
+                );
+                assert_eq!(
+                    coordinator.uncarried(id(B), &remove(1, true), Default::default()),
+                    None
+                );
+                lock(&coordinator.speaks).insert(id(B), RE_ADDS_SINCE);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &re_remove(1, b), Default::default()),
+                    None
+                );
+            }
+
+            #[tokio::test]
+            async fn a_copy_from_a_machine_below_re_adds_keeps_the_re_adds_this_machine_holds() {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+                let held = coordinator.held().await.unwrap();
+                assert!(!held.accounts.providers[&CLAUDE].returned.is_empty());
+
+                let copy = held.for_protocol(RE_ADDS_SINCE - 1);
+                assert!(
+                    copy.accounts
+                        .providers
+                        .get(&CLAUDE)
+                        .is_none_or(|held| held.returned.is_empty())
+                );
+                assert_eq!(with_copy(&held, RE_ADDS_SINCE - 1, copy), held);
+            }
+
+            #[tokio::test]
+            async fn a_merge_keeps_the_later_re_add_of_an_identity() {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                let earlier = coordinator.held().await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+                let later = coordinator.held().await.unwrap();
+                let kept = later.accounts.providers[&CLAUDE].returned[&who(1)];
+
+                for out in [merge(&earlier, &later), merge(&later, &earlier)] {
+                    let returned = out.accounts.providers[&CLAUDE].returned[&who(1)];
+                    assert_eq!(returned.re_add, Some(c));
+                    assert_eq!(returned.vouched, kept.vouched);
+                }
             }
         }
     }

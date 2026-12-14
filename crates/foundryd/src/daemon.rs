@@ -405,6 +405,14 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .with_folders(crate::workspaces::folder_in),
     );
     sessions.adopt().await;
+    sessions.login().hold(
+        me,
+        store.clone(),
+        sessions::claude::default_location(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        ),
+    );
 
     let dialer = KeyedDialer::new(Arc::new(WsDialer { port }), keys.clone());
     let peers = peers(me, store.clone(), Arc::new(dialer), port);
@@ -1408,6 +1416,68 @@ mod tests {
                     "background fetches",
                     "workspace tidying",
                 ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_login_check_holds_this_machine_its_store_and_the_default_location() {
+            use foundry_proto::factory::{
+                AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
+            };
+            use foundry_proto::ids::AccountId;
+
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = built(dir.path()).await;
+            let identity =
+                IdentityKey::new("4c1f0e1a-0000-4000-8000-000000000002", "a@example.com");
+            let record = AccountRecord {
+                id: AccountId::random(),
+                owner: node.me,
+                provider: Provider::Claude,
+                identity: identity.clone(),
+                email: "a@example.com".into(),
+                plan: Plan::default(),
+                directory: dir.path().join("accounts").display().to_string(),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            };
+            {
+                let mut store = node.store.lock().unwrap();
+                store
+                    .write_own_factory(node.me, FactoryBody::Account(record.clone()))
+                    .unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.accounts
+                    .providers
+                    .entry(Provider::Claude)
+                    .or_default()
+                    .removed
+                    .insert(identity);
+                store.apply_settings(held).unwrap();
+            }
+
+            node.sessions.login().removals().await;
+
+            let marked = node
+                .store
+                .lock()
+                .unwrap()
+                .accounts()
+                .unwrap()
+                .into_iter()
+                .find(|held| held.id == record.id)
+                .unwrap();
+            assert!(marked.removed);
+            assert_eq!(
+                node.sessions.login().default_dir(),
+                sessions::claude::default_location(
+                    std::env::var_os("CLAUDE_CONFIG_DIR"),
+                    std::env::var_os("HOME"),
+                )
             );
         }
     }

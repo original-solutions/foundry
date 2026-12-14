@@ -15147,6 +15147,129 @@ mod review_session {
             assert!(sends(&flow.rig).is_empty());
         }
 
+        mod a_pass_github_does_not_show_yet {
+            use super::*;
+
+            fn refused_round_2(flow: &mut Flow, posted: impl FnOnce(&mut Flow)) {
+                flow.rig.config.limits.gate_retries = 1;
+                assert_eq!(found_round(flow, 1, (1, 0)), sent_back_at(1));
+                flow.again();
+                begin(flow);
+                flow.forges();
+                posted(flow);
+                let head = flow.head.clone();
+                let state = format!("review-gate-state: round 1 head {HEAD} settled 0\n");
+                let step = flow.finishes_exact(
+                    ReviewState::Done,
+                    Some(tail(&head, 0, "done", 2, (0, 0), &state)),
+                );
+                assert_eq!(step, GateStep::BackingOff { passes_left: 1 });
+                let steps = flow.rig.steps(&flow.run);
+                let saved_at = steps
+                    .iter()
+                    .position(|step| {
+                        step.starts_with("review-saved ") && step.contains(" done 2 5 ")
+                    })
+                    .unwrap_or_else(|| panic!("round 2 is not saved in {steps:?}"));
+                let refused_at = steps
+                    .iter()
+                    .position(|step| {
+                        step.starts_with("review-could-not-run ")
+                            && step.contains("GitHub does not show review-gate's 5/5 on this head")
+                    })
+                    .unwrap_or_else(|| panic!("no could-not-run in {steps:?}"));
+                assert!(saved_at < refused_at, "{steps:?}");
+                assert!(flow.hub.lock().pulls[&12].draft);
+            }
+
+            fn passes_naming(flow: &mut Flow, state: &str) -> GateStep {
+                begin(flow);
+                flow.posts_pass();
+                let head = flow.head.clone();
+                flow.finishes_exact(
+                    ReviewState::Done,
+                    Some(tail(&head, 0, "done", 3, (0, 0), state)),
+                )
+            }
+
+            #[track_caller]
+            fn ready(flow: &Flow, step: &GateStep) {
+                assert_eq!(
+                    *step,
+                    GateStep::Passed { pr: 12 },
+                    "{:?}",
+                    flow.rig.steps(&flow.run)
+                );
+                assert!(!flow.hub.lock().pulls[&12].draft);
+                assert!(!has_step(&flow.rig, &flow.run, "stuck-stop "));
+                assert!(
+                    !flow
+                        .rig
+                        .events(&flow.run)
+                        .iter()
+                        .any(|event| format!("{event:?}").contains("review-state-changed"))
+                );
+                assert!(!flow.rig.sim.labels().contains(&"factory:stuck".to_string()));
+            }
+
+            #[test]
+            fn a_pass_whose_posted_check_fails_is_saved_and_the_next_pass_on_the_head_marks_the_pr_ready()
+             {
+                let mut flow = Flow::ci();
+                refused_round_2(&mut flow, |_| {});
+                let state = format!("review-gate-state: round 2 head {} settled 0\n", flow.head);
+                let step = passes_naming(&mut flow, &state);
+                ready(&flow, &step);
+            }
+
+            #[test]
+            fn a_pass_github_contradicts_is_saved_and_a_next_round_naming_the_round_before_it_goes_on()
+             {
+                let mut flow = Flow::ci();
+                refused_round_2(&mut flow, |flow| {
+                    let head = flow.head.clone();
+                    flow.posts_round(BOT, "done", 4, &head);
+                });
+                let state = format!("review-gate-state: round 1 head {HEAD} settled 0\n");
+                let step = passes_naming(&mut flow, &state);
+                ready(&flow, &step);
+            }
+
+            #[test]
+            fn an_unchanged_head_after_an_unshown_pass_sends_back_the_open_round_github_shows() {
+                let mut flow = Flow::ci();
+                refused_round_2(&mut flow, |flow| {
+                    let head = flow.head.clone();
+                    flow.posts_round(BOT, "open", 3, &head);
+                });
+                begin(&mut flow);
+                let head = flow.head.clone();
+                let state = format!("review-gate-state: round 2 head {head} settled 0\n");
+                let step = flow.finishes_exact(
+                    ReviewState::Done,
+                    Some(tail(&head, 14, "open", 2, (1, 0), &state)),
+                );
+                assert_eq!(step, sent_back_at(2), "{:?}", flow.rig.steps(&flow.run));
+                assert!(!has_step(&flow.rig, &flow.run, "stuck-stop "));
+                assert!(flow.hub.lock().pulls[&12].draft);
+            }
+
+            #[test]
+            fn a_round_after_an_unshown_pass_that_names_neither_saved_round_is_stuck() {
+                let mut flow = Flow::ci();
+                refused_round_2(&mut flow, |_| {});
+                let state = format!("review-gate-state: round 7 head {HEAD} settled 0\n");
+                let step = passes_naming(&mut flow, &state);
+                stuck_with(
+                    &flow,
+                    &step,
+                    "review-state-changed",
+                    "review-gate's state on the pull request changed under the run",
+                );
+                assert!(flow.hub.lock().pulls[&12].draft);
+            }
+        }
+
         mod a_posted_round_never_read {
             use super::*;
 
@@ -17954,7 +18077,10 @@ mod review_posted_on_github {
         );
         assert!(flow.hub.lock().pulls[&12].draft);
         assert!(!has_step(&flow.rig, &flow.run, "review-passed "));
-        assert!(!has_step(&flow.rig, &flow.run, "review-saved "));
+        assert_eq!(
+            step_count(&flow.rig, &flow.run, "review-saved 2 done 1 5 "),
+            1
+        );
         assert!(!flow.rig.sim.labels().iter().any(|l| l == "factory:pr-open"));
     }
 

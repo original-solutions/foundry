@@ -439,3 +439,203 @@ for (const [change, apply] of CONTROLS) {
     await expect(page, `the app with ${change}`).not.toHaveScreenshot(name, MATCH);
   });
 }
+
+const PHONE_ORDER = ["Need you", "Ready for merge", "Up next", "Building", "Gate"];
+
+const STAGES: [string, string, string][] = [
+  ["Need you, 3", "NEED YOU", "accent"],
+  ["Merge, 3", "MERGE", "ok"],
+  ["Up next, 12", "UP NEXT", "text"],
+  ["Building, 16", "BUILDING", "text"],
+  ["Gate, 3", "GATE", "text"],
+];
+
+interface Waiting {
+  title: string;
+  blocked_by?: unknown[];
+}
+
+const blockedTitles = (fixture.factory as unknown as { ready?: Waiting[] }[]).flatMap((status) => (status.ready ?? []).filter((entry) => (entry.blocked_by?.length ?? 0) > 0).map((entry) => entry.title));
+
+async function tone(page: Page, name: string): Promise<string> {
+  return page.getByRole("region", { name: "Slots" }).evaluate((at, token) => {
+    const probe = document.createElement("span");
+    probe.style.color = `var(--flow-${token})`;
+    at.appendChild(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  }, name);
+}
+
+const colorOf = (locator: ReturnType<Page["locator"]>) => locator.evaluate((el) => getComputedStyle(el).color);
+
+async function box(locator: ReturnType<Page["locator"]>) {
+  const found = await locator.boundingBox();
+  if (!found) throw new Error("no bounding box");
+  return found;
+}
+
+async function phoneBoard(page: Page, guard: Guard) {
+  await page.goto(`${appUrl()}/`);
+  await expect(page.getByRole("region", { name: "Slots" })).toContainText("16/16");
+  await expect(page.getByRole("region", { name: "Need you", exact: true }).getByRole("article")).toHaveCount(3);
+  guard.check();
+}
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("the top bar shows Foundry and two 38px square buttons, and hides Flow, Machines and Settings", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    const bar = page.getByRole("navigation", { name: "Foundry" });
+    await expect(bar.getByRole("link", { name: "Foundry" })).toBeVisible();
+    for (const name of ["Flow", "Machines", "Settings"]) await expect(bar.getByRole("link", { name, exact: true })).toBeHidden();
+    for (const name of ["Jump to", "New task"]) {
+      const button = page.getByRole("button", { name, exact: true });
+      await expect(button).toBeVisible();
+      const { width, height } = await box(button);
+      expect([Math.round(width), Math.round(height)], `${name}'s size`).toEqual([38, 38]);
+    }
+    const task = page.getByRole("button", { name: "New task", exact: true });
+    await expect(task).toHaveText("", { useInnerText: true });
+    await expect(task.getByText("New task", { exact: true })).toBeHidden();
+    await expect(task.locator("svg")).toBeVisible();
+  });
+
+  test("Slots shows the taken over max and one bar per slot, taken in the accent, with no machines or qualifier", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    const slots = page.getByRole("region", { name: "Slots" });
+    const value = slots.getByText("16/16", { exact: true });
+    await expect(slots.getByText("SLOTS", { exact: true })).toBeVisible();
+    await expect(value).toBeVisible();
+    expect(await colorOf(value)).toBe(await tone(page, "warn"));
+    expect((await box(value)).x).toBeGreaterThan((await box(slots.getByText("SLOTS", { exact: true }))).x);
+    const bars = slots.locator("[data-slot-meter] > *");
+    await expect(bars).toHaveCount(16);
+    const accent = await tone(page, "accent");
+    for (const color of await bars.evaluateAll((all) => all.map((bar) => getComputedStyle(bar).backgroundColor))) expect(color).toBe(accent);
+    expect((await box(bars.first())).x).toBeGreaterThan((await box(value)).x);
+    await expect(slots.getByRole("list", { name: "Machines" })).toBeHidden();
+    await expect(slots.getByText(/wait on other issues/)).toBeHidden();
+  });
+
+  test("the Stages strip sits under Slots with five toned counts above their labels, and a press scrolls to its column", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    const slots = await box(page.getByRole("region", { name: "Slots" }));
+    const nav = page.getByRole("navigation", { name: "Stages" });
+    const strip = await box(nav);
+    expect(Math.abs(strip.y - (slots.y + slots.height))).toBeLessThanOrEqual(1);
+    const buttons = nav.getByRole("button");
+    await expect(buttons).toHaveCount(5);
+    for (const [i, [name, label, token]] of STAGES.entries()) {
+      const button = buttons.nth(i);
+      await expect(button).toHaveAccessibleName(name);
+      await expect(button).toBeEnabled();
+      const count = button.locator(":scope > *").nth(0);
+      const text = button.locator(":scope > *").nth(1);
+      await expect(count).toHaveText(name.split(", ")[1]);
+      await expect(text).toHaveText(label);
+      expect((await box(count)).y).toBeLessThan((await box(text)).y);
+      expect(await colorOf(count), `${name}'s count`).toBe(await tone(page, token));
+    }
+    const lefts = await Promise.all([0, 1, 2, 3, 4].map(async (i) => (await box(buttons.nth(i))).x));
+    expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+    await expect(page.getByRole("region", { name: "Gate", exact: true })).not.toBeInViewport();
+    await buttons.nth(4).click();
+    await expect(page.getByRole("region", { name: "Gate", exact: true })).toBeInViewport();
+  });
+
+  test("hides the New task box, and stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    await expect(page.getByRole("textbox", { name: "New task" })).toBeHidden();
+    const tops: number[] = [];
+    for (const name of PHONE_ORDER) {
+      const region = page.getByRole("region", { name, exact: true });
+      await expect(region).toBeVisible();
+      tops.push((await box(region)).y);
+    }
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
+    expect(new Set(tops).size).toBe(5);
+  });
+
+  test("Up next lists five unblocked cards and a More row of the rest that are ready", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    const next = page.getByRole("region", { name: "Up next", exact: true });
+    const cards = next.getByRole("article");
+    await expect(cards).toHaveCount(5);
+    for (const name of await cards.evaluateAll((all) => all.map((card) => card.getAttribute("aria-label") ?? ""))) expect(blockedTitles).not.toContain(name);
+    await expect(next.getByRole("button", { name: "7 more ready", exact: true })).toBeVisible();
+  });
+
+  test("a dashed blocked row follows the last column, and opens the Blocked view grouped by blocker", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    const row = page.getByRole("button", { name: `${blockedTitles.length} blocked, waiting on other issues`, exact: true });
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(`${blockedTitles.length} blocked`);
+    await expect(row).toContainText("waiting on other issues");
+    expect(await row.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("dashed");
+    const gate = await box(page.getByRole("region", { name: "Gate", exact: true }));
+    expect((await box(row)).y).toBeGreaterThanOrEqual(gate.y + gate.height);
+    await row.click();
+    await expect(page.getByRole("region", { name: "Slots" })).toBeHidden();
+    await expect(page.getByRole("navigation", { name: "Stages" })).toBeHidden();
+    for (const name of PHONE_ORDER) await expect(page.getByRole("region", { name, exact: true })).toBeHidden();
+    await expect(page.getByRole("navigation", { name: "Foundry" }).getByRole("link", { name: "Foundry" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Back", exact: true })).toBeVisible();
+    const heading = page.getByRole("heading", { name: "Blocked", exact: true });
+    await expect(heading).toBeVisible();
+    await expect(heading.locator("..")).toContainText(String(blockedTitles.length));
+    const group = page.getByRole("group", { name: "After #2413", exact: true });
+    await expect(page.getByRole("group")).toHaveCount(1);
+    await expect(group.getByText("AFTER", { exact: true })).toBeVisible();
+    await expect(group.getByText("#2413", { exact: true })).toBeVisible();
+    const rows = group.getByRole("button");
+    await expect(rows).toHaveCount(blockedTitles.length);
+    await expect(rows.first()).toContainText(blockedTitles[0]);
+    await expect(rows.first()).toContainText("TS");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Slots" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Stages" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Need you", exact: true })).toBeVisible();
+  });
+
+  test("Need you's action buttons are 40px tall, and the primary one fills the rest of its row", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
+    const rows = page.getByRole("region", { name: "Need you", exact: true }).locator("[data-actions]");
+    const count = await rows.count();
+    expect(count).toBeGreaterThan(0);
+    let primaries = 0;
+    for (let i = 0; i < count; i++) {
+      const row = rows.nth(i);
+      const actions = row.locator(":scope > *");
+      for (let j = 0; j < (await actions.count()); j++) expect(Math.round((await box(actions.nth(j))).height)).toBe(40);
+      const primary = row.locator(":scope > [data-primary]");
+      if ((await primary.count()) === 0) continue;
+      primaries++;
+      const whole = await box(row);
+      const last = await box(actions.last());
+      expect(Math.abs(last.x + last.width - (whole.x + whole.width))).toBeLessThanOrEqual(1);
+      expect((await box(primary)).width).toBeGreaterThan(whole.width / 3);
+    }
+    expect(primaries).toBeGreaterThan(0);
+  });
+
+  test("with nothing that needs you, Need you is gone and its stage is disabled", async ({ page }) => {
+    const board = structuredClone(fixture);
+    const statuses = board.factory as unknown as { held_up?: { workspaces: string[] }[] }[];
+    const snapshot = board.snapshot as unknown as { records: { body: { id?: string; workspace?: string } }[] };
+    const held = new Set(statuses.flatMap((status) => (status.held_up ?? []).flatMap((run) => run.workspaces)));
+    expect(held.size).toBeGreaterThan(0);
+    board.api["GET /api/attention"] = { items: [] };
+    for (const status of statuses) status.held_up = [];
+    snapshot.records = snapshot.records.filter(({ body }) => !held.has(body.id ?? "") && !held.has(body.workspace ?? ""));
+    const guard = await own(page, board);
+    await page.goto(`${appUrl()}/`);
+    await expect(page.getByRole("region", { name: "Slots" })).toContainText("16/16");
+    await expect(page.getByRole("region", { name: "Ready for merge", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Need you", exact: true })).toBeHidden();
+    await expect(page.getByRole("button", { name: "Need you, 0", exact: true })).toBeDisabled();
+    guard.check();
+  });
+});
