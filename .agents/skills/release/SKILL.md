@@ -6,9 +6,9 @@ disable-model-invocation: true
 
 # foundryd release
 
-A release is a pushed `vX.Y.Z` tag. `.github/workflows/release.yml` verifies the tag and its base commit's green `check.yml` run on `main`, builds four archives (`foundryd-<arch>-<os>.tar.gz`) using a read-only `main`-only third-party dependency cache (warmed by `.github/workflows/release-cache.yml`, never by pull requests), verifies both binaries (`foundryd`, `foundry-holder`), target architecture, embedded web UI, and SHA-256 digests, signs each with `RELEASE_SIGNING_KEY` in the `v*.*.*`-scoped `release` Environment, attaches SLSA build provenance attestations, and creates an immutable GitHub Release with generated notes. Every daemon checks for a higher tag every 10 minutes, downloads and verifies it, and holds it ready. It installs on a machine only when someone picks it in the UI (`docs/install.md`, "Updates"). A bad tag is fixed only by a higher one, released before anyone installs the bad one.
+A release is a pushed `vX.Y.Z` tag. `.github/workflows/release.yml` verifies the tag and its base commit's green `check.yml` run on `main`, builds four archives (`foundryd-<arch>-<os>.tar.gz`), compiling every crate itself (it restores only the third-party crate archives `.github/workflows/release-cache.yml` saved on `main`, each checked against its `Cargo.lock` checksum), verifies both binaries (`foundryd`, `foundry-holder`), target architecture, embedded web UI, and SHA-256 digests, signs each with the repository secret `RELEASE_SIGNING_KEY` in the one job that runs in the `release` Environment (which only `v*.*.*` tags may use), attaches SLSA build provenance attestations, and creates an immutable GitHub Release with generated notes. Every daemon checks for a higher tag every 10 minutes, downloads and verifies it, and holds it ready. It installs on a machine only when someone picks it in the UI (`docs/install.md`, "Updates"). A bad tag is fixed only by a higher one, released before anyone installs the bad one.
 
-The workflow publishes nothing unless the tag is strict semver `vX.Y.Z` matching `Cargo.toml` and `Cargo.lock`, sits on `main` (or is a version-only child of a green `main` commit), and has no existing release. With GitHub Immutable Releases enabled, once published a tag and its assets are permanently locked: a failed run before publish is either run again on the same tag (step 5) or, when the fix is a code change, replaced by the next patch.
+The workflow publishes nothing unless the tag is strict semver `vX.Y.Z` matching `Cargo.toml` and `Cargo.lock`, sits on `main` (or is a version-only child of a green `main` commit), and has no existing release. Those checks run from the tagged commit's own copy of `release.yml`, and any workflow pushed to the repository can read `RELEASE_SIGNING_KEY`, so they stop a mistaken tag, not someone with push access (`docs/install.md`, "Updates"). The updater does not read the attestations: they are for a person verifying an archive by hand. With GitHub Immutable Releases enabled, once published a tag and its assets are permanently locked: a failed run before publish is either run again on the same tag (step 5) or, when the fix is a code change, replaced by the next patch.
 
 **What gets tagged.** The base is the newest commit on `main`'s first-parent line whose `check.yml` push run is green: CI's verdict is the gate, and nothing runs locally. The tag points at a release commit on top of that base, which changes only the version in `Cargo.toml` and `Cargo.lock` (every test reads it through `env!("CARGO_PKG_VERSION")`). Only the tag is pushed, so the release never waits for CI on a commit the factory just merged, never races `main`, and starts no `check.yml` run of its own while it builds. The same version bump lands on `main` once the release is published (step 6). The next version always comes from the highest `v*` tag, never from `main`'s `Cargo.toml`.
 
@@ -39,7 +39,7 @@ gh run list -R original-solutions/foundry --workflow check.yml --branch main --e
 runs_pid=$!
 gh pr list -R original-solutions/foundry --state open --json number,title > "$prs_file" &
 prs_pid=$!
-wait "$fetch_pid" "$shipped_pid" "$runs_pid" "$prs_pid" || exit 1
+for pid in "$fetch_pid" "$shipped_pid" "$runs_pid" "$prs_pid"; do wait "$pid" || exit 1; done
 top=$(git tag -l 'v*' --sort=-v:refname | head -1)
 shipped=$(cat "$shipped_file")
 base=$(git rev-list --first-parent -n 100 origin/main | grep -Fx -m1 -f "$runs_file")
@@ -47,7 +47,7 @@ echo "top=$top shipped=$shipped base=${base:-NONE}"
 cat "$prs_file"
 ```
 
-Stop when `top`, `shipped` or `base` is empty, and say which. `gh run list` returns the newest run first and `unique_by` keeps one run per commit; a commit pushed to `main` twice is rare, and its runs are listed for the user in step 2 if they disagree. Then:
+The four lookups run at the same time, and the loop waits for each one by its own pid: `wait` with several pids returns only the last one's status, so a failed `git fetch` would go on with stale tags and a stale `origin/main`. Stop when the block exits early, or when `top`, `shipped` or `base` is empty, and say which. `gh run list` returns the newest run first and `unique_by` keeps one run per commit; a commit pushed to `main` twice is rare, and its runs are listed for the user in step 2 if they disagree. Then:
 
 ```bash
 git log -1 --format='%h %s' <base>
@@ -155,7 +155,7 @@ gh run view <id> -R original-solutions/foundry --json createdAt,jobs --jq '.crea
 ```
 
 ```
-Released vX.Y.Z in <session seconds>s (target <=160s: 2x+ faster than the prior 324s median)
+Released vX.Y.Z in <session seconds>s (target 354s: 80% under the old 29.5 min)
   stages:  <the line above>
   base:    <short sha> on main, check.yml green (<n> newer main commits not in it)
   release: https://github.com/original-solutions/foundry/releases/tag/vX.Y.Z (8 assets)

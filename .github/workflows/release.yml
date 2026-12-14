@@ -2,23 +2,30 @@
 # each holding foundryd and foundry-holder at its top level, and beside each one an Ed25519
 # signature (.sig) that the updater checks before it unpacks anything (crates/foundryd/src/update.rs).
 #
-# Safety invariants enforced in this workflow:
-# - verify runs in parallel with build and gates publish: the tag must be strict vX.Y.Z matching
-#   Cargo.toml and Cargo.lock, must not already have a release, and must either sit on main or be a
-#   single-parent version-only child (Cargo.toml + Cargo.lock workspace versions only) of a commit
-#   on main that passed check.yml, with the same RELEASE_KEY_HEX as main.
-# - Each build job checks both foundryd --version and foundry-holder --version, verifies target
-#   binary architecture and executable bits, verifies the built web UI bundle is embedded in
-#   foundryd, and records the archive's SHA-256 digest.
-# - Release builds restore third-party Rust dependencies read-only by exact hash from
-#   refs/heads/main (populated exclusively by release-cache.yml on main, never on pull requests)
-#   and never write caches.
+# What this workflow checks before it publishes:
+# - verify runs beside build, and publish needs both. It runs .github/scripts/release.py verify-tag:
+#   the tag is strict vX.Y.Z and equals the version in Cargo.toml and of every workspace package in
+#   Cargo.lock, has no release yet, and sits on main or is a single-parent child of a commit on main
+#   that changes only those versions. That commit on main has a green check.yml push run, and
+#   RELEASE_KEY_HEX is the one on main.
+# - Each build job checks foundryd --version and foundry-holder --version, both binaries' target
+#   architecture and executable bits, and that foundryd embeds the web UI it just built, and records
+#   the archive's SHA-256 digest.
+# - A build job compiles every crate itself and writes no cache. The one thing it restores is the
+#   third-party crate archives release-cache.yml saved on main, and it checks each against its
+#   Cargo.lock checksum before cargo reads it (release.py verify-crates): cargo does not check an
+#   archive it finds already downloaded.
 # - publish is the only job in the release environment, the only job with write permissions, and
-#   the only job that reads RELEASE_SIGNING_KEY. It verifies every archive's SHA-256 digest, checks
+#   the only job that reads RELEASE_SIGNING_KEY. It checks every archive's SHA-256 digest, checks
 #   that RELEASE_SIGNING_KEY's public key equals RELEASE_KEY in update.rs, signs and verifies every
-#   archive, generates SLSA build provenance attestations, and creates the GitHub Release (which
-#   fails if one already exists for the tag).
+#   archive, attaches SLSA build provenance attestations, and creates the GitHub Release, which
+#   fails if one already exists for the tag.
 # - Every action in every job is pinned to a 40-character commit SHA.
+#
+# What it does not guard against: push access. GitHub runs the release.yml of the tagged commit, so
+# a tag pushed with an edited workflow skips any check above, verify included. RELEASE_SIGNING_KEY
+# is a repository secret, which any workflow pushed to this repository can read, and the release
+# environment has no required reviewers. The checks catch mistakes, not someone who can push.
 name: release
 
 on:
@@ -49,115 +56,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          if ! printf '%s\n' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
-            echo "::error::tag '$TAG' is not strict semver vX.Y.Z"
-            exit 1
-          fi
-          expected="${TAG#v}"
-
-          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
-          if [ "$version" != "$expected" ]; then
-            echo "::error::tag $TAG does not match Cargo.toml version '$version'"
-            exit 1
-          fi
-
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo "::error::a GitHub Release already exists for tag $TAG"
-            exit 1
-          fi
-
           git fetch --no-tags origin main
-          head_sha=$(git rev-parse HEAD)
-
-          if git merge-base --is-ancestor "$head_sha" origin/main; then
-            base_sha="$head_sha"
-          else
-            parent_count=$(git rev-list --parents -n 1 HEAD | wc -w)
-            if [ "$parent_count" -ne 2 ]; then
-              echo "::error::tagged commit $head_sha is not on main and is not a single-parent child of main"
-              exit 1
-            fi
-            base_sha=$(git rev-parse HEAD^)
-            if ! git merge-base --is-ancestor "$base_sha" origin/main; then
-              echo "::error::tagged commit parent $base_sha is not an ancestor of origin/main"
-              exit 1
-            fi
-
-            changed=$(git diff --name-only "$base_sha"..HEAD | LC_ALL=C sort | tr '\n' ' ')
-            if [ "$changed" != "Cargo.lock Cargo.toml " ]; then
-              echo "::error::tagged commit off main changed files other than Cargo.toml and Cargo.lock: $changed"
-              exit 1
-            fi
-
-            python3 - "$base_sha" "$expected" <<'PY'
-          import subprocess, sys
-
-          base, expected = sys.argv[1], sys.argv[2]
-
-          def strip_ws_ver(text: str) -> str:
-              out, section = [], ""
-              for line in text.splitlines():
-                  s = line.strip()
-                  if s.startswith("[") and s.endswith("]"):
-                      section = s
-                  if section == "[workspace.package]" and s.startswith('version = "'):
-                      continue
-                  out.append(line)
-              return "\n".join(out)
-
-          base_cargo = subprocess.check_output(["git", "show", f"{base}:Cargo.toml"], text=True)
-          head_cargo = open("Cargo.toml").read()
-          if strip_ws_ver(base_cargo) != strip_ws_ver(head_cargo):
-              sys.exit("Cargo.toml diff changes more than [workspace.package].version")
-
-          ws_names = {"foundryd", "foundry-holder", "foundry-proto", "foundry-fake-agent"}
-          def parse_lock(text: str):
-              third, ws = [], {}
-              for block in text.split("[[package]]\n")[1:]:
-                  if "\nsource = " in block:
-                      third.append(block)
-                  else:
-                      name = ver = None
-                      rest = []
-                      for line in block.splitlines():
-                          if line.startswith('name = "'):
-                              name = line.split('"')[1]
-                              rest.append(line)
-                          elif line.startswith('version = "'):
-                              ver = line.split('"')[1]
-                          else:
-                              rest.append(line)
-                      ws[name] = (ver, "\n".join(rest))
-              return sorted(third), ws
-
-          base_third, base_ws = parse_lock(subprocess.check_output(["git", "show", f"{base}:Cargo.lock"], text=True))
-          head_third, head_ws = parse_lock(open("Cargo.lock").read())
-          if base_third != head_third:
-              sys.exit("Cargo.lock diff modifies third-party dependencies")
-          if set(base_ws) != ws_names or set(head_ws) != ws_names:
-              sys.exit(f"unexpected workspace packages in Cargo.lock: {sorted(head_ws)}")
-          for pkg in ws_names:
-              if head_ws[pkg][0] != expected:
-                  sys.exit(f"Cargo.lock package {pkg} has version {head_ws[pkg][0]!r}, expected {expected!r}")
-              if base_ws[pkg][1] != head_ws[pkg][1]:
-                  sys.exit(f"Cargo.lock workspace package {pkg} changed more than version")
-          PY
-          fi
-
-          main_key=$(git show origin/main:crates/foundryd/src/update.rs | sed -n 's/^const RELEASE_KEY_HEX: &str = "\([0-9a-f]\{64\}\)";$/\1/p')
-          tag_key=$(sed -n 's/^const RELEASE_KEY_HEX: &str = "\([0-9a-f]\{64\}\)";$/\1/p' crates/foundryd/src/update.rs)
-          if [ -z "$tag_key" ] || [ "$tag_key" != "$main_key" ]; then
-            echo "::error::RELEASE_KEY_HEX on tag does not match origin/main"
-            exit 1
-          fi
-
-          green=$(gh api "repos/$REPO/actions/workflows/check.yml/runs?branch=main&event=push&head_sha=$base_sha&status=completed&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
-          if [ "${green:-0}" -lt 1 ]; then
-            echo "::error::base commit $base_sha on main has no green check.yml push run"
-            exit 1
-          fi
-          echo "Verified tag $TAG on base $base_sha ($green green check.yml push run(s) on main)."
+          python3 .github/scripts/release.py verify-tag --tag "$TAG" --repo "$REPO"
 
   build:
     runs-on: ${{ matrix.runner }}
@@ -179,42 +79,28 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if ! printf '%s\n' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
-            echo "::error::tag '$TAG' is not strict semver vX.Y.Z"
-            exit 1
-          fi
           version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           if [ "$TAG" != "v$version" ]; then
             echo "::error::tag $TAG is not v$version, the version in Cargo.toml"
             exit 1
           fi
 
-      - name: Compute third-party release dependency hash
-        id: deps
-        run: echo "hash=$(python3 .github/scripts/release-deps-hash.py)" >> "$GITHUB_OUTPUT"
+      - name: Compute the crate archive cache key
+        id: sources
+        run: echo "key=$(python3 .github/scripts/release.py sources-key)" >> "$GITHUB_OUTPUT"
 
-      # Read-only restore by exact key from refs/heads/main (populated exclusively by
-      # release-cache.yml on main, never on pull requests). Never saves cache.
-      - name: Restore trusted main third-party dependency cache
+      - name: Restore the crate archives main saved
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/${{ matrix.target }}/release/deps
-            target/${{ matrix.target }}/release/build
-            target/${{ matrix.target }}/release/.fingerprint
-            target/release/deps
-            target/release/build
-            target/release/.fingerprint
-          key: v1-release-deps-${{ matrix.target }}-${{ steps.deps.outputs.hash }}
+          path: ~/.cargo/registry/cache
+          key: v1-release-sources-${{ runner.os }}-${{ steps.sources.outputs.key }}
+
+      - name: Check the crate archives against Cargo.lock
+        run: python3 .github/scripts/release.py verify-crates ~/.cargo/registry/cache
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: Build web UI and install Rust toolchain in parallel
         env:
@@ -226,7 +112,7 @@ jobs:
             exit 1
           fi
           (
-            npm --prefix web ci --prefer-offline
+            npm --prefix web ci
             npm --prefix web run build
           ) &
           web_pid=$!

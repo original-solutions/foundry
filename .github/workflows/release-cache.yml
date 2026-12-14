@@ -1,30 +1,24 @@
-# Pre-warms third-party Rust dependency caches for release.yml on refs/heads/main only.
+# Keeps the third-party crate archives (.crate files) Cargo.lock names in refs/heads/main's cache
+# scope, so a release build does not download them. It caches source archives only, never anything
+# compiled: release.yml checks every restored archive against its Cargo.lock checksum
+# (.github/scripts/release.py verify-crates) and compiles every crate itself.
 #
-# Pull requests never trigger this workflow and cannot write to refs/heads/main's cache scope.
-# release.yml restores these caches read-only by exact key (computed by
-# .github/scripts/release-deps-hash.py, which excludes workspace crate versions so release version
-# bumps keep 100% cache hits on third-party crates).
+# The key leaves out the workspace packages' versions (.github/scripts/release.py sources-key), so
+# a version-only release commit restores the cache main saved.
 #
-# Runs only when dependency/toolchain/profile files change on main (exiting in seconds on
-# version-only commits via lookup-only cache hit), or every 5 days to keep caches within GitHub's
-# 7-day retention window.
+# Runs when Cargo.lock changes on main, and every 5 days: GitHub removes a cache nothing has read
+# for 7 days, and the restore step here is a read.
 name: release-cache
 
 on:
   push:
     branches: [main]
     paths:
-      - Cargo.toml
       - Cargo.lock
-      - rust-toolchain.toml
-      - crates/foundryd/Cargo.toml
-      - crates/foundry-holder/Cargo.toml
-      - crates/foundry-proto/Cargo.toml
-      - .github/scripts/release-deps-hash.py
+      - .github/scripts/release.py
       - .github/workflows/release-cache.yml
   schedule:
     - cron: '0 4 */5 * *'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,76 +30,40 @@ concurrency:
 jobs:
   warm-release-cache:
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: aarch64-apple-darwin, runner: macos-15 }
-          - { target: x86_64-apple-darwin, runner: macos-15 }
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+        runner: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - name: Compute third-party release dependency hash
-        id: deps
-        run: echo "hash=$(python3 .github/scripts/release-deps-hash.py)" >> "$GITHUB_OUTPUT"
+      - name: Compute the crate archive cache key
+        id: sources
+        run: echo "key=$(python3 .github/scripts/release.py sources-key)" >> "$GITHUB_OUTPUT"
 
-      - name: Check existing release dependency cache
+      - name: Restore the crate archive cache
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/${{ matrix.target }}/release/deps
-            target/${{ matrix.target }}/release/build
-            target/${{ matrix.target }}/release/.fingerprint
-            target/release/deps
-            target/release/build
-            target/release/.fingerprint
-          key: v1-release-deps-${{ matrix.target }}-${{ steps.deps.outputs.hash }}
-          lookup-only: ${{ github.event_name != 'schedule' }}
+          path: ~/.cargo/registry/cache
+          key: v1-release-sources-${{ runner.os }}-${{ steps.sources.outputs.key }}
 
-      - name: Rust toolchain
+      - name: Download the crate archives
         if: steps.cache.outputs.cache-hit != 'true'
-        env:
-          TARGET: ${{ matrix.target }}
         run: |
           channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$channel" --profile minimal --no-self-update --target "$TARGET"
-          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          RUSTUP_TOOLCHAIN="$channel" cargo fetch --locked
 
-      - name: Build third-party release dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          cargo build --release --locked -p foundryd -p foundry-holder --target "$TARGET"
-          for base in "target/$TARGET/release" "target/release"; do
-            for sub in deps build .fingerprint; do
-              if [ -d "$base/$sub" ]; then
-                find "$base/$sub" -maxdepth 2 -name '*foundry*' -exec rm -rf {} +
-              fi
-            done
-          done
+      - name: Check the crate archives against Cargo.lock
+        run: python3 .github/scripts/release.py verify-crates ~/.cargo/registry/cache
 
-      - name: Save third-party release dependency cache
+      - name: Save the crate archive cache
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/${{ matrix.target }}/release/deps
-            target/${{ matrix.target }}/release/build
-            target/${{ matrix.target }}/release/.fingerprint
-            target/release/deps
-            target/release/build
-            target/release/.fingerprint
-          key: v1-release-deps-${{ matrix.target }}-${{ steps.deps.outputs.hash }}
+          path: ~/.cargo/registry/cache
+          key: v1-release-sources-${{ runner.os }}-${{ steps.sources.outputs.key }}

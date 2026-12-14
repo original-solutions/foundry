@@ -3193,7 +3193,12 @@ mod tests {
         // Every job builds or handles the archives that publish signs, not only publish itself.
         let workflow = include_str!("../../../.github/workflows/release.yml");
 
-        let unpinned: Vec<&str> = workflow
+        assert!(workflow.contains("uses: "));
+        assert_eq!(unpinned_actions(workflow), Vec::<&str>::new());
+    }
+
+    fn unpinned_actions(workflow: &str) -> Vec<&str> {
+        workflow
             .lines()
             .filter_map(|l| {
                 l.trim_start()
@@ -3209,10 +3214,7 @@ mod tests {
                 !reference
                     .is_some_and(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()))
             })
-            .collect();
-
-        assert!(workflow.contains("uses: "));
-        assert_eq!(unpinned, Vec::<&str>::new());
+            .collect()
     }
 
     /// Bytes from hex, for fixtures.
@@ -4072,54 +4074,60 @@ mod tests {
 
     mod release_workflow_optimization {
         use std::fs;
-        use std::path::Path;
-        use std::process::Command;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::{Path, PathBuf};
+        use std::process::{Command, Output};
 
         use serde_yaml_ng::Value;
 
-        fn repo_root() -> std::path::PathBuf {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+        use super::unpinned_actions;
+
+        const RELEASE: &str = include_str!("../../../.github/workflows/release.yml");
+        const RELEASE_CACHE: &str = include_str!("../../../.github/workflows/release-cache.yml");
+        const CRATE_ARCHIVES: &str = "~/.cargo/registry/cache";
+        const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        fn script() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/release.py")
         }
 
-        fn unpinned_actions(workflow: &str) -> Vec<&str> {
-            workflow
-                .lines()
-                .filter_map(|l| {
-                    l.trim_start()
-                        .trim_start_matches("- ")
-                        .strip_prefix("uses: ")
-                })
-                .filter(|action| {
-                    let reference = action
-                        .split_whitespace()
-                        .next()
-                        .and_then(|a| a.split_once('@'))
-                        .map(|(_, r)| r);
-                    !reference
-                        .is_some_and(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+        fn steps(workflow: &str, job: &str) -> Vec<Value> {
+            let tree: Value = serde_yaml_ng::from_str(workflow).unwrap();
+            tree["jobs"][job]["steps"]
+                .as_sequence()
+                .unwrap_or_else(|| panic!("{job} has steps"))
+                .clone()
+        }
+
+        fn cache_steps(steps: &[Value]) -> Vec<(String, String, String)> {
+            steps
+                .iter()
+                .filter_map(|step| {
+                    let uses = step["uses"].as_str()?;
+                    uses.starts_with("actions/cache").then(|| {
+                        (
+                            uses.split('@').next().unwrap().to_string(),
+                            step["with"]["path"].as_str().unwrap().to_string(),
+                            step["with"]["key"].as_str().unwrap().to_string(),
+                        )
+                    })
                 })
                 .collect()
         }
 
         #[test]
         fn every_action_in_release_cache_workflow_is_pinned_to_a_commit() {
-            let path = repo_root().join(".github/workflows/release-cache.yml");
-            let workflow = fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-            assert!(workflow.contains("uses: "));
-            assert_eq!(unpinned_actions(&workflow), Vec::<&str>::new());
+            assert!(RELEASE_CACHE.contains("uses: "));
+            assert_eq!(unpinned_actions(RELEASE_CACHE), Vec::<&str>::new());
         }
 
         #[test]
-        fn release_cache_workflow_only_runs_from_main_and_never_on_pull_requests() {
-            let path = repo_root().join(".github/workflows/release-cache.yml");
-            let workflow = fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-            let tree: Value = serde_yaml_ng::from_str(&workflow).unwrap();
+        fn release_cache_workflow_runs_only_on_main_and_saves_only_crate_archives() {
+            let tree: Value = serde_yaml_ng::from_str(RELEASE_CACHE).unwrap();
             let on = tree["on"].as_mapping().expect("on mapping");
-
-            assert!(on.get(Value::from("pull_request")).is_none());
-            assert!(on.get(Value::from("pull_request_target")).is_none());
+            let mut triggers: Vec<&str> = on.keys().map(|k| k.as_str().unwrap()).collect();
+            triggers.sort_unstable();
+            assert_eq!(triggers, ["push", "schedule"]);
 
             let branches: Vec<&str> = on[Value::from("push")]["branches"]
                 .as_sequence()
@@ -4128,17 +4136,47 @@ mod tests {
                 .map(|v| v.as_str().unwrap())
                 .collect();
             assert_eq!(branches, ["main"]);
-            assert!(workflow.contains("actions/cache/save@"));
-            assert!(workflow.contains(".github/scripts/release-deps-hash.py"));
+
+            let steps = steps(RELEASE_CACHE, "warm-release-cache");
+            let caches = cache_steps(&steps);
+            let kinds: Vec<&str> = caches.iter().map(|(uses, _, _)| uses.as_str()).collect();
+            assert_eq!(kinds, ["actions/cache/restore", "actions/cache/save"]);
+            for (_, path, key) in &caches {
+                assert_eq!(path, CRATE_ARCHIVES);
+                assert_eq!(key, &caches[0].2);
+            }
+
+            let position = |needle: &str| {
+                steps
+                    .iter()
+                    .position(|step| {
+                        step["run"].as_str().is_some_and(|run| run.contains(needle))
+                            || step["uses"]
+                                .as_str()
+                                .is_some_and(|uses| uses.contains(needle))
+                    })
+                    .unwrap_or_else(|| panic!("a step with {needle}"))
+            };
+            assert!(position("cargo fetch --locked") < position("release.py verify-crates"));
+            assert!(position("release.py verify-crates") < position("actions/cache/save"));
+            assert!(
+                steps[position("release.py verify-crates")]
+                    .get("if")
+                    .is_none()
+            );
         }
 
         #[test]
         fn release_workflow_gates_publish_on_verify_release_environment_and_attestations() {
-            let workflow = include_str!("../../../.github/workflows/release.yml");
-            let tree: Value = serde_yaml_ng::from_str(workflow).unwrap();
+            let tree: Value = serde_yaml_ng::from_str(RELEASE).unwrap();
             let jobs = tree["jobs"].as_mapping().expect("jobs mapping");
 
-            assert!(jobs.contains_key(Value::from("verify")));
+            let verify = serde_yaml_ng::to_string(&jobs[Value::from("verify")]).unwrap();
+            assert!(verify.contains("git fetch --no-tags origin main"));
+            assert!(verify.contains(
+                r#"python3 .github/scripts/release.py verify-tag --tag "$TAG" --repo "$REPO""#
+            ));
+
             let publish = &jobs[Value::from("publish")];
             let needs: Vec<&str> = publish["needs"]
                 .as_sequence()
@@ -4169,156 +4207,497 @@ mod tests {
                     "{job_name} inherits top-level read permissions"
                 );
             }
-            assert!(workflow.contains("actions/attest-build-provenance@"));
+            assert!(RELEASE.contains("actions/attest-build-provenance@"));
         }
 
         #[test]
-        fn release_workflow_restores_cache_read_only_and_checks_both_binaries_arch_and_web_embed() {
-            let workflow = include_str!("../../../.github/workflows/release.yml");
+        fn release_build_restores_only_checked_crate_archives_and_writes_no_cache() {
+            let tree: Value = serde_yaml_ng::from_str(RELEASE).unwrap();
+            for (name, job) in tree["jobs"].as_mapping().unwrap() {
+                let name = name.as_str().unwrap();
+                for step in job["steps"].as_sequence().unwrap() {
+                    let uses = step["uses"].as_str().unwrap_or_default();
+                    assert!(
+                        !uses.starts_with("actions/cache") || name == "build",
+                        "{name} uses {uses}"
+                    );
+                    assert!(
+                        step["with"].get("cache").is_none(),
+                        "{name}: {uses} saves a cache when the job ends"
+                    );
+                }
+            }
 
-            assert!(workflow.contains("actions/cache/restore@"));
-            assert!(!workflow.contains("actions/cache/save@"));
-            assert!(!workflow.contains("uses: actions/cache@"));
-            assert!(workflow.contains(".github/scripts/release-deps-hash.py"));
-            assert!(workflow.contains("foundry-holder ${TAG#v}"));
-            assert!(workflow.contains("lipo -archs"));
-            assert!(workflow.contains("file -b"));
-            assert!(workflow.contains("sha256"));
-            assert!(workflow.contains("web/dist/index.html"));
+            let build = steps(RELEASE, "build");
+            let warm = cache_steps(&steps(RELEASE_CACHE, "warm-release-cache"));
+            assert_eq!(
+                cache_steps(&build),
+                [(
+                    "actions/cache/restore".to_string(),
+                    CRATE_ARCHIVES.to_string(),
+                    warm[1].2.clone()
+                )]
+            );
+
+            let position = |needle: &str| {
+                build
+                    .iter()
+                    .position(|step| {
+                        step["run"].as_str().is_some_and(|run| run.contains(needle))
+                            || step["uses"]
+                                .as_str()
+                                .is_some_and(|uses| uses.contains(needle))
+                    })
+                    .unwrap_or_else(|| panic!("a build step with {needle}"))
+            };
+            let check = position(&format!("release.py verify-crates {CRATE_ARCHIVES}"));
+            assert!(position("actions/cache/restore") < check);
+            assert!(check < position("cargo build"));
+            assert!(build[check].get("if").is_none());
         }
 
-        fn run_deps_hash(dir: &Path) -> String {
-            let script = repo_root().join(".github/scripts/release-deps-hash.py");
-            let out = Command::new("python3")
-                .arg(&script)
+        #[test]
+        fn release_build_checks_both_binaries_their_arch_and_the_embedded_web_ui() {
+            assert!(RELEASE.contains("foundry-holder ${TAG#v}"));
+            assert!(RELEASE.contains("lipo -archs"));
+            assert!(RELEASE.contains("file -b"));
+            assert!(RELEASE.contains("sha256"));
+            assert!(RELEASE.contains("web/dist/index.html"));
+        }
+
+        fn run(dir: &Path, args: &[&str]) -> Output {
+            Command::new("python3")
+                .arg(script())
+                .args(args)
                 .current_dir(dir)
                 .output()
-                .expect("python3 runs release-deps-hash.py");
+                .expect("python3 runs release.py")
+        }
+
+        fn sources_key(dir: &Path) -> String {
+            let out = run(dir, &["sources-key"]);
             assert!(
                 out.status.success(),
-                "script failed: {}",
+                "{}",
                 String::from_utf8_lossy(&out.stderr)
             );
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         }
 
         #[test]
-        fn release_deps_hash_ignores_workspace_version_and_tracks_third_party_deps_and_profile() {
-            let root = repo_root();
+        fn the_sources_key_ignores_workspace_versions_and_follows_third_party_packages() {
+            let lock = include_str!("../../../Cargo.lock");
             let dir = tempfile::tempdir().unwrap();
-            for rel in [
-                "Cargo.toml",
-                "Cargo.lock",
-                "rust-toolchain.toml",
-                "crates/foundryd/Cargo.toml",
-                "crates/foundry-holder/Cargo.toml",
-                "crates/foundry-proto/Cargo.toml",
-            ] {
-                let dst = dir.path().join(rel);
-                fs::create_dir_all(dst.parent().unwrap()).unwrap();
-                fs::copy(root.join(rel), dst).unwrap();
-            }
+            let write = |text: &str| fs::write(dir.path().join("Cargo.lock"), text).unwrap();
 
-            let base = run_deps_hash(dir.path());
-            assert_eq!(base.len(), 32, "expected 32-char hex digest, got {base:?}");
+            write(lock);
+            let base = sources_key(dir.path());
+            assert_eq!(base.len(), 32);
             assert!(base.bytes().all(|b| b.is_ascii_hexdigit()));
 
-            let cargo = fs::read_to_string(dir.path().join("Cargo.toml")).unwrap();
-            let lock = fs::read_to_string(dir.path().join("Cargo.lock")).unwrap();
-            let current_ver = env!("CARGO_PKG_VERSION");
-            let bumped_ver = "99.88.77";
+            let version = format!("\nversion = \"{}\"\n", env!("CARGO_PKG_VERSION"));
+            let bumped: Vec<String> = lock
+                .split("[[package]]\n")
+                .map(|block| {
+                    if block.contains("\nsource = ") {
+                        block.to_string()
+                    } else {
+                        block.replace(&version, "\nversion = \"99.88.77\"\n")
+                    }
+                })
+                .collect();
+            let bumped = bumped.join("[[package]]\n");
+            assert_ne!(bumped, lock);
+            write(&bumped);
+            assert_eq!(sources_key(dir.path()), base);
 
+            let changed = lock.replacen("\nchecksum = \"", "\nchecksum = \"0", 1);
+            assert_ne!(changed, lock);
+            write(&changed);
+            assert_ne!(sources_key(dir.path()), base);
+        }
+
+        fn crate_cache(lock_checksum: &str) -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
             fs::write(
-                dir.path().join("Cargo.toml"),
-                cargo.replacen(
-                    &format!("version = \"{current_ver}\""),
-                    &format!("version = \"{bumped_ver}\""),
-                    1,
+                dir.path().join("Cargo.lock"),
+                format!(
+                    "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{lock_checksum}\"\n\n[[package]]\nname = \"foundryd\"\nversion = \"1.2.3\"\n"
                 ),
             )
             .unwrap();
-            let mut bumped_lock = String::new();
-            let mut in_workspace_pkg = false;
-            for line in lock.lines() {
-                if line == "[[package]]" {
-                    in_workspace_pkg = false;
-                }
-                if matches!(
-                    line,
-                    "name = \"foundryd\""
-                        | "name = \"foundry-holder\""
-                        | "name = \"foundry-proto\""
-                        | "name = \"foundry-fake-agent\""
-                ) {
-                    in_workspace_pkg = true;
-                }
-                if in_workspace_pkg && line == format!("version = \"{current_ver}\"") {
-                    bumped_lock.push_str(&format!("version = \"{bumped_ver}\"\n"));
-                } else {
-                    bumped_lock.push_str(line);
-                    bumped_lock.push('\n');
+            let index = dir.path().join("cache/index.crates.io-1949cf8c6b5b557f");
+            fs::create_dir_all(&index).unwrap();
+            fs::write(index.join("dep-0.1.0.crate"), "abc").unwrap();
+            (dir, index)
+        }
+
+        fn verify_crates(dir: &Path) -> (bool, String) {
+            let out = run(dir, &["verify-crates", "cache"]);
+            (
+                out.status.success(),
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+            )
+        }
+
+        #[test]
+        fn verify_crates_passes_archives_that_match_cargo_lock_and_ignores_unlocked_ones() {
+            let (dir, index) = crate_cache(ABC_SHA256);
+            fs::write(index.join("other-9.9.9.crate"), "anything").unwrap();
+
+            let (ok, said) = verify_crates(dir.path());
+
+            assert!(ok, "{said}");
+            assert!(said.contains("Verified 1 crate archive(s)"), "{said}");
+        }
+
+        #[test]
+        fn verify_crates_passes_a_cache_directory_that_does_not_exist() {
+            let (dir, _) = crate_cache(ABC_SHA256);
+            fs::remove_dir_all(dir.path().join("cache")).unwrap();
+
+            let (ok, said) = verify_crates(dir.path());
+
+            assert!(ok, "{said}");
+            assert!(said.contains("Verified 0 crate archive(s)"), "{said}");
+        }
+
+        #[test]
+        fn verify_crates_refuses_an_archive_whose_bytes_are_not_the_ones_cargo_lock_names() {
+            let (dir, index) = crate_cache(ABC_SHA256);
+            fs::write(index.join("dep-0.1.0.crate"), "abd").unwrap();
+
+            let (ok, said) = verify_crates(dir.path());
+
+            assert!(!ok);
+            assert!(said.contains("dep-0.1.0.crate has sha256"), "{said}");
+            assert!(said.contains(ABC_SHA256), "{said}");
+        }
+
+        #[test]
+        fn verify_crates_refuses_a_symlink_in_place_of_a_file_or_a_directory() {
+            let (dir, index) = crate_cache(ABC_SHA256);
+            std::os::unix::fs::symlink(index.join("dep-0.1.0.crate"), index.join("link.crate"))
+                .unwrap();
+            let (ok, said) = verify_crates(dir.path());
+            assert!(!ok);
+            assert!(said.contains("link.crate is a symlink"), "{said}");
+
+            fs::remove_file(index.join("link.crate")).unwrap();
+            std::os::unix::fs::symlink(&index, dir.path().join("cache/elsewhere")).unwrap();
+            let (ok, said) = verify_crates(dir.path());
+            assert!(!ok);
+            assert!(said.contains("elsewhere is a symlink"), "{said}");
+        }
+
+        const KEY_LINE: &str = "const RELEASE_KEY_HEX: &str = \"1111111111111111111111111111111111111111111111111111111111111111\";\n";
+
+        fn cargo_toml(version: &str) -> String {
+            format!(
+                "[workspace]\nmembers = [\"crates/foundryd\"]\n\n[workspace.package]\nversion = \"{version}\"\nedition = \"2024\"\n\n[workspace.dependencies]\ndep = \"0.1.0\"\n\n[profile.release]\nopt-level = 3\n"
+            )
+        }
+
+        fn cargo_lock(version: &str) -> String {
+            format!(
+                "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{ABC_SHA256}\"\n\n[[package]]\nname = \"foundry-holder\"\nversion = \"{version}\"\n\n[[package]]\nname = \"foundryd\"\nversion = \"{version}\"\ndependencies = [\n \"dep\",\n]\n"
+            )
+        }
+
+        struct Tagged {
+            dir: tempfile::TempDir,
+            main: String,
+        }
+
+        struct Verdict {
+            ok: bool,
+            said: String,
+            gh: String,
+        }
+
+        impl Tagged {
+            fn on_main_at(version: &str) -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let mut repo = Tagged {
+                    dir,
+                    main: String::new(),
+                };
+                repo.git(&["init", "-q", "-b", "main"]);
+                repo.write("Cargo.toml", &cargo_toml(version));
+                repo.write("Cargo.lock", &cargo_lock(version));
+                repo.write("crates/foundryd/src/update.rs", KEY_LINE);
+                repo.write("crates/foundryd/src/main.rs", "fn main() {}\n");
+                repo.main = repo.commit();
+                repo.main_is(&repo.main.clone());
+                repo.git(&["checkout", "-q", "--detach"]);
+                repo
+            }
+
+            fn git(&self, args: &[&str]) -> String {
+                let out = Command::new("git")
+                    .args([
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@example.com",
+                        "-c",
+                        "commit.gpgsign=false",
+                    ])
+                    .args(args)
+                    .current_dir(self.dir.path())
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .output()
+                    .expect("git runs");
+                assert!(
+                    out.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                String::from_utf8(out.stdout).unwrap().trim().to_string()
+            }
+
+            fn write(&self, rel: &str, text: &str) {
+                let path = self.dir.path().join(rel);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+
+            fn commit(&self) -> String {
+                self.git(&["add", "-A"]);
+                self.git(&["commit", "-q", "-m", "c"]);
+                self.git(&["rev-parse", "HEAD"])
+            }
+
+            fn main_is(&self, sha: &str) {
+                self.git(&["update-ref", "refs/remotes/origin/main", sha]);
+            }
+
+            fn bump_to(&self, version: &str) {
+                self.write("Cargo.toml", &cargo_toml(version));
+                self.write("Cargo.lock", &cargo_lock(version));
+            }
+
+            fn verify(&self, tag: &str) -> Verdict {
+                self.verify_with(tag, "1", "1")
+            }
+
+            fn verify_with(&self, tag: &str, release_view_exit: &str, green_runs: &str) -> Verdict {
+                let bin = self.dir.path().join(".git/fake-bin");
+                let log = self.dir.path().join(".git/gh.log");
+                fs::create_dir_all(&bin).unwrap();
+                let _ = fs::remove_file(&log);
+                fs::write(
+                    bin.join("gh"),
+                    "#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\ncase \"$1\" in\n  release) exit \"$GH_RELEASE_VIEW_EXIT\" ;;\n  api) echo \"$GH_GREEN_RUNS\" ;;\nesac\n",
+                )
+                .unwrap();
+                fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+                let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+                let out = Command::new("python3")
+                    .arg(script())
+                    .args(["verify-tag", "--tag", tag, "--repo", "o/r"])
+                    .current_dir(self.dir.path())
+                    .env("PATH", path)
+                    .env("GH_LOG", &log)
+                    .env("GH_RELEASE_VIEW_EXIT", release_view_exit)
+                    .env("GH_GREEN_RUNS", green_runs)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .output()
+                    .expect("python3 runs release.py");
+                Verdict {
+                    ok: out.status.success(),
+                    said: format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    ),
+                    gh: fs::read_to_string(&log).unwrap_or_default(),
                 }
             }
-            fs::write(dir.path().join("Cargo.lock"), bumped_lock).unwrap();
-            assert_eq!(
-                run_deps_hash(dir.path()),
-                base,
-                "workspace version bump must not invalidate third-party deps cache"
+        }
+
+        fn refused(verdict: &Verdict, why: &str) {
+            assert!(!verdict.ok, "passed: {}", verdict.said);
+            assert!(verdict.said.contains(why), "{}", verdict.said);
+        }
+
+        #[test]
+        fn verify_tag_passes_a_tag_on_main_and_asks_for_that_commits_green_run() {
+            let repo = Tagged::on_main_at("1.2.3");
+
+            let verdict = repo.verify("v1.2.3");
+
+            assert!(verdict.ok, "{}", verdict.said);
+            assert!(verdict.gh.contains("release view v1.2.3 --repo o/r"));
+            assert!(
+                verdict.gh.contains(&format!(
+                    "repos/o/r/actions/workflows/check.yml/runs?branch=main&event=push&head_sha={}&status=completed",
+                    repo.main
+                )),
+                "{}",
+                verdict.gh
+            );
+        }
+
+        #[test]
+        fn verify_tag_passes_a_version_only_child_of_main_and_asks_for_the_parents_green_run() {
+            let repo = Tagged::on_main_at("1.2.3");
+            repo.bump_to("1.2.4");
+            let head = repo.commit();
+
+            let verdict = repo.verify("v1.2.4");
+
+            assert!(verdict.ok, "{}", verdict.said);
+            assert!(
+                verdict.gh.contains(&format!("head_sha={}&", repo.main)),
+                "{}",
+                verdict.gh
+            );
+            assert!(!verdict.gh.contains(&head), "{}", verdict.gh);
+        }
+
+        #[test]
+        fn verify_tag_refuses_a_tag_that_is_not_strict_semver_or_not_the_cargo_version() {
+            let repo = Tagged::on_main_at("1.2.3");
+
+            for tag in ["1.2.3", "v1.2", "v1.2.3-rc1", "v01.2.3", "v1.2.3\n"] {
+                refused(&repo.verify(tag), "is not strict semver vX.Y.Z");
+            }
+            refused(
+                &repo.verify("v1.2.4"),
+                "tag v1.2.4 does not match Cargo.toml version '1.2.3'",
+            );
+        }
+
+        #[test]
+        fn verify_tag_refuses_a_cargo_lock_whose_workspace_version_is_not_the_tags() {
+            let repo = Tagged::on_main_at("1.2.3");
+            repo.write("Cargo.toml", &cargo_toml("1.2.4"));
+            repo.commit();
+
+            refused(
+                &repo.verify("v1.2.4"),
+                "Cargo.lock package foundry-holder has version '1.2.3', expected '1.2.4'",
+            );
+        }
+
+        #[test]
+        fn verify_tag_refuses_a_tag_that_already_has_a_release_or_whose_base_has_no_green_run() {
+            let repo = Tagged::on_main_at("1.2.3");
+
+            refused(
+                &repo.verify_with("v1.2.3", "0", "1"),
+                "a GitHub Release already exists for tag v1.2.3",
+            );
+            for green in ["0", "", "not a number"] {
+                refused(
+                    &repo.verify_with("v1.2.3", "1", green),
+                    "has no green check.yml push run",
+                );
+            }
+        }
+
+        #[test]
+        fn verify_tag_refuses_a_child_of_main_that_changes_more_than_the_versions() {
+            let lock = cargo_lock("1.2.4");
+            let toml = cargo_toml("1.2.4");
+            let cases = [
+                (
+                    "Cargo.lock",
+                    lock.replace("version = \"0.1.0\"", "version = \"0.1.1\""),
+                    "Cargo.lock diff modifies third-party dependencies",
+                ),
+                (
+                    "Cargo.lock",
+                    lock.replace(" \"dep\",\n", " \"dep\",\n \"foundry-holder\",\n"),
+                    "Cargo.lock workspace package foundryd changed more than version",
+                ),
+                (
+                    "Cargo.lock",
+                    format!("{lock}\n[[package]]\nname = \"zz\"\nversion = \"1.2.4\"\n"),
+                    "Cargo.lock diff changes the workspace packages",
+                ),
+                (
+                    "Cargo.toml",
+                    toml.replace("opt-level = 3", "opt-level = 0"),
+                    "Cargo.toml diff changes more than [workspace.package].version",
+                ),
+                (
+                    "Cargo.toml",
+                    toml.replace("dep = \"0.1.0\"", "dep = \"0.1.1\""),
+                    "Cargo.toml diff changes more than [workspace.package].version",
+                ),
+                (
+                    "crates/foundryd/src/main.rs",
+                    "fn main() { loop {} }\n".to_string(),
+                    "changed files other than Cargo.toml and Cargo.lock",
+                ),
+            ];
+
+            for (file, text, why) in cases {
+                assert_ne!(text, lock);
+                assert_ne!(text, toml);
+                let repo = Tagged::on_main_at("1.2.3");
+                repo.bump_to("1.2.4");
+                repo.write(file, &text);
+                repo.commit();
+
+                refused(&repo.verify("v1.2.4"), why);
+            }
+        }
+
+        #[test]
+        fn verify_tag_refuses_a_merge_commit_and_a_child_whose_parent_is_not_on_main() {
+            let repo = Tagged::on_main_at("1.2.3");
+            repo.bump_to("1.2.4");
+            let child = repo.commit();
+            let merge = repo.git(&[
+                "commit-tree",
+                "HEAD^{tree}",
+                "-p",
+                &repo.main,
+                "-p",
+                &child,
+                "-m",
+                "merge",
+            ]);
+            repo.git(&["checkout", "-q", "--detach", &merge]);
+            refused(
+                &repo.verify("v1.2.4"),
+                "is not on main and is not a single-parent child of main",
             );
 
-            fs::write(
-                dir.path().join("Cargo.toml"),
-                format!("{cargo}\nopt-level = 3\n"),
-            )
-            .unwrap();
-            assert_ne!(
-                run_deps_hash(dir.path()),
-                base,
-                "Cargo.toml profile/deps change must bust the cache"
+            repo.git(&["checkout", "-q", "--detach", &child]);
+            repo.bump_to("1.2.5");
+            repo.commit();
+            refused(
+                &repo.verify("v1.2.5"),
+                &format!("tagged commit parent {child} is not an ancestor of origin/main"),
             );
-            fs::write(dir.path().join("Cargo.toml"), &cargo).unwrap();
-            fs::write(dir.path().join("Cargo.lock"), &lock).unwrap();
+        }
 
-            fs::write(
-                dir.path().join("rust-toolchain.toml"),
-                fs::read_to_string(dir.path().join("rust-toolchain.toml"))
-                    .unwrap()
-                    .replace("1.99.1", "1.99.2"),
-            )
-            .unwrap();
-            assert_ne!(
-                run_deps_hash(dir.path()),
-                base,
-                "rust-toolchain.toml change must bust the cache"
-            );
-            fs::copy(
-                root.join("rust-toolchain.toml"),
-                dir.path().join("rust-toolchain.toml"),
-            )
-            .unwrap();
+        #[test]
+        fn verify_tag_refuses_a_release_key_that_is_not_the_one_on_main() {
+            let repo = Tagged::on_main_at("1.2.3");
+            let tagged = repo.main.clone();
+            repo.write("crates/foundryd/src/update.rs", &KEY_LINE.replace('1', "2"));
+            let rotated = repo.commit();
+            repo.main_is(&rotated);
+            repo.git(&["checkout", "-q", "--detach", &tagged]);
 
-            let changed_lock = lock.replacen("version = \"0.8.9\"", "version = \"0.8.10\"", 1);
-            assert_ne!(changed_lock, lock);
-            fs::write(dir.path().join("Cargo.lock"), changed_lock).unwrap();
-            assert_ne!(
-                run_deps_hash(dir.path()),
-                base,
-                "third-party Cargo.lock change must bust the cache"
+            refused(
+                &repo.verify("v1.2.3"),
+                "RELEASE_KEY_HEX on tag does not match origin/main",
             );
-            fs::write(dir.path().join("Cargo.lock"), &lock).unwrap();
 
-            let foundryd_toml =
-                fs::read_to_string(dir.path().join("crates/foundryd/Cargo.toml")).unwrap();
-            fs::write(
-                dir.path().join("crates/foundryd/Cargo.toml"),
-                format!("{foundryd_toml}\n# feature tweak\n"),
-            )
-            .unwrap();
-            assert_ne!(
-                run_deps_hash(dir.path()),
-                base,
-                "crate Cargo.toml change must bust the cache"
-            );
+            repo.git(&["checkout", "-q", "--detach", &rotated]);
+            assert!(repo.verify("v1.2.3").ok);
         }
     }
 }
