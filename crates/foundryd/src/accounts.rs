@@ -2349,20 +2349,20 @@ mod tests {
             }
         }
 
-        fn unchecked() -> Outcome {
+        pub(super) fn unchecked() -> Outcome {
             Outcome::Failed {
                 reason: LoggedOut::Unchecked.said().into(),
             }
         }
 
-        async fn removed_here(rig: &Rig, email: &str) -> AccountId {
+        pub(super) async fn removed_here(rig: &Rig, email: &str) -> AccountId {
             let old = AccountId::random();
             rig.write(rig.kept(old, email, true));
             listed_then_removed(rig, email).await;
             old
         }
 
-        fn still_removed(rig: &Rig, old: AccountId) {
+        pub(super) fn still_removed(rig: &Rig, old: AccountId) {
             assert_eq!(rig.removed(), vec![identity("a@example.com")]);
             let records = rig.records();
             assert_eq!(records.len(), 1, "{records:?}");
@@ -2498,7 +2498,7 @@ mod tests {
             }
         }
 
-        fn re_removal(rig: &Rig, old: AccountId) -> PathBuf {
+        pub(super) fn re_removal(rig: &Rig, old: AccountId) -> PathBuf {
             rig.accounts().join(old.to_string()).join(REMOVING)
         }
 
@@ -2930,6 +2930,107 @@ mod tests {
             .await;
             until("the keeper clears what it sent", || !owing.exists()).await;
             keeper.abort();
+        }
+    }
+
+    mod un_remove_retried {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::re_add_off_the_lock::{re_removal, removed_here, still_removed, unchecked};
+        use super::sign_in_hardening::quick;
+        use super::*;
+        use crate::coordinator::CoordinatorError;
+
+        struct LandedThenOlder {
+            coordinator: Arc<Coordinator>,
+            tries: AtomicUsize,
+        }
+
+        impl Orders for LandedThenOlder {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
+                        if self.tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                            self.coordinator.edit(edit).await.unwrap();
+                            return Err(CoordinatorError::NoAnswer {
+                                acting: MachineId::random(),
+                            });
+                        }
+                        return Err(CoordinatorError::Older {
+                            acting: MachineId::random(),
+                            speaks: 1,
+                        });
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn an_un_remove_that_landed_unanswered_then_was_answered_older_leaves_a_re_removal_owed()
+         {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let answers = Arc::new(LandedThenOlder {
+                coordinator: rig.coordinator.clone(),
+                tries: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = answers.clone();
+            rig.rebuilt(orders, quick());
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(answers.tries.load(Ordering::SeqCst), 2);
+            assert!(rig.removed().is_empty());
+            let owed = re_removal(&rig, old);
+            assert!(owed.exists());
+            let orders: Arc<dyn Orders> = rig.coordinator.clone();
+            rig.rebuilt(orders, quick());
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until(
+                "the keeper puts the identity back in the removed set",
+                || rig.removed() == vec![identity("a@example.com")],
+            )
+            .await;
+            until("the keeper clears what it sent", || !owed.exists()).await;
+            keeper.abort();
+            still_removed(&rig, old);
+        }
+
+        struct Counted {
+            coordinator: Arc<Coordinator>,
+            removals: AtomicUsize,
+        }
+
+        impl Orders for Counted {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if matches!(edit, Edit::RemoveAccount { .. }) {
+                        self.removals.fetch_add(1, Ordering::SeqCst);
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn a_re_add_whose_re_removal_cannot_be_recorded_sends_nothing_and_stays_removed() {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            std::fs::create_dir(re_removal(&rig, old)).unwrap();
+            let counted = Arc::new(Counted {
+                coordinator: rig.coordinator.clone(),
+                removals: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = counted.clone();
+            rig.rebuilt(orders, quick());
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(counted.removals.load(Ordering::SeqCst), 0);
+            still_removed(&rig, old);
         }
     }
 }
