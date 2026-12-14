@@ -1324,27 +1324,26 @@ describe("Resume beside Clear", () => {
     deleted: false,
     body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: null, since: extra.since ?? Date.now(), conversation: extra.conversation ?? "c1" },
   });
-  const ended = (session: AnyRecord) => {
+  const ended = async (session: AnyRecord) => {
     const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "exited"), session];
     const state = { ...emptyState, synced: true, records };
-    const client = new QueryClient();
-    render(
+    const view = await renderApp(
       withFleet(
-        <QueryClientProvider client={client}>
-          <TerminalActions machines={fleet(records, settings(), {}, [ME])} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
-            <TerminalPane id="t1" running={false} name="opus" here />
-          </TerminalActions>
-        </QueryClientProvider>,
+        <TerminalActions machines={fleet(records, settings(), {}, [ME])} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running={false} name="opus" here />
+        </TerminalActions>,
         { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
       ),
+      "/terminals/t1",
     );
     const socket = FakeSocket.last();
     act(() => socket.open());
     act(() => socket.end(1000, "exited"));
+    return view;
   };
 
-  it("offers Resume beside Clear on an ended session's terminal that is still there", () => {
-    ended(talked("finished"));
+  it("offers Resume beside Clear on an ended session's terminal that is still there", async () => {
+    await ended(talked("finished"));
     expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
     expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
   });
@@ -1353,9 +1352,31 @@ describe("Resume beside Clear", () => {
     ["has no conversation", talked("finished", { conversation: "" })],
     ["is past its 7 days", talked("finished", { since: Date.now() - 8 * 24 * 60 * 60 * 1000 })],
     ["has not ended", talked("working")],
-  ])("offers no Resume when the session %s", (_, session) => {
-    ended(session);
+  ])("offers no Resume when the session %s", async (_, session) => {
+    await ended(session);
     expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("asks the owner to unsettle it and opens the new terminal at its own URL", async () => {
+    vi.useRealTimers();
+    const { reads } = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(200, { terminal: "t9" }) });
+    const { router } = await ended(talked("finished"));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t9"));
+    expect(reads.filter((r) => r.url.endsWith("/unsettle"))).toEqual([{ url: "/api/sessions/s1/unsettle", method: "POST", body: undefined }]);
+  });
+
+  it.each([
+    [404, "no resumable session s1 on this machine"],
+    [409, "The branch auth-fix is checked out in another worktree"],
+  ])("shows the reason of a %i beside Clear and stays on the terminal", async (status, reason) => {
+    vi.useRealTimers();
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(status, { error: reason }) });
+    const { router } = await ended(talked("finished"));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(reason);
+    expect(router.state.location.pathname).toBe("/terminals/t1");
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
   });
 });
