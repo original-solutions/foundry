@@ -15236,6 +15236,25 @@ mod review_session {
             }
 
             #[test]
+            fn an_unchanged_head_after_an_unshown_pass_sends_back_the_open_round_github_shows() {
+                let mut flow = Flow::ci();
+                refused_round_2(&mut flow, |flow| {
+                    let head = flow.head.clone();
+                    flow.posts_round(BOT, "open", 3, &head);
+                });
+                begin(&mut flow);
+                let head = flow.head.clone();
+                let state = format!("review-gate-state: round 2 head {head} settled 0\n");
+                let step = flow.finishes_exact(
+                    ReviewState::Done,
+                    Some(tail(&head, 14, "open", 2, (1, 0), &state)),
+                );
+                assert_eq!(step, sent_back_at(2), "{:?}", flow.rig.steps(&flow.run));
+                assert!(!has_step(&flow.rig, &flow.run, "stuck-stop "));
+                assert!(flow.hub.lock().pulls[&12].draft);
+            }
+
+            #[test]
             fn a_round_after_an_unshown_pass_that_names_neither_saved_round_is_stuck() {
                 let mut flow = Flow::ci();
                 refused_round_2(&mut flow, |_| {});

@@ -712,7 +712,9 @@ impl Gate<'_, '_> {
                     if saved.status == "open"
                         && saved.head.eq_ignore_ascii_case(&req.sha)
                         && !log.saved.iter().any(|round| {
-                            round.k != req.k && round.saved.head.eq_ignore_ascii_case(&req.sha)
+                            round.k != req.k
+                                && round.saved.head.eq_ignore_ascii_case(&req.sha)
+                                && !unshown_pass(&log, round)
                         }) =>
                 {
                     Outcome::Findings {
