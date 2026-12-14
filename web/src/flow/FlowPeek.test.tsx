@@ -394,6 +394,31 @@ describe("flow peek workspace", () => {
   });
 });
 
+describe("flow peek manual pull request and empty workspace", () => {
+  it("links a manual card's pull request in its header", async () => {
+    const { drawer } = await peek(placed({ column: "merge", workspaces: [{ workspace: view({ branch: "fac/1270-1" }), machine: studio }], prUrl: "https://github.com/o/r/pull/1441" }));
+    const pr = within(drawer).getByRole("link", { name: "PR #1441" });
+    expect(pr.getAttribute("href")).toBe("https://github.com/o/r/pull/1441");
+    expect(pr.className).toContain("text-(--flow-ok)");
+  });
+
+  it("says No terminals in this workspace, as the no-workspace line looks, for a workspace with no terminal rows", async () => {
+    await peek(placed({ column: "merge", terminals: [], lead: undefined }));
+    const line = screen.getByText("No terminals in this workspace");
+    expect(line.tagName).toBe("P");
+    expect(line.className).toBe("text-xs text-(--flow-dim)");
+    expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
+    expect(screen.queryByTestId("pane")).toBeNull();
+    expect(screen.queryByText("No workspace on this fleet")).toBeNull();
+  });
+
+  it("does not say No terminals in this workspace while the workspace has a terminal row", async () => {
+    await peek(placed({ terminals: [shellRow("running")], lead: undefined }));
+    expect(rows()).toHaveLength(1);
+    expect(screen.queryByText("No terminals in this workspace")).toBeNull();
+  });
+});
+
 describe("flow peek changes", () => {
   const changes: Changes = {
     base: "main",

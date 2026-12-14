@@ -254,11 +254,6 @@ describe("flow card head", () => {
     expect(pr.className).toContain("hover:underline");
   });
 
-  it("shows no PR link on a manual card, even with an open pull request", () => {
-    const card = show(placed({ column: "merge", prUrl: "https://github.com/o/r/pull/77" }));
-    expect(within(card).queryByText("PR #77")).toBeNull();
-  });
-
   it("shows only the chip on a manual card whose branch names no issue", () => {
     const card = show(placed({ workspaces: [{ workspace: view(), machine: studio }] }));
     expect(within(card).queryByRole("link")).toBeNull();
@@ -278,6 +273,40 @@ describe("flow card head", () => {
     const card = show(placed({ workspaces: [{ workspace: view({ branch: "t3/1262" }), machine: studio }] }), { projects: local });
     expect(within(card).queryByRole("link")).toBeNull();
     expect(within(card).getByText("#1262").tagName).toBe("SPAN");
+  });
+});
+
+describe("flow card manual pull request", () => {
+  const manual = (extra: Partial<Placed> = {}) => placed({ column: "merge", workspaces: [{ workspace: view({ branch: "fac/1270-1" }), machine: studio }], ...extra });
+
+  it("links a manual card's pull request in ok, in a new tab, underlined on hover only, after its issue as on a run card", () => {
+    const card = show(manual({ prUrl: "https://github.com/o/r/pull/1441" }));
+    const pr = within(card).getByRole("link", { name: "PR #1441" });
+    expect(pr.getAttribute("href")).toBe("https://github.com/o/r/pull/1441");
+    expect(pr.getAttribute("target")).toBe("_blank");
+    expect(pr.getAttribute("rel")).toBe("noreferrer");
+    for (const c of ["font-flow-mono", "text-[11px]", "text-(--flow-ok)", "hover:underline"]) expect(pr.className).toContain(c);
+    expect(within(card).getAllByRole("link").map((l) => l.textContent)).toEqual(["#1270", "PR #1441"]);
+  });
+
+  it("draws a manual card's pull request link with the same markup as a run card's", () => {
+    const url = "https://github.com/o/r/pull/77";
+    const run = within(show(runCard(liveRun({ title: "Fix login", pr_url: url }), "merge", { prUrl: url }))).getByRole("link", { name: "PR #77" }).outerHTML;
+    cleanup();
+    const own = within(show(manual({ prUrl: url }))).getByRole("link", { name: "PR #77" }).outerHTML;
+    expect(own).toBe(run);
+  });
+
+  it("shows no pull request link on a manual card with no pull request", () => {
+    const card = show(manual());
+    expect(within(card).queryByText(/^PR #/)).toBeNull();
+    expect(within(card).getAllByRole("link").map((l) => l.textContent)).toEqual(["#1270"]);
+  });
+
+  it("still says the PR read failed on a manual card whose pull request read failed", () => {
+    const card = show(manual({ prReadFailed: true }));
+    expect(within(card).getByText("PR read failed").className).toContain("text-(--flow-warn)");
+    expect(within(card).queryByText(/^PR #/)).toBeNull();
   });
 });
 
