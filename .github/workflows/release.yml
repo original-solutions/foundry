@@ -2,21 +2,29 @@
 # each holding foundryd and foundry-holder at its top level, and beside each one an Ed25519
 # signature (.sig) that the updater checks before it unpacks anything (crates/foundryd/src/update.rs).
 #
-# The publish job is the only job here that reads RELEASE_SIGNING_KEY. It publishes nothing unless
-# the public key of that secret equals RELEASE_KEY in update.rs and every signature verifies against
-# RELEASE_KEY. Any workflow pushed to this repository could read a repository secret, so the key is
-# only as safe as push access to the repository.
+# What this workflow checks before it publishes:
+# - verify runs beside build, and publish needs both. It runs .github/scripts/release.py verify-tag:
+#   the tag is strict vX.Y.Z and equals the version in Cargo.toml and of every workspace package in
+#   Cargo.lock, has no release yet, and sits on main or is a single-parent child of a commit on main
+#   that changes only those versions. That commit on main has a green check.yml push run, and
+#   RELEASE_KEY_HEX is the one on main.
+# - Each build job checks foundryd --version and foundry-holder --version, both binaries' target
+#   architecture and executable bits, and that foundryd embeds the web UI it just built, and records
+#   the archive's SHA-256 digest.
+# - A build job restores no cache and writes none, so nothing another workflow run left behind
+#   reaches a release. actions/cache unpacks an entry wherever its paths say, so even a cache of
+#   crate archives could plant a file cargo reads.
+# - publish is the only job in the release environment, the only job with write permissions, and
+#   the only job that reads RELEASE_SIGNING_KEY. It checks every archive's SHA-256 digest, checks
+#   that RELEASE_SIGNING_KEY's public key equals RELEASE_KEY in update.rs, signs and verifies every
+#   archive, attaches SLSA build provenance attestations, and creates the GitHub Release, which
+#   fails if one already exists for the tag.
+# - Every action in every job is pinned to a 40-character commit SHA.
 #
-# Every action in every job is pinned to a commit, not a tag. The publish job signs the archives the
-# other jobs built and uploaded, so an action moved under its tag in any job could change what gets
-# signed.
-#
-# The publish job creates the release and fails when one already exists for the tag, so a release's
-# assets are never replaced: a daemon that read a new archive beside an old signature would refuse a
-# good tag. A release that needs new binaries ships under a new tag. Push the tag; do not make the
-# release in the GitHub UI first.
-#
-# Release builds use no cache, so nothing a pull request's run left behind reaches a release.
+# What it does not guard against: push access. GitHub runs the release.yml of the tagged commit, so
+# a tag pushed with an edited workflow skips any check above, verify included. RELEASE_SIGNING_KEY
+# is a repository secret, which any workflow pushed to this repository can read, and the release
+# environment has no required reviewers. The checks catch mistakes, not someone who can push.
 name: release
 
 on:
@@ -31,82 +39,156 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One runner per target, all at the same time. Each target builds on its own platform except
-  # x86_64-macos, which builds on Apple silicon and runs there under Rosetta. Each job checks the tag
-  # before it builds, and that the foundryd it built prints the tag's version, so a daemon never
-  # refuses a release for its version. The repository is public, so runner minutes cost nothing;
-  # the free plan's five macOS runners are shared with check.yml's macos-check job.
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag, main ancestry, diff scope, and green check.yml
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git fetch --no-tags origin main
+          python3 .github/scripts/release.py verify-tag --tag "$TAG" --repo "$REPO"
+
   build:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, name: aarch64-macos, runner: macos-15 }
-          - { target: x86_64-apple-darwin, name: x86_64-macos, runner: macos-15 }
-          - { target: x86_64-unknown-linux-gnu, name: x86_64-linux, runner: ubuntu-24.04 }
-          - { target: aarch64-unknown-linux-gnu, name: aarch64-linux, runner: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, name: aarch64-macos, runner: macos-15, arch: arm64 }
+          - { target: x86_64-apple-darwin, name: x86_64-macos, runner: macos-15, arch: x86_64 }
+          - { target: x86_64-unknown-linux-gnu, name: x86_64-linux, runner: ubuntu-24.04, arch: x86-64 }
+          - { target: aarch64-unknown-linux-gnu, name: aarch64-linux, runner: ubuntu-24.04-arm, arch: aarch64 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: The tag is v followed by foundryd's version
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::tag $TAG is not v$version, the version in Cargo.toml"
-            exit 1
-          fi
-
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
 
-      - name: npm --prefix web ci
-        run: npm --prefix web ci
-      - name: npm --prefix web run build
-        run: npm --prefix web run build
-
-      - name: Rust toolchain
+      - name: Build web UI and install Rust toolchain in parallel
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "::error::rust-toolchain.toml has no channel line"
+            exit 1
+          fi
+          (
+            npm --prefix web ci
+            npm --prefix web run build
+          ) &
+          web_pid=$!
 
-      - name: Build, check and pack
+          rustup toolchain install "$channel" --profile minimal --no-self-update --target "$TARGET"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+          wait "$web_pid"
+
+          if [ ! -s web/dist/index.html ]; then
+            echo "::error::web/dist/index.html is missing or empty after web build"
+            exit 1
+          fi
+          script=$(sed -n 's/.*src="\/\(assets\/[^"]*\)".*/\1/p' web/dist/index.html | head -n 1)
+          if [ -z "$script" ] || [ ! -s "web/dist/$script" ]; then
+            echo "::error::web/dist/index.html does not reference a built assets/*.js bundle"
+            exit 1
+          fi
+          echo "WEB_SCRIPT=$script" >> "$GITHUB_ENV"
+
+      - name: Build, verify binaries, and pack
         env:
           TARGET: ${{ matrix.target }}
           NAME: ${{ matrix.name }}
+          ARCH: ${{ matrix.arch }}
           TAG: ${{ github.ref_name }}
           COPYFILE_DISABLE: '1'
         run: |
           cargo build --release --locked -p foundryd -p foundry-holder --target "$TARGET"
-          printed=$("target/$TARGET/release/foundryd" --version)
+
+          daemon="target/$TARGET/release/foundryd"
+          holder="target/$TARGET/release/foundry-holder"
+
+          for bin in "$daemon" "$holder"; do
+            if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+              echo "::error::$bin is missing or not executable"
+              exit 1
+            fi
+          done
+
+          printed=$("$daemon" --version)
           if [ "$printed" != "foundryd ${TAG#v}" ]; then
             echo "::error::foundryd --version printed '$printed', not 'foundryd ${TAG#v}'"
             exit 1
           fi
-          mkdir dist
+
+          holder_printed=$("$holder" --version)
+          if [ "$holder_printed" != "foundry-holder ${TAG#v}" ]; then
+            echo "::error::foundry-holder --version printed '$holder_printed', not 'foundry-holder ${TAG#v}'"
+            exit 1
+          fi
+
+          for bin in "$daemon" "$holder"; do
+            if [ "$RUNNER_OS" = "macOS" ]; then
+              actual_arch=$(lipo -archs "$bin")
+              if [ "$actual_arch" != "$ARCH" ]; then
+                echo "::error::$bin has arch '$actual_arch', expected '$ARCH'"
+                exit 1
+              fi
+            else
+              desc=$(file -b "$bin")
+              if ! printf '%s\n' "$desc" | grep -Fq "$ARCH"; then
+                echo "::error::$bin file description '$desc' does not match expected arch '$ARCH'"
+                exit 1
+              fi
+            fi
+          done
+
+          if [ -z "$WEB_SCRIPT" ] || ! grep -aFq "$WEB_SCRIPT" "$daemon"; then
+            echo "::error::embedded web UI bundle '$WEB_SCRIPT' not found inside $daemon"
+            exit 1
+          fi
+
+          mkdir -p dist
           tar -czf "dist/foundryd-$NAME.tar.gz" -C "target/$TARGET/release" foundryd foundry-holder
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "foundryd-$NAME.tar.gz" > "foundryd-$NAME.tar.gz.sha256")
+          else
+            (cd dist && shasum -a 256 "foundryd-$NAME.tar.gz" > "foundryd-$NAME.tar.gz.sha256")
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: foundryd-${{ matrix.name }}
-          path: dist/*.tar.gz
+          path: |
+            dist/foundryd-${{ matrix.name }}.tar.gz
+            dist/foundryd-${{ matrix.name }}.tar.gz.sha256
           if-no-files-found: error
 
-  # The only job in this workflow that reads the signing key.
+  # The only job in this workflow in the release environment, with write permissions, and with
+  # access to RELEASE_SIGNING_KEY.
   publish:
-    needs: build
-    runs-on: ubuntu-latest
+    needs: [verify, build]
+    runs-on: ubuntu-24.04
+    environment: release
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -118,6 +200,20 @@ jobs:
           pattern: foundryd-*
           path: dist
           merge-multiple: true
+
+      - name: Verify archive digests from build jobs
+        run: |
+          : > "$RUNNER_TEMP/SHA256SUMS.txt"
+          for name in aarch64-macos x86_64-macos aarch64-linux x86_64-linux; do
+            sum_file="dist/foundryd-$name.tar.gz.sha256"
+            if [ ! -f "$sum_file" ]; then
+              echo "::error::missing digest file $sum_file"
+              exit 1
+            fi
+            (cd dist && sha256sum -c "foundryd-$name.tar.gz.sha256")
+            cat "$sum_file" >> "$RUNNER_TEMP/SHA256SUMS.txt"
+            rm -f "$sum_file"
+          done
 
       # RELEASE_KEY as hex, and as a PEM public key for openssl (the 12-byte DER prefix of an
       # Ed25519 public key, then the raw key).
@@ -174,18 +270,35 @@ jobs:
             fi
             openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/release-key.pem" -rawin \
               -in "$archive" -sigfile "$archive.sig"
-            # What the updater refuses a tag for, checked before anything is published.
             if [ "$(tar -tzf "$archive" | LC_ALL=C sort | tr '\n' ' ')" != "foundry-holder foundryd " ]; then
               echo "::error::$archive does not hold exactly foundryd and foundry-holder"
               exit 1
             fi
+            bad_modes=$(tar -tzvf "$archive" | grep -Ev '^-rwx' || true)
+            if [ -n "$bad_modes" ]; then
+              echo "::error::$archive has non-regular or non-executable entries: $bad_modes"
+              exit 1
+            fi
           done
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'dist/foundryd-*.tar.gz'
+
       # gh creates the release as a draft, uploads every asset, then publishes it, so no daemon sees
-      # it before all eight files are there. A run that fails part way can leave that draft: delete
+      # it before all eight files are there. With Immutable Releases enabled, publishing locks the
+      # tag and all eight assets permanently. A run that fails part way can leave that draft: delete
       # it and run again.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes
+          {
+            echo "## Release $TAG SHA-256 checksums"
+            echo '```'
+            cat "$RUNNER_TEMP/SHA256SUMS.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
