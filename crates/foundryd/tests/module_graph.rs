@@ -1607,3 +1607,16 @@ mod vims_codes {
         );
     }
 }
+
+mod worktree_branch {
+    use super::*;
+
+    #[test]
+    fn only_the_workspaces_git_edge_reads_which_branch_a_worktree_is_on() {
+        assert_eq!(
+            files_with_string("symbolic-full-name"),
+            set(&["workspaces/git.rs"]),
+            "ask Inner::on_branch or Inner::at_head whether a worktree is on its branch"
+        );
+    }
+}
