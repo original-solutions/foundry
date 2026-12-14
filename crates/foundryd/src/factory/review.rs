@@ -1392,5 +1392,125 @@ mod tests {
                 assert!(why.contains("corrupt"), "{state}: {why}");
             }
         }
+
+        mod a_cut_comment {
+            use super::*;
+
+            fn cut_state(round: u64, head: &str) -> serde_json::Value {
+                json!({
+                    "round": round,
+                    "head": head,
+                    "tool_version": "2.0",
+                    "findings": [{"id": "F1", "status": "settled"}],
+                    "reopened": [],
+                    "last_comment": 7,
+                    "last_review": 8,
+                    "thread_epoch": 1,
+                })
+            }
+
+            fn cut(verdict: Option<&str>, state: &serde_json::Value) -> String {
+                let mut body = format!(
+                    "{POSTED_MARKER}\n> [!WARNING]\n> tc-docs was not available to this round, so the spec was not looked up.\n\n"
+                );
+                if let Some(verdict) = verdict {
+                    body.push_str(verdict);
+                    body.push_str("\n\n");
+                }
+                body.push_str(
+                    "One-way: before deploy, show the safeguards.\n\nNo open findings.\n\n",
+                );
+                body.push_str(&block(state));
+                body
+            }
+
+            fn line(score: u64, round: u64, status: &str) -> String {
+                format!(
+                    "**one-way** · risk **high** · score **{score}/5** · round {round} · {status}"
+                )
+            }
+
+            #[test]
+            fn a_cut_comment_whose_verdict_line_is_5_of_5_done_on_its_round_passes() {
+                let body = cut(Some(&line(5, 10, "done")), &cut_state(10, GATED));
+                assert_eq!(check(&[passed(&body)]), Ok(()));
+                let body = cut(
+                    Some(&line(5, 10, "done")),
+                    &cut_state(10, &GATED.to_uppercase()),
+                );
+                assert_eq!(check(&[passed(&body)]), Ok(()));
+            }
+
+            #[test]
+            fn a_cut_comment_on_another_head_is_refused() {
+                let body = cut(Some(&line(5, 10, "done")), &cut_state(10, OTHER));
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert!(why.contains("another head"), "{why}");
+            }
+
+            #[test]
+            fn a_cut_comment_with_no_verdict_line_is_refused() {
+                let body = cut(None, &cut_state(10, GATED));
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert_eq!(why, "review-gate's cut comment shows no verdict line");
+            }
+
+            #[test]
+            fn a_cut_comment_whose_verdict_line_ends_open_is_refused() {
+                let body = cut(Some(&line(5, 10, "open")), &cut_state(10, GATED));
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert_eq!(
+                    why,
+                    "review-gate's cut comment shows a round that is not done"
+                );
+            }
+
+            #[test]
+            fn a_cut_comment_whose_verdict_line_scores_under_5_is_refused() {
+                let body = cut(Some(&line(4, 10, "done")), &cut_state(10, GATED));
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert_eq!(
+                    why,
+                    "review-gate's cut comment shows a round that scored 4/5"
+                );
+            }
+
+            #[test]
+            fn a_cut_comment_whose_verdict_line_names_another_round_is_refused() {
+                let body = cut(Some(&line(5, 9, "done")), &cut_state(10, GATED));
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert_eq!(
+                    why,
+                    "review-gate's cut comment shows round 9, not its posted round 10"
+                );
+            }
+
+            #[test]
+            fn a_cut_comment_whose_state_has_no_round_is_refused() {
+                let mut state = cut_state(10, GATED);
+                state.as_object_mut().map(|map| map.remove("round"));
+                let body = cut(Some(&line(5, 10, "done")), &state);
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert_eq!(why, "review-gate's cut comment holds no round number");
+            }
+
+            #[test]
+            fn a_block_with_its_status_or_score_is_read_alone_whatever_the_verdict_line_says() {
+                let mut state = cut_state(10, GATED);
+                state["status"] = json!("open");
+                let body = cut(Some(&line(5, 10, "done")), &state);
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert!(why.contains("not done"), "{why}");
+                let mut state = cut_state(10, GATED);
+                state["score"] = json!(5);
+                let body = cut(Some(&line(5, 10, "done")), &state);
+                assert!(check(&[passed(&body)]).is_err());
+                let mut state = cut_state(10, GATED);
+                state["status"] = json!("done");
+                state["score"] = json!(5);
+                let body = cut(Some(&line(3, 9, "open")), &state);
+                assert_eq!(check(&[passed(&body)]), Ok(()));
+            }
+        }
     }
 }
