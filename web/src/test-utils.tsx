@@ -195,6 +195,7 @@ export function withFleet(ui: ReactNode, over: Partial<FleetViewValue> = {}) {
     briefs: {},
     here: undefined,
     machines: [],
+    now: Date.now(),
     ...over,
   };
   return <FleetViewContext.Provider value={value}>{ui}</FleetViewContext.Provider>;

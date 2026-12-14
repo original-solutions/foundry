@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { equal, sameBy, sameRow } from "./same";
-import type { Row } from "./fleet";
+import { equal, sameBy, sameMachineHead, sameRow } from "./same";
+import type { MachineView, Row, SettledSession } from "./fleet";
 
 const row: Required<Row> = {
   terminal: "t1",
@@ -35,5 +35,14 @@ describe("same", () => {
     expect(same({ shown: "a", skipped: ["x"], id: { value: 1 } }, { shown: "a", skipped: ["y"], id: { value: 1 } })).toBe(true);
     expect(same({ shown: "a", skipped: [], id: { value: 1 } }, { shown: "b", skipped: [], id: { value: 1 } })).toBe(false);
     expect(same({ shown: "a", skipped: [], id: { value: 1 } }, { shown: "a", skipped: [], id: { value: 2 } })).toBe(false);
+  });
+});
+
+describe("sameMachineHead and settled sessions", () => {
+  it("tells two machines apart by their settled sessions", () => {
+    const head = { id: "m1", name: "studio", listed: true, workspaces: [], settled: [] } as unknown as MachineView;
+    const ended: SettledSession = { id: "s1", terminal: "t1", model: "opus", name: "fix login", workspace: "fix login", state: "finished", since: 1 };
+    expect(sameMachineHead(head, { ...head, settled: [] })).toBe(true);
+    expect(sameMachineHead(head, { ...head, settled: [ended] })).toBe(false);
   });
 });

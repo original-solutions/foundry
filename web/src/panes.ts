@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { rows, type Located, type MachineView } from "./fleet";
+import { rows, settledSessions, type Located, type MachineView } from "./fleet";
 import type { AnyRecord } from "./generated/wire";
 import { beside, follow, type Split } from "./split";
 import { touched, withoutTab } from "./tabs";
@@ -10,13 +10,17 @@ interface PanesIn {
   machines: MachineView[];
   records: AnyRecord[];
   located: Located | undefined;
+  now: number;
 }
 
-export function usePanes({ terminalId, machines, records, located }: PanesIn) {
+export function usePanes({ terminalId, machines, records, located, now }: PanesIn) {
   const navigate = useNavigate();
   const [split, setSplit] = useState<Split>();
   const [landing, setLanding] = useState<string>();
-  const gone = useMemo(() => new Set(records.flatMap((r) => (r.kind === "terminal" && r.deleted ? [r.body.id] : []))), [records]);
+  const gone = useMemo(() => {
+    const kept = new Set(settledSessions(records, now).map((s) => s.terminal));
+    return new Set(records.flatMap((r) => (r.kind === "terminal" && r.deleted && !kept.has(r.body.id) ? [r.body.id] : [])));
+  }, [records, now]);
   const [attached, setAttached] = useState<string[]>([]);
   const [seen, setSeen] = useState<Record<string, string>>({});
   const [opened, setOpened] = useState<string>();

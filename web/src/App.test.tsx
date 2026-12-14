@@ -1778,6 +1778,34 @@ describe("App", () => {
     expect(screen.queryByRole("tab", { name: /^sonnet/ })).toBeNull();
   });
 
+  it("ends a session that got a prompt and keeps its page open with its name and workspace, then Ended. once its state arrives", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }));
+    const talked = (state: "working" | "failed", version: number) => {
+      const record = session(ME, "s1", "w1", "t1", state, { model: "sonnet", version });
+      return { ...record, body: { ...record.body, conversation: "c1" } } as AnyRecord;
+    };
+    const router = await open("/terminals/t1", { ...live, records: live.records.map((r) => (r.kind === "session" ? talked("working", 1) : r)) });
+    await waitFor(() => expect(sockets("/api/terminals/t1").some((s) => s.live)).toBe(true));
+
+    fireEvent.keyDown(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }), { key: "Enter" });
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End sonnet…" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "End sonnet?" })).getByRole("button", { name: "End" }));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/terminals/t1/close", method: "POST", body: undefined }]));
+
+    const events = sockets("/api/events").at(-1)!;
+    const gone: UiMessage = { type: "record", protocol: 1, record: terminal(ME, "t1", "w1", "exited", { deleted: true, version: 2 }) };
+    act(() => events.deliver(JSON.stringify(gone)));
+    expect(await screen.findByRole("heading", { name: "fix login" })).toBeDefined();
+    expect(router.state.location.pathname).toBe("/terminals/t1");
+    expect(sockets("/api/terminals/t1").some((s) => s.live)).toBe(false);
+    expect(screen.queryByText("Ended.")).toBeNull();
+
+    const ended: UiMessage = { type: "record", protocol: 1, record: talked("failed", 3) };
+    act(() => events.deliver(JSON.stringify(ended)));
+    expect(await screen.findByText("Ended.")).toBeDefined();
+    expect(router.state.location.pathname).toBe("/terminals/t1");
+  });
+
   it("says why a terminal could not be ended", async () => {
     mockActions(json(500, { error: "no such terminal" }));
     await open("/terminals/t1", ended);

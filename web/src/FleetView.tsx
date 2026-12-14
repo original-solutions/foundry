@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { machineQuery, type Briefs } from "./api";
-import { fleet, withFactory, type FleetState, type MachineView } from "./fleet";
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { machineQuery, type AnyRecord, type Briefs } from "./api";
+import { fleet, settledSessions, settledUntil, withFactory, type FleetState, type MachineView } from "./fleet";
 import { useMemory, type Remembered } from "./memory";
 import { useBriefs } from "./useBriefs";
 import { useFleet, type Link, type TelemetrySnapshot, type TelemetryStore } from "./useFleet";
@@ -17,6 +17,7 @@ export interface FleetViewValue {
   briefs: Briefs;
   here: string | undefined;
   machines: MachineView[];
+  now: number;
 }
 
 export const FleetViewContext = createContext<FleetViewValue | undefined>(undefined);
@@ -24,6 +25,18 @@ const TelemetryContext = createContext<TelemetryStore | undefined>(undefined);
 const EMPTY_SNAPSHOT: TelemetrySnapshot = { samples: {}, latest: {} };
 const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY_GET = () => EMPTY_SNAPSHOT;
+const LONGEST_WAIT = 2 ** 31 - 1;
+
+export function useSettledNow(records: AnyRecord[]): number {
+  const [now, setNow] = useState(() => Date.now());
+  const next = Math.min(...settledSessions(records, now).flatMap((s) => settledUntil(s) ?? []));
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.max(0, next - Date.now()), LONGEST_WAIT));
+    return () => clearTimeout(timer);
+  }, [next, now]);
+  return now;
+}
 
 export function useFleetView(): FleetViewValue {
   const value = useContext(FleetViewContext);
@@ -44,14 +57,15 @@ export function FleetViewProvider({ children }: { children: ReactNode }) {
   const state = useMemo<FleetState>(() => (remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, capabilities: {} } : sent), [remembering, memory, sent]);
   const briefs = useBriefs(state.records);
   const { data: here } = useQuery(machineQuery);
+  const now = useSettledNow(state.records);
   const machines = useMemo(
-    () => withFactory(fleet(state.records, state.settings, briefs, state.online, here, { status: state.status, acting: state.acting }), state.factory, state.settings.project_factory),
-    [state.records, state.settings, briefs, state.online, here, state.status, state.acting, state.factory],
+    () => withFactory(fleet(state.records, state.settings, briefs, state.online, here, { status: state.status, acting: state.acting, now }), state.factory, state.settings.project_factory),
+    [state.records, state.settings, briefs, state.online, here, state.status, state.acting, now, state.factory],
   );
   const stale = link.lostAt !== undefined || remembering;
   const value = useMemo(
-    () => ({ sent, state, connected, link, memory, remembering, stale, briefs, here, machines }),
-    [sent, state, connected, link, memory, remembering, stale, briefs, here, machines],
+    () => ({ sent, state, connected, link, memory, remembering, stale, briefs, here, machines, now }),
+    [sent, state, connected, link, memory, remembering, stale, briefs, here, machines, now],
   );
   return (
     <FleetViewContext.Provider value={value}>

@@ -1049,3 +1049,152 @@ describe("fleet-wide machine counts and orders", () => {
     expect(waitingReleases([ready, unlisted, none, machine("d")])).toEqual([{ machine: ready, tag: "v2.0.0" }]);
   });
 });
+
+describe("fleet and settled sessions", () => {
+  const NOW = 1_800_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+  const talked = (record: AnyRecord, conversation = "c1"): AnyRecord => (record.kind === "session" ? { ...record, body: { ...record.body, conversation } } : record);
+  const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+  const view = (records: AnyRecord[], shared = settings()) => fleet(records, shared, {}, undefined, undefined, { now: NOW });
+  const settledOf = (records: AnyRecord[], shared = settings()) => view(records, shared).map((m) => (m.settled ?? []).map((s) => s.id));
+
+  it("lists a session ended with End as one settled entry, named for its workspace, and not as the workspace's ended one", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "auth-fix"),
+      terminal(ME, "t1", "w1", "running", { deleted: true, version: 3 }),
+      talked(session(ME, "s1", "w1", "t1", "failed", { version: 4, since: NOW - 1000 })),
+    ];
+    const [machine] = view(records);
+    expect(machine.settled).toEqual([{ id: "s1", terminal: "t1", model: "opus", name: "auth-fix", workspace: "auth-fix", state: "failed", since: NOW - 1000 }]);
+    expect(machine.workspaces[0].sessions).toEqual([]);
+    expect(machine.workspaces[0].ended).toBeUndefined();
+  });
+
+  it("lists a session cleared after it finished as one settled entry, named by its rename", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "auth-fix"),
+      talked(session(ME, "s1", "w1", "t1", "finished", { version: 3, since: NOW - DAY, name: "login bug" })),
+      terminal(ME, "t1", "w1", "exited", { exit_code: 0, deleted: true, version: 4 }),
+    ];
+    const [machine] = view(records);
+    expect(machine.settled?.map((s) => [s.id, s.name, s.workspace])).toEqual([["s1", "login bug", "auth-fix"]]);
+    expect(machine.workspaces[0].ended).toBeUndefined();
+  });
+
+  it("keeps the workspace's ended slot for a session without a conversation when Clear N ended in it sweeps settled ones too", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "auth-fix"),
+      talked(session(ME, "s1", "w1", "t1", "finished", { version: 2, since: NOW - 1000 })),
+      talked(session(ME, "s2", "w1", "t2", "failed", { version: 5, since: NOW - 1000 }), "c2"),
+      session(ME, "s3", "w1", "t3", "finished", { version: 3, since: NOW - 1000 }),
+      terminal(ME, "t1", "w1", "exited", { deleted: true, version: 6 }),
+      terminal(ME, "t2", "w1", "exited", { deleted: true, version: 7 }),
+      terminal(ME, "t3", "w1", "exited", { deleted: true, version: 8 }),
+    ];
+    const [machine] = view(records);
+    expect(machine.settled?.map((s) => s.id)).toEqual(["s2", "s1"]);
+    expect(machine.workspaces[0].sessions).toEqual([]);
+    expect(machine.workspaces[0].ended).toEqual({ model: "opus", state: "finished", since: NOW - 1000 });
+  });
+
+  it("lists a session whose workspace was archived, with the deleted workspace's name", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "auth-fix", { deleted: true, version: 9 }),
+      terminal(ME, "t1", "w1", "exited", { deleted: true, version: 7 }),
+      talked(session(ME, "s1", "w1", "t1", "failed", { version: 8, since: NOW - 1000 })),
+    ];
+    const [machine] = view(records);
+    expect(machine.workspaces).toEqual([]);
+    expect(machine.settled?.map((s) => [s.id, s.name, s.workspace])).toEqual([["s1", "auth-fix", "auth-fix"]]);
+  });
+
+  it("keeps a session and drops a shell cleared together", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "auth-fix"),
+      talked(session(ME, "s1", "w1", "t1", "finished", { version: 3, since: NOW - 1000 })),
+      terminal(ME, "t1", "w1", "exited", { deleted: true, version: 4 }),
+      terminal(ME, "t2", "w1", "exited", { deleted: true, version: 5 }),
+    ];
+    const [machine] = view(records);
+    expect(machine.settled?.map((s) => s.terminal)).toEqual(["t1"]);
+    expect(machine.workspaces[0].shells).toEqual([]);
+    expect(machine.workspaces[0].ended).toBeUndefined();
+  });
+
+  it("orders each machine's settled sessions by their owner's record version, newest first", () => {
+    const records = [
+      sample(ME, 1),
+      sample(OTHER, 1),
+      workspace(ME, "w1", "a"),
+      workspace(OTHER, "w2", "b"),
+      talked(session(ME, "s1", "w1", "t1", "failed", { version: 9, since: NOW - 3 * DAY })),
+      talked(session(ME, "s2", "w1", "t2", "failed", { version: 4, since: NOW - 1000 })),
+      talked(session(OTHER, "s3", "w2", "t3", "failed", { version: 2, since: NOW - 1000 })),
+      talked(session(ME, "s4", "w1", "t4", "finished", { version: 12, since: NOW - 2 * DAY })),
+      terminal(ME, "t1", "w1", "exited", { deleted: true, version: 3 }),
+      terminal(ME, "t2", "w1", "exited", { deleted: true, version: 3 }),
+      terminal(OTHER, "t3", "w2", "exited", { deleted: true, version: 3 }),
+      terminal(ME, "t4", "w1", "exited", { deleted: true, version: 3 }),
+    ];
+    expect(settledOf(records, two)).toEqual([["s4", "s1", "s2"], ["s3"]]);
+  });
+
+  it("leaves out a settled session that ended 7 days ago or more by the browser's clock, and keeps one whose owner gave no time", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "a"),
+      talked(session(ME, "s1", "w1", "t1", "failed", { version: 5, since: NOW - 7 * DAY })),
+      talked(session(ME, "s2", "w1", "t2", "failed", { version: 4, since: NOW - 7 * DAY + 1 })),
+      talked(session(ME, "s3", "w1", "t3", "failed", { version: 3 })),
+      terminal(ME, "t1", "w1", "exited", { deleted: true, version: 3 }),
+      terminal(ME, "t2", "w1", "exited", { deleted: true, version: 3 }),
+      terminal(ME, "t3", "w1", "exited", { deleted: true, version: 3 }),
+    ];
+    expect(settledOf(records)).toEqual([["s2", "s3"]]);
+  });
+
+  it("lists a settled session only once its state is ended, since its time is the old state's until then", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "a"),
+      terminal(ME, "t1", "w1", "running", { deleted: true, version: 3 }),
+      talked(session(ME, "s1", "w1", "t1", "idle", { version: 2, since: NOW - 8 * DAY })),
+    ];
+    const [machine] = view(records);
+    expect(machine.settled).toEqual([]);
+    expect(machine.workspaces[0].sessions).toEqual([]);
+    expect(machine.workspaces[0].ended).toBeUndefined();
+  });
+
+  it("lists nothing for a deleted session, an empty conversation or a terminal still there", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "a"),
+      talked(session(ME, "s1", "w1", "t1", "failed", { version: 4, deleted: true, since: NOW - 1000 })),
+      talked(session(ME, "s2", "w1", "t2", "failed", { version: 4, since: NOW - 1000 }), ""),
+      talked(session(ME, "s3", "w1", "t3", "finished", { version: 4, since: NOW - 1000 })),
+      terminal(ME, "t1", "w1", "exited", { deleted: true, version: 3 }),
+      terminal(ME, "t2", "w1", "exited", { deleted: true, version: 3 }),
+      terminal(ME, "t3", "w1", "exited", { version: 3 }),
+    ];
+    const [machine] = view(records);
+    expect(machine.settled).toEqual([]);
+    expect(machine.workspaces[0].sessions.map((s) => s.id)).toEqual(["s3"]);
+    expect(machine.workspaces[0].ended?.state).toBe("failed");
+  });
+
+  it("shows no settled sessions for a machine the machine list does not hold, as it shows none of its workspaces", () => {
+    const records = [
+      sample(OTHER, 1),
+      workspace(OTHER, "w2", "b"),
+      terminal(OTHER, "t3", "w2", "exited", { deleted: true, version: 3 }),
+      talked(session(OTHER, "s3", "w2", "t3", "failed", { version: 4, since: NOW - 1000 })),
+    ];
+    expect(settledOf(records)).toEqual([[], []]);
+  });
+});
