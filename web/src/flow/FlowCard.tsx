@@ -202,7 +202,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   const at = projects.findIndex((p) => p.id === card.project);
   const project = at < 0 ? undefined : projects[at];
   const issue = issueOf(card, projects);
-  const pr = card.kind === "run" ? prNumber(card.prUrl) : undefined;
+  const pr = card.kind === "run" || card.kind === "manual" ? prNumber(card.prUrl) : undefined;
   const size = peek ? "text-[12px]" : "text-[11px]";
   const link = `font-flow-mono ${size} hover:underline`;
   const chip = project && <span className={`rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
