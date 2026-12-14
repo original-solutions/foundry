@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { DropdownMenu } from "radix-ui";
-import { useId, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { AlertDialog, DropdownMenu } from "radix-ui";
+import { useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import {
   EFFORTS,
@@ -123,11 +123,40 @@ function DefaultRow({ label, sub, value, current, options, onChoose }: { label: 
   );
 }
 
-function RowButton({ children, danger, onClick }: { children: string; danger?: boolean; onClick: () => void }) {
+function RowButton({ children, danger, ...rest }: { children: string; danger?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button type="button" onClick={onClick} className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
+    <button type="button" {...rest} className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
       {children}
     </button>
+  );
+}
+
+function RemoveButton({ email, onConfirm }: { email: string; onConfirm: () => void }) {
+  return (
+    <AlertDialog.Root>
+      <AlertDialog.Trigger asChild>
+        <RowButton danger>Remove</RowButton>
+      </AlertDialog.Trigger>
+      <AlertDialog.Portal>
+        <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
+        <AlertDialog.Content className={`fixed top-1/2 left-1/2 z-50 flex w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 rounded-lg bg-(--set-card) p-5 font-flow leading-[normal] shadow-xl ${outlined}`}>
+          <AlertDialog.Title className="text-[14px] font-semibold text-(--set-text)">{`Remove ${email}?`}</AlertDialog.Title>
+          <AlertDialog.Description className="text-[12px] leading-[17px] text-(--set-muted)">
+            Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched. Signing in to it again brings it back.
+          </AlertDialog.Description>
+          <div className="mt-2 flex justify-end gap-2">
+            <AlertDialog.Cancel asChild>
+              <RowButton>Cancel</RowButton>
+            </AlertDialog.Cancel>
+            <AlertDialog.Action asChild>
+              <RowButton danger onClick={onConfirm}>
+                Remove
+              </RowButton>
+            </AlertDialog.Action>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }
 
@@ -257,9 +286,7 @@ function AccountRow({ identity, position, machines, records, reorder, act }: { i
       </div>
       <div className="flex items-center gap-2">
         <RowButton onClick={() => act("disable")}>Disable</RowButton>
-        <RowButton danger onClick={() => act("remove")}>
-          Remove
-        </RowButton>
+        <RemoveButton email={identity.email} onConfirm={() => act("remove")} />
       </div>
     </li>
   );
@@ -278,18 +305,24 @@ function DisabledRow({ identity, act }: { identity: Identity; act: (action: Acco
       </div>
       <div className="flex items-center gap-2">
         <RowButton onClick={() => act("enable")}>Enable</RowButton>
-        <RowButton danger onClick={() => act("remove")}>
-          Remove
-        </RowButton>
+        <RemoveButton email={identity.email} onConfirm={() => act("remove")} />
       </div>
     </li>
   );
 }
 
-function Refusal({ message, className }: { message: string; className: string }) {
+function Refusal({ message, className, resend }: { message: string; className: string; resend?: () => void }) {
   return (
     <p role="alert" className={`text-[12px] text-(--set-err) ${className}`}>
       {message}
+      {resend && (
+        <>
+          {" "}
+          <button type="button" onClick={resend} className="font-medium underline">
+            Send remove again
+          </button>
+        </>
+      )}
     </p>
   );
 }
@@ -298,6 +331,13 @@ interface Edit {
   where: "defaults" | "accounts";
   next: AccountSettings;
   send: () => Promise<void>;
+  removing?: IdentityKey;
+}
+
+interface Refused {
+  where: Edit["where"];
+  message: string;
+  removing?: IdentityKey;
 }
 
 interface Sent {
@@ -307,19 +347,32 @@ interface Sent {
 
 function useEdits(seq: number, saved: AccountSettings | undefined) {
   const [sent, setSent] = useState<Sent>();
+  const [refusal, setRefusal] = useState<Refused>();
+  const busy = useRef(false);
   if (sent !== undefined && sent.seq !== seq) setSent(undefined);
   const shown = sent?.seq === seq ? sent.accounts : saved;
   const edit = useMutation({
     mutationFn: (e: Edit) => e.send(),
     onMutate: (e: Edit) => {
       const before = sent;
+      setRefusal(undefined);
       setSent({ seq, accounts: e.next });
       return { before };
     },
-    onError: (_error, _edit, context) => setSent(context?.before),
+    onError: (error, e, context) => {
+      setSent(context?.before);
+      setRefusal({ where: e.where, message: error.message, removing: e.removing });
+    },
+    onSettled: () => {
+      busy.current = false;
+    },
   });
-  const refusal = edit.error ? { where: edit.variables?.where, message: edit.error.message } : undefined;
-  return { shown, refusal, apply: (e: Edit) => edit.mutate(e) };
+  const apply = (e: Edit) => {
+    if (busy.current) return;
+    busy.current = true;
+    edit.mutate(e);
+  };
+  return { shown, refusal, apply };
 }
 
 const table = `flex w-full flex-col items-start overflow-hidden rounded-lg bg-(--set-card) ${outlined}`;
@@ -353,7 +406,10 @@ export function SettingsAccounts(props: PageProps) {
       if (at !== -1 && target) reorderTo(identity, target.identity);
     },
   };
-  const act = (identity: IdentityKey) => (action: AccountAction) => apply({ where: "accounts", next: withAction(shown, action, identity), send: () => sendAction(action, identity) });
+  const act = (identity: IdentityKey) => (action: AccountAction) =>
+    apply({ where: "accounts", next: withAction(shown, action, identity), send: () => sendAction(action, identity), removing: action === "remove" ? identity : undefined });
+  const removing = refusal?.removing;
+  const resend = removing === undefined ? undefined : () => act(removing)("remove");
   const choose = (change: Partial<SessionDefaults>) => {
     const next = { ...defaults, ...change };
     apply({ where: "defaults", next: withDefaults(shown, next), send: () => saveDefaults(next) });
@@ -400,7 +456,7 @@ export function SettingsAccounts(props: PageProps) {
             </div>
           </SectionHead>
           <div className="flex w-full flex-col items-start pt-3">
-            {refusal?.where === "accounts" && <Refusal message={refusal.message} className="pb-3" />}
+            {refusal?.where === "accounts" && <Refusal message={refusal.message} className="pb-3" resend={resend} />}
             {enabled.length > 0 && (
               <ul aria-label="Claude accounts" className={table}>
                 {enabled.map((identity, at) => (
