@@ -234,6 +234,7 @@ export function FlowPage({
             }
             desktop={<div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">{COLUMNS.map((id) => column(id))}</div>}
             column={column}
+            drawn={drawn}
             notices={{ need: attentionError !== null, next: overview.isError }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
             names={COLUMN_NAMES}

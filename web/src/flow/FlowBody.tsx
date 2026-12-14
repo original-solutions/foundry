@@ -16,6 +16,7 @@ export function FlowBody({
   launchpad,
   desktop,
   column,
+  drawn,
   notices,
   counts,
   names,
@@ -30,7 +31,8 @@ export function FlowBody({
   composer: ReactNode;
   launchpad: ReactNode | undefined;
   desktop: ReactNode;
-  column: (id: Column, cards?: FlowCard[]) => ReactNode;
+  column: (id: Column, cards: FlowCard[]) => ReactNode;
+  drawn: (id: Column) => FlowCard[];
   notices: Partial<Record<Column, boolean>>;
   counts: Record<Column, number>;
   names: Record<Column, string>;
@@ -38,8 +40,7 @@ export function FlowBody({
   onOpen: (card: FlowCard) => void;
 }) {
   const blocked = board.columns.next.filter((c) => c.blocked);
-  const unblocked = board.columns.next.filter((c) => !c.blocked);
-  const shows = (id: Column) => (id === "next" ? unblocked : board.columns[id]).length > 0 || notices[id] === true;
+  const shows = (id: Column) => drawn(id).length > 0 || notices[id] === true;
   return (
     <>
       {blockedOpen ? (
@@ -54,7 +55,7 @@ export function FlowBody({
       {launchpad ??
         (blockedOpen ? null : phone ? (
           <div className="grid grid-cols-1 gap-[22px] px-4 pt-4 pb-7">
-            {PHONE_ORDER.filter(shows).map((id) => (id === "next" ? column(id, unblocked) : column(id)))}
+            {PHONE_ORDER.filter(shows).map((id) => column(id, drawn(id)))}
             {blocked.length > 0 && <BlockedRow count={blocked.length} onOpen={() => onBlocked(true)} />}
           </div>
         ) : (
