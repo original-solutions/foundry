@@ -64,7 +64,7 @@ export type Share = { title: string, text: string, url: string, files: Array<Sha
 
 export type SharedFile = { name: string, type: string, size: number, };
 
-export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: PullRequest | null, unreachable: boolean, };
+export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: PullRequest | null, unreachable: boolean, at_head?: boolean, };
 
 export type SkillUploaded = { id: SkillId | null, name: string, replaced: boolean, };
 

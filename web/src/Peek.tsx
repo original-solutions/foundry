@@ -132,6 +132,17 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
       </Shell>
     );
   }
+  if (at.kind === "card") {
+    return (
+      <Shell label={`Preview of ${at.title}`}>
+        <header className="space-y-1.5">
+          <p className="text-[11px] font-medium tracking-wide text-neutral-500 uppercase">{at.subtitle}</p>
+          <h3 className="text-base font-semibold text-neutral-50">{at.title}</h3>
+        </header>
+        <p className="text-xs leading-5 text-neutral-400">{at.card.kind === "ready" ? "Opens the issue on GitHub in a new tab." : "Opens the Flow board with this card selected."}</p>
+      </Shell>
+    );
+  }
   return (
     <Shell label={`Preview of ${at.title}`}>
       <p className="text-sm text-neutral-200">{at.title}</p>

@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FlowBoard, FlowCard } from "./flow/place";
 import { fleet } from "./fleet";
 import { JumpPalette } from "./JumpPalette";
 import { TerminalActions } from "./TerminalMenu";
@@ -127,5 +128,84 @@ describe("JumpPalette", () => {
     expect(ask.textContent).toMatch(/middle of a turn/);
     expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
     expect(calls).toEqual([]);
+  });
+});
+
+describe("issues and pull requests in the palette", () => {
+  const card = (extra: Partial<FlowCard>): FlowCard => ({ key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, ...extra });
+  const run = card({ issue: 1285, prUrl: "https://github.com/o/r/pull/1300" });
+  const ready = card({ key: "p1#1290", kind: "ready", column: "next", issue: 1290, issueUrl: "https://github.com/o/r/issues/1290", title: "a ready issue" });
+  const board: FlowBoard = { columns: { need: [], next: [ready], building: [run], gate: [], merge: [] }, offBoard: [] };
+  const headings = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
+
+  async function showCards(path = "/machines") {
+    const onCreate = vi.fn();
+    function Shown() {
+      const [open, setOpen] = useState(true);
+      return <JumpPalette machines={machines} open={open} onOpenChange={setOpen} onCreate={onCreate} board={board} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />;
+    }
+    const { router } = await renderApp(<Shown />, path);
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    return { dialog, input: within(dialog).getByRole("combobox"), onCreate, router };
+  }
+
+  it("lists a card under Issues and pull requests once a number is typed, and none before", async () => {
+    daemon();
+    const { dialog, input } = await showCards();
+    expect(within(dialog).queryByText("Issues and pull requests")).toBeNull();
+    expect(within(dialog).queryByRole("option", { name: /#1285/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "#1285" } });
+    expect(within(dialog).getByText("Issues and pull requests")).toBeDefined();
+    const option = within(dialog).getAllByRole("option")[0];
+    expect(option.textContent).toContain("#1285 jump to an issue");
+    expect(option.textContent).toContain("demo · Building · PR #1300");
+  });
+
+  it("opens a run card on the Flow board with its key in the search", async () => {
+    daemon();
+    const { input, router } = await showCards();
+    fireEvent.change(input, { target: { value: "1285" } });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(router.state.location.search).toEqual({ card: "o__r__1285__1" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
+  });
+
+  it("opens a ready card's issue in a new tab and stays where it is", async () => {
+    daemon();
+    const opened = vi.fn();
+    vi.stubGlobal("open", opened);
+    const { input, router } = await showCards();
+    fireEvent.change(input, { target: { value: "#1290" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(opened).toHaveBeenCalledWith("https://github.com/o/r/issues/1290", "_blank", "noopener,noreferrer");
+    expect(router.state.location.pathname).toBe("/machines");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
+  });
+
+  it("does not make a task of a bare number that matches nothing", async () => {
+    daemon();
+    const { dialog, input, onCreate, router } = await showCards();
+    fireEvent.change(input, { target: { value: " #4242 " } });
+
+    expect(within(dialog).queryAllByRole("option")).toEqual([]);
+    expect(within(dialog).getByText("No issue or pull request #4242 is on the Flow board.")).toBeDefined();
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(router.state.location.pathname).toBe("/machines");
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+  });
+
+  it("still offers a new task for words that match nothing", async () => {
+    daemon();
+    const { dialog, input } = await showCards();
+    fireEvent.change(input, { target: { value: "4242 things" } });
+
+    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("New task “4242 things”")]);
+    expect(within(dialog).getByText(/Nothing matches “4242 things”/)).toBeDefined();
   });
 });

@@ -19,7 +19,7 @@ import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { useFlowBoard } from "./useFlowBoard";
 
 function Bar() {
-  return <FlowTopBar needs={useFlowNeeds()} />;
+  return <FlowTopBar needs={useFlowNeeds(useFlowBoard())} />;
 }
 
 const launchpads = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
@@ -1334,6 +1334,69 @@ describe("selecting a card and the peek", () => {
     expect(selected()).toEqual([]);
     expect(peeked()).toBeNull();
     press(" ");
+    expect(peeked()).toBeNull();
+  });
+});
+
+describe("opening a card from the jump palette", () => {
+  const studio = () => machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] });
+  const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")];
+  const factory = { p1: status("p1", { runs: [holding(1, ME, { title: "one" }), holding(2, ME, { title: "two" })] }) };
+  const selected = () => screen.getAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+  const peeked = () => screen.queryByRole("complementary", { name: "Peek" })?.querySelector("span")?.textContent ?? null;
+
+  async function showAt(path: string, routes: Parameters<typeof fakeDaemon>[0] = {}, statuses = factory) {
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()), ...routes });
+    return renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: statuses, records }, { machines: [studio()] }),
+      ),
+      path,
+    );
+  }
+
+  it("selects the card named by card=, opens its peek and takes card out of the address", async () => {
+    const { router } = await showAt("/?card=o__r__2__1");
+    expect(selected()).toEqual(["two"]);
+    expect(peeked()).toBe("o__r__2__1");
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(router.state.location.pathname).toBe("/");
+    expect(selected()).toEqual(["two"]);
+  });
+
+  it("selects a manual card the same way", async () => {
+    await showAt("/?card=w1");
+    expect(selected()).toEqual(["first"]);
+    expect(peeked()).toBe("w1");
+  });
+
+  it("selects an alert card without a peek and without running its action", async () => {
+    const offline: AttentionItem = { id: "i1", kind: "machine_offline", machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null };
+    const { router } = await showAt("/", { "/api/attention": () => json(200, { items: [offline] }) });
+    await within(screen.getByRole("region", { name: "Need you" })).findByRole("article");
+    await act(() => router.navigate({ to: "/", search: { card: "i1" } }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(selected()).toEqual(["Machine offline"]);
+    expect(peeked()).toBeNull();
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("opens the column when the card sits past its cutoff", async () => {
+    const many = { p1: status("p1", { runs: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => holding(n, ME, { title: `run ${n}` })) }) };
+    await showAt("/?card=o__r__8__1", {}, many);
+    const building = screen.getByRole("region", { name: "Building" });
+    expect(within(building).getByRole("article", { name: "run 8" })).toBeDefined();
+    expect(selected()).toEqual(["run 8"]);
+    expect(peeked()).toBe("o__r__8__1");
+  });
+
+  it("selects nothing for a key that is not on the board, and still takes card out of the address", async () => {
+    const { router } = await showAt("/?card=nope");
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(selected()).toEqual([]);
     expect(peeked()).toBeNull();
   });
 });
