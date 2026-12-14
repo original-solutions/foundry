@@ -12,6 +12,8 @@ import { Peek, useWide } from "./Peek";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
+const SEARCH_AT_MOST = 200;
+
 const STATES: [FoundState | "any", string][] = [
   ["any", "Any"],
   ["open", "Open"],
@@ -20,6 +22,11 @@ const STATES: [FoundState | "any", string][] = [
 ];
 
 export const jumpKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
+
+interface Highlight {
+  index: number;
+  key?: string;
+}
 
 interface Props {
   machines: MachineView[];
@@ -110,8 +117,8 @@ function Panel({
 }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
-  const [acting, setActing] = useState<{ terminal: string; query: string; active: number }>();
+  const [active, setActive] = useState<Highlight>({ index: 0 });
+  const [acting, setActing] = useState<{ terminal: string; query: string; active: Highlight }>();
   const [project, setProject] = useState("");
   const [state, setState] = useState<FoundState | "any">("any");
   const terminals = useTerminalActions();
@@ -125,7 +132,7 @@ function Panel({
     [machines, commands, board, headings, projects, besideOnly, current],
   );
   const q = query.trim();
-  const wanted = !besideOnly && !acting && (numberQuery(q) !== undefined || q.length >= 2);
+  const wanted = !besideOnly && !acting && (numberQuery(q) !== undefined || q.length >= 2) && [...q].length <= SEARCH_AT_MOST;
   const key = wanted ? JSON.stringify([q, project, state]) : "";
   const [settled, setSettled] = useState("");
   useEffect(() => {
@@ -163,8 +170,11 @@ function Panel({
   const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
   const filters = q !== "" && !besideOnly && !acts;
   const filtered = projects.find((p) => p.id === project)?.name;
-  const count = acts ? acts.length : shown.length;
-  const at = Math.min(active, Math.max(count - 1, 0));
+  const rowKeys = acts ? acts.map((a) => a.key) : shown.map((d) => d.key);
+  const count = rowKeys.length;
+  const held = active.key === undefined ? -1 : rowKeys.indexOf(active.key);
+  const at = held >= 0 ? held : Math.min(active.index, Math.max(count - 1, 0));
+  if (rowKeys[at] !== active.key || at !== active.index) setActive({ index: at, key: rowKeys[at] });
   const list = useRef<HTMLUListElement>(null);
   const shell = useMutation({ mutationFn: startShell });
   const many = machines.length > 1;
@@ -174,9 +184,9 @@ function Panel({
   }, [at, shown, acting]);
 
   const act = (terminal: string, from: number) => {
-    setActing({ terminal, query, active: from });
+    setActing({ terminal, query, active: { index: from, key: shown[from]?.key } });
     setQuery("");
-    setActive(0);
+    setActive({ index: 0 });
   };
   const leave = () => {
     if (!acting) return false;
@@ -235,7 +245,10 @@ function Panel({
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (move) {
       event.preventDefault();
-      if (count) setActive((at + move + count) % count);
+      if (count) {
+        const next = (at + move + count) % count;
+        setActive({ index: next, key: rowKeys[next] });
+      }
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (acts) run(acts[at]);
@@ -286,7 +299,7 @@ function Panel({
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
-            setActive(0);
+            setActive({ index: 0 });
           }}
           onKeyDown={keys}
           placeholder={target ? "Do what…" : placeholder}
@@ -301,7 +314,7 @@ function Panel({
             value={project}
             onChange={(event) => {
               setProject(event.target.value);
-              setActive(0);
+              setActive({ index: 0 });
             }}
             className="min-w-0 max-w-48 truncate rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-neutral-200 outline-none focus-visible:border-neutral-500"
           >
@@ -321,7 +334,7 @@ function Panel({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
                   setState(value);
-                  setActive(0);
+                  setActive({ index: 0 });
                 }}
                 className={`rounded-md px-2 py-1 ${state === value ? "bg-neutral-800 text-neutral-50" : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-100"}`}
               >
@@ -366,7 +379,7 @@ function Panel({
                   id={optionId(a.key)}
                   role="option"
                   aria-selected={i === at}
-                  onMouseMove={() => i !== at && setActive(i)}
+                  onMouseMove={() => i !== at && setActive({ index: i, key: a.key })}
                   onClick={() => run(a)}
                   className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i > 0 && a.group !== acts[i - 1].group ? "mt-1.5" : ""} ${
                     a.danger ? (i === at ? "bg-red-400/10 text-red-300" : "text-red-400") : i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"
@@ -392,7 +405,7 @@ function Panel({
                     id={optionId(d.key)}
                     role="option"
                     aria-selected={i === at}
-                    onMouseMove={() => i !== at && setActive(i)}
+                    onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
                     onClick={(event) => go(d, event.shiftKey)}
                     className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
                   >
