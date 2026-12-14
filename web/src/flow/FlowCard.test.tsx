@@ -12,7 +12,8 @@ import { menu, TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
 import { fakeDaemon, renderApp } from "../test-utils";
-import { FlowCard, leadOf } from "./FlowCard";
+import { FlowCard, Head, leadOf } from "./FlowCard";
+import { clearFlowFilter, setFlowFilter } from "./filter";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
 const NOW = 1_800_000_000_000;
@@ -905,5 +906,51 @@ describe("flow card activity row", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.flow-activity-spin \{ animation: none; \} \}/);
     expect(css.match(/animation:/g)).toHaveLength(2);
     expect(css.match(/@keyframes/g)).toHaveLength(1);
+  });
+});
+
+describe("flow filter chip", () => {
+  beforeEach(() => clearFlowFilter());
+
+  it("makes the project chip a button named for the project that sets and clears the project half", () => {
+    const onPick = vi.fn();
+    render(
+      <QueryClientProvider client={client()}>
+        <FlowCard card={placed({ project: "p1" })} now={NOW} projects={projects} machines={[studio]} typical={undefined} onPick={onPick} />
+      </QueryClientProvider>,
+    );
+    const chip = screen.getByRole("button", { name: "Filter by beta" });
+    expect(chip.textContent).toBe("BE");
+    expect(chip.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(chip);
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    expect(JSON.parse(localStorage.getItem("foundry.flow.filter") ?? "null")).toEqual({ project: "p1" });
+    fireEvent.click(chip);
+    expect(chip.getAttribute("aria-pressed")).toBe("false");
+    expect(localStorage.getItem("foundry.flow.filter")).toBeNull();
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("switches the project half to the chip's project and keeps the machine half", () => {
+    setFlowFilter({ project: "p0", machine: ME });
+    show(placed({ project: "p1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Filter by beta" }));
+    expect(JSON.parse(localStorage.getItem("foundry.flow.filter") ?? "null")).toEqual({ project: "p1", machine: ME });
+  });
+
+  it("looks the same pressed and unpressed, with a pointer and a keyboard-only focus ring", () => {
+    show(placed({ project: "p0" }));
+    const chip = screen.getByRole("button", { name: "Filter by alpha" });
+    const before = chip.className;
+    for (const c of ["cursor-pointer", "focus-visible:ring-2", "focus-visible:ring-(--flow-muted)", "focus-visible:outline-none", "text-(--flow-chip-1)", "bg-(--flow-chip-1-fill)", "px-[5px]", "py-0.5", "text-[10px]"]) expect(before).toContain(c);
+    expect(before).not.toMatch(/(^| )(ring|outline|border|underline)( |$)/);
+    fireEvent.click(chip);
+    expect(chip.className).toBe(before);
+  });
+
+  it("leaves the chip a plain span in the peek", () => {
+    render(<Head card={placed({ project: "p0" })} projects={projects} peek />);
+    expect(screen.queryByRole("button", { name: "Filter by alpha" })).toBeNull();
+    expect(screen.getByText("AL").tagName).toBe("SPAN");
   });
 });

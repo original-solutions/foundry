@@ -1,9 +1,12 @@
 import { useRouterState } from "@tanstack/react-router";
 import { fireEvent, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCommands } from "./commands";
 import type { Needing } from "./needing";
-import { renderApp } from "./test-utils";
+import { emptyState, type MachineView } from "./fleet";
+import { clearFlowFilter } from "./flow/filter";
+import { ME, OTHER, settings } from "./test-fixtures";
+import { renderApp, withFleet } from "./test-utils";
 import { setTheme } from "./theme";
 
 type Screen = Parameters<typeof useCommands>[0]["screen"];
@@ -113,5 +116,75 @@ describe("useCommands", () => {
     expect(screen.queryByRole("button", { name: "Switch to light theme" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+});
+
+describe("flow filter commands", () => {
+  const KEY = "foundry.flow.filter";
+  const machine = (id: string, name: string): MachineView => ({ id, name, listed: true, status: "online", sample: null, workspaces: [] });
+  const shared = settings({
+    projects: [
+      { id: "p2", name: "two", repo: "https://github.com/o/s" },
+      { id: "p1", name: "demo", repo: "https://github.com/o/r" },
+    ],
+  });
+  const state = { ...emptyState, synced: true, settings: shared };
+  const palette = (on: "terminal" | "board" = "terminal") => renderApp(withFleet(<Palette screen={on} />, { state, sent: state, machines: [machine(OTHER, "foundry-mini"), machine(ME, "studio")] }), "/machines");
+  const stored = () => JSON.parse(localStorage.getItem(KEY) ?? "null") as unknown;
+  const titles = () => screen.getAllByRole("button").map((b) => b.textContent);
+
+  beforeEach(() => clearFlowFilter());
+
+  it("offers one Filter Flow command per project in Settings order, then per machine in the strip's order, after New task", async () => {
+    await palette();
+    await screen.findByRole("button", { name: "New task" });
+    const all = titles();
+    const filters = all.filter((t) => t?.startsWith("Filter Flow: "));
+    expect(filters).toEqual(["Filter Flow: two", "Filter Flow: demo", "Filter Flow: foundry-mini", "Filter Flow: studio"]);
+    expect(all.indexOf("Filter Flow: two")).toBeGreaterThan(all.indexOf("New task"));
+    expect(all.indexOf("Filter Flow: studio")).toBeLessThan(all.findIndex((t) => t?.startsWith("Settings: ")));
+    expect(all).not.toContain("Clear Flow filter");
+  });
+
+  it("puts every Filter Flow command in group Do", async () => {
+    function Groups() {
+      const commands = useCommands({ screen: "terminal", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
+      return <p>{commands.filter((c) => c.title.startsWith("Filter Flow") || c.title === "Clear Flow filter").map((c) => c.group).join(",")}</p>;
+    }
+    localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+    await renderApp(withFleet(<Groups />, { state, sent: state, machines: [machine(ME, "studio")] }));
+    expect(await screen.findByText("Do,Do,Do,Do")).toBeDefined();
+  });
+
+  it("sets the project half and goes to Flow, says On for it, and turns it off when run again", async () => {
+    await palette();
+    fireEvent.click(await screen.findByRole("button", { name: "Filter Flow: demo" }));
+    expect(stored()).toEqual({ project: "p1" });
+    expect(await screen.findByText("/", { selector: "output" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Filter Flow: demo (On)" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Filter Flow: two" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Filter Flow: two" }));
+    expect(stored()).toEqual({ project: "p2" });
+    fireEvent.click(screen.getByRole("button", { name: "Filter Flow: two (On)" }));
+    expect(stored()).toBeNull();
+  });
+
+  it("sets the machine half and keeps the project half, and Clear Flow filter turns both off", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+    await palette();
+    fireEvent.click(await screen.findByRole("button", { name: "Filter Flow: foundry-mini" }));
+    expect(stored()).toEqual({ project: "p1", machine: OTHER });
+    expect(await screen.findByText("/", { selector: "output" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Filter Flow: foundry-mini (On)" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Clear Flow filter" }));
+    expect(stored()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear Flow filter" })).toBeNull();
+    expect(titles().filter((t) => t?.endsWith("(On)"))).toEqual([]);
+  });
+
+  it("offers no Filter Flow command without a fleet", async () => {
+    await renderApp(<Palette screen="terminal" />);
+    await screen.findByRole("button", { name: "New task" });
+    expect(titles().filter((t) => t?.startsWith("Filter Flow"))).toEqual([]);
   });
 });
