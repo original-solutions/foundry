@@ -1692,4 +1692,79 @@ describe("flow board on a phone", () => {
       expect(within(task).getByText("New task").className.split(" ")).toContain("max-md:hidden");
     });
   });
+
+  describe("selection", () => {
+    const board = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10), ready(11, [2]), ready(12)] }) };
+    const picked = () => screen.queryAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+    const peeked = () => screen.queryByRole("complementary", { name: "Peek" });
+    const press = (key: string) => fireEvent.keyDown(document.body, { key });
+
+    async function ask(card: string) {
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+      const shown = await renderApp(
+        withFleet(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+          fleet({ factory: board }),
+        ),
+        "/",
+      );
+      fireEvent.click(screen.getByRole("article", { name: "one" }));
+      await act(() => shown.router.navigate({ to: "/", search: { card } }));
+      await waitFor(() => expect(shown.router.state.location.search).toEqual({}));
+      return shown;
+    }
+
+    it("skips blocked Up next cards with J and K on a phone, keeping the column order", async () => {
+      phone();
+      await showFlow(fleet({ factory: board }));
+      for (const name of ["issue 10", "issue 12", "one", "one"]) {
+        press("j");
+        expect(picked()).toEqual([name]);
+      }
+      for (const name of ["issue 12", "issue 10", "issue 10"]) {
+        press("k");
+        expect(picked()).toEqual([name]);
+      }
+    });
+
+    it("steps onto blocked Up next cards with J and K at md and wider", async () => {
+      wide();
+      await showFlow(fleet({ factory: board }));
+      for (const name of ["issue 10", "issue 12", "issue 11", "one"]) {
+        press("j");
+        expect(picked()).toEqual([name]);
+      }
+      press("k");
+      expect(picked()).toEqual(["issue 11"]);
+    });
+
+    it("opens the Blocked view with no card selected when card= names a blocked Up next card on a phone", async () => {
+      phone();
+      await ask("p1#11");
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(screen.getByRole("button", { name: /issue 11/ })).toBeDefined();
+      expect(peeked()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(columns()).toEqual(["Up next", "Building"]);
+      expect(picked()).toEqual([]);
+      press("j");
+      expect(picked()).toEqual(["issue 10"]);
+    });
+
+    it("selects an unblocked Up next card named by card= on a phone, with no Blocked view", async () => {
+      phone();
+      await ask("p1#12");
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(picked()).toEqual(["issue 12"]);
+    });
+
+    it("selects a blocked Up next card named by card= at md and wider, with no Blocked view", async () => {
+      wide();
+      await ask("p1#11");
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(picked()).toEqual(["issue 11"]);
+    });
+  });
 });
