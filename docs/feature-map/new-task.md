@@ -1,6 +1,6 @@
 # New task
 
-A user starts Claude on a task from the first-run screen, the New task dialog, the Flow board's task box or the jump palette, and adds a session or shell to a workspace that already exists.
+A user starts Claude on a task from the first-run screen, the New task dialog or the jump palette, and adds a session or shell to a workspace that already exists.
 
 Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, web/src/NewTask.tsx, web/src/NewSession.tsx, web/src/SplitTasks.tsx, web/src/Composer.tsx, web/src/composerPlan.ts, web/src/ScheduleFields.tsx, web/src/composerDraft.tsx, web/src/Attachments.tsx, web/src/launch.ts
 
@@ -11,9 +11,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **Dialog start**: the top bar's button `New task` opens dialog `New task`.
 - **Name and branch**: the task text names the workspace and branch. A name typed into `Workspace name` replaces it.
 - **Taken name**: a typed workspace name the project already has is refused.
-- **Flow task box**: the Flow board's textbox `New task` opens to the same fields.
 - **Machines page task**: button `New task here on <machine>` opens the dialog.
-- **Draft kept**: the Flow task box keeps its text when you leave the page and come back.
 - **Skill suggestions**: a task box holding only `/` and a name lists the fleet's skills; `Tab` or `Enter` fills in `/foundry:<name> `.
 - **Split**: a task written as a list starts one workspace per item.
 - **Attach files**: files go with the task, and their paths are added to the first prompt.
@@ -27,7 +25,6 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 
 - First-run screen: open `/` on a fleet with no workspaces and no live factory runs.
 - Button `New task` in the top bar (role `banner`), on every page.
-- Flow board (`/`): textbox `New task` under the slots strip (placeholder `Give Claude a new task…`).
 - Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. With nothing typed, click option `New task` (below the session rows, not first) to open the dialog empty. Type words and pick option `New task “<words>”`. A number that matches nothing offers no `New task` row; add a word (`4242 things`).
 - `⌘ Enter` / `Ctrl Enter` in the task box presses `Start`.
 - New session or shell: button `New in <workspace>` (the `+` at the end of a terminal's tab strip), then menuitem `New session…` or `New shell`. A Flow card's right-click menu has menuitems `New session in <workspace>` and `New shell in <workspace>`.
@@ -65,7 +62,6 @@ Preconditions:
 - The `Machine` combobox replaces `on this machine` only with a second machine or Vims. Attach limits (at most 10 files; paste or drop) and the Share messages were not driven.
 - A task text matching an existing workspace is not refused. The name is numbered instead (`fm-newtask-custom-2`). Only a name typed into `Workspace name` is refused.
 - With a fleet alert or an idle session, link `Flow` in navigation `Foundry` is named `Flow, <n> needs you` / `Flow, <n> need you`. Match it as `role=link[name=/^Flow/]`; the exact name `Flow` finds nothing.
-- Two controls are named `New task`: the top bar's button and the Flow board's textbox. Scope the button to role `banner`. While the first-run screen shows, `main` also has two buttons `Start`: the task box's, then the first-run screen's.
 - `Settings` is also a link inside a fleet alert. Scope it to role `banner` too.
 - The `Attach files` button is a hidden file input. Click the `Attach files` label (the paperclip); the inner button is covered and the click times out.
 - `Start` is disabled with no task text, even with files attached.
@@ -73,6 +69,6 @@ Preconditions:
 - A skill task's workspace is named from the whole command, `foundry:weekly-deps bump everything`, on branch `foundry-weekly-deps-bump-everything`.
 - The jump palette's option uses curly quotes: `New task “<words>”`.
 - A palette query that is only a number, with or without `#`, and that matches nothing reads `No issue or pull request #<n> is on the Flow board.`, lists no option and `Enter` does nothing. A number that matches a row keeps the New task row: with workspace `fm-newtask-4242`, `4242` lists `fm-newtask-4242 / opus fm-newtask-4242 Ready`, `New shell in fm-newtask-4242` and `New task “4242”`, and `Enter` opens the session's terminal. Clicking `New task “4242”` opens dialog `New task` with `4242`. `#4242` matches nothing there and shows the message. Add a word for a task that starts with a number: `4242 things` still offers `New task “4242 things”`.
-- The dialog never keeps a draft. A reload clears the Flow task box too.
+- The dialog never keeps a draft.
 - `Repeat` (Schedule), the machine menu (needs a second machine) and Share (needs a stored share) are not driven here.
 - The fresh app shows one fleet alert, `The gateway cannot be checked: the secret gateway-management is not set`. It is expected in this environment.

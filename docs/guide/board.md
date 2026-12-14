@@ -2,7 +2,7 @@
 
 The Flow board is the home of Foundry, at `/`. It shows every factory run, every workspace you started and every issue the factory will build next as a card, in five columns from what needs you to what is ready for merge.
 
-![The Flow board: the top bar, the slots strip, the task bar, and the Need you, Up next, Building, Gate and Ready for merge columns with their cards](images/board-flow.png)
+![The Flow board: the top bar, the slots strip, and the Need you, Up next, Building, Gate and Ready for merge columns with their cards](images/board-flow.png)
 
 To get back to the board from anywhere, click **Foundry** or **Flow** in the bar across the top of every page. On a phone, **Flow** is in the bar at the bottom.
 
@@ -26,7 +26,7 @@ Under the top bar, a line says how the factory's run slots are used, such as "SL
 
 On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when the factory may not use it, and `offline` when it is offline. A project on Vims adds a `vims` group.
 
-Under the strip, the task bar reads "Give Claude a new task…". Click it and it opens to show the project, base, model and **Start**. Type a task and press **Start**, or `Cmd+Enter`. See [Start any later task](getting-started.md#start-any-later-task).
+The top bar's **New task** button starts a task, as [Start any later task](getting-started.md#start-any-later-task) explains.
 
 ## Project faces
 
@@ -194,7 +194,7 @@ If the page has never heard from the daemon and remembers nothing, it fills with
 
 On a phone, the columns stack, **Need you** first.
 
-![The Flow board on a phone: the slots strip, the task bar, the Need you column with its cards, and the bottom bar with Flow, Machines and Settings](images/board-narrow.png)
+![The Flow board on a phone: the slots strip, the Need you column with its cards, and the bottom bar with Flow, Machines and Settings](images/board-narrow.png)
 
 - A bar at the bottom has **Flow**, **Machines** and **Settings**, and the page you are on is marked. **Flow** carries the count of cards in **Need you**, and **Machines** a red dot while a machine is offline. The bar hides while a terminal is open.
 - Tap a card to peek at it. The peek covers the board.
