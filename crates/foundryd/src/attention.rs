@@ -961,7 +961,7 @@ fn factory_items(
             );
             item.project = Some(project.id);
             item.issue_url = crate::factory::github_repo(&project.repo)
-                .map(|repo| format!("https://github.com/{repo}/issues/{}", claim.issue));
+                .map(|repo| crate::factory::issue_url(&repo, claim.issue));
             items.push(item);
         }
     }
@@ -970,7 +970,7 @@ fn factory_items(
 
 /// The GitHub page of `run`'s issue.
 fn issue_url(run: &RunId) -> String {
-    format!("https://github.com/{}/issues/{}", run.repo(), run.issue())
+    crate::factory::issue_url(run.repo(), run.issue())
 }
 
 /// `owner/name#N` of `run`'s issue.

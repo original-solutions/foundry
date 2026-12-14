@@ -445,7 +445,7 @@ pub(super) fn given_json(
         given["ANTHROPIC_AUTH_TOKEN"] = Value::from(key);
     }
     if let Some(token) = gh_token {
-        given["GH_TOKEN"] = Value::from(token);
+        given[crate::git_auth::GH_TOKEN_VAR] = Value::from(token);
     }
     given
 }

@@ -278,11 +278,10 @@ impl super::Inner {
         .arg("--head")
         .arg(branch)
         .current_dir(worktree)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());
+        crate::git_auth::gh_without_prompts(run.as_std_mut());
         let out = match process::output_within(&mut run, self.gh_within).await {
             Some(Ok(out)) if out.status.success() => out,
             Some(Ok(out)) => {

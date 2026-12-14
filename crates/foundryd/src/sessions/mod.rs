@@ -672,7 +672,7 @@ impl Inner {
         let gh_token = factory
             .into_iter()
             .flat_map(|f| f.env.iter())
-            .find(|(name, _)| name == "GH_TOKEN")
+            .find(|(name, _)| name == crate::git_auth::GH_TOKEN_VAR)
             .map(|(_, value)| value.clone());
         let key = gateway.as_ref().map(|gateway| gateway.key.clone());
         let inherited =

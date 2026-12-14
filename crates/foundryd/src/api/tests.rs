@@ -3271,7 +3271,7 @@ async fn ui_router(
     app(
         api.clone(),
         AppParts {
-            accounts: accounts::bare(crate::accounts::SignIns::new(
+            sign_ins: accounts::sign_in_bare(crate::accounts::SignIns::new(
                 me,
                 &data,
                 vec!["false".into()],
@@ -3297,6 +3297,7 @@ async fn ui_router(
             ),
             machine_settings: machine_settings::bare(&api, reader),
             machine_priority: machine_priority::router(coordinator.clone(), store.clone()),
+            accounts: accounts::router(coordinator.clone()),
             factory: factory::view_router(factory::View {
                 store: store.clone(),
                 peers,

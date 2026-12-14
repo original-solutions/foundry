@@ -6,13 +6,13 @@ Settings holds what you can change in Foundry, in one place. Some settings belon
 
 ## Open Settings
 
-- Click the sliders icon at the right of the top bar, on every page.
+- Click **Settings** in the top bar, on every page, or in the bottom bar on a phone.
 - Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
 
-Some links open one category or page directly. While a release waits, the sliders icon carries a blue dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Factory view, the line of settings under the head opens **Factory**, and each project's **Factory settings** opens that project in **Projects**.
+Some links open one category or page directly. While a release waits, **Settings** in the top bar carries a dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Flow board, **Open Settings** on a **Factory idle**, **Gate could not run** or **Foreign claim** card opens **Factory**.
 
-Settings takes the place of the board, under the top bar. **Board** or **Foundry** in the top bar takes you back. On a phone, **Board** is in the bottom bar.
+Settings takes the place of the Flow board, under the top bar. **Flow** or the Foundry mark in the top bar takes you back. On a phone, **Flow** is in the bottom bar.
 
 ## The categories
 
@@ -154,7 +154,7 @@ The new machine shows under its own Tailscale name, which can differ from what y
 
 ### Install a waiting release
 
-Each machine looks for a newer release on its own and keeps it waiting until you install it. While one waits, the sliders icon in the top bar carries a blue dot. Click it to come here.
+Each machine looks for a newer release on its own and keeps it waiting until you install it. While one waits, **Settings** in the top bar carries a dot. Click it to come here.
 
 **Install the waiting release** lists each machine with a release waiting, ticked, and the release for it. The machine serving the page reads `this machine, last`. Untick any you want to leave out and click **Install**. Each machine installs its release and restarts, and its terminals keep running. The machine serving the page goes last, so its restart cuts off no other install. Each row then says what became of its install, such as **Restarting**, `Running v0.9.1` or `Refused: it will not run this release`, and **Done** puts the list back. **Install** waits while an install is still out, or while the machine serving the page restarts, and says so.
 

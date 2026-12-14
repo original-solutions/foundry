@@ -149,6 +149,10 @@ impl Watched {
     }
 }
 
+pub fn issue_url(repo: &str, issue: u64) -> String {
+    format!("https://github.com/{repo}/issues/{issue}")
+}
+
 /// The `owner/name` of a GitHub repo's clone URL: `https://github.com/o/r(.git)`,
 /// `git@github.com:o/r(.git)` or `ssh://git@github.com/o/r(.git)`. `None` for any other.
 pub fn github_repo(url: &str) -> Option<String> {
@@ -7220,5 +7224,18 @@ mod tests {
             .await
             .unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod issue_url_owner {
+    use super::*;
+
+    #[test]
+    fn issue_url_is_the_issues_github_page() {
+        assert_eq!(
+            issue_url("rawphp/softfac", 12),
+            "https://github.com/rawphp/softfac/issues/12"
+        );
     }
 }

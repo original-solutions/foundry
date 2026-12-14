@@ -942,10 +942,8 @@ impl Lease {
         }
         if in_repo {
             // After `apply`, which removes any inherited: git reads this repo and no other.
-            command
-                .env("GIT_DIR", &self.dir)
-                .env("GIT_COMMON_DIR", &self.dir)
-                .current_dir(&self.dir);
+            crate::git_auth::in_repo(&mut command, &self.dir);
+            command.current_dir(&self.dir);
         }
         crate::git_auth::allow_local_remote(&mut command, &self.url);
         command

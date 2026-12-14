@@ -158,7 +158,7 @@ impl Served {
             sessions,
             Vec::new(),
         );
-        let app = api::accounts::router(api, sign_ins);
+        let app = api::accounts::sign_in_router(api, sign_ins);
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {

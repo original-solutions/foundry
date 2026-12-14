@@ -51,6 +51,7 @@ use super::link::send_text;
 use super::{BATCH, Inner, TICK, WARN_EVERY, lock, on_store};
 #[cfg(test)]
 use crate::store::Applied;
+use crate::store::factory::ToStore;
 use crate::store::{Store, StoreError};
 
 /// The most bytes of records, as JSON, one factory message carries, past its first record. A
@@ -70,8 +71,6 @@ pub(super) fn carried(speak: u16) -> bool {
     speak >= FACTORY_SINCE
 }
 
-/// Whether `text`, a message from a peer that could not be read, is a factory message: only
-/// its `type` is read.
 pub(super) fn is_message(text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text)
         .is_ok_and(|message| message["type"] == "factory_records")
@@ -196,9 +195,10 @@ impl Catching {
 
     /// Whether a factory message from `peer` that was taken in full, holding `records`, ends
     /// the catch-up: a record of the peer's at or above the end was in it.
-    pub(super) fn ends_with(&self, peer: MachineId, records: &[FactoryRecord]) -> bool {
+    pub(super) fn ends_with<R: ToStore>(&self, peer: MachineId, records: &[R]) -> bool {
         records
             .iter()
+            .map(ToStore::record)
             .any(|record| record.owner == peer && record.version >= self.end)
     }
 }
@@ -417,11 +417,11 @@ const TAKE_CHUNK: usize = 250;
 /// A link in a protocol before [`FACTORY_SINCE`] carries no factory record, so one that
 /// arrives on it is dropped, and a record of a kind the link's protocol does not carry
 /// ([`FactoryBody::since`]) is dropped the same way.
-pub(super) async fn take(
+pub(super) async fn take<R: ToStore + Send + 'static>(
     inner: &Inner,
     peer: MachineId,
     speak: u16,
-    records: Vec<FactoryRecord>,
+    records: Vec<R>,
 ) -> Result<(), String> {
     if !carried(speak) {
         tracing::debug!("sync: {peer} sent factory records on a protocol {speak} link; dropped");
@@ -429,10 +429,11 @@ pub(super) async fn take(
     }
     let mut kept = Vec::with_capacity(records.len());
     for record in records {
-        if record.body.since() > speak {
+        let body = &record.record().body;
+        if body.since() > speak {
             tracing::debug!(
                 "sync: {peer} sent a {} factory record on a protocol {speak} link; dropped",
-                record.body.kind()
+                body.kind()
             );
             continue;
         }
@@ -1700,6 +1701,83 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(held(&peers, peer), vec![2, 3]);
+        }
+    }
+
+    mod arrived_as_sent {
+        use crate::store::factory::Arrived;
+        use foundry_proto::factory::AccountStatus;
+        use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL, PeerMessage, PeerMessageOf};
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        fn frame(records: Vec<Value>) -> String {
+            json!({"type": "factory_records", "protocol": PROTOCOL, "records": records}).to_string()
+        }
+
+        #[tokio::test]
+        async fn a_factory_message_is_stored_as_its_records_arrived() {
+            let data = tempfile::tempdir().unwrap();
+            let store = Store::open(data.path().join("foundry.db")).unwrap();
+            let peers = Peers::new(
+                MachineId::random(),
+                Arc::new(Mutex::new(store)),
+                Arc::new(NoDial),
+            );
+            let peer = MachineId::random();
+            let mut record = serde_json::to_value(super::accounts::account(1)).unwrap();
+            record["owner"] = json!(peer);
+            record["body"]["owner"] = json!(peer);
+            record["body"]["status"] = json!("disabled");
+
+            let Ok(PeerMessageOf::<Arrived>::FactoryRecords { records, .. }) =
+                serde_json::from_str(&frame(vec![record.clone()]))
+            else {
+                panic!("a factory message was not read");
+            };
+            take(&peers.inner, peer, ACCOUNTS_SINCE, records)
+                .await
+                .unwrap();
+
+            let raw: String = rusqlite::Connection::open(data.path().join("foundry.db"))
+                .unwrap()
+                .query_row(
+                    "SELECT record FROM factory_records WHERE kind = 'account'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), record);
+            let accounts = lock(&peers.inner.store).accounts().unwrap();
+            assert_eq!(accounts.len(), 1);
+            assert_eq!(accounts[0].status, AccountStatus::Unknown);
+        }
+
+        #[test]
+        fn a_factory_message_is_read_in_the_one_pass_that_reads_every_message() {
+            let read = |text: &str| serde_json::from_str::<PeerMessageOf<Arrived>>(text);
+            let records = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: Vec::new(),
+            };
+            assert!(matches!(
+                read(&serde_json::to_string(&records).unwrap()),
+                Ok(PeerMessageOf::Records { .. })
+            ));
+            assert!(matches!(
+                read(&frame(Vec::new())),
+                Ok(PeerMessageOf::FactoryRecords { records, .. }) if records.is_empty()
+            ));
+            for unreadable in [
+                frame(vec![json!({"owner": "not a machine"})]),
+                r#"{"type": "factory_records", "records": "none"}"#.to_owned(),
+            ] {
+                assert!(read(&unreadable).is_err(), "{unreadable}");
+                assert!(is_message(&unreadable), "{unreadable}");
+            }
+            assert!(!is_message("not a message"));
+            assert!(!is_message(&serde_json::to_string(&records).unwrap()));
         }
     }
 }

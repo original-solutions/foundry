@@ -4,7 +4,7 @@ The machines view shows every machine in your fleet as a card: whether it is onl
 
 Open the machines view from **Machines** in the top bar, on every page, or from the **Machines** tab of the bottom bar on a phone. It has its own URL, `/machines`. You can also pick **Machines** in the jump palette.
 
-![The machines view with one machine, studio, marked This machine and Coordinator: its version, its limits, Full with the limits it is at or over, its load graph, free memory and disk, terminals by state and a link such as 4 workspaces · 3 sessions, with the Utilisation section starting below](images/machines-overview.png)
+![The machines view with one machine, studio, marked This machine and Coordinator: its version, its limits, Full with the limits it is at or over, its load graph, free memory and disk, terminals by state a line such as 4 workspaces · 3 sessions and Open the Flow board, with the Utilisation section starting below](images/machines-overview.png)
 
 ## Read a machine's card
 
@@ -16,7 +16,7 @@ Each card holds:
 - **Memory free**, **Disk free** and **Sessions.** Free memory has its own small graph. **Sessions** counts the sessions running on the machine.
 - **Terminals by state.** A bar and a count for each state: needs you, working, ready and so on, most urgent first.
 - **Room for the next task.** **Foundry's pick** if a task Foundry places would go to this machine now (shown with two or more machines), **Has room** if it is online and under its limits, or **Full** with the limits it is at or over, such as `load 1.8 over limit 1.5`. **New task here** opens the New task box set to this machine.
-- **Workspaces.** A link such as `2 workspaces · 3 sessions`. It opens the board showing only that machine's workspaces. A chip beside the view links names the machine; its **×** shows every machine again.
+- **Workspaces.** A line such as `2 workspaces · 3 sessions`, and under it **Open the Flow board**, which opens the Flow board.
 
 The cards follow the coordinator order, then any machine not in it yet.
 
@@ -59,7 +59,7 @@ When the fleet has more than one machine, the New task box has an **on** menu: *
 
 With more than one machine, the top of the machines view tells you where such a task would go now, for example `studio takes the next task`, and how many machines have room. If none has, it says **No machine has room** and lists why each was passed over. It works from each machine's last numbers, so a task already on its way to a machine can still change the pick.
 
-If no machine qualifies, the task waits. A card headed **N waiting for a machine** appears under the task box on the board, on every lens, or at the head of the first-run page, which has no board. Click its heading to fold it to its count, and again to open it. Each waiting task lists why every machine was passed over, for example `old-mini: offline` or `trilogy-mac: load 1.8 over limit 1.0`, and how long it has waited. Foundry tries again every second, so the task starts within a few seconds of a machine qualifying. Click **Cancel** to drop a waiting task. If the start fails, the card says why and shows **Dismiss** instead. A task that waits more than five minutes also raises a **Placement waiting** item, which the board's **Fleet alerts** group leaves out because the card already holds that task.
+If no machine qualifies, the task waits. A card headed **N waiting for a machine** appears at the bottom right of the Flow page, the first-run screen included. Click its heading to fold it to its count, and again to open it. Each waiting task lists why every machine was passed over, for example `old-mini: offline` or `trilogy-mac: load 1.8 over limit 1.0`, and how long it has waited. Foundry tries again every second, so the task starts within a few seconds of a machine qualifying. Click **Cancel** to drop a waiting task. If the start fails, the card says why and shows **Dismiss** instead. A task that waits more than five minutes also raises a **Placement waiting** card in the Flow board's **Need you** column, with **Open Machines**.
 
 Only the machine you started the task from holds the waiting list, so only its page shows the card. If that machine's daemon stops, the waiting tasks are dropped.
 

@@ -487,7 +487,7 @@ impl Inner {
         let mut run = tokio::process::Command::new(&self.git);
         if let Some((auth, repo)) = auth {
             auth.apply(run.as_std_mut());
-            run.env("GIT_DIR", dir).env("GIT_COMMON_DIR", dir);
+            crate::git_auth::in_repo(run.as_std_mut(), dir);
             crate::git_auth::allow_local_remote(run.as_std_mut(), repo);
         }
         if let Some(index) = index {

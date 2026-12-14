@@ -19,21 +19,20 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - Handles: role and accessible name, as the accessibility snapshot shows them. `playwright-cli` takes Playwright selectors such as `'role=dialog[name="New task"] >> role=button[name="Start"]'`.
 - Terminal text: with WebGL off, read it from `.xterm-rows` (`"$PWCLI" eval '[...document.querySelectorAll(".xterm-rows")].map(e=>e.innerText).join("\n")'`). With WebGL on, the terminal is a canvas and has no text to read.
 - Name every task and record `fm-<area>-<step>`.
-- The fresh app always shows one fleet alert, `The gateway cannot be checked: the secret gateway-management is not set`. It adds region `Needs you` to the board and a second link `Settings` to the page, so scope top-bar controls to role `banner`.
+- The fresh app always shows one fleet alert, `The gateway cannot be checked: the secret gateway-management is not set`. It adds a card to region `Need you` on the Flow board and names link `Flow` `Flow, 1 needs you`, so match that link by prefix and scope top-bar controls to role `banner`.
 - Not drivable here: anything needing GitHub, a second machine, Vims, the factory or a real Claude.
 
 ## Index
 
 ### Start and follow work
 
-- [new-task](new-task.md): start a task from the first-run screen, the dialog, the board or the jump palette, and add a session or shell to a workspace.
-- [board](board.md): the home page's cards, lenses, peek, Sessions list and jump palette.
+- [new-task](new-task.md): start a task from the first-run screen, the dialog, the Flow board or the jump palette, and add a session or shell to a workspace.
+- [flow](flow.md): the home page's slots strip, New task box, five columns of cards, peek and keys, and the jump palette.
 - [terminal](terminal.md): type into a session or shell, read its changes and steps, split, end, clear and archive.
 
 ### Fleet
 
 - [machines](machines.md): each machine's health, room and utilisation.
-- [factory](factory.md): watch the factory's line, slots, settings line and each project's runs at `/factory`.
 
 ### Settings
 
