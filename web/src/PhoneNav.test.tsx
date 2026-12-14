@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet } from "./fleet";
 import { needsMark, useFlowNeeds } from "./flow/FlowTopBar";
+import { useFlowBoard } from "./flow/useFlowBoard";
 import { PhoneNav } from "./PhoneNav";
 import { ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
@@ -18,7 +19,7 @@ const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal
 const names = ["Flow", "Machines", "Settings"];
 
 function Nav() {
-  return <PhoneNav needs={useFlowNeeds()} />;
+  return <PhoneNav needs={useFlowNeeds(useFlowBoard())} />;
 }
 
 async function show(records: AnyRecord[], over: { stale?: boolean; online?: string[]; path?: string; attention?: () => Response } = {}) {

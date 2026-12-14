@@ -5,7 +5,7 @@ import { useShell } from "../pages";
 import { useOnFlow } from "../routing";
 import { useFlowAttention } from "./attention";
 import { LucideFactory, LucidePlus, LucideSearch } from "./icons";
-import { useFlowBoard } from "./useFlowBoard";
+import type { FlowBoard } from "./place";
 
 type PlaceMark = "needs" | "offline";
 
@@ -17,8 +17,8 @@ export const needsMark = "min-w-4 rounded-full px-1 text-center text-[10px] lead
 
 export type FlowNeeds = { count: number; unread: boolean; words: string | undefined };
 
-export function useFlowNeeds(): FlowNeeds {
-  const count = useFlowBoard().columns.need.length;
+export function useFlowNeeds(board: FlowBoard): FlowNeeds {
+  const count = board.columns.need.length;
   const unread = useFlowAttention().error !== null;
   return { count, unread, words: unread ? "could not read what needs you" : count > 0 ? markWords("needs", count) : undefined };
 }

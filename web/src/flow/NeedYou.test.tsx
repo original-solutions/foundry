@@ -11,10 +11,11 @@ import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
+import { useFlowBoard } from "./useFlowBoard";
 import type { FlowCard as Placed, FlowTerminal, FlowWorkspace } from "./place";
 
 function Bar() {
-  return <FlowTopBar needs={useFlowNeeds()} />;
+  return <FlowTopBar needs={useFlowNeeds(useFlowBoard())} />;
 }
 
 const NOW = 1_800_000_000_000;

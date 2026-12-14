@@ -4,8 +4,9 @@ import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
 import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
-import { FlowRoute } from "./flow/FlowPage";
+import { COLUMN_NAMES, FlowRoute } from "./flow/FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./flow/FlowTopBar";
+import { useFlowBoard } from "./flow/useFlowBoard";
 import { LinkBanner, Unreachable } from "./Connection";
 import { JumpPalette } from "./JumpPalette";
 import { ComposerDraftsProvider } from "./composerDraft";
@@ -120,7 +121,8 @@ function Layout() {
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
   const next = upNext(machines, terminalId);
-  const needs = useFlowNeeds();
+  const board = useFlowBoard();
+  const needs = useFlowNeeds(board);
   const onFlow = useOnFlow();
   const [noneNext, setNoneNext] = useState(0);
   useEffect(() => {
@@ -255,6 +257,9 @@ function Layout() {
                 besideOnly={jump === "beside"}
                 onBeside={openBeside}
                 commands={commands}
+                board={board}
+                headings={COLUMN_NAMES}
+                projects={state.settings.projects}
               />
               <NewTask
                 projects={state.settings.projects}

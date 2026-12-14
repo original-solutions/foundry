@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
-import { destinations, newWorkspace, search, type Command } from "./jump";
+import type { Column, FlowCard } from "./flow/place";
+import { destinations, newWorkspace, search, type Command, type Destination } from "./jump";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
 const machines = () =>
@@ -106,5 +107,61 @@ describe("views and actions in the palette", () => {
     expect(search(all, "turns").map((d) => d.title)).toEqual(["Timeline"]);
     expect(search(all, "factory").map((d) => d.title)).toEqual(["Factory", "fix the factory floor / opus", "New shell in fix the factory floor"]);
     expect(search(all, "").map((d) => d.title)).toEqual(["fix the factory floor / opus", "Timeline", "Factory", "New shell in fix the factory floor"]);
+  });
+});
+
+describe("issue and pull request numbers", () => {
+  const headings: Record<Column, string> = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
+  const projects = [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }];
+  const card = (extra: Partial<FlowCard>): FlowCard => ({ key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, ...extra });
+  const built = card({ issue: 1285, prUrl: "https://github.com/o/r/pull/1300" });
+  const manual = card({ key: "w9", kind: "manual", column: "merge", title: "tidy the readme", prUrl: "https://github.com/o/r/pull/77" });
+  const loose = card({ key: "w8", kind: "manual", title: "no numbers here" });
+  const flow = (...cards: FlowCard[]) => ({ cards, projects, headings });
+  const titles = (found: Destination[]) => found.map((d) => d.title);
+
+  it("lists a card with an issue or a pull request under its number, with its project, column and pull request beside it", () => {
+    const cards = destinations([], [], flow(built, manual, loose)).filter((d) => d.kind === "card");
+    expect(cards.map((d) => [d.key, d.title, d.kind === "card" && d.subtitle])).toEqual([
+      ["card:o__r__1285__1", "#1285 jump to an issue", "demo · Building · PR #1300"],
+      ["card:w9", "#77 tidy the readme", "demo · Ready for merge"],
+    ]);
+  });
+
+  it.each([["1285"], ["#1285"], ["1300"], ["#1300"]])("finds a card by its issue or pull request number: %s", (query) => {
+    expect(titles(search(destinations([], [], flow(built, manual)), query))).toEqual(["#1285 jump to an issue"]);
+  });
+
+  it("matches a card's number only whole, so 12 does not find card #1285", () => {
+    const all = destinations([], [], flow(built));
+    expect(search(all, "12")).toEqual([]);
+    expect(search(all, "#128")).toEqual([]);
+  });
+
+  it("finds a card by the words of its title and its project name", () => {
+    const all = destinations([], [], flow(built, manual));
+    expect(titles(search(all, "readme demo"))).toEqual(["#77 tidy the readme"]);
+    expect(titles(search(all, "1285 jump"))).toEqual(["#1285 jump to an issue"]);
+    expect(search(all, "1285 readme")).toEqual([]);
+  });
+
+  it("shows no card for an empty query", () => {
+    expect(search(destinations([], [], flow(built, manual)), "  ")).toEqual([]);
+  });
+
+  it("puts card rows before every other group when the query has a number, and keeps commands first otherwise", () => {
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac/1285-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+    const go: Command = { key: "jump", title: "Jump 1285", group: "Do", about: "", run: () => {} };
+    const all = destinations(fleet(records, settings()), [go], flow({ ...built, title: "fac jump" }));
+    expect(search(all, "1285").map((d) => d.kind)).toEqual(["card", "command", "terminal", "shell"]);
+    expect(search(all, "jump").map((d) => d.kind)).toEqual(["command", "card"]);
+  });
+
+  it("finds the terminals of a factory run by its issue and its pull request, with or without #", () => {
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac/1285-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+    const statuses = factoryStatus("p1", { o__r__1285__1: ["w1"] });
+    statuses.p1.runs[0] = { ...statuses.p1.runs[0], pr_url: "https://github.com/o/r/pull/1300" };
+    const all = destinations(withFactory(fleet(records, settings()), statuses));
+    for (const query of ["#1285", "1285", "#1300", "1300"]) expect(search(all, query).map((d) => d.key), query).toContain("t1");
   });
 });

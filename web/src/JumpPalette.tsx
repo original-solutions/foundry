@@ -2,11 +2,12 @@ import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { startShell } from "./api";
+import { startShell, type Project } from "./api";
 import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
-import { destinations, newWorkspace, search, type Command, type Destination } from "./jump";
+import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
+import { destinations, newWorkspace, numberQuery, search, type Command, type Destination } from "./jump";
 import { Peek, useWide } from "./Peek";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
@@ -22,9 +23,12 @@ interface Props {
   besideOnly?: boolean;
   onBeside?: (terminal: string) => void;
   commands?: Command[];
+  board?: FlowBoard;
+  headings?: Record<Column, string>;
+  projects?: Project[];
 }
 
-export function JumpPalette({ machines, open, onOpenChange, onCreate, current, besideOnly = false, onBeside, commands = [] }: Props) {
+export function JumpPalette({ machines, open, onOpenChange, onCreate, current, besideOnly = false, onBeside, commands = [], board, headings, projects = [] }: Props) {
   const picked = useRef(false);
   const wide = useWide();
   const back = useRef<() => boolean>(() => false);
@@ -58,6 +62,9 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
             backRef={back}
             wide={wide}
             commands={besideOnly && current ? [] : commands}
+            board={besideOnly && current ? undefined : board}
+            headings={headings}
+            projects={projects}
           />
         </Dialog.Content>
       </Dialog.Portal>
@@ -76,6 +83,9 @@ function Panel({
   backRef,
   wide,
   commands,
+  board,
+  headings,
+  projects,
 }: {
   machines: MachineView[];
   close: () => void;
@@ -87,6 +97,9 @@ function Panel({
   backRef: MutableRefObject<() => boolean>;
   wide: boolean;
   commands: Command[];
+  board?: FlowBoard;
+  headings?: Record<Column, string>;
+  projects: Project[];
 }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
@@ -96,17 +109,21 @@ function Panel({
   const actable = !!terminals && !besideOnly;
   const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
   const all = useMemo(
-    () => destinations(machines, commands).filter((d) => !(besideOnly && d.kind === "terminal" && d.terminal === current)),
-    [machines, commands, besideOnly, current],
+    () =>
+      destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
+        (d) => !(besideOnly && d.kind === "terminal" && d.terminal === current),
+      ),
+    [machines, commands, board, headings, projects, besideOnly, current],
   );
   const found = useMemo(() => search(all, query), [all, query]);
   const views = commands.filter((c) => c.group === "Go to");
   const strip = views.length > 0 && query.trim() === "" && !acting;
+  const missing = found.length === 0 && !besideOnly ? numberQuery(query) : undefined;
   const shown = useMemo(
-    () => (besideOnly ? found : [...(strip ? found.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : found), ...newWorkspace(query)]),
-    [found, query, besideOnly, strip],
+    () => (besideOnly ? found : [...(strip ? found.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : found), ...(missing === undefined ? newWorkspace(query) : [])]),
+    [found, query, besideOnly, strip, missing],
   );
-  const sorted = shown.some((d) => d.kind === "command");
+  const sorted = shown.some((d) => d.kind === "command" || d.kind === "card");
   const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
   const count = acts ? acts.length : shown.length;
   const at = Math.min(active, Math.max(count - 1, 0));
@@ -150,6 +167,12 @@ function Panel({
     if (d.kind === "command") {
       close();
       d.command.run();
+      return;
+    }
+    if (d.kind === "card") {
+      close();
+      if (d.card.kind !== "ready") void navigate({ to: "/", search: { card: d.card.key } });
+      else if (d.card.issueUrl) window.open(d.card.issueUrl, "_blank", "noopener,noreferrer");
       return;
     }
     shell.mutate(d.workspace, { onSuccess: show });
@@ -294,6 +317,8 @@ function Panel({
                       </span>
                     ) : d.kind === "command" ? (
                       <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>
+                    ) : d.kind === "card" ? (
+                      <HashIcon className="size-4 shrink-0 text-neutral-500" />
                     ) : (
                       <PlusIcon className="size-4 shrink-0 text-neutral-500" />
                     )}
@@ -301,6 +326,7 @@ function Panel({
                       <span className="block truncate">{d.title}</span>
                       {d.kind === "terminal" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                       {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
+                      {d.kind === "card" && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                     </span>
                     {d.kind === "terminal" && (
                       <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />
@@ -333,7 +359,8 @@ function Panel({
             </ul>
           )}
           {acts && acts.length === 0 && <p className="px-4 pb-4 pt-1 text-neutral-500">No action matches “{query.trim()}”. ⌫ goes back.</p>}
-          {!acts && found.length === 0 && <p className="px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{query.trim()}”. ↵ makes it a task for Claude.</p>}
+          {!acts && found.length === 0 && missing !== undefined && <p className="px-4 pb-4 pt-1 text-neutral-500">No issue or pull request #{missing} is on the Flow board.</p>}
+          {!acts && found.length === 0 && missing === undefined && <p className="px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{query.trim()}”. ↵ makes it a task for Claude.</p>}
         </div>
         {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]} machines={machines} />}
       </div>
@@ -369,6 +396,7 @@ function section(d: Destination | undefined): string | undefined {
   if (d.kind === "command") return d.command.group;
   if (d.kind === "terminal") return "Sessions and shells";
   if (d.kind === "shell") return "New shell";
+  if (d.kind === "card") return "Issues and pull requests";
   return undefined;
 }
 
@@ -392,6 +420,14 @@ export function SearchIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <circle cx="7" cy="7" r="4.5" />
       <path d="M10.5 10.5L14 14" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function HashIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M6.5 2.5l-1.5 11M11 2.5l-1.5 11M3 6h10.5M2.5 10H13" strokeLinecap="round" />
     </svg>
   );
 }
