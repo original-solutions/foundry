@@ -157,7 +157,7 @@ use super::{
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::file_read::{Git, ReadError, file_read};
-use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github::Tracker;
 use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
@@ -1664,33 +1664,27 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
         .find(|watched| watched.project == project)
         .map(|watched| watched.logins)
         .unwrap_or_default();
-    let tracker = view
-        .github
-        .as_ref()
-        .and_then(|github| github(&repo, &logins))
-        .ok_or_else(|| {
-            conflict(format!(
-                "this machine holds no GitHub credential for {repo}, so the merge was not made"
-            ))
-        })?;
-    let merged = blocking(move || tracker.merge_pull_request(&repo, pr, &pass.sha)).await?;
+    let github = view.github.clone();
+    let looked = repo.clone();
+    let merged = blocking(move || {
+        github
+            .as_ref()
+            .and_then(|github| github(&looked, &logins))
+            .map(|tracker| tracker.merge_pull_request(&looked, pr, &pass.sha))
+    })
+    .await?;
     match merged {
-        Ok(()) => {
+        None => Err(conflict(format!(
+            "this machine holds no GitHub credential for {repo}, so the merge was not made"
+        ))),
+        Some(Ok(())) => {
             view.answer_made(serde_json::json!({ "merged": true }))
                 .await
         }
-        Err(e) => Err(ApiError::Rejected(
-            tracker_status(&e),
+        Some(Err(e)) => Err(ApiError::Rejected(
+            super::projects::status_of(&e),
             view.hide(e.to_string()).await,
         )),
-    }
-}
-
-fn tracker_status(e: &TrackerError) -> StatusCode {
-    match e {
-        TrackerError::Auth { .. } => StatusCode::CONFLICT,
-        e if crate::attention::no_answer(e) => StatusCode::GATEWAY_TIMEOUT,
-        _ => StatusCode::BAD_GATEWAY,
     }
 }
 
@@ -3712,6 +3706,7 @@ mod view_tests {
         leases: Arc<Leases>,
         hub: Arc<FakeGitHub>,
         asked: Asked,
+        pooled: Pooled,
         tracker: Lent,
         addr: SocketAddr,
         tasks: Vec<JoinHandle<()>>,
@@ -3721,6 +3716,16 @@ mod view_tests {
     type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
     type Lent = Arc<Mutex<Option<Arc<dyn Tracker>>>>;
+
+    type Pooled = Arc<Mutex<Vec<bool>>>;
+
+    fn off_the_async_workers() -> bool {
+        tokio::runtime::Handle::try_current().is_err()
+            || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tokio::runtime::Handle::current().block_on(async {})
+            }))
+            .is_ok()
+    }
 
     impl Drop for Served {
         fn drop(&mut self) {
@@ -3811,11 +3816,13 @@ mod view_tests {
             ));
             hub.add_repo(REPO, "main");
             let asked: Asked = Arc::default();
+            let pooled: Pooled = Arc::default();
             let lent: Arc<dyn Tracker> = hub.clone();
             let tracker: Lent = Arc::new(Mutex::new(Some(lent)));
             let github: Github = {
-                let (tracker, asked) = (tracker.clone(), asked.clone());
+                let (tracker, asked, pooled) = (tracker.clone(), asked.clone(), pooled.clone());
                 Arc::new(move |repo: &str, logins: &[String]| {
+                    pooled.lock().unwrap().push(off_the_async_workers());
                     asked
                         .lock()
                         .unwrap()
@@ -3856,6 +3863,7 @@ mod view_tests {
                 leases,
                 hub,
                 asked,
+                pooled,
                 tracker,
                 addr,
                 tasks,
@@ -6738,6 +6746,11 @@ mod view_tests {
                 *holder.asked.lock().unwrap(),
                 [(REPO.to_owned(), vec!["softfac-bot".to_owned()])],
                 "GitHub is asked with the project's logins, as a pass is"
+            );
+            assert_eq!(
+                *holder.pooled.lock().unwrap(),
+                [true],
+                "the credential is looked up off the async workers"
             );
         }
 
