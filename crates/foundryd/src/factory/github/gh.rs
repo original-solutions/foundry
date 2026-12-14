@@ -972,8 +972,9 @@ impl Gh for GhCli {
         }
         let result = finish(args, answer);
         let ended = match &result {
-            Err(TrackerError::RateLimited { .. })
-                if api_path(args).is_some_and(|path| path.starts_with("search/")) =>
+            Err(TrackerError::RateLimited { stderr, .. })
+                if !secondary_limit(stderr)
+                    && api_path(args).is_some_and(|path| path.starts_with("search/")) =>
             {
                 CallEnd::Failed
             }
@@ -3248,6 +3249,21 @@ mod tests {
             rig.limit("rest", false);
             paused_until(search(&rig), Budget::Rest);
             assert_eq!(rig.calls(), 1);
+        }
+
+        #[test]
+        fn a_secondary_limit_or_429_on_a_search_still_pauses_the_labels_rest_reads() {
+            for stderr in [
+                "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+                "gh: HTTP 429: Too Many Requests",
+            ] {
+                let rig = PauseRig::new();
+                limit_saying(rig.dir.path(), "rest", stderr);
+                rate_limited_error(search(&rig));
+                rig.limit("rest", false);
+                paused_until(blockers(&rig), Budget::Rest);
+                assert_eq!(rig.calls(), 1, "{stderr}");
+            }
         }
 
         #[test]
