@@ -62,7 +62,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
   | `flow-term-dim` | `#6B717B` | `flow-term-ok` | `#6FD39B` |
 
 - A project's chip shows its two-letter face (today's project face). Its colour is one of five pairs, picked by the project's position in Settings · Projects and cycling in this order: `#E8618C`/`#E8618C26`, `#3CC6B4`/`#3CC6B426`, `#9BD35A`/`#9BD35A26`, `#B49CFF`/`#B49CFF26`, `#5B8DEF`/`#5B8DEF26`. A position never changes on its own, so a project keeps its colour. Adding a setting for this is out of scope.
-- Below the `md` breakpoint the columns stack in the same order, one per row, and the phone bottom bar reads `Flow`, `Machines`, `Settings`. Only 1440 wide is pixel-checked.
+- Below the `md` breakpoint the board takes its phone layout, which `## Phone` states.
 - AGENTS.md's invariants hold:
   - wire fields are `#[serde(default)]`, skipped when empty, and optional in TypeScript;
   - nothing orders records by wall-clock time;
@@ -346,6 +346,21 @@ A workspace with a finished or idle session is never archived by this rule. It s
    8. the fixture and the pixel test;
    9. Settings · Factory `Status` section.
 3. The page now lives at `/`, and the `Board` link is renamed `Flow` (#1268). #1269 and #1270 finish the step. #1269 renames `docs/feature-map/board.md` to `flow.md` and rewrites it from its own drive, removes `factory.md`'s page sections and moves the `Status` lines to `settings-factory.md`. #1270 deletes everything the table above drops, with its tests.
+
+## Phone
+
+A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md` and wider nothing here applies: the layout, the copy and the pixel test stay as the sections above state them. The looks are in `mobile-quiet-v1.png`, `mobile-needs-you-v1.png` and `mobile-blocked-v1.png` in `docs/specs/flow-board/`, each with an `.html` export beside it that holds every size, colour, gap and radius. Where this section and a reference disagree on looks, the reference wins; on behaviour, this section wins. The references' status bar, bottom bar icons, simplified card insides, `Merge` and `Open PR` buttons, action names and sample content are not built: the bottom bar stays as `PhoneNav` draws it and reads `Flow`, `Machines`, `Settings`, cards keep the anatomy `## Cards` states apart from the Need you actions below, and the top bar stays above the blocked view. Only 1440 wide is pixel-checked; no test compares the app with the phone references.
+
+1. **Top bar.** The top bar shows link `Foundry`, button `Jump to` and button `New task`; links `Flow`, `Machines` and `Settings` are not visible. `Jump to` and `New task` are 38 × 38 px. `New task` shows only its plus icon and keeps the accessible name `New task`.
+2. **Slots.** Region `Slots` shows `SLOTS`, then `{taken}/{max}`, then one bar per slot up to `max`: the first `taken` bars in `flow-accent`, the rest in `flow-raised`. The `Machines` list and the qualifier text are not visible. When `max` is not known it shows the number alone and no bars. The value keeps `flow-warn` when `taken` equals `max`.
+3. **Stage strip.** Navigation `Stages` sits directly under region `Slots`. It holds five buttons in this order: `Need you`, `Merge`, `Up next`, `Building`, `Gate`. Each shows its column's header count above its label in capitals (`NEED YOU`, `MERGE`, `UP NEXT`, `BUILDING`, `GATE`), and its accessible name is `{label in sentence case}, {count}`, for example `Merge, 3`. The count is `flow-accent` for Need you, `flow-ok` for Merge and `flow-text` for the others. A button whose count is 0 is disabled and its count and label are `flow-dim`. Pressing a button scrolls its column's region into view. The strip is not rendered at `md` and wider.
+4. **New task box.** The New task box (textbox `New task`) above the columns is not visible. The launchpad and its own task box are unchanged.
+5. **Column order.** The columns read top to bottom: `Need you`, `Ready for merge`, `Up next`, `Building`, `Gate`. The order of `COLUMNS` in `web/src/flow/place.ts`, and so of the J and K keys, does not change.
+6. **Empty columns.** A column with no card to show and no notice is not visible. A column that shows a notice (`Could not read the factory`, `Could not read what needs you`) stays visible.
+7. **Up next.** `Up next` lists only cards that are not blocked. Its limit stays 5, and its More row reads `{n} more ready` with no blocked part. An `Up next` whose cards are all blocked counts as empty for rule 6.
+8. **Blocked row.** When at least one Up next card is blocked, a dashed button follows the last column. It reads `{n} blocked` then `waiting on other issues`, and its accessible name is `{n} blocked, waiting on other issues`. It is not rendered at `md` and wider.
+9. **Blocked view.** Pressing the blocked row replaces region `Slots`, navigation `Stages` and the columns with a view that has button `Back`, heading `Blocked` and the count. `Back` returns to the board. The view lists every blocked Up next card, grouped by the card's first blocker (`ready.blocked_by[0]`). Groups keep the order their first card has in the column. A group's heading reads `AFTER` then the blocker as the card meta writes it (`#73`, or `owner/repo#73` for another repo). When the blocker has no `repo` and a run card for that issue number in the same project is on the board, the heading also shows that card's column name in lower case (`need you`, `up next`, `building`, `gate`, `ready for merge`) in `flow-accent`. Cards with no listed blocker go in a last group headed `OTHER`. Each row shows the project chip, `#{issue}` and the title, and opens the issue the way clicking the card does.
+10. **Need you actions.** Each action button in a Need you card is 40 px tall, and the primary one (`data-primary`) grows to fill the row.
 
 ## Pixel test
 

@@ -1439,14 +1439,14 @@ describe("flow board on a phone", () => {
   it("keeps Up next when it says it could not read the factory", async () => {
     phone();
     await showFlow(fleet({ factory: busy }), () => json(500, { error: "down" }));
-    expect(await within(column("Up next")).findByText("Could not read the factory")).toBeDefined();
+    expect(within(await screen.findByRole("region", { name: "Up next" })).getByText("Could not read the factory")).toBeDefined();
     expect(cards("Up next")).toHaveLength(0);
   });
 
   it("keeps Need you when it says it could not read what needs you", async () => {
     phone();
     await showFlow(fleet({ factory: busy }), undefined, {}, { "/api/attention": () => json(500, { error: "down" }) });
-    expect(await within(column("Need you")).findByText("Could not read what needs you")).toBeDefined();
+    expect(within(await screen.findByRole("region", { name: "Need you" })).getByText("Could not read what needs you")).toBeDefined();
   });
 
   it("hides the New task box", async () => {
