@@ -86,7 +86,7 @@ interface Option {
 const menu = `z-50 flex min-w-40 flex-col rounded-md bg-(--set-card) p-1 font-flow shadow-lg ${outlined}`;
 const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[12px] text-(--set-text) outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:font-semibold";
 
-function DefaultRow({ label, sub, value, current, options, onChoose, disabled }: { label: string; sub: string; value: string; current: string; options: Option[]; onChoose: (value: string) => void; disabled: boolean }) {
+function DefaultRow({ label, sub, value, current, options, onChoose, pending }: { label: string; sub: string; value: string; current: string; options: Option[]; onChoose: (value: string) => void; pending: boolean }) {
   const id = useId();
   return (
     <div className="mb-[-0.5px] box-content flex h-[59.5px] w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3">
@@ -98,8 +98,8 @@ function DefaultRow({ label, sub, value, current, options, onChoose, disabled }:
       </div>
       <div className="flex w-[340px] flex-col items-end">
         <DropdownMenu.Root modal={false}>
-          <DropdownMenu.Trigger asChild onPointerDown={held(disabled)} onKeyDown={held(disabled)}>
-            <button type="button" aria-disabled={disabled || undefined} aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`}>
+          <DropdownMenu.Trigger asChild onPointerDown={ignoreWhile(pending)} onKeyDown={ignoreWhile(pending, menuKeys)}>
+            <button type="button" aria-disabled={pending || undefined} aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`}>
               <span id={`${id}-value`} className="flex-1 text-[12px] text-(--set-text)">
                 {value}
               </span>
@@ -123,21 +123,23 @@ function DefaultRow({ label, sub, value, current, options, onChoose, disabled }:
   );
 }
 
-function held(pending: boolean) {
+const menuKeys = ["Enter", " ", "ArrowDown", "ArrowUp"];
+
+function ignoreWhile(pending: boolean, keys?: string[]) {
   return (e: SyntheticEvent) => {
-    if (pending) e.preventDefault();
+    if (pending && (!keys || ("key" in e && keys.includes(String(e.key))))) e.preventDefault();
   };
 }
 
-function RowButton({ children, danger, held, onClick, ...rest }: { children: string; danger?: boolean; held?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+function RowButton({ children, danger, pending, onClick, ...rest }: { children: string; danger?: boolean; pending?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
       type="button"
       {...rest}
-      aria-disabled={held || undefined}
+      aria-disabled={pending || undefined}
       onClick={(e) => {
-        if (held) e.preventDefault();
-        else onClick?.(e);
+        ignoreWhile(pending ?? false)(e);
+        if (!e.defaultPrevented) onClick?.(e);
       }}
       className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap aria-disabled:opacity-50 ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
       {children}
@@ -149,7 +151,7 @@ function RemoveButton({ email, onConfirm, pending }: { email: string; onConfirm:
   return (
     <AlertDialog.Root>
       <AlertDialog.Trigger asChild>
-        <RowButton danger held={pending}>
+        <RowButton danger pending={pending}>
           Remove
         </RowButton>
       </AlertDialog.Trigger>
@@ -165,7 +167,7 @@ function RemoveButton({ email, onConfirm, pending }: { email: string; onConfirm:
               <RowButton>Cancel</RowButton>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
-              <RowButton danger held={pending} onClick={onConfirm}>
+              <RowButton danger pending={pending} onClick={onConfirm}>
                 Remove
               </RowButton>
             </AlertDialog.Action>
@@ -303,7 +305,7 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
         <StatusLine identity={identity} records={records} />
       </div>
       <div className="flex items-center gap-2">
-        <RowButton held={pending} onClick={() => act("disable")}>
+        <RowButton pending={pending} onClick={() => act("disable")}>
           Disable
         </RowButton>
         <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
@@ -324,7 +326,7 @@ function DisabledRow({ identity, act, pending }: { identity: Identity; act: (act
         </span>
       </div>
       <div className="flex items-center gap-2">
-        <RowButton held={pending} onClick={() => act("enable")}>
+        <RowButton pending={pending} onClick={() => act("enable")}>
           Enable
         </RowButton>
         <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
@@ -444,10 +446,10 @@ export function SettingsAccounts(props: PageProps) {
             current={defaults.provider}
             options={[{ value: "claude", label: providerLabel("claude") }]}
             onChoose={(provider) => choose({ provider })}
-            disabled={pending}
+            pending={pending}
           />
-          <DefaultRow label="Model" sub="The model a new session starts with." value={defaults.model} current={defaults.model} options={options(models)} onChoose={(model) => choose({ model })} disabled={pending} />
-          <DefaultRow label="Effort" sub="The effort a new session starts with." value={defaults.effort} current={defaults.effort} options={options(EFFORTS)} onChoose={(effort) => choose({ effort })} disabled={pending} />
+          <DefaultRow label="Model" sub="The model a new session starts with." value={defaults.model} current={defaults.model} options={options(models)} onChoose={(model) => choose({ model })} pending={pending} />
+          <DefaultRow label="Effort" sub="The effort a new session starts with." value={defaults.effort} current={defaults.effort} options={options(EFFORTS)} onChoose={(effort) => choose({ effort })} pending={pending} />
           <div className="flex w-full items-center gap-2 pt-2.5">
             <InfoIcon className="text-(--set-dim)" />
             <p className="text-[12px] whitespace-nowrap text-(--set-dim)">The factory keeps its own model and effort.</p>
