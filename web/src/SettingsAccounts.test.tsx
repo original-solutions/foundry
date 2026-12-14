@@ -3,6 +3,7 @@ import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddClaudeAccount } from "./AddAccount";
+import appCss from "./index.css?raw";
 import type { AnyRecord, MachineSample, SharedSettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
@@ -932,6 +933,57 @@ describe("SettingsAccounts add account", () => {
         expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
       } finally {
         focusManager.setFocused(undefined);
+      }
+    });
+  });
+
+  describe("review round 2", () => {
+    async function startOn(on = "name-w5") {
+      fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+      fireEvent.click(radio(on));
+      fireEvent.click(openTerminal());
+      await screen.findByTestId("sign-in-terminal-modal");
+    }
+
+    const asks = (fake: { reads: { url: string }[] }) => fake.reads.filter((c) => c.url === "/api/machines/w5/accounts/sign-in/s1").length;
+
+    it("keeps the terminal and asks again while the link to the machine is down and the terminal is still open", async () => {
+      const fake = daemon(() => json(503, { error: "the peer is down" }));
+      await shown();
+      await startOn();
+      const terminal = screen.getByTestId("sign-in-terminal-modal");
+      await act(() => new Promise((resolve) => setTimeout(resolve, 3600)));
+      expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
+      expect(screen.getByTestId("sign-in-terminal-modal")).toBe(terminal);
+      expect(asks(fake)).toBeGreaterThanOrEqual(3);
+    }, 10000);
+
+    it("says it is checking the sign-in and asks at once when the terminal ends", async () => {
+      const fake = daemon(() => json(200, { state: "pending" }));
+      await shown();
+      await startOn();
+      await waitFor(() => expect(asks(fake)).toBe(1));
+      const socket = FakeSocket.last();
+      act(() => socket.open());
+      expect(screen.getByTestId("sign-in-terminal-modal").textContent).toContain("Signing in on name-w5. Finish the sign-in in your browser.");
+      act(() => socket.end(1000, "exited"));
+      expect(screen.getByTestId("sign-in-terminal-modal").textContent).toContain("Checking the sign-in on name-w5.");
+      await waitFor(() => expect(asks(fake)).toBe(2), { timeout: 400 });
+    });
+
+    it("dims the page and shadows the modal with the set tokens, which both themes define", async () => {
+      daemon();
+      await shown();
+      fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+      const classes = [...document.querySelectorAll("[class]")].map((e) => e.getAttribute("class") ?? "");
+      expect(classes.some((c) => c.split(" ").includes("bg-(--set-scrim)"))).toBe(true);
+      expect(modal().className.split(" ")).toContain("shadow-[0_16px_48px_var(--set-shadow)]");
+      expect(classes.filter((c) => c.includes("data-theme"))).toEqual([]);
+      for (const selector of [":root", ':root[data-theme="light"]']) {
+        const start = appCss.indexOf(`${selector} {\n  --set-bg`);
+        const block = appCss.slice(start, appCss.indexOf("}", start));
+        expect(block, selector).toMatch(/--set-scrim:/);
+        expect(block, selector).toMatch(/--set-shadow:/);
       }
     });
   });
