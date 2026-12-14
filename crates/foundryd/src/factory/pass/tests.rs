@@ -999,6 +999,84 @@ mod a_repo_whose_config_is_read {
     }
 }
 
+mod the_arbiter {
+    use super::*;
+
+    fn naming(arbiter: &str) -> String {
+        format!("{CONFIG}  arbiter: \"{arbiter}\"\n")
+    }
+
+    fn idle(rig: &Rig) -> String {
+        let status = rig.status();
+        assert!(status.holds, "{status:?}");
+        status.idle.unwrap_or_default()
+    }
+
+    #[test]
+    fn an_arbiter_that_is_no_project_login_loads_and_the_project_claims() {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = naming("foundry-arbiter");
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        assert_eq!(rig.status().idle, None);
+        assert_eq!(rig.claimed_issues(), vec![5]);
+    }
+
+    #[test]
+    fn an_arbiter_equal_to_the_factory_login_in_any_case_leaves_the_project_idle() {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = naming(&LOGIN.to_uppercase());
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        assert!(rig.claimed_issues().is_empty());
+        let idle = idle(&rig);
+        assert!(
+            idle.starts_with("the .dw/config.yml on main does not load: "),
+            "{idle}"
+        );
+        assert!(
+            idle.contains(".dw/config.yml: factory.arbiter: "),
+            "{idle}"
+        );
+    }
+
+    #[test]
+    fn an_arbiter_equal_to_another_of_the_project_logins_leaves_the_project_idle() {
+        let mut rig = Rig::new();
+        rig.project.logins = vec![LOGIN.into(), "Second-Login".into()];
+        rig.hub.lock().config = naming("second-login");
+        rig.hub.ready(5);
+        rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+    }
+
+    #[test]
+    fn a_login_the_project_takes_on_later_is_refused_though_the_head_has_not_moved() {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = naming("second-login");
+        rig.pass();
+        assert_eq!(rig.status().idle, None);
+        rig.project.logins = vec![LOGIN.into(), "second-login".into()];
+        rig.hub.ready(5);
+        rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+    }
+
+    #[test]
+    fn a_bot_arbiter_leaves_the_project_idle() {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = naming("foundry-app[bot]");
+        rig.hub.ready(5);
+        rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+    }
+}
+
 mod a_ready_issue_whose_older_run_is_gating {
     use super::*;
 
