@@ -73,6 +73,19 @@ pub struct GateStart {
     pub effort: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct ArbiterStart {
+    pub project: ProjectId,
+    pub effort: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FactoryArgs {
+    Local,
+    Watching,
+    Arbiter,
+}
+
 /// The factory sessions, live or ended, and the project each is for, and how many times each
 /// workspace's factory sessions were ended.
 #[derive(Default)]
@@ -116,7 +129,7 @@ pub(super) struct FactoryLaunch {
     pub generation: u64,
     /// The body of the first message, written to a file in the session's folder.
     pub first_body: Option<String>,
-    pub watch_only: bool,
+    pub args: FactoryArgs,
 }
 
 /// Session `id`'s own folder, in the sessions folder `dir`.
@@ -763,7 +776,7 @@ impl Sessions {
                 env,
                 generation,
                 first_body,
-                watch_only: false,
+                args: FactoryArgs::Local,
             };
             inner
                 .start(
@@ -785,7 +798,7 @@ impl Sessions {
         start: GateStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        self.start_gate_kind(workspace, worktree, start, first, false)
+        self.start_gate_kind(workspace, worktree, start, first, FactoryArgs::Local)
             .await
     }
 
@@ -796,7 +809,23 @@ impl Sessions {
         start: GateStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        self.start_gate_kind(workspace, worktree, start, first, true)
+        self.start_gate_kind(workspace, worktree, start, first, FactoryArgs::Watching)
+            .await
+    }
+
+    pub async fn start_arbiter_session(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: ArbiterStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        let start = GateStart {
+            project: start.project,
+            model: claude::ARBITER_MODEL.into(),
+            effort: start.effort,
+        };
+        self.start_gate_kind(workspace, worktree, start, first, FactoryArgs::Arbiter)
             .await
     }
 
@@ -806,7 +835,7 @@ impl Sessions {
         worktree: &Path,
         start: GateStart,
         first: Message,
-        watch_only: bool,
+        args: FactoryArgs,
     ) -> Result<SessionId, SessionError> {
         check_body(&first)?;
         let generation = lock(&self.inner.factory)
@@ -827,7 +856,7 @@ impl Sessions {
                 env: git_auth::helpers_off_env(),
                 generation,
                 first_body,
-                watch_only,
+                args,
             };
             inner
                 .start_kind(
@@ -6491,6 +6520,148 @@ exec "$agent" "$@""#;
             state.forget(id);
 
             assert!(!state.gate.contains(&id));
+        }
+    }
+
+    mod arbiter {
+        use super::*;
+
+        const ARBITER_SCRIPT: &str = r"
+- print_env: GH_TOKEN
+- print_env: GITHUB_TOKEN
+- print_env: FOUNDRY_GIT_TOKEN
+- print_env: ANTHROPIC_AUTH_TOKEN
+- print_env: ANTHROPIC_BASE_URL
+- hook: {event: SessionStart}
+- wait_prompt
+- wait_input
+";
+        const ARBITER_LINE: &str = "Rule on f1 and f3 as the body file says.";
+
+        fn arbiter(project: ProjectId) -> ArbiterStart {
+            ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn review(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn flag(args: &[String], name: &str) -> Option<String> {
+            args.iter()
+                .position(|a| a == name)
+                .map(|i| args[i + 1].clone())
+        }
+
+        #[tokio::test]
+        async fn an_arbiter_starts_on_fable_with_read_grep_and_glob_no_settings_and_model_access_only()
+         {
+            let f = Fx::new(ARBITER_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let id = f
+                .sessions
+                .start_arbiter_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    arbiter(project),
+                    Fx::message(ARBITER_LINE),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let args = args(&seen);
+            assert_eq!(flag(&args, "--model").as_deref(), Some("fable"), "{args:?}");
+            assert_eq!(
+                flag(&args, "--tools").as_deref(),
+                Some("Read,Grep,Glob"),
+                "{args:?}"
+            );
+            assert_eq!(
+                flag(&args, "--setting-sources").as_deref(),
+                Some(""),
+                "{args:?}"
+            );
+            assert_eq!(flag(&args, "--effort").as_deref(), Some(EFFORT), "{args:?}");
+            assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert!(!seen.contains(TOKEN), "{seen}");
+            assert!(
+                seen.contains(&format!("ANTHROPIC_AUTH_TOKEN={}", f.key)),
+                "{seen}"
+            );
+            assert!(seen.contains("ANTHROPIC_BASE_URL=http"), "{seen}");
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            assert_eq!(typed, ARBITER_LINE);
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+            assert!(f.sessions.is_gate_session(id));
+        }
+
+        #[tokio::test]
+        async fn an_arbiter_on_a_machine_with_no_gateway_uses_its_own_login_and_holds_no_github_token()
+         {
+            let mut f = Fx::new(ARBITER_SCRIPT).await;
+            f.config.claude = [
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "case \"$*\" in *\"auth status --json\") printf '{\"loggedIn\": true}'; exit 0 ;; esac\nexec \"$@\"".to_owned(),
+                "sh".to_owned(),
+            ]
+            .into_iter()
+            .chain(f.config.claude.clone())
+            .collect();
+            f.config.gateway_url = None;
+            f.restart().await;
+
+            let id = f
+                .sessions
+                .start_arbiter_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    arbiter(ProjectId::random()),
+                    Fx::message(ARBITER_LINE),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            assert_eq!(flag(&args(&seen), "--model").as_deref(), Some("fable"));
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert!(seen.contains("ANTHROPIC_AUTH_TOKEN unset"), "{seen}");
+            assert!(seen.contains("ANTHROPIC_BASE_URL unset"), "{seen}");
+            assert!(!seen.contains(TOKEN), "{seen}");
+            assert!(!seen.contains(&f.key), "{seen}");
+        }
+
+        #[tokio::test]
+        async fn a_review_session_beside_an_arbiter_keeps_the_fleet_model_and_the_read_tool() {
+            let f = Fx::new(ARBITER_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let id = f
+                .sessions
+                .start_review_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    review(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let args = args(&seen);
+            assert_eq!(flag(&args, "--model").as_deref(), Some(MODEL), "{args:?}");
+            assert_eq!(flag(&args, "--tools").as_deref(), Some("Read"), "{args:?}");
         }
     }
 
