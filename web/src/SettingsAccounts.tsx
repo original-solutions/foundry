@@ -149,7 +149,7 @@ function hasLine(identity: Identity): boolean {
 function AccountRow({ identity, position, machines, records }: { identity: Identity; position: number; machines: string[]; records: AnyRecord[] }) {
   const line = hasLine(identity);
   const signedIn = new Set(identity.signins.map((s) => s.machine));
-  const another = !line && identity.signins.every((s) => s.record.status === "ready") && machines.some((m) => !signedIn.has(m));
+  const another = identity.signins.every((s) => s.record.status === "ready") && machines.some((m) => !signedIn.has(m));
   return (
     <li
       className={`mb-[-0.5px] box-content flex w-[calc(100%-28px)] items-start gap-3 border-b border-(--set-border) p-3.5 last:mb-0 last:min-h-0 last:border-b-0 ${line ? "min-h-[97.5px]" : "min-h-[76.5px]"}`}
