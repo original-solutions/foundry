@@ -41,8 +41,8 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, MACHINE_SETTINGS_SINCE,
-    PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
+    MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -120,6 +120,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
+        ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         _ => CALLS_SINCE,
     }
 }
@@ -1471,6 +1472,42 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(calling.await.unwrap().unwrap().status, 200);
+        }
+    }
+
+    mod issue_search {
+        use foundry_proto::messages::ISSUE_SEARCH_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn an_issue_search_needs_issue_search_since() {
+            assert_eq!(
+                needs("/api/issues/search", br#"{"q":"palette"}"#),
+                ISSUE_SEARCH_SINCE
+            );
+        }
+
+        #[tokio::test]
+        async fn an_issue_search_to_a_coordinator_below_issue_search_since_is_older_and_not_sent() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, ISSUE_SEARCH_SINCE - 1, link);
+            match peers
+                .call(
+                    old,
+                    "/api/issues/search",
+                    Some("application/json"),
+                    br#"{"q":"palette"}"#,
+                )
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("issue search not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "an issue search was sent");
         }
     }
 }

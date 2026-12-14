@@ -182,6 +182,7 @@ mod pr;
 pub mod projects;
 mod review_round;
 pub mod schedules;
+pub mod search;
 pub mod shares;
 pub mod skills;
 pub mod terminals;

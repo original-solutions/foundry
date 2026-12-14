@@ -24,7 +24,7 @@ An issue's place on the line is its `factory:` label on GitHub, and it holds one
 
 ## Turn a project's factory on
 
-You turn a project's factory on in **Settings → Projects**. The **Projects** dialog has the same controls, as a shortcut from the task box: click the task bar on the Flow board, or open the New task dialog, then click **Projects**.
+You turn a project's factory on in **Settings → Projects**. The **Projects** dialog has the same controls, as a shortcut from the task box: open the New task dialog, then click **Projects**.
 
 ![Settings → Projects with docs-site's factory on with the logins docs-bot and ops-bot, each held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
 
