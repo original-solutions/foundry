@@ -350,17 +350,8 @@ impl Inner {
             Held::Removed(kept) => (Some(kept), false),
             Held::New { removed: true } => (
                 Some(AccountRecord {
-                    id,
-                    owner: self.me,
-                    provider: Provider::Claude,
-                    identity: sign_in.identity.clone(),
-                    email: sign_in.email.clone(),
-                    plan: sign_in.plan.clone(),
-                    directory: dir.display().to_string(),
-                    default_login: false,
-                    status: AccountStatus::Ready,
-                    at_limit: None,
                     removed: true,
+                    ..self.fresh(id, &dir, &sign_in)
                 }),
                 true,
             ),
@@ -486,19 +477,7 @@ impl Inner {
                     ..kept
                 }
             }
-            None => AccountRecord {
-                id,
-                owner: self.me,
-                provider: Provider::Claude,
-                identity: sign_in.identity.clone(),
-                email: sign_in.email.clone(),
-                plan: sign_in.plan.clone(),
-                directory: dir.display().to_string(),
-                default_login: false,
-                status: AccountStatus::Ready,
-                at_limit: None,
-                removed: false,
-            },
+            None => self.fresh(id, &dir, &sign_in),
         };
         let written = on_store(&self.store, move |store| {
             store.write_own_factory(me, FactoryBody::Account(record))
@@ -532,6 +511,22 @@ impl Inner {
         Outcome::SignedIn {
             email: sign_in.email,
             plan: sign_in.plan,
+        }
+    }
+
+    fn fresh(&self, id: AccountId, dir: &Path, sign_in: &SignIn) -> AccountRecord {
+        AccountRecord {
+            id,
+            owner: self.me,
+            provider: Provider::Claude,
+            identity: sign_in.identity.clone(),
+            email: sign_in.email.clone(),
+            plan: sign_in.plan.clone(),
+            directory: dir.display().to_string(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
         }
     }
 
