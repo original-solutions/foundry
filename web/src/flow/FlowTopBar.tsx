@@ -7,9 +7,9 @@ import { useFlowAttention } from "./attention";
 import { LucideFactory, LucidePlus, LucideSearch } from "./icons";
 import { useFlowBoard } from "./useFlowBoard";
 
-type PlaceMark = "needs" | "held" | "offline";
+type PlaceMark = "needs" | "offline";
 
-const markWords = (mark: PlaceMark, n: number): string => (mark === "needs" ? `${n} ${n === 1 ? "needs" : "need"} you` : mark === "held" ? `${n} held up` : `${n} offline`);
+const markWords = (mark: PlaceMark, n: number): string => (mark === "needs" ? `${n} ${n === 1 ? "needs" : "need"} you` : `${n} offline`);
 
 const releaseWaiting = (machines: MachineView[]): boolean => waitingReleases(machines).length > 0;
 
