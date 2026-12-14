@@ -8,7 +8,7 @@ An archive is never forced. The owning daemon keeps any workspace with uncommitt
 
 ## Decision
 
-The sweep in `Tidy` archives with one click and no confirm. `factoryLetsGo` lets a held-up run's workspace go without asking once its session has ended. It never lets a live run's build workspace go, nor any workspace whose project status has not arrived. `closable` closes a failed setup's terminal from its attention item without asking, since the terminal has already exited. When the fleet shown is remembered or the link is lost, `Actions.stale` is set, `archivesAtOnce` is false, and Archive always asks.
+`factoryLetsGo` lets a held-up run's workspace go without asking once its session has ended. It never lets a live run's build workspace go, nor any workspace whose project status has not arrived. `closable` closes a failed setup's terminal from its attention item without asking, since the terminal has already exited. When the fleet shown is remembered or the link is lost, `Actions.stale` is set, `archivesAtOnce` is false, and Archive always asks.
 
 ## Code
 

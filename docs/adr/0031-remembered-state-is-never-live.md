@@ -8,7 +8,7 @@ The page can show a fleet the browser remembered, or a frozen one while the link
 
 ## Decision
 
-`useAlerts` raises news from the daemon's own states only, never from the difference between the remembered fleet and them. `Tidy` waits while the fleet shown is stale, since what it lists as ended or empty may not be. `remember` does not count a machine's first sample as heard. With no state received and no remembered fleet, `Unreachable` replaces the whole page, so the board never shows an empty fleet as no work.
+`useAlerts` raises news from the daemon's own states only, never from the difference between the remembered fleet and them. `remember` does not count a machine's first sample as heard. With no state received and no remembered fleet, `Unreachable` replaces the whole page, so the board never shows an empty fleet as no work.
 
 ## Code
 

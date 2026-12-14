@@ -8,7 +8,7 @@ CSS weights `flex-shrink` by width, so a shrinking state label lost its last let
 
 ## Decision
 
-The state label in `TabStrip` and in a timeline lane is `shrink-0` with a max width, and the name beside it takes all the shrinking. The attention `Line` button is `w-0 flex-1`.
+The state label in `TabStrip` is `shrink-0` with a max width, and the name beside it takes all the shrinking. The attention `Line` button is `w-0 flex-1`.
 
 ## Code
 
