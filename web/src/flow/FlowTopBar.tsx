@@ -1,4 +1,4 @@
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useParams, useRouterState } from "@tanstack/react-router";
 import { useFleetView } from "../FleetView";
 import { offlineCount, waitingReleases, type MachineView } from "../fleet";
 import { useShell } from "../pages";
@@ -23,8 +23,8 @@ export function useFlowNeeds(board: FlowBoard): FlowNeeds {
   return { count, unread, words: unread ? "could not read what needs you" : count > 0 ? markWords("needs", count) : undefined };
 }
 
-const link = (on: boolean) =>
-  `relative flex items-center max-md:hidden gap-1.5 rounded text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
+const link = (on: boolean, phoneNav: boolean) =>
+  `relative flex items-center${phoneNav ? " max-md:hidden" : ""} gap-1.5 rounded text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
 
 export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
   const { machines } = useFleetView();
@@ -33,6 +33,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
   const offline = offlineCount(machines);
   const release = releaseWaiting(machines);
   const onFlow = useOnFlow();
+  const phoneNav = useParams({ strict: false }).terminalId === undefined;
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow max-md:px-4 leading-[normal] text-(--flow-text)">
       <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7">
@@ -40,7 +41,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
           <LucideFactory className="size-4.5 text-(--flow-accent)" />
           <span aria-hidden>Foundry</span>
         </Link>
-        <Link to="/" aria-label={needs.words ? `Flow, ${needs.words}` : "Flow"} className={link(onFlow)}>
+        <Link to="/" aria-label={needs.words ? `Flow, ${needs.words}` : "Flow"} className={link(onFlow, phoneNav)}>
           Flow
           {!onFlow && needs.words && (
             <span aria-hidden className={needsMark}>
@@ -48,7 +49,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
             </span>
           )}
         </Link>
-        <Link to="/machines" className={link(!onFlow && path.startsWith("/machines"))}>
+        <Link to="/machines" className={link(!onFlow && path.startsWith("/machines"), phoneNav)}>
           Machines
           {offline > 0 && (
             <>
@@ -57,7 +58,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
             </>
           )}
         </Link>
-        <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(!onFlow && path.startsWith("/settings"))}>
+        <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(!onFlow && path.startsWith("/settings"), phoneNav)}>
           Settings
           {release && <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />}
         </Link>
