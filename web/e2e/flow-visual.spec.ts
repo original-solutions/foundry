@@ -546,9 +546,8 @@ test.describe("on a phone", () => {
     await expect(page.getByRole("region", { name: "Gate", exact: true })).toBeInViewport();
   });
 
-  test("hides the New task box, and stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page, guard }) => {
+  test("stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page, guard }) => {
     await phoneBoard(page, guard);
-    await expect(page.getByRole("textbox", { name: "New task" })).toBeHidden();
     const tops: number[] = [];
     for (const name of PHONE_ORDER) {
       const region = page.getByRole("region", { name, exact: true });

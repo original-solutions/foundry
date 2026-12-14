@@ -26,8 +26,8 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 
 ### Start and follow work
 
-- [new-task](new-task.md): start a task from the first-run screen, the dialog, the Flow board or the jump palette, and add a session or shell to a workspace.
-- [flow](flow.md): the home page's slots strip, New task box, five columns of cards, peek and keys, and the jump palette.
+- [new-task](new-task.md): start a task from the first-run screen, the dialog or the jump palette, and add a session or shell to a workspace.
+- [flow](flow.md): the home page's slots strip, five columns of cards, peek and keys, and the jump palette.
 - [terminal](terminal.md): type into a session or shell, read its changes and steps, split, end, clear and archive.
 
 ### Fleet
