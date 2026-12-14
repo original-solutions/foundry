@@ -392,7 +392,7 @@ describe("GitHub search in the palette", () => {
       "#1485 the palette finds merged workdemo · Pull request · Merged",
       expect.stringContaining("New task “palette”"),
     ]);
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
     fireEvent.keyDown(input, { key: "Tab" });
     expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
@@ -509,6 +509,82 @@ describe("GitHub search in the palette", () => {
     await act(async () => second.answer({ items: [{ ...merged, number: 1489, title: "the second answer" }], skipped: [] }));
     await wait(0);
     expect(options(dialog)[0]).toBe("#1489 the second answerdemo · Pull request · Merged");
+  });
+
+  describe("a late answer and the highlighted row", () => {
+    const highlighted = (dialog: HTMLElement) => listed(dialog).getAllByRole("option").find((o) => o.getAttribute("aria-selected") === "true")?.textContent ?? "";
+
+    it("keeps New task highlighted when GitHub rows arrive above it, so Enter still creates the task", async () => {
+      daemon();
+      const opened = vi.fn();
+      vi.stubGlobal("open", opened);
+      const call = later<IssueSearch>();
+      searched.mockReturnValue(call.promise);
+      const { dialog, input, onCreate, type, wait } = await palette();
+      type("palette");
+      await wait(300);
+      expect(highlighted(dialog)).toContain("New task “palette”");
+
+      await act(async () => call.answer({ items: [merged], skipped: [] }));
+      await wait(0);
+      expect(options(dialog)[0]).toContain("#1485");
+      expect(highlighted(dialog)).toContain("New task “palette”");
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      expect(onCreate).toHaveBeenCalledWith("palette");
+      expect(opened).not.toHaveBeenCalled();
+    });
+
+    it("keeps the row the user moved to when a GitHub row lands at its index", async () => {
+      daemon();
+      const call = later<IssueSearch>();
+      searched.mockReturnValue(call.promise);
+      const { dialog, input, onCreate, type, wait } = await palette();
+      type("1285");
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      await wait(300);
+      expect(highlighted(dialog)).toContain("New task “1285”");
+
+      await act(async () => call.answer({ items: [{ ...merged, number: 1285, project: "p2", kind: "issue", state: "open" }], skipped: [] }));
+      await wait(0);
+      expect(options(dialog)[1]).toContain("other · Issue · Open");
+      expect(highlighted(dialog)).toContain("New task “1285”");
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onCreate).toHaveBeenCalledWith("1285");
+    });
+
+    it("starts again at the first row when the query changes", async () => {
+      daemon();
+      searched.mockResolvedValue({ items: [merged], skipped: [] });
+      const { dialog, input, type, wait } = await palette();
+      type("palette");
+      await wait(300);
+      fireEvent.keyDown(input, { key: "ArrowUp" });
+      expect(highlighted(dialog)).toContain("#1485");
+      type("1285");
+      expect(highlighted(dialog)).toContain("#1285 jump to an issue");
+    });
+  });
+
+  describe("the search route's 200-character limit", () => {
+    it("calls nothing and shows no line for a query over 200 characters after trimming", async () => {
+      daemon();
+      const { dialog, type, wait } = await palette();
+      type(`  ${"a".repeat(201)}  `);
+      await wait(1000);
+      expect(searched).not.toHaveBeenCalled();
+      expect(within(dialog).queryByRole("status")).toBeNull();
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+      expect(options(dialog)).toEqual([expect.stringContaining("New task")]);
+    });
+
+    it("calls for 200 characters, counting each character once as the route does", async () => {
+      daemon();
+      const { type, wait } = await palette();
+      type(`  ${"😀".repeat(200)}  `);
+      await wait(300);
+      expect(searched.mock.calls.map((c) => c[0])).toEqual([{ q: "😀".repeat(200) }]);
+    });
   });
 });
 
