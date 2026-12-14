@@ -11105,6 +11105,175 @@ mod tests {
             }
             assert!(settings.accounts.is_empty(), "{:?}", settings.accounts);
         }
+
+        mod remove_takes_out_of_disabled {
+            use foundry_proto::settings::ProviderAccounts;
+
+            use super::*;
+
+            fn removed_key() -> StampKey {
+                StampKey::Setting(SettingKey::AccountRemoved(CLAUDE))
+            }
+
+            fn disabled_key() -> StampKey {
+                StampKey::Setting(SettingKey::AccountDisabled(CLAUDE))
+            }
+
+            async fn holding_sets(
+                removed: &[u8],
+                disabled: &[u8],
+            ) -> (tempfile::TempDir, Arc<Coordinator>) {
+                let (dir, coordinator) = alone();
+                let me = coordinator.me;
+                let mut held = coordinator.held().await.unwrap();
+                for edit in [
+                    Edit::SetDisabledAccounts {
+                        provider: CLAUDE,
+                        disabled: set_of(disabled),
+                    },
+                    Edit::SetRemovedAccounts {
+                        provider: CLAUDE,
+                        removed: set_of(removed),
+                    },
+                ] {
+                    held = numbered(&held, &edit, me);
+                }
+                lock(&coordinator.store).apply_settings(held).unwrap();
+                (dir, coordinator)
+            }
+
+            fn claude(held: &SharedSettings) -> ProviderAccounts {
+                held.accounts
+                    .providers
+                    .get(&CLAUDE)
+                    .cloned()
+                    .unwrap_or_default()
+            }
+
+            #[tokio::test]
+            async fn removing_a_disabled_identity_numbers_removed_and_disabled_under_one_stamp() {
+                let (_dir, coordinator) = holding_sets(&[], &[1, 2]).await;
+                let before = coordinator.held().await.unwrap();
+
+                let stamp = coordinator.edit(remove(1, true)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(claude(&after).removed, set_of(&[1]));
+                assert_eq!(claude(&after).disabled, set_of(&[2]));
+                assert_eq!(after.seq, before.seq + 1);
+                assert_eq!(
+                    stamp,
+                    Stamp {
+                        seq: after.seq,
+                        by: coordinator.me
+                    }
+                );
+                assert_eq!(after.stamps[&removed_key()], stamp);
+                assert_eq!(after.stamps[&disabled_key()], stamp);
+                assert_eq!(after.account_seen[&coordinator.me], stamp.seq);
+            }
+
+            #[tokio::test]
+            async fn putting_back_a_removed_and_disabled_identity_takes_it_out_of_both_under_one_stamp()
+             {
+                let (_dir, coordinator) = holding_sets(&[1, 3], &[1, 2]).await;
+                let before = coordinator.held().await.unwrap();
+
+                let stamp = coordinator.edit(remove(1, false)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(claude(&after).removed, set_of(&[3]));
+                assert_eq!(claude(&after).disabled, set_of(&[2]));
+                assert_eq!(after.seq, before.seq + 1);
+                assert_eq!(after.stamps[&removed_key()], stamp);
+                assert_eq!(after.stamps[&disabled_key()], stamp);
+            }
+
+            #[tokio::test]
+            async fn removing_an_identity_that_is_not_disabled_leaves_the_disabled_key_and_its_stamp()
+             {
+                let (_dir, coordinator) = holding_sets(&[], &[2]).await;
+                let before = coordinator.held().await.unwrap();
+
+                let stamp = coordinator.edit(remove(1, true)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(claude(&after).removed, set_of(&[1]));
+                assert_eq!(claude(&after).disabled, set_of(&[2]));
+                assert_eq!(after.stamps[&removed_key()], stamp);
+                assert_eq!(
+                    after.stamps.get(&disabled_key()),
+                    before.stamps.get(&disabled_key())
+                );
+            }
+
+            #[tokio::test]
+            async fn putting_back_a_disabled_identity_that_is_not_removed_leaves_it_disabled() {
+                let (_dir, coordinator) = holding_sets(&[], &[1]).await;
+                let before = coordinator.held().await.unwrap();
+
+                coordinator.edit(remove(1, false)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert!(claude(&after).removed.is_empty());
+                assert_eq!(claude(&after).disabled, set_of(&[1]));
+                assert_eq!(
+                    after.stamps.get(&disabled_key()),
+                    before.stamps.get(&disabled_key())
+                );
+            }
+
+            #[tokio::test]
+            async fn the_same_remove_sent_again_answers_its_stamp_and_changes_nothing() {
+                let (_dir, coordinator) = holding_sets(&[], &[]).await;
+                let id = EditId::random();
+                let stamp = coordinator
+                    .edit_from(None, Instant::now(), id, remove(1, true))
+                    .await
+                    .unwrap();
+                coordinator.edit(disable(1, true)).await.unwrap();
+                let before = coordinator.held().await.unwrap();
+
+                let again = coordinator
+                    .edit_from(None, Instant::now(), id, remove(1, true))
+                    .await
+                    .unwrap();
+
+                assert_eq!(again, stamp);
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(after, before);
+                assert_eq!(claude(&after).disabled, set_of(&[1]));
+                assert_eq!(claude(&after).removed, set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn a_new_remove_of_an_identity_already_removed_and_disabled_takes_it_out_of_disabled()
+             {
+                let (_dir, coordinator) = holding_sets(&[1], &[1]).await;
+
+                let stamp = coordinator.edit(remove(1, true)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(claude(&after).removed, set_of(&[1]));
+                assert!(claude(&after).disabled.is_empty());
+                assert_eq!(after.stamps[&disabled_key()], stamp);
+            }
+
+            #[tokio::test]
+            async fn an_older_routes_enable_after_the_remove_leaves_both_sets_as_the_remove_left_them()
+             {
+                let (_dir, coordinator) = holding_sets(&[], &[1, 2]).await;
+
+                coordinator.edit(remove(1, true)).await.unwrap();
+                let left = claude(&coordinator.held().await.unwrap());
+                coordinator.edit(disable(1, false)).await.unwrap();
+
+                let after = claude(&coordinator.held().await.unwrap());
+                assert_eq!(after, left);
+                assert_eq!(after.removed, set_of(&[1]));
+                assert_eq!(after.disabled, set_of(&[2]));
+            }
+        }
     }
 }
 
