@@ -476,17 +476,18 @@ async function box(locator: ReturnType<Page["locator"]>) {
   return found;
 }
 
-async function phoneBoard(page: Page) {
+async function phoneBoard(page: Page, guard: Guard) {
   await page.goto(`${appUrl()}/`);
   await expect(page.getByRole("region", { name: "Slots" })).toContainText("16/16");
   await expect(page.getByRole("region", { name: "Need you", exact: true }).getByRole("article")).toHaveCount(3);
+  guard.check();
 }
 
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("the top bar shows Foundry and two 38px square buttons, and hides Flow, Machines and Settings", async ({ page }) => {
-    await phoneBoard(page);
+  test("the top bar shows Foundry and two 38px square buttons, and hides Flow, Machines and Settings", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
     const bar = page.getByRole("navigation", { name: "Foundry" });
     await expect(bar.getByRole("link", { name: "Foundry" })).toBeVisible();
     for (const name of ["Flow", "Machines", "Settings"]) await expect(bar.getByRole("link", { name, exact: true })).toBeHidden();
@@ -501,8 +502,8 @@ test.describe("on a phone", () => {
     await expect(task.locator("svg")).toBeVisible();
   });
 
-  test("Slots shows the taken over max and one bar per slot, taken in the accent, with no machines or qualifier", async ({ page }) => {
-    await phoneBoard(page);
+  test("Slots shows the taken over max and one bar per slot, taken in the accent, with no machines or qualifier", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
     const slots = page.getByRole("region", { name: "Slots" });
     const value = slots.getByText("16/16", { exact: true });
     await expect(slots.getByText("SLOTS", { exact: true })).toBeVisible();
@@ -518,8 +519,8 @@ test.describe("on a phone", () => {
     await expect(slots.getByText(/wait on other issues/)).toBeHidden();
   });
 
-  test("the Stages strip sits under Slots with five toned counts above their labels, and a press scrolls to its column", async ({ page }) => {
-    await phoneBoard(page);
+  test("the Stages strip sits under Slots with five toned counts above their labels, and a press scrolls to its column", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
     const slots = await box(page.getByRole("region", { name: "Slots" }));
     const nav = page.getByRole("navigation", { name: "Stages" });
     const strip = await box(nav);
@@ -544,8 +545,8 @@ test.describe("on a phone", () => {
     await expect(page.getByRole("region", { name: "Gate", exact: true })).toBeInViewport();
   });
 
-  test("hides the New task box, and stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page }) => {
-    await phoneBoard(page);
+  test("hides the New task box, and stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
     await expect(page.getByRole("textbox", { name: "New task" })).toBeHidden();
     const tops: number[] = [];
     for (const name of PHONE_ORDER) {
@@ -557,8 +558,8 @@ test.describe("on a phone", () => {
     expect(new Set(tops).size).toBe(5);
   });
 
-  test("Up next lists five unblocked cards and a More row of the rest that are ready", async ({ page }) => {
-    await phoneBoard(page);
+  test("Up next lists five unblocked cards and a More row of the rest that are ready", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
     const next = page.getByRole("region", { name: "Up next", exact: true });
     const cards = next.getByRole("article");
     await expect(cards).toHaveCount(5);
@@ -566,8 +567,8 @@ test.describe("on a phone", () => {
     await expect(next.getByRole("button", { name: "7 more ready", exact: true })).toBeVisible();
   });
 
-  test("a dashed blocked row follows the last column, and opens the Blocked view grouped by blocker", async ({ page }) => {
-    await phoneBoard(page);
+  test("a dashed blocked row follows the last column, and opens the Blocked view grouped by blocker", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
     const row = page.getByRole("button", { name: `${blockedTitles.length} blocked, waiting on other issues`, exact: true });
     await expect(row).toBeVisible();
     await expect(row).toContainText(`${blockedTitles.length} blocked`);
@@ -598,8 +599,8 @@ test.describe("on a phone", () => {
     await expect(page.getByRole("region", { name: "Need you", exact: true })).toBeVisible();
   });
 
-  test("Need you's action buttons are 40px tall, and the primary one fills the rest of its row", async ({ page }) => {
-    await phoneBoard(page);
+  test("Need you's action buttons are 40px tall, and the primary one fills the rest of its row", async ({ page, guard }) => {
+    await phoneBoard(page, guard);
     const rows = page.getByRole("region", { name: "Need you", exact: true }).locator("[data-actions]");
     const count = await rows.count();
     expect(count).toBeGreaterThan(0);
@@ -620,9 +621,14 @@ test.describe("on a phone", () => {
   });
 
   test("with nothing that needs you, Need you is gone and its stage is disabled", async ({ page }) => {
-    const board = structuredClone(fixture) as Fixture & { factory: { held_up?: unknown[] }[] };
+    const board = structuredClone(fixture);
+    const statuses = board.factory as unknown as { held_up?: { workspaces: string[] }[] }[];
+    const snapshot = board.snapshot as unknown as { records: { body: { id?: string; workspace?: string } }[] };
+    const held = new Set(statuses.flatMap((status) => (status.held_up ?? []).flatMap((run) => run.workspaces)));
+    expect(held.size).toBeGreaterThan(0);
     board.api["GET /api/attention"] = { items: [] };
-    board.factory[0].held_up = [];
+    for (const status of statuses) status.held_up = [];
+    snapshot.records = snapshot.records.filter(({ body }) => !held.has(body.id ?? "") && !held.has(body.workspace ?? ""));
     const guard = await own(page, board);
     await page.goto(`${appUrl()}/`);
     await expect(page.getByRole("region", { name: "Slots" })).toContainText("16/16");
