@@ -106,6 +106,7 @@ export function FlowPage({
       setPeekOpen(false);
       setBlockedOpen(true);
     } else if (card) {
+      setBlockedOpen(false);
       setChosen(card.key);
       setPeekOpen(hasPeek(card));
       setOpened((was) => new Set(was).add(card.column));
@@ -140,7 +141,7 @@ export function FlowPage({
     setPeekOpen(true);
   };
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!boardKey(event)) return;
+    if (!boardKey(event) || blockedOpen) return;
     if (event.key === " ") {
       if (selected === undefined) return;
       event.preventDefault();
