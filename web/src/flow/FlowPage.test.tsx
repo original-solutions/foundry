@@ -1400,3 +1400,414 @@ describe("opening a card from the jump palette", () => {
     expect(peeked()).toBeNull();
   });
 });
+
+describe("flow board on a phone", () => {
+  const NAMES = ["Need you", "Up next", "Building", "Gate", "Ready for merge"];
+  const phone = () => vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const wide = () => vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(min-width: 768px)", addEventListener() {}, removeEventListener() {} }));
+  const columns = () => screen.queryAllByRole("region").map((r) => r.getAttribute("aria-label") ?? "").filter((name) => NAMES.includes(name));
+  const column = (name: string) => screen.getByRole("region", { name });
+  const cards = (name: string) => within(column(name)).queryAllByRole("article");
+  const stages = () => screen.getByRole("navigation", { name: "Stages" });
+  const many = (from: number, count: number, blocked: number[] = []) => Array.from({ length: count }, (_, i) => ready(from + i, blocked));
+  const filled = { p1: status("p1", { runs: [holding(1, ME, { title: "one" }), holding(6, ME, { title: "six", step: "pr-open" })], held_up: [heldUp({ run: "o__r__5__1", title: "five" })], ready: [ready(10)] }) };
+  const after = (first: Element, second: Element) => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it("orders the columns Need you, Ready for merge, Up next, Building, Gate", async () => {
+    phone();
+    const factory = { p1: { ...filled.p1, runs: [...filled.p1.runs, holding(3, ME, { title: "three", gating: true, holds_gate: true })] } };
+    await showFlow(fleet({ factory }));
+    expect(columns()).toEqual(["Need you", "Ready for merge", "Up next", "Building", "Gate"]);
+  });
+
+  it("keeps the desktop order at md and wider", async () => {
+    wide();
+    await showFlow(fleet({ factory: filled }));
+    expect(columns()).toEqual(NAMES);
+  });
+
+  it("leaves out a column with no card and no notice", async () => {
+    phone();
+    await showFlow(fleet({ factory: busy }));
+    expect(columns()).toEqual(["Building"]);
+  });
+
+  it("keeps Up next when it says it could not read the factory", async () => {
+    phone();
+    await showFlow(fleet({ factory: busy }), () => json(500, { error: "down" }));
+    expect(within(await screen.findByRole("region", { name: "Up next" })).getByText("Could not read the factory")).toBeDefined();
+    expect(cards("Up next")).toHaveLength(0);
+  });
+
+  it("keeps Need you when it says it could not read what needs you", async () => {
+    phone();
+    await showFlow(fleet({ factory: busy }), undefined, {}, { "/api/attention": () => json(500, { error: "down" }) });
+    expect(within(await screen.findByRole("region", { name: "Need you" })).getByText("Could not read what needs you")).toBeDefined();
+  });
+
+  it("hides the New task box", async () => {
+    phone();
+    await showFlow(fleet({ factory: busy }));
+    expect(screen.getByRole("textbox", { name: "New task" }).closest(".max-md\\:hidden")).not.toBeNull();
+  });
+
+  it("puts the Stages strip directly under Slots, with each column's count above its label", async () => {
+    phone();
+    await showFlow(fleet({ factory: filled }));
+    expect(screen.getByRole("region", { name: "Slots" }).nextElementSibling).toBe(stages());
+    const buttons = within(stages()).getAllByRole("button");
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Need you, 1", "Merge, 1", "Up next, 1", "Building, 1", "Gate, 0"]);
+    expect(buttons.map((b) => [...b.children].map((c) => c.textContent))).toEqual([
+      ["1", "NEED YOU"],
+      ["1", "MERGE"],
+      ["1", "UP NEXT"],
+      ["1", "BUILDING"],
+      ["0", "GATE"],
+    ]);
+  });
+
+  it("tones each stage's count, and dims and disables a stage with none", async () => {
+    phone();
+    await showFlow(fleet({ factory: filled }));
+    const buttons = within(stages()).getAllByRole("button");
+    const count = (b: HTMLElement) => b.children[0].className;
+    const label = (b: HTMLElement) => b.children[1].className;
+    expect(count(buttons[0])).toContain("text-(--flow-accent)");
+    expect(count(buttons[1])).toContain("text-(--flow-ok)");
+    for (const b of buttons.slice(2, 4)) expect(count(b)).toContain("text-(--flow-text)");
+    expect(buttons.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, false, false, false, true]);
+    expect(count(buttons[4])).toContain("text-(--flow-dim)");
+    expect(label(buttons[4])).toContain("text-(--flow-dim)");
+    expect(label(buttons[3])).not.toContain("text-(--flow-dim)");
+  });
+
+  it("scrolls each stage's column into view when its button is pressed", async () => {
+    phone();
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    await showFlow(fleet({ factory: filled }));
+    const enabled = within(stages())
+      .getAllByRole("button")
+      .filter((b) => !(b as HTMLButtonElement).disabled);
+    expect(enabled.map((b) => b.getAttribute("aria-label")?.split(",")[0])).toEqual(["Need you", "Merge", "Up next", "Building"]);
+    for (const b of enabled) fireEvent.click(b);
+    expect(scrolled.mock.contexts).toEqual(["Need you", "Ready for merge", "Up next", "Building"].map(column));
+  });
+
+  it("renders no Stages strip and no blocked row at md and wider", async () => {
+    wide();
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10), ready(11, [2])] }) } }));
+    expect(screen.queryByRole("navigation", { name: "Stages" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /waiting on other issues/ })).toBeNull();
+  });
+
+  it("lists only unblocked cards in Up next, five at most, with a More row of the rest that are ready", async () => {
+    phone();
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [...many(10, 8), ...many(30, 3, [2])] }) } }));
+    expect(cards("Up next")).toHaveLength(5);
+    const more = within(column("Up next")).getByRole("button", { name: "3 more ready" });
+    fireEvent.click(more);
+    expect(cards("Up next").map((c) => c.getAttribute("aria-label"))).toEqual(many(10, 8).map((r) => r.title));
+  });
+
+  it("counts an all-blocked Up next as empty", async () => {
+    phone();
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: many(30, 2, [2]) }) } }));
+    expect(columns()).toEqual(["Building"]);
+    expect((within(stages()).getByRole("button", { name: "Up next, 0" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("follows the last column with a dashed blocked row when an Up next card is blocked", async () => {
+    phone();
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10), ...many(30, 3, [2])] }) } }));
+    const row = screen.getByRole("button", { name: "3 blocked, waiting on other issues" });
+    expect(within(row).getByText("3 blocked")).toBeDefined();
+    expect(within(row).getByText("waiting on other issues")).toBeDefined();
+    expect(row.className).toContain("outline-dashed");
+    expect(after(column("Building"), row)).toBe(true);
+  });
+
+  it("renders no Stages strip above the launchpad", async () => {
+    phone();
+    await showFlow(fleet({}));
+    expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+    expect(screen.queryByRole("navigation", { name: "Stages" })).toBeNull();
+  });
+
+  it("renders no blocked row when nothing in Up next is blocked", async () => {
+    phone();
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10)] }) } }));
+    expect(screen.queryByRole("button", { name: /waiting on other issues/ })).toBeNull();
+  });
+
+  describe("the blocked view", () => {
+    const outside: FactoryWaiting = { ...ready(13), blocked_by: [{ repo: "o/other", number: 3 }] };
+    const factory = { p1: status("p1", { runs: [holding(3, ME, { title: "three" })], ready: [ready(9), ready(10, [7]), ready(11, [3]), ready(12, [7]), outside] }) };
+    const shared = settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }] });
+
+    async function openBlocked() {
+      phone();
+      await showFlow(fleet({ factory, settings: shared }));
+      fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
+    }
+
+    it("replaces Slots, Stages and the columns with Back, the Blocked heading and the count", async () => {
+      await openBlocked();
+      expect(screen.queryByRole("region", { name: "Slots" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Stages" })).toBeNull();
+      expect(columns()).toEqual([]);
+      expect(screen.getByRole("button", { name: "Back" })).toBeDefined();
+      const heading = screen.getByRole("heading", { name: "Blocked" });
+      expect(heading.parentElement?.textContent).toContain("4");
+    });
+
+    it("groups the blocked cards by their first blocker, in the order of each group's first card", async () => {
+      await openBlocked();
+      const groups = screen.getAllByRole("group");
+      expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual(["After #7", "After #3", "After o/other#3"]);
+      expect(within(groups[0]).getAllByRole("button").map((b) => b.textContent)).toEqual([expect.stringContaining("#10"), expect.stringContaining("#12")]);
+      expect(within(groups[0]).getByText("AFTER")).toBeDefined();
+      expect(within(groups[0]).getByText("#7")).toBeDefined();
+      expect(within(groups[2]).getByText("o/other#3")).toBeDefined();
+    });
+
+    it("names the column of a run card on the board for the blocker's issue, only when the blocker has no repo", async () => {
+      await openBlocked();
+      const [, here, there] = screen.getAllByRole("group");
+      expect(within(here).getByText("building").className).toContain("text-(--flow-accent)");
+      expect(within(there).queryByText("building")).toBeNull();
+    });
+
+    it("shows each row's issue and title, and opens its issue like a card click", async () => {
+      const opened = vi.fn();
+      vi.stubGlobal("open", opened);
+      await openBlocked();
+      const row = screen.getByRole("button", { name: /issue 11/ });
+      expect(row.textContent).toContain("#11");
+      fireEvent.click(row);
+      expect(opened).toHaveBeenCalledWith(expect.stringContaining("/issues/11"), "_blank", "noopener,noreferrer");
+    });
+
+    it("goes back to the board on Back", async () => {
+      await openBlocked();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+      expect(stages()).toBeDefined();
+      expect(columns()).toEqual(["Up next", "Building"]);
+    });
+
+    it("goes back to the board when the window widens to md, and stays there when it narrows again", async () => {
+      let wideNow = false;
+      const listeners = new Set<() => void>();
+      vi.stubGlobal("matchMedia", (q: string) => ({
+        get matches() {
+          return wideNow && q === "(min-width: 768px)";
+        },
+        addEventListener: (_: string, listen: () => void) => listeners.add(listen),
+        removeEventListener: (_: string, listen: () => void) => listeners.delete(listen),
+      }));
+      const resize = (to: boolean) => {
+        wideNow = to;
+        act(() => listeners.forEach((listen) => listen()));
+      };
+      await showFlow(fleet({ factory, settings: shared }));
+      fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      resize(true);
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+      expect(columns()).toEqual(NAMES);
+      resize(false);
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(columns()).toEqual(["Up next", "Building"]);
+    });
+
+    it("goes back to the board when no Up next card is blocked any more", async () => {
+      phone();
+      const freed = { p1: status("p1", { runs: [holding(3, ME, { title: "three" })], ready: [9, 10, 11, 12, 13].map((issue) => ready(issue)) }) };
+      function Freeing() {
+        const [done, setDone] = useState(false);
+        return (
+          <>
+            <button type="button" onClick={() => setDone(true)}>
+              Blockers merge
+            </button>
+            {withFleet(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+              fleet({ factory: done ? freed : factory, settings: shared }),
+            )}
+          </>
+        );
+      }
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+      await renderApp(<Freeing />, "/");
+      fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Blockers merge" }));
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+      expect(stages()).toBeDefined();
+      expect(columns()).toEqual(["Up next", "Building"]);
+      expect(cards("Up next")).toHaveLength(5);
+    });
+  });
+
+  describe("the top bar", () => {
+    async function showBar(path = "/") {
+      phone();
+      await renderApp(
+        withFleet(
+          <Shell.Provider value={noShell}>
+            <Bar />
+          </Shell.Provider>,
+          { machines: [machine(ME, "studio")] },
+        ),
+        path,
+      );
+    }
+
+    it("keeps Flow, Machines and Settings on a terminal page, where no bottom bar is drawn", async () => {
+      await showBar("/terminals/t1");
+      for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).not.toContain("max-md:hidden");
+    });
+
+    it("hides Flow, Machines and Settings below md, and keeps Foundry", async () => {
+      await showBar();
+      for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).toContain("max-md:hidden");
+      expect(screen.getByRole("link", { name: "Foundry" }).className.split(" ")).not.toContain("max-md:hidden");
+    });
+
+    it("makes Jump to and New task 38px squares, New task showing only its plus but keeping its name", async () => {
+      await showBar();
+      const jump = screen.getByRole("button", { name: "Jump to" });
+      const task = screen.getByRole("button", { name: "New task" });
+      for (const b of [jump, task]) expect(b.className.split(" ")).toContain("max-md:size-[38px]");
+      expect(task.getAttribute("aria-label")).toBe("New task");
+      expect(within(task).getByText("New task").className.split(" ")).toContain("max-md:hidden");
+    });
+  });
+
+  describe("selection", () => {
+    const board = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10), ready(11, [2]), ready(12)] }) };
+    const picked = () => screen.queryAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+    const peeked = () => screen.queryByRole("complementary", { name: "Peek" });
+    const press = (key: string) => fireEvent.keyDown(document.body, { key });
+
+    async function ask(card: string) {
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+      const shown = await renderApp(
+        withFleet(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+          fleet({ factory: board }),
+        ),
+        "/",
+      );
+      fireEvent.click(screen.getByRole("article", { name: "one" }));
+      await act(() => shown.router.navigate({ to: "/", search: { card } }));
+      await waitFor(() => expect(shown.router.state.location.search).toEqual({}));
+      return shown;
+    }
+
+    it("skips blocked Up next cards with J and K on a phone, keeping the column order", async () => {
+      phone();
+      await showFlow(fleet({ factory: board }));
+      for (const name of ["issue 10", "issue 12", "one", "one"]) {
+        press("j");
+        expect(picked()).toEqual([name]);
+      }
+      for (const name of ["issue 12", "issue 10", "issue 10"]) {
+        press("k");
+        expect(picked()).toEqual([name]);
+      }
+    });
+
+    it("steps onto blocked Up next cards with J and K at md and wider", async () => {
+      wide();
+      await showFlow(fleet({ factory: board }));
+      for (const name of ["issue 10", "issue 12", "issue 11", "one"]) {
+        press("j");
+        expect(picked()).toEqual([name]);
+      }
+      press("k");
+      expect(picked()).toEqual(["issue 11"]);
+    });
+
+    it("opens the Blocked view with no card selected when card= names a blocked Up next card on a phone", async () => {
+      phone();
+      await ask("p1#11");
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(screen.getByRole("button", { name: /issue 11/ })).toBeDefined();
+      expect(peeked()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(columns()).toEqual(["Up next", "Building"]);
+      expect(picked()).toEqual([]);
+      press("j");
+      expect(picked()).toEqual(["issue 10"]);
+    });
+
+    it("selects an unblocked Up next card named by card= on a phone, with no Blocked view", async () => {
+      phone();
+      await ask("p1#12");
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(picked()).toEqual(["issue 12"]);
+    });
+
+    it("selects a blocked Up next card named by card= at md and wider, with no Blocked view", async () => {
+      wide();
+      await ask("p1#11");
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(picked()).toEqual(["issue 11"]);
+    });
+
+    it("ignores J, K, Space and Enter while the Blocked view is open on a phone", async () => {
+      phone();
+      const studio = machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] });
+      const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")];
+      const { router } = await showFlow(fleet({ factory: board, records }, { machines: [studio] }));
+      fireEvent.click(await screen.findByRole("article", { name: "first" }));
+      press(" ");
+      expect(picked()).toEqual(["first"]);
+      expect(peeked()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      press("k");
+      press("j");
+      press(" ");
+      press("Enter");
+      await new Promise((r) => setTimeout(r, 20));
+      expect(router.state.location.pathname).toBe("/");
+      expect(peeked()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(picked()).toEqual(["first"]);
+      expect(peeked()).toBeNull();
+    });
+
+    it("shuts the Blocked view when card= names an unblocked card while it is open on a phone", async () => {
+      phone();
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+      const shown = await renderApp(
+        withFleet(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+          fleet({ factory: board }),
+        ),
+        "/",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      await act(() => shown.router.navigate({ to: "/", search: { card: "p1#12" } }));
+      await waitFor(() => expect(shown.router.state.location.search).toEqual({}));
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(picked()).toEqual(["issue 12"]);
+    });
+  });
+});

@@ -110,8 +110,8 @@ export function AlertHead({ item, projectChip }: { item: AttentionItem; projectC
   );
 }
 
-const BUTTON = "inline-flex h-[26px] items-center rounded-[5px] px-2.5 text-xs leading-[normal] font-semibold";
-const look = (primary: boolean) => `${BUTTON} ${primary ? "bg-(--flow-accent) text-(--flow-on-accent)" : "bg-(--flow-raised) text-(--flow-text)"}`;
+const BUTTON = "inline-flex h-[26px] items-center rounded-[5px] px-2.5 text-xs leading-[normal] font-semibold max-md:h-10 max-md:justify-center max-md:rounded-lg max-md:px-4 max-md:text-sm";
+const look = (primary: boolean) => `${BUTTON} ${primary ? "bg-(--flow-accent) text-(--flow-on-accent) max-md:flex-1" : "bg-(--flow-raised) text-(--flow-text)"}`;
 
 const fleetWorkspace = (card: Placed): FlowWorkspace | undefined => card.workspaces.find((w) => w.machine?.workspaces.some((x) => x.id === w.workspace.id) === true);
 
@@ -195,7 +195,7 @@ export function NeedActions({ card }: { card: Placed }) {
   if (acts.length === 0) return null;
   return (
     <div className="flex flex-col gap-1 pt-1">
-      <div data-actions className="flex flex-wrap gap-1.5">
+      <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
         {acts.map(({ act, primary }) => {
           const className = look(primary);
           switch (act.does) {

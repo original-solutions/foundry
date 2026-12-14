@@ -2,7 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FactoryStatus, FactoryWaiting, SharedSettings } from "../api";
 import type { PoolLine, PoolMode, ProjectFactory, ProjectHost } from "../generated/wire";
-import { factoryStatus, settings as sharedSettings } from "../test-fixtures";
+import { factoryStatus, liveRun, settings as sharedSettings } from "../test-fixtures";
 import { SlotsStrip } from "./SlotsStrip";
 
 const NO_SLOT = "no run slot is free";
@@ -110,5 +110,38 @@ describe("slots strip model pool", () => {
       expect(qualifier(region)).toBe("1 start as slots free");
       cleanup();
     }
+  });
+});
+
+describe("slots strip on a phone", () => {
+  const taking = (n: number): FactoryStatus => ({ ...status("p1", []), runs: Array.from({ length: n }, (_, i) => liveRun({ run: `o__r__${i + 1}__1`, holds_slot: true })) });
+  const show = (n: number, max: number | undefined) => {
+    render(<SlotsStrip factory={{ p1: taking(n) }} machines={[]} held={{}} settings={sharedSettings()} max={max} paused={false} pool="ignore" />);
+    return screen.getByRole("region", { name: "Slots" });
+  };
+  const meter = (region: HTMLElement) => region.querySelector("[data-slot-meter]");
+
+  it("draws one bar per slot up to max, the taken ones in the accent and the rest raised, only below md", () => {
+    const region = show(2, 4);
+    const bars = [...(meter(region)?.children ?? [])];
+    expect(bars).toHaveLength(4);
+    expect(bars.map((bar) => bar.className.includes("bg-(--flow-accent)"))).toEqual([true, true, false, false]);
+    expect(bars.map((bar) => bar.className.includes("bg-(--flow-raised)"))).toEqual([false, false, true, true]);
+    expect(meter(region)?.className.split(" ")).toContain("md:hidden");
+  });
+
+  it("hides the machines and the qualifier below md", () => {
+    render(<SlotsStrip factory={{ p1: { ...taking(1), ready: [entry(9, NO_SLOT)] } }} machines={[]} held={{}} settings={sharedSettings()} max={4} paused={false} pool="ignore" />);
+    const region = screen.getByRole("region", { name: "Slots" });
+    expect(within(region).getByRole("list", { name: "Machines" }).className.split(" ")).toContain("max-md:hidden");
+    expect(within(region).getByText("1 start as slots free").className.split(" ")).toContain("max-md:hidden");
+  });
+
+  it("draws no bars when max is unknown, and keeps the value warn when every slot is taken", () => {
+    expect(meter(show(2, undefined))).toBeNull();
+    cleanup();
+    const full = show(3, 3);
+    expect(within(full).getByText("3/3").className).toContain("text-(--flow-warn)");
+    expect(meter(full)?.children).toHaveLength(3);
   });
 });

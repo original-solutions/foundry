@@ -22,6 +22,14 @@ const ICONS: Record<string, keyof typeof icons> = {
   square: "LucideSquare",
 };
 
+const PHONE_EXPORTS = ["mobile-quiet-v1.html", "mobile-needs-you-v1.html", "mobile-blocked-v1.html"];
+
+const PHONE: Record<string, keyof typeof icons> = {
+  lock: "LucideLock",
+  "chevron-right": "LucideChevronRight",
+  "chevron-left": "LucideChevronLeft",
+};
+
 const EXTRA = ["GithubMark"];
 
 const RESIZED: Record<string, string> = { "loader 0 0 12 12": "Activity Loader" };
@@ -36,6 +44,12 @@ const drawn = EXPORTS.flatMap((file) =>
       return { file, name, svg, resized: RESIZED[`${name} ${svg.getAttribute("viewBox")}`] };
     },
   ),
+);
+
+const phoneDrawn = PHONE_EXPORTS.flatMap((file) =>
+  [...new DOMParser().parseFromString(readFileSync(join(exportsDir, file), "utf8"), "text/html").querySelectorAll("svg[data-icon-name]")]
+    .map((svg) => ({ file, name: svg.getAttribute("data-icon-name") ?? "", svg }))
+    .filter((d) => d.name in PHONE),
 );
 
 function markup(node: Element): string {
@@ -54,8 +68,28 @@ function children(svg: Element): string {
 describe("the Flow icons", () => {
   it("are every icon the two exports draw, one component each", () => {
     expect([...new Set(drawn.map((d) => d.name))].sort()).toEqual(Object.keys(ICONS).sort());
-    expect(Object.keys(icons).sort()).toEqual([...Object.values(ICONS), ...EXTRA].sort());
+    expect(Object.keys(icons).sort()).toEqual([...Object.values(ICONS), ...Object.values(PHONE), ...EXTRA].sort());
   });
+
+  it("include the lock and both chevrons the phone exports draw", () => {
+    expect([...new Set(phoneDrawn.map((d) => d.name))].sort()).toEqual(Object.keys(PHONE).sort());
+  });
+
+  for (const { file, name, svg } of phoneDrawn) {
+    it(`${PHONE[name]} draws ${file}'s ${name} icon`, () => {
+      const Icon = icons[PHONE[name]] as ComponentType<{ className?: string }>;
+      const { container } = render(<Icon className="size-4 flow-icon-probe" />);
+      const rendered = container.querySelector("svg");
+      expect(container.children).toHaveLength(1);
+      expect(rendered?.getAttribute("viewBox")).toBe(svg.getAttribute("viewBox"));
+      expect(children(rendered!)).toBe(children(svg));
+      expect(children(rendered!)).not.toBe("");
+      expect(rendered?.getAttribute("aria-hidden")).toBe("true");
+      expect(rendered?.getAttribute("class")).toBe("size-4 flow-icon-probe");
+      expect(rendered?.hasAttribute("width")).toBe(false);
+      expect(rendered?.hasAttribute("height")).toBe(false);
+    });
+  }
 
   for (const { file, name, svg, resized } of drawn.filter((d) => d.resized !== undefined)) {
     it(`${ICONS[name]} stands in for ${file}'s ${svg.getAttribute("viewBox")} ${name} icon, which only the ${resized} layer draws`, () => {

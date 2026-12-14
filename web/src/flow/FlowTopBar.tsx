@@ -1,4 +1,4 @@
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useParams, useRouterState } from "@tanstack/react-router";
 import { useFleetView } from "../FleetView";
 import { offlineCount, waitingReleases, type MachineView } from "../fleet";
 import { useShell } from "../pages";
@@ -23,8 +23,8 @@ export function useFlowNeeds(board: FlowBoard): FlowNeeds {
   return { count, unread, words: unread ? "could not read what needs you" : count > 0 ? markWords("needs", count) : undefined };
 }
 
-const link = (on: boolean) =>
-  `relative flex items-center gap-1.5 rounded text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
+const link = (on: boolean, phoneNav: boolean) =>
+  `relative flex items-center${phoneNav ? " max-md:hidden" : ""} gap-1.5 rounded text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
 
 export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
   const { machines } = useFleetView();
@@ -33,14 +33,15 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
   const offline = offlineCount(machines);
   const release = releaseWaiting(machines);
   const onFlow = useOnFlow();
+  const phoneNav = useParams({ strict: false }).terminalId === undefined;
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow leading-[normal] text-(--flow-text)">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow max-md:px-4 leading-[normal] text-(--flow-text)">
       <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7">
         <Link to="/" aria-label="Foundry" className="flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)">
           <LucideFactory className="size-4.5 text-(--flow-accent)" />
           <span aria-hidden>Foundry</span>
         </Link>
-        <Link to="/" aria-label={needs.words ? `Flow, ${needs.words}` : "Flow"} className={link(onFlow)}>
+        <Link to="/" aria-label={needs.words ? `Flow, ${needs.words}` : "Flow"} className={link(onFlow, phoneNav)}>
           Flow
           {!onFlow && needs.words && (
             <span aria-hidden className={needsMark}>
@@ -48,7 +49,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
             </span>
           )}
         </Link>
-        <Link to="/machines" className={link(!onFlow && path.startsWith("/machines"))}>
+        <Link to="/machines" className={link(!onFlow && path.startsWith("/machines"), phoneNav)}>
           Machines
           {offline > 0 && (
             <>
@@ -57,29 +58,30 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
             </>
           )}
         </Link>
-        <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(!onFlow && path.startsWith("/settings"))}>
+        <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(!onFlow && path.startsWith("/settings"), phoneNav)}>
           Settings
           {release && <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />}
         </Link>
       </nav>
-      <div className="flex shrink-0 items-center gap-2.5">
+      <div className="flex shrink-0 items-center gap-2.5 max-md:gap-2">
         <button
           type="button"
           aria-label="Jump to"
           onClick={openJump}
-          className="flex h-8 items-center gap-2 rounded-md bg-(--flow-card) px-2.5 outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid text-[13px] text-(--flow-dim) hover:text-(--flow-muted) md:w-70"
+          className="flex h-8 items-center gap-2 rounded-md bg-(--flow-card) px-2.5 outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid text-[13px] text-(--flow-dim) hover:text-(--flow-muted) md:w-70 max-md:size-[38px] max-md:justify-center max-md:rounded-lg max-md:px-0"
         >
-          <LucideSearch className="size-3.5 shrink-0" />
+          <LucideSearch className="size-3.5 shrink-0 max-md:size-4.5" />
           <span className="hidden flex-1 text-left md:inline">Jump to anything</span>
           <kbd className="hidden md:inline font-flow-mono text-[11px]">⌘K</kbd>
         </button>
         <button
           type="button"
+          aria-label="New task"
           onClick={() => openCreate()}
-          className="flex h-8 items-center gap-1.5 rounded-md bg-(--flow-accent) px-3 text-[13px] font-semibold text-(--flow-on-accent) hover:opacity-90"
+          className="flex h-8 items-center gap-1.5 rounded-md bg-(--flow-accent) px-3 text-[13px] font-semibold text-(--flow-on-accent) hover:opacity-90 max-md:size-[38px] max-md:justify-center max-md:gap-0 max-md:rounded-lg max-md:px-0"
         >
-          <LucidePlus className="size-3.5" />
-          New task
+          <LucidePlus className="size-3.5 max-md:size-5" />
+          <span className="max-md:hidden">New task</span>
         </button>
       </div>
     </header>
