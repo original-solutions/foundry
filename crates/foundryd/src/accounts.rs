@@ -28,6 +28,8 @@ const SIGNING_IN: &str = ".signing-in";
 
 const ADDING: &str = ".adding";
 
+const REMOVING: &str = ".removing";
+
 const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
 
 const REATTACH_AFTER: Duration = Duration::from_millis(200);
@@ -123,6 +125,7 @@ struct Inner {
     outcomes: Mutex<HashMap<AccountId, Outcome>>,
     finishing: tokio::sync::Mutex<()>,
     re_adding: Mutex<BTreeSet<IdentityKey>>,
+    re_removing: tokio::sync::Mutex<()>,
 }
 
 struct ReAdding<'a> {
@@ -183,6 +186,7 @@ impl SignIns {
                 outcomes: Mutex::new(HashMap::new()),
                 finishing: tokio::sync::Mutex::new(()),
                 re_adding: Mutex::new(BTreeSet::new()),
+                re_removing: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -388,6 +392,9 @@ impl Inner {
                     };
                 }
                 drop(one.take());
+                let waited = self.re_removing.lock().await;
+                clear(home.join(REMOVING)).await;
+                drop(waited);
                 let back = Edit::RemoveAccount {
                     provider: Provider::Claude,
                     identity: sign_in.identity.clone(),
@@ -471,15 +478,31 @@ impl Inner {
             identity: identity.clone(),
             removed: true,
         };
-        match tokio::time::timeout(self.timing.settle, self.ordered(id, again)).await {
+        let owed = match tokio::time::timeout(self.timing.settle, self.ordered(id, again)).await {
             Ok(Ok(())) => {
                 tracing::warn!(sign_in = %id, "the account was not re-added, so it stays removed; sign in again");
+                false
+            }
+            Ok(Err(error @ CoordinatorError::Older { .. })) => {
+                tracing::warn!(sign_in = %id, %error, "the account was not re-added and cannot be put back in the removed accounts until the acting coordinator is upgraded; the order keeper keeps trying");
+                true
             }
             Ok(Err(error)) => {
                 tracing::warn!(sign_in = %id, %error, "the account was not re-added and may have left the removed accounts; remove it again or sign in again");
+                false
             }
             Err(_) => {
-                tracing::warn!(sign_in = %id, "the account was not re-added and may have left the removed accounts; remove it again or sign in again");
+                tracing::warn!(sign_in = %id, "the account was not re-added and was not put back in the removed accounts in time; the order keeper keeps trying");
+                true
+            }
+        };
+        if owed {
+            let marker = home.join(REMOVING);
+            let marked = tokio::task::spawn_blocking(move || std::fs::write(marker, ""))
+                .await
+                .unwrap_or_else(|_| Err(io::Error::other("the marker was not written")));
+            if let Err(error) = marked {
+                tracing::warn!(sign_in = %id, %error, "the account may have left the removed accounts and the order keeper was not told; remove it again or sign in again");
             }
         }
         sent(home).await;
@@ -509,6 +532,7 @@ impl Inner {
     }
 
     async fn reconcile(&self) {
+        self.re_remove().await;
         let (me, accounts) = (self.me, self.dir.clone());
         let read = on_store(&self.store, move |store| -> Result<_, StoreError> {
             Ok(store
@@ -550,6 +574,64 @@ impl Inner {
         }
     }
 
+    async fn re_remove(&self) {
+        let _held = self.re_removing.lock().await;
+        let (me, accounts) = (self.me, self.dir.clone());
+        let read = on_store(&self.store, move |store| -> Result<_, StoreError> {
+            let records = store.accounts()?;
+            let live: BTreeSet<IdentityKey> = records
+                .iter()
+                .filter(|record| record.provider == Provider::Claude && !record.removed)
+                .map(|record| record.identity.clone())
+                .collect();
+            Ok(records
+                .into_iter()
+                .filter(|record| {
+                    record.owner == me && record.provider == Provider::Claude && record.removed
+                })
+                .filter_map(|record| {
+                    let marker = accounts.join(folder_name(&record)).join(REMOVING);
+                    marker
+                        .exists()
+                        .then(|| (live.contains(&record.identity), record.identity, marker))
+                })
+                .collect::<Vec<_>>())
+        })
+        .await;
+        let owed = match read {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::debug!(%error, "the accounts were not read to put them back in the removed accounts");
+                return;
+            }
+        };
+        for (live, identity, marker) in owed {
+            if lock(&self.re_adding).contains(&identity) {
+                continue;
+            }
+            if !live {
+                let again = Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity,
+                    removed: true,
+                };
+                match self.orders.edit(again).await {
+                    Ok(()) => {}
+                    Err(error)
+                        if passing(&error) || matches!(error, CoordinatorError::Older { .. }) =>
+                    {
+                        tracing::debug!(%error, "an account was not put back in the removed accounts; trying again later");
+                        return;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "the shared settings refused to put an account back in the removed accounts; it is not tried again");
+                    }
+                }
+            }
+            clear(marker).await;
+        }
+    }
+
     async fn unwritten(&self, id: AccountId, dir: PathBuf, error: &StoreError) -> Outcome {
         tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
         remove(dir).await;
@@ -563,6 +645,18 @@ fn appended(identity: &IdentityKey) -> Edit {
     Edit::AppendAccount {
         provider: Provider::Claude,
         identity: identity.clone(),
+    }
+}
+
+async fn clear(marker: PathBuf) {
+    let cleared = tokio::task::spawn_blocking(move || match std::fs::remove_file(marker) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    })
+    .await
+    .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
+    if let Err(error) = cleared {
+        tracing::warn!(%error, "an account folder still says it is owed a return to the removed accounts");
     }
 }
 
@@ -2391,7 +2485,7 @@ mod tests {
         }
 
         fn re_removal(rig: &Rig, old: AccountId) -> PathBuf {
-            rig.accounts().join(old.to_string()).join(".removing")
+            rig.accounts().join(old.to_string()).join(REMOVING)
         }
 
         async fn put_back_lost(rig: &mut Rig) -> (AccountId, Arc<LostAnswer>) {
