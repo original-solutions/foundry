@@ -365,7 +365,6 @@ fn groups(
         if seen.contains(&key) {
             continue;
         }
-        seen.push(key);
         let searched = Searched {
             order,
             id: project.id,
@@ -381,6 +380,7 @@ fn groups(
             skipped.push(skip(&searched, &reason));
             continue;
         };
+        seen.push(key);
         match groups.iter_mut().find(|group| group.label == label) {
             Some(group) => group.projects.push(searched),
             None => groups.push(Group {
@@ -412,6 +412,7 @@ async fn read_number(
     wanted: Option<Wanted>,
 ) -> Result<(Vec<FoundIssue>, Vec<(usize, SkippedProject)>), ApiError> {
     let gh = group.gh.clone();
+    let searcher = search.searcher.clone();
     let paths: Vec<String> = group
         .projects
         .iter()
@@ -420,7 +421,11 @@ async fn read_number(
     let answers = blocking(move || {
         paths
             .iter()
-            .map(|path| gh.gh(&args(&["api", path])))
+            .map(|path| match gh.gh(&args(&["api", path])) {
+                Ok(text) => Ok(Some(text)),
+                Err(TrackerError::NotFound { .. }) => Ok(None),
+                Err(e) => Err(searcher.hide(&e.to_string())),
+            })
             .collect::<Vec<_>>()
     })
     .await?;
@@ -428,12 +433,12 @@ async fn read_number(
     let mut skipped = Vec::new();
     for (project, answer) in group.projects.iter().zip(answers) {
         match answer {
-            Ok(text) => match serde_json::from_str::<Item>(&text) {
-                Ok(item) => items.extend(found(item, &[project], wanted)),
+            Ok(Some(text)) => match serde_json::from_str::<Item>(&text) {
+                Ok(item) => items.extend(found_in(item, project, wanted)),
                 Err(e) => skipped.push(skip(project, &unreadable(&e))),
             },
-            Err(TrackerError::NotFound { .. }) => {}
-            Err(e) => skipped.push(skip(project, &search.searcher.hide(&e.to_string()))),
+            Ok(None) => {}
+            Err(hidden) => skipped.push(skip(project, &hidden)),
         }
     }
     Ok((items, skipped))
@@ -470,14 +475,23 @@ async fn search_text(
         &q,
     ]);
     let gh = group.gh.clone();
-    let answer = blocking(move || gh.gh(&call)).await?;
+    let searcher = search.searcher.clone();
+    let answer = blocking(move || {
+        gh.gh(&call).map_err(|e| {
+            (
+                matches!(e, TrackerError::RateLimited { .. }),
+                searcher.hide(&e.to_string()),
+            )
+        })
+    })
+    .await?;
     let text = match answer {
         Ok(text) => text,
-        Err(e) => {
-            if matches!(e, TrackerError::RateLimited { .. }) {
+        Err((rate_limited, hidden)) => {
+            if rate_limited {
                 search.hold(&group.label);
             }
-            return Ok(Err(search.searcher.hide(&e.to_string())));
+            return Ok(Err(hidden));
         }
     };
     let answer: Found = match serde_json::from_str(&text) {
@@ -503,6 +517,10 @@ fn found(item: Item, projects: &[&Searched], wanted: Option<Wanted>) -> Option<F
     let project = projects
         .iter()
         .find(|project| project.repo.eq_ignore_ascii_case(repo))?;
+    found_in(item, project, wanted)
+}
+
+fn found_in(item: Item, project: &Searched, wanted: Option<Wanted>) -> Option<FoundIssue> {
     let kind = match item.pull_request {
         Some(_) => FoundKind::PullRequest,
         None => FoundKind::Issue,
@@ -599,6 +617,7 @@ mod tests {
         apps: BTreeMap<String, Arc<FakeGh>>,
         asked: Mutex<Vec<(String, Vec<String>)>>,
         threads: Mutex<Vec<std::thread::ThreadId>>,
+        hidden_on: Mutex<Vec<std::thread::ThreadId>>,
     }
 
     impl Keys {
@@ -639,6 +658,10 @@ mod tests {
         }
 
         fn hide(&self, text: &str) -> String {
+            self.hidden_on
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
             text.replace(TOKEN, "[hidden]")
         }
     }
@@ -1005,6 +1028,29 @@ mod tests {
                 "a credential was chosen on the runtime's thread"
             );
         }
+
+        #[tokio::test]
+        async fn a_failure_is_hidden_off_the_async_runtime() {
+            let gh = FakeGh::new(|_| {
+                Err(TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: format!("HTTP 500 with {TOKEN} in it"),
+                })
+            });
+            let keys = Arc::new(Keys::default().login("alice", &gh));
+            let id = ProjectId::random();
+            let served = Served::new(&keys, |held| one_project(held, id)).await;
+            for q in ["#7", "palette"] {
+                let answer = served.search(json!({ "q": q })).await;
+                assert!(!answer.to_string().contains(TOKEN), "{answer}");
+            }
+            let hidden_on = keys.hidden_on.lock().unwrap().clone();
+            assert_eq!(hidden_on.len(), 2);
+            assert!(
+                hidden_on.iter().all(|t| *t != std::thread::current().id()),
+                "a failure was hidden on the runtime's thread"
+            );
+        }
     }
 
     mod body {
@@ -1205,6 +1251,30 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_repo_whose_first_project_has_no_token_is_searched_for_the_next_one_that_has() {
+            let gh = searching(vec![issue("rawphp/softfac", 4, "palette", "open")]);
+            let keys = Arc::new(Keys::default().login("alice", &gh));
+            let (tokenless, held) = (ProjectId::random(), ProjectId::random());
+            let served = Served::new(&keys, |settings| {
+                project(settings, tokenless, "tokenless", &github("rawphp/softfac"));
+                factory(settings, tokenless, &["dave"], true);
+                project(settings, held, "held", &github("rawphp/SoftFac"));
+                factory(settings, held, &["alice"], true);
+            })
+            .await;
+            let answer = served.search(json!({ "q": "palette" })).await;
+            assert_eq!(gh.searches(), ["palette repo:rawphp/SoftFac"]);
+            assert_eq!(items_of(&answer), [(held.to_string(), 4)]);
+            assert_eq!(
+                skipped_of(&answer),
+                [(
+                    tokenless.to_string(),
+                    "tokenless has no GitHub login this machine holds a token for".to_owned()
+                )]
+            );
+        }
+
+        #[tokio::test]
         async fn the_repo_owners_app_is_used_when_it_reaches_the_repo() {
             let app = searching(vec![]);
             let login = searching(vec![]);
@@ -1392,6 +1462,20 @@ mod tests {
                 .await;
             assert!(items_of(&answer).is_empty());
             assert!(gh.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_read_answered_from_a_renamed_repo_is_kept_for_the_project_read() {
+            let gh = reading(vec![(
+                "repos/rawphp/softfac/issues/7",
+                issue("rawphp/newname", 7, "palette", "open"),
+            )]);
+            let keys = Arc::new(Keys::default().login("alice", &gh));
+            let id = ProjectId::random();
+            let served = Served::new(&keys, |held| one_project(held, id)).await;
+            let answer = served.search(json!({ "q": "7" })).await;
+            assert_eq!(items_of(&answer), [(id.to_string(), 7)]);
+            assert!(skipped_of(&answer).is_empty(), "{answer}");
         }
 
         #[tokio::test]
