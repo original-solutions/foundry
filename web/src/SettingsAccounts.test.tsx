@@ -1,11 +1,12 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, MachineSample, SharedSettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { session, settings } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 const sample = (): MachineSample => ({ load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null });
 const machine = (id: string, status: MachineView["status"] = "online"): MachineView => ({ id, name: `name-${id}`, listed: true, status, sample: sample(), workspaces: [] });
@@ -31,6 +32,10 @@ async function page(accounts: AccountRecord[], extra: { shared?: Partial<SharedS
 const list = () => screen.getByRole("list", { name: "Claude accounts" });
 const rows = () => within(list()).getAllByRole("listitem");
 const order = (...emails: string[]) => ({ accounts: { providers: { claude: { order: emails.map((e) => `org/${e}`) } } } });
+const listed = (name: string) => {
+  const found = screen.queryByRole("list", { name });
+  return found ? within(found).getAllByRole("listitem").map((r) => /[a-z]+@x\.dev/.exec(r.textContent ?? "")?.[0]) : [];
+};
 
 describe("SettingsAccounts ordering and grouping", () => {
   it("lists the identities in the shared order, numbered from 1, with any identity missing from the order after them", async () => {
@@ -264,18 +269,21 @@ describe("SettingsAccounts edits", () => {
   });
 
   it.each([
-    ["Disable", "Claude accounts", "/api/accounts/disable"],
-    ["Remove", "Claude accounts", "/api/accounts/remove"],
-    ["Enable", "Disabled accounts", "/api/accounts/enable"],
-    ["Remove", "Disabled accounts", "/api/accounts/remove"],
-  ])("sends %s from a row of %s to %s with its identity", async (action, listName, url) => {
+    ["Disable", "Claude accounts", "/api/accounts/disable", ["a@x.dev", "c@x.dev"], ["old@x.dev", "b@x.dev"]],
+    ["Remove", "Claude accounts", "/api/accounts/remove", ["a@x.dev", "c@x.dev"], ["old@x.dev"]],
+    ["Enable", "Disabled accounts", "/api/accounts/enable", ["a@x.dev", "old@x.dev", "b@x.dev", "c@x.dev"], []],
+    ["Remove", "Disabled accounts", "/api/accounts/remove", ["a@x.dev", "b@x.dev", "c@x.dev"], []],
+  ])("sends %s from a row of %s to %s with its identity, and moves the row at once", async (action, listName, url, enabledAfter, disabledAfter) => {
     const calls = mockFetch(done());
     await page(three, { shared });
     const row = within(screen.getByRole("list", { name: listName })).getAllByRole("listitem")[listName === "Claude accounts" ? 1 : 0];
     fireEvent.click(within(row).getByRole("button", { name: action }));
+    if (action === "Remove") fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     const identity = listName === "Claude accounts" ? "org/b@x.dev" : "org/old@x.dev";
     expect(calls[0]).toEqual({ url, method: "POST", body: { provider: "claude", identity } });
+    await waitFor(() => expect(listed("Claude accounts")).toEqual(enabledAfter));
+    expect(listed("Disabled accounts")).toEqual(disabledAfter);
   });
 
   it.each([
@@ -349,6 +357,144 @@ describe("SettingsAccounts edits", () => {
   it("shows no alert before any edit", async () => {
     await page(three, { shared });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("SettingsAccounts one edit at a time", () => {
+  const done = () => new Response(null, { status: 200 });
+  const three = [account("w4", "a@x.dev"), account("w4", "b@x.dev"), account("w4", "c@x.dev")];
+  const later = () => {
+    let answer: (response: Response) => void = () => {};
+    const response = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    return { response, answer };
+  };
+
+  it("sends nothing for a second edit while the first is unanswered, and shows the first one's refusal and the settings it was refused against", async () => {
+    const first = later();
+    const daemon = fakeDaemon({}, first.response, done());
+    await page(three);
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(daemon.calls).toHaveLength(1));
+    fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
+    fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+    first.answer(json(409, { error: "the coordinator is busy" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("the coordinator is busy");
+    expect(daemon.calls).toHaveLength(1);
+    expect(listed("Claude accounts")).toEqual(["a@x.dev", "b@x.dev", "c@x.dev"]);
+    fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(daemon.calls).toHaveLength(2));
+    expect(daemon.calls[1]).toEqual({ url: "/api/accounts/disable", method: "POST", body: { provider: "claude", identity: "org/b@x.dev" } });
+  });
+
+  it("sends one set of defaults when a second is chosen before the first is answered", async () => {
+    const first = later();
+    const daemon = fakeDaemon({}, first.response);
+    await page([], { shared: { accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Model sonnet" }), { key: "Enter" });
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "opus" }));
+    await waitFor(() => expect(daemon.calls).toHaveLength(1));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Effort medium" }), { key: "Enter" });
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "max" }));
+    first.answer(done());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Model opus" })).toBeDefined());
+    expect(daemon.calls).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Effort medium" })).toBeDefined();
+  });
+});
+
+describe("SettingsAccounts settings moving on", () => {
+  async function live(accounts: AccountRecord[], shared: Partial<SharedSettings>) {
+    let push: (next: Partial<SharedSettings>) => void = () => {};
+    function Live() {
+      const [extra, setExtra] = useState(shared);
+      push = setExtra;
+      const state = { ...emptyState, synced: true, accounts, records: [], settings: settings(extra) };
+      return <SettingsAccounts {...pageProps({ state, machines: fleetOf })} />;
+    }
+    await renderApp(<Live />, "/settings/accounts");
+    return (next: Partial<SharedSettings>) => act(() => push(next));
+  }
+
+  it("drops the defaults it sent and shows the pushed ones when the settings move on", async () => {
+    mockFetch(new Response(null, { status: 200 }));
+    const push = await live([], { accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Effort medium" }), { key: "Enter" });
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "max" }));
+    expect(await screen.findByRole("button", { name: "Effort max" })).toBeDefined();
+    push({ seq: 2, accounts: { defaults: { provider: "claude", model: "sonnet", effort: "high" } } });
+    expect(await screen.findByRole("button", { name: "Effort high" })).toBeDefined();
+  });
+
+  it("drops the order it sent and shows the pushed one when the settings move on", async () => {
+    mockFetch(new Response(null, { status: 200 }));
+    const push = await live([account("w4", "a@x.dev"), account("w4", "b@x.dev"), account("w4", "c@x.dev")], order("a@x.dev", "b@x.dev", "c@x.dev"));
+    fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
+    await waitFor(() => expect(listed("Claude accounts")).toEqual(["b@x.dev", "a@x.dev", "c@x.dev"]));
+    push({ seq: 2, ...order("c@x.dev", "a@x.dev", "b@x.dev") });
+    await waitFor(() => expect(listed("Claude accounts")).toEqual(["c@x.dev", "a@x.dev", "b@x.dev"]));
+  });
+});
+
+describe("SettingsAccounts Remove", () => {
+  const done = () => new Response(null, { status: 200 });
+  const may = "org/old@x.dev is removed, but taking it out of the disabled accounts may not have happened: the coordinator did not answer; send remove again";
+  const shared = { accounts: { providers: { claude: { order: ["org/a@x.dev", "org/old@x.dev"], disabled: ["org/old@x.dev"] } } } };
+  const two = [account("w4", "a@x.dev"), account("w4", "old@x.dev")];
+
+  it("asks before it sends, naming the identity and what Remove keeps, and Cancel sends nothing", async () => {
+    const calls = mockFetch();
+    await page(two, { shared });
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove a@x.dev?" });
+    expect(dialog.textContent).toContain("Its directories stay, with their sign-in and transcripts, and running sessions are untouched.");
+    expect(dialog.textContent).toContain("Signing in to it again brings it back.");
+    expect(calls).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls).toEqual([]);
+    expect(listed("Claude accounts")).toEqual(["a@x.dev"]);
+  });
+
+  it("offers to send remove again from a refused Remove's line, even once the identity has left both lists", async () => {
+    const calls = mockFetch(json(503, { error: may }), done());
+    await page(two, { shared });
+    fireEvent.click(within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(may);
+    fireEvent.click(within(alert).getByRole("button", { name: "Send remove again" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toEqual({ url: "/api/accounts/remove", method: "POST", body: { provider: "claude", identity: "org/old@x.dev" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("keeps Send remove again after the settings push the identity as removed", async () => {
+    const calls = mockFetch(json(503, { error: may }), done());
+    let push: (next: Partial<SharedSettings>) => void = () => {};
+    function Live() {
+      const [extra, setExtra] = useState<Partial<SharedSettings>>(shared);
+      push = setExtra;
+      return <SettingsAccounts {...pageProps({ state: { ...emptyState, synced: true, accounts: two, settings: settings(extra) }, machines: fleetOf })} />;
+    }
+    await renderApp(<Live />, "/settings/accounts");
+    fireEvent.click(within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    await screen.findByRole("alert");
+    act(() => push({ seq: 2, accounts: { providers: { claude: { order: ["org/a@x.dev", "org/old@x.dev"], disabled: ["org/old@x.dev"], removed: ["org/old@x.dev"] } } } }));
+    expect(screen.queryByRole("list", { name: "Disabled accounts" })).toBeNull();
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Send remove again" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).toEqual({ provider: "claude", identity: "org/old@x.dev" });
+  });
+
+  it("offers no resend on a refusal of anything but Remove", async () => {
+    mockFetch(json(400, { error: "org/a@x.dev is removed" }));
+    await page(two, { shared });
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).queryByRole("button")).toBeNull();
   });
 });
 
