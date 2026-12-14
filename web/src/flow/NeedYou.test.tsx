@@ -180,7 +180,7 @@ describe("need you table rows", () => {
     expect(actionsOf(card)).toEqual(["Open"]);
   });
 
-  it.each(["factory_idle", "gate_infra", "foreign_claim"])("%s: a project alert in err, with Open Settings to Settings · Factory and no Dismiss", async (kind) => {
+  it.each(["factory_idle", "foreign_claim"])("%s: a project alert in err, with Open Settings to Settings · Factory and no Dismiss", async (kind) => {
     fakeDaemon({});
     const card = await showCard(alertCard(item(kind, { project: "p0", what: "foundry factory is idle: tc-review-gate issue #42 returns 404 on every pass" })));
     expect(within(card).getByRole("heading", { name: "foundry factory is idle" })).toBeDefined();
@@ -611,10 +611,36 @@ describe("need you review fixes", () => {
 
   it("keeps Open secondary beside a primary Open Settings when the item names a terminal", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("gate_infra", { project: "p0", terminal: "t7" })));
+    const card = await showCard(alertCard(item("factory_idle", { project: "p0", terminal: "t7" })));
     expect(actionsOf(card)).toEqual(["Open", "Open Settings"]);
     expect(secondary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
     expect(primary(within(card).getByRole("link", { name: "Open Settings" }))).toBe(true);
+  });
+
+  it("gate_infra whose item names a terminal shows only Open, primary, and no Open Settings", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("gate_infra", { project: "p0", terminal: "t7", what: "A gate of the factory's run of o/r#42 could not run at all: the review round could not build the diff to review (exit 3); it failed once and tries again on the next pass" })));
+    expectReason(card, "the review round could not build the diff to review (exit 3); it failed once and tries again on the next pass", "err");
+    expect(actionsOf(card)).toEqual(["Open"]);
+    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
+    expect(hrefOf(card, "Open")).toBe("/terminals/t7");
+    expect(within(card).queryByRole("link", { name: "Open Settings" })).toBeNull();
+  });
+
+  it("gate_infra on a run card with a lead terminal shows Open to the lead, primary, and no Open Settings", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("gate_infra", { project: "p0" })]));
+    expect(actionsOf(card)).toEqual(["Open"]);
+    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
+    expect(hrefOf(card, "Open")).toBe("/terminals/t7");
+    expect(within(card).queryByRole("link", { name: "Open Settings" })).toBeNull();
+  });
+
+  it("gate_infra with no terminal shows no Open Settings and no actions", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("gate_infra", { project: "p0" })));
+    expect(within(card).queryByRole("link", { name: "Open Settings" })).toBeNull();
+    expect(actionsOf(card)).toEqual([]);
   });
 
   it("marks the Board's attention list stale after a Dismiss", async () => {

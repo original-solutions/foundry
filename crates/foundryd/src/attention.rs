@@ -4326,6 +4326,69 @@ mod tests {
         }
     }
 
+    mod gate_infra_counts {
+        use foundry_proto::factory::GateInfraDetail;
+
+        use super::*;
+
+        fn what(failures: u32, passes_left: u32) -> String {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            status.gate_infra_detail.push(GateInfraDetail {
+                run: run(30),
+                reason: "no machine holds review-gate".into(),
+                failures,
+                passes_left,
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::GateInfra);
+            assert_eq!(items.len(), 1, "{items:?}");
+            items[0].what.clone()
+        }
+
+        #[test]
+        fn one_failure_reads_once() {
+            let what = what(1, 4);
+            assert!(
+                what.ends_with(
+                    ": no machine holds review-gate; it failed once and tries again in 4 passes"
+                ),
+                "{what}"
+            );
+        }
+
+        #[test]
+        fn three_failures_read_three_times() {
+            let what = what(3, 4);
+            assert!(
+                what.ends_with(
+                    ": no machine holds review-gate; it failed 3 times and tries again in 4 passes"
+                ),
+                "{what}"
+            );
+        }
+
+        #[test]
+        fn no_passes_left_reads_on_the_next_pass() {
+            let what = what(1, 0);
+            assert!(
+                what.ends_with("; it failed once and tries again on the next pass"),
+                "{what}"
+            );
+        }
+
+        #[test]
+        fn one_pass_left_reads_in_1_pass() {
+            let what = what(3, 1);
+            assert!(
+                what.ends_with("; it failed 3 times and tries again in 1 pass"),
+                "{what}"
+            );
+        }
+    }
+
     // which status is read
 
     /// A status that holds the lease and has one of each item a status raises.
