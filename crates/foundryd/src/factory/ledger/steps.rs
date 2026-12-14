@@ -1494,6 +1494,10 @@ mod tests {
                 Step::ReviewWaiting { .. } => "ReviewWaiting",
                 Step::ReviewSaved { .. } => "ReviewSaved",
                 Step::ReviewPassed { .. } => "ReviewPassed",
+                Step::RulingRequested { .. } => "RulingRequested",
+                Step::RulingSaved { .. } => "RulingSaved",
+                Step::RulingUnseen { .. } => "RulingUnseen",
+                Step::RulingGateRequested { .. } => "RulingGateRequested",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
                 Step::BuildSessionLeft { .. } => "BuildSessionLeft",
@@ -2149,6 +2153,223 @@ mod tests {
                 ]
             );
             assert_eq!(RoundKind::Feedback.cause_step(), CauseStep::Forward);
+        }
+    }
+
+    mod arbiter {
+        use super::super::{Ruled, Ruling, Step};
+        use super::super::{end_forms, gate_forms, launch_forms, round_forms, send_forms};
+
+        const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+        const VPS: &str = "00000000-0000-0000-0000-000000000002";
+        const URL: &str = "https://github.com/o/r/pull/7#issuecomment-101";
+
+        fn accepted() -> Vec<(String, Step)> {
+            vec![
+                (
+                    format!("ruling-requested 1 {HEAD} {VPS} f1"),
+                    Step::RulingRequested {
+                        k: 1,
+                        head: HEAD.to_owned(),
+                        machine: VPS.to_owned(),
+                        ids: vec!["f1".to_owned()],
+                    },
+                ),
+                (
+                    format!("ruling-requested 2 {HEAD} {VPS} F2,F1,rg-7"),
+                    Step::RulingRequested {
+                        k: 2,
+                        head: HEAD.to_owned(),
+                        machine: VPS.to_owned(),
+                        ids: vec!["F2".to_owned(), "F1".to_owned(), "rg-7".to_owned()],
+                    },
+                ),
+                (
+                    format!(
+                        r#"ruling-saved 1 {URL} [{{"id":"f1","ruling":"wrong","reason":"the test covers it"}}]"#
+                    ),
+                    Step::RulingSaved {
+                        k: 1,
+                        comment: Some(URL.to_owned()),
+                        rulings: vec![Ruling {
+                            id: "f1".to_owned(),
+                            ruling: Ruled::Wrong,
+                            reason: "the test covers it".to_owned(),
+                        }],
+                    },
+                ),
+                (
+                    r#"ruling-saved 2 - [{"id":"f1","ruling":"stands","reason":"no test pins it"},{"id":"f2","ruling":"unsure","reason":""}]"#
+                        .to_owned(),
+                    Step::RulingSaved {
+                        k: 2,
+                        comment: None,
+                        rulings: vec![
+                            Ruling {
+                                id: "f1".to_owned(),
+                                ruling: Ruled::Stands,
+                                reason: "no test pins it".to_owned(),
+                            },
+                            Ruling {
+                                id: "f2".to_owned(),
+                                ruling: Ruled::Unsure,
+                                reason: String::new(),
+                            },
+                        ],
+                    },
+                ),
+                ("ruling-unseen 1".to_owned(), Step::RulingUnseen { k: 1 }),
+                (
+                    format!("ruling-gate-requested 2 3 {HEAD} {VPS} 1"),
+                    Step::RulingGateRequested {
+                        attempt: 2,
+                        k: 3,
+                        head: HEAD.to_owned(),
+                        target: VPS.to_owned(),
+                        from: 1,
+                    },
+                ),
+            ]
+        }
+
+        #[test]
+        fn each_ruling_step_round_trips_byte_for_byte() {
+            for (text, step) in accepted() {
+                let parsed = Step::parse(&text);
+                assert_eq!(parsed, step, "{text:?}");
+                assert_eq!(parsed.to_string(), text);
+                assert_eq!(step.to_string(), text);
+            }
+        }
+
+        #[test]
+        fn a_ruling_saved_in_another_key_order_or_spacing_still_parses() {
+            let wanted = Step::RulingSaved {
+                k: 1,
+                comment: None,
+                rulings: vec![Ruling {
+                    id: "f1".to_owned(),
+                    ruling: Ruled::Wrong,
+                    reason: "a b".to_owned(),
+                }],
+            };
+            for text in [
+                r#"ruling-saved 1 - [{"reason":"a b","ruling":"wrong","id":"f1"}]"#,
+                r#"ruling-saved 1 - [ { "id": "f1", "ruling": "wrong", "reason": "a b" } ]"#,
+            ] {
+                assert_eq!(Step::parse(text), wanted, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_malformed_ruling_step_is_unknown_and_prints_back_whole() {
+            let rejected = [
+                format!("ruling-requested 01 {HEAD} {VPS} f1"),
+                format!("ruling-requested 1 nothead {VPS} f1"),
+                format!("ruling-requested 1 {HEAD} {VPS}"),
+                format!("ruling-requested 1 {HEAD} {VPS} f1,f1"),
+                format!("ruling-requested 1 {HEAD} {VPS} f1,"),
+                format!("ruling-requested 1 {HEAD}  f1"),
+                format!("ruling-requested 1 {HEAD} {VPS} f1 f2"),
+                "ruling-requested".to_owned(),
+                "ruling-saved 1 - []".to_owned(),
+                "ruling-saved 1 -".to_owned(),
+                format!("ruling-saved 1 {URL} not json"),
+                r#"ruling-saved x - [{"id":"f1","ruling":"wrong","reason":"r"}]"#.to_owned(),
+                r#"ruling-saved 1 - [{"id":"f1","ruling":"maybe","reason":"r"}]"#.to_owned(),
+                r#"ruling-saved 1 - [{"id":"f1","ruling":"wrong"}]"#.to_owned(),
+                r#"ruling-saved 1 - [{"id":"","ruling":"wrong","reason":"r"}]"#.to_owned(),
+                r#"ruling-saved 1 - [{"id":"f 1","ruling":"wrong","reason":"r"}]"#.to_owned(),
+                r#"ruling-saved 1 - [{"id":"f1,f2","ruling":"wrong","reason":"r"}]"#.to_owned(),
+                r#"ruling-saved 1 - [{"id":"f1","ruling":"wrong","reason":"r"},{"id":"f1","ruling":"stands","reason":"s"}]"#.to_owned(),
+                r#"ruling-saved 1 - {"id":"f1","ruling":"wrong","reason":"r"}"#.to_owned(),
+                "ruling-unseen".to_owned(),
+                "ruling-unseen 01".to_owned(),
+                "ruling-unseen x".to_owned(),
+                format!("ruling-gate-requested 2 3 {HEAD} {VPS} 2"),
+                format!("ruling-gate-requested 2 3 {HEAD} {VPS} 3"),
+                format!("ruling-gate-requested 2 3 {HEAD} {VPS} 0"),
+                format!("ruling-gate-requested 2 3 {HEAD} {VPS}"),
+                format!("ruling-gate-requested 2 3 {HEAD}  1"),
+                format!("ruling-gate-requested 2 3 nothead {VPS} 1"),
+                format!("ruling-gate-requested 02 3 {HEAD} {VPS} 1"),
+                format!("ruling-gate-requested 2 3 {HEAD} {VPS} 1 x"),
+            ];
+            for text in rejected {
+                let parsed = Step::parse(&text);
+                assert_eq!(parsed, Step::Unknown(text.clone()), "{text:?}");
+                assert_eq!(parsed.to_string(), text);
+            }
+        }
+
+        #[test]
+        fn no_ruling_step_holds_the_arbiters_token() {
+            for (text, step) in accepted() {
+                assert!(!text.to_lowercase().contains("token"), "{text:?}");
+                match step {
+                    Step::RulingRequested {
+                        k: _,
+                        head: _,
+                        machine: _,
+                        ids: _,
+                    }
+                    | Step::RulingUnseen { k: _ }
+                    | Step::RulingGateRequested {
+                        attempt: _,
+                        k: _,
+                        head: _,
+                        target: _,
+                        from: _,
+                    } => {}
+                    Step::RulingSaved {
+                        k: _,
+                        comment: _,
+                        rulings,
+                    } => {
+                        for Ruling {
+                            id: _,
+                            ruling: _,
+                            reason: _,
+                        } in rulings
+                        {}
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            let carried =
+                r#"ruling-saved 1 - [{"id":"f1","ruling":"wrong","reason":"r","token":"ghs_x"}]"#;
+            assert_eq!(Step::parse(carried), Step::Unknown(carried.to_owned()));
+        }
+
+        #[test]
+        fn an_old_ledger_still_parses_as_it_did() {
+            let old = gate_forms::ACCEPTED
+                .iter()
+                .chain(end_forms::ACCEPTED)
+                .chain(round_forms::ACCEPTED)
+                .chain(launch_forms::ACCEPTED)
+                .chain(send_forms::ACCEPTED);
+            for (_, text) in old {
+                let parsed = Step::parse(text);
+                assert!(
+                    !matches!(
+                        parsed,
+                        Step::RulingRequested { .. }
+                            | Step::RulingSaved { .. }
+                            | Step::RulingUnseen { .. }
+                            | Step::RulingGateRequested { .. }
+                            | Step::Unknown(_)
+                    ),
+                    "{text:?}"
+                );
+                assert_eq!(parsed.to_string(), *text);
+            }
+            let review = format!("review-requested 1 3 {HEAD} {VPS}");
+            assert!(matches!(
+                Step::parse(&review),
+                Step::ReviewRequested { k: 3, .. }
+            ));
+            assert_eq!(Step::parse("gate-unseen 1"), Step::GateUnseen { k: 1 });
         }
     }
 }

@@ -1389,4 +1389,20 @@ mod tests {
             assert_eq!(command_code("two\nlines"), "`two lines`");
         }
     }
+
+    mod arbiter {
+        use super::*;
+
+        #[test]
+        fn an_arbiter_workspace_is_named_a_k_beside_a_gate_and_a_review() {
+            let run = RunId::new("rawphp/softfac", 8, 1).unwrap();
+            assert_eq!(arbiter_name(&run, 2), "fac/8-1-a2");
+            assert_eq!(
+                arbiter_name(&RunId::new("rawphp/softfac", 1304, 3).unwrap(), 1),
+                "fac/1304-3-a1"
+            );
+            assert_ne!(arbiter_name(&run, 2), name(&run, 2));
+            assert_ne!(arbiter_name(&run, 2), review_name(&run, 2));
+        }
+    }
 }
