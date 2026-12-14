@@ -22,7 +22,6 @@ Source: web/src/SettingsProjects.tsx, web/src/Projects.tsx, web/src/projectApi.t
 
 - URL `/settings/projects`.
 - Link `Settings` in the top bar, then link `Projects` under `Fleet` (on a wide screen its name also carries the summary line, e.g. `Projects 1 project · factory on 0`).
-- On the Factory view, link `Factory settings for <project>` (goes to `/settings/projects#project-<id>`, that project's row group), or link `Settings → Projects` when there are no projects.
 - With no projects, button `Add a project` in the task box opens dialog `Projects`.
 - `⌘,` / `Ctrl ,` with nothing focused, then `Projects`.
 - Button `Jump to`, then `Settings: Projects`.
