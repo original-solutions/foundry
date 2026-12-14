@@ -3555,8 +3555,9 @@ mod view_tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::task::JoinHandle;
 
-    use super::{View, view_router};
+    use super::{Github, View, view_router};
     use crate::coordinator::Coordinator;
+    use crate::factory::github::{FakeGitHub, Tracker};
     use crate::factory::lease::LeaseState;
     use crate::factory::ledger::Ledger;
     use crate::factory::ledger::events::{Cause, CauseStep, Event};
@@ -3603,10 +3604,14 @@ mod view_tests {
         coordinator: Arc<Coordinator>,
         secrets: Arc<Switch>,
         leases: Arc<Leases>,
+        hub: Arc<FakeGitHub>,
+        asked: Asked,
         addr: SocketAddr,
         tasks: Vec<JoinHandle<()>>,
         _dir: TempDir,
     }
+
+    type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
     impl Drop for Served {
         fn drop(&mut self) {
@@ -3691,6 +3696,20 @@ mod view_tests {
             let secrets = Arc::new(Switch::default());
             secrets.set("github:softfac-bot", TOKEN).unwrap();
             let leases = Arc::new(Leases::default());
+            let hub = Arc::new(FakeGitHub::new(
+                "softfac-bot",
+                Arc::new(|text: &str| text.to_owned()),
+            ));
+            hub.add_repo(REPO, "main");
+            let asked: Asked = Arc::default();
+            let github: Github = {
+                let (hub, asked) = (hub.clone(), asked.clone());
+                Arc::new(move |repo: &str, logins: &[String]| {
+                    asked.lock().unwrap().push((repo.to_owned(), logins.to_vec()));
+                    let tracker: Arc<dyn Tracker> = hub.clone();
+                    Some(tracker)
+                })
+            };
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             peers.serve_calls(addr, crate::api::carries);
@@ -3701,6 +3720,7 @@ mod view_tests {
                 secrets: secrets.clone(),
                 leases: leases.clone(),
                 relay: None,
+                github: Some(github),
             });
             let mut tasks = vec![tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
@@ -3721,6 +3741,8 @@ mod view_tests {
                 coordinator,
                 secrets,
                 leases,
+                hub,
+                asked,
                 addr,
                 tasks,
                 _dir: dir,
@@ -6239,6 +6261,7 @@ mod view_tests {
                 secrets: machine.secrets.clone(),
                 leases: machine.leases.clone(),
                 relay,
+                github: None,
             })
         }
 
@@ -6425,6 +6448,255 @@ mod view_tests {
             );
             assert!(waited >= Duration::from_secs(59), "{waited:?}");
             assert!(waited <= Duration::from_secs(61), "{waited:?}");
+        }
+    }
+
+    mod merge_from_the_board {
+        use super::*;
+        use crate::factory::github::{FakePull, Op};
+
+        const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const MOVED: &str = "0123456789abcdef0123456789abcdef01234567";
+        const PR: u64 = 12;
+
+        fn merge_path() -> String {
+            format!("/api/factory/runs/{}/merge", run_id())
+        }
+
+        fn write(machine: &Served, generation: u64, event: Event, cause: Cause) {
+            machine
+                .ledger(generation)
+                .write(&run_id(), &event, &cause)
+                .unwrap();
+        }
+
+        fn passed(machine: &Served, generation: u64, sha: &str) {
+            write(
+                machine,
+                generation,
+                Event::StepChanged {
+                    step: format!("gate-passed {sha} 1"),
+                },
+                Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
+            );
+        }
+
+        fn pr_opened(machine: &Served, generation: u64) {
+            write(
+                machine,
+                generation,
+                Event::PrOpened {
+                    pr: PR,
+                    url: format!("https://github.com/{REPO}/pull/{PR}"),
+                },
+                Cause::new(CauseStep::Pass, "pr-opened"),
+            );
+        }
+
+        fn made_ready(machine: &Served, generation: u64) {
+            write(
+                machine,
+                generation,
+                Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                },
+                Cause::new(CauseStep::Pass, "gate-passed"),
+            );
+        }
+
+        fn ready_run(machine: &Served, generation: u64, pass: Option<&str>) {
+            building_run(machine, generation);
+            if let Some(sha) = pass {
+                passed(machine, generation, sha);
+            }
+            pr_opened(machine, generation);
+            made_ready(machine, generation);
+        }
+
+        fn held(machine: &Served, generation: u64) {
+            machine.hold(
+                LeaseState::Held { generation },
+                Arc::new(AlwaysHeld(generation)),
+            );
+        }
+
+        fn pull_at(machine: &Served, sha: &str) {
+            machine
+                .hub
+                .put_pull(REPO, FakePull::new(PR, "fac/8-1", sha));
+        }
+
+        fn lines(machine: &Served) -> usize {
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .run_events(&run_id())
+                .unwrap()
+                .len()
+        }
+
+        fn merged(machine: &Served) -> bool {
+            machine
+                .hub
+                .pull_request(REPO, PR)
+                .unwrap()
+                .is_some_and(|pull| pull.merged)
+        }
+
+        fn error_of(answer: &Value) -> String {
+            answer["error"].as_str().unwrap_or_default().to_owned()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_on_the_holder_squash_merges_at_the_passed_commit_and_writes_no_record() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready_run(holder, 3, Some(HEAD));
+            pull_at(holder, HEAD);
+            let before = lines(holder);
+
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["merged"], json!(true), "{answer}");
+            assert_eq!(
+                holder.hub.writes(),
+                [(Op::MergePullRequest, format!("{PR} {HEAD}"))]
+            );
+            assert!(merged(holder));
+            assert_eq!(lines(holder), before, "the merge writes no ledger record");
+            assert_eq!(
+                *holder.asked.lock().unwrap(),
+                [(REPO.to_owned(), vec!["softfac-bot".to_owned()])],
+                "GitHub is asked with the project's logins, as a pass is"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_of_a_run_not_at_pr_open_is_refused_without_calling_github() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            pull_at(holder, HEAD);
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 409, "no ledger: {answer}");
+            assert_eq!(error_of(&answer), "this run is not ready for merge");
+            building_run(holder, 3);
+            passed(holder, 3, HEAD);
+            pr_opened(holder, 3);
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(error_of(&answer), "this run is not ready for merge");
+            assert_eq!(holder.hub.calls(), [], "GitHub is not called");
+            assert!(holder.asked.lock().unwrap().is_empty());
+            assert!(!merged(holder));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_of_a_run_with_no_pass_is_refused_without_calling_github() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready_run(holder, 3, None);
+            pull_at(holder, HEAD);
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                "the gate has not passed on this pull request's head"
+            );
+            assert_eq!(holder.hub.calls(), [], "GitHub is not called");
+            assert!(!merged(holder));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_of_a_pull_request_already_merged_is_success() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready_run(holder, 3, Some(HEAD));
+            pull_at(holder, HEAD);
+            holder.hub.merge_pull_request(REPO, PR, HEAD).unwrap();
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["merged"], json!(true), "{answer}");
+            assert!(merged(holder));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_whose_head_moved_is_refused_by_github_and_can_be_sent_again() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready_run(holder, 3, Some(HEAD));
+            pull_at(holder, MOVED);
+            for _ in 0..2 {
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 502, "{answer}");
+                assert!(
+                    error_of(&answer).contains("Head branch was modified"),
+                    "{answer}"
+                );
+                assert!(!error_of(&answer).contains(TOKEN), "{answer}");
+            }
+            assert!(!merged(holder));
+            assert_eq!(
+                holder.hub.writes(),
+                [
+                    (Op::MergePullRequest, format!("{PR} {HEAD}")),
+                    (Op::MergePullRequest, format!("{PR} {HEAD}")),
+                ],
+                "pinned to the passed commit, never the moved head"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_sent_to_a_machine_that_is_not_the_holder_is_made_by_the_holder() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (holder, other) = (&fleet[0], &fleet[1]);
+            held(holder, 3);
+            holder.write_status(holding(3, 4));
+            ready_run(holder, 3, Some(HEAD));
+            pull_at(holder, HEAD);
+            pull_at(other, HEAD);
+            until(|| other.statuses().len() == 1).await;
+
+            let (status, answer) = other.post(&merge_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["merged"], json!(true), "{answer}");
+            assert_eq!(
+                holder.hub.writes(),
+                [(Op::MergePullRequest, format!("{PR} {HEAD}"))]
+            );
+            assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_already_carried_or_with_no_holder_is_refused() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            pull_at(first, HEAD);
+            pull_at(second, HEAD);
+            let (status, answer) = second.post(&merge_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(
+                error_of(&answer).contains("no machine is known to hold the lease"),
+                "{answer}"
+            );
+            held(second, 1);
+            second.write_status(holding(1, 1));
+            ready_run(second, 1, Some(HEAD));
+            until(|| first.statuses().len() == 1).await;
+            let (status, body) = first
+                .send("POST", &merge_path(), None, &[(CARRIED, "1")])
+                .await;
+            assert_eq!(status, 409, "{body}");
+            assert!(body.contains("lease"), "{body}");
+            assert_eq!(first.hub.calls(), []);
+            assert_eq!(second.hub.calls(), [], "the carried merge went no further");
+            assert!(!merged(second));
         }
     }
 }

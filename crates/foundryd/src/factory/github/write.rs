@@ -2705,3 +2705,103 @@ mod proposing_a_file {
         );
     }
 }
+
+#[cfg(test)]
+mod merge_from_the_board {
+    use crate::factory::github::{Answer, FakeTracker, OtherKind, Tracker, TrackerError};
+
+    const REPO: &str = "rawphp/softfac";
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| part.to_string()).collect()
+    }
+
+    fn merge_call() -> Vec<String> {
+        args(&[
+            "pr",
+            "merge",
+            "9",
+            "--repo",
+            REPO,
+            "--squash",
+            "--match-head-commit",
+            SHA,
+        ])
+    }
+
+    fn pr_view(state: &str) -> String {
+        format!(
+            "{{\"createdAt\":\"2026-10-29T05:50:00Z\",\"baseRefName\":\"main\",\"headRefName\":\"x\",\"headRefOid\":\"{SHA}\",\"isCrossRepository\":false,\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"number\":9,\"state\":\"{state}\"}}"
+        )
+    }
+
+    fn pr_view_call() -> Vec<String> {
+        args(&[
+            "pr",
+            "view",
+            "9",
+            "--repo",
+            REPO,
+            "--json",
+            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt",
+        ])
+    }
+
+    #[test]
+    fn merge_pull_request_squash_merges_pinned_to_the_commit() {
+        let fake = FakeTracker::answering([Answer::ok("")]);
+        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        assert_eq!(fake.calls(), vec![merge_call()]);
+    }
+
+    #[test]
+    fn merge_pull_request_refuses_what_is_no_full_commit_id_before_any_call() {
+        for sha in ["", "0123456", "not-a-commit", "--admin"] {
+            let fake = FakeTracker::answering([]);
+            let error = fake.merge_pull_request(REPO, 9, sha).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    TrackerError::Other {
+                        kind: OtherKind::InvalidArgument,
+                        ..
+                    }
+                ),
+                "{sha}: {error}"
+            );
+            assert!(fake.calls().is_empty(), "{sha}");
+        }
+    }
+
+    #[test]
+    fn merge_pull_request_of_a_pull_request_already_merged_is_done() {
+        let fake = FakeTracker::answering([
+            Answer::fail(1, "X Pull request rawphp/softfac#9 was already merged\n"),
+            Answer::ok(pr_view("MERGED")),
+        ]);
+        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        assert_eq!(fake.calls(), vec![merge_call(), pr_view_call()]);
+    }
+
+    #[test]
+    fn merge_pull_request_whose_head_moved_is_the_original_error() {
+        let moved = "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n";
+        let fake =
+            FakeTracker::answering([Answer::fail(1, moved), Answer::ok(pr_view("OPEN"))]);
+        let error = fake.merge_pull_request(REPO, 9, SHA).unwrap_err();
+        assert!(error.to_string().contains("Head branch was modified"), "{error}");
+        assert_eq!(fake.calls(), vec![merge_call(), pr_view_call()]);
+
+        let unread = FakeTracker::answering([
+            Answer::fail(1, moved),
+            Answer::fail(1, "HTTP 502: Bad Gateway"),
+        ]);
+        let error = unread.merge_pull_request(REPO, 9, SHA).unwrap_err();
+        assert!(error.to_string().contains("Head branch was modified"), "{error}");
+
+        let closed =
+            FakeTracker::answering([Answer::fail(1, moved), Answer::ok(pr_view("CLOSED"))]);
+        assert!(closed.merge_pull_request(REPO, 9, SHA).is_err());
+    }
+}

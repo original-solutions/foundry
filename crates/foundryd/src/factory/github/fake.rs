@@ -2854,3 +2854,56 @@ mod fake_github_typed_calls {
         );
     }
 }
+
+#[cfg(test)]
+mod merge_from_the_board {
+    use std::sync::Arc;
+
+    use super::{FakeGitHub, FakePull, Op};
+    use crate::factory::github::{OtherKind, Tracker, TrackerError};
+
+    const REPO: &str = "o/r";
+    const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn hub() -> FakeGitHub {
+        let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
+        hub.add_repo(REPO, "main");
+        hub.put_pull(REPO, FakePull::new(7, "fac/6-1", HEAD));
+        hub
+    }
+
+    #[test]
+    fn a_merge_at_the_head_merges_the_pull_request_and_is_recorded_with_its_commit() {
+        let hub = hub();
+        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
+        let pull = hub.pull_request(REPO, 7).unwrap().unwrap();
+        assert!(pull.merged);
+        assert!(!pull.open);
+        assert_eq!(
+            hub.writes(),
+            [(Op::MergePullRequest, format!("7 {HEAD}"))]
+        );
+    }
+
+    #[test]
+    fn a_merge_of_a_pull_request_already_merged_is_done() {
+        let hub = hub();
+        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
+        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
+        assert!(hub.pull_request(REPO, 7).unwrap().unwrap().merged);
+    }
+
+    #[test]
+    fn a_merge_pinned_to_a_commit_that_is_not_the_head_is_refused_and_merges_nothing() {
+        let hub = hub();
+        let error = hub.merge_pull_request(REPO, 7, OTHER).unwrap_err();
+        assert!(
+            matches!(&error, TrackerError::Other { kind: OtherKind::Failed, message } if message.contains("Head branch was modified")),
+            "{error:?}"
+        );
+        let pull = hub.pull_request(REPO, 7).unwrap().unwrap();
+        assert!(!pull.merged);
+        assert!(pull.open);
+    }
+}
