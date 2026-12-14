@@ -15346,6 +15346,99 @@ mod gate_queue {
             );
         }
     }
+
+    mod arbiter {
+        use super::*;
+
+        #[test]
+        fn two_rulings_placed_in_one_pass_are_counted_against_each_other() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = one_machine(0);
+            assert_eq!(
+                place(&book, a, &view, &gate(5), Need::Arbiter),
+                Ok(builder_machine())
+            );
+            assert_eq!(
+                place(&book, a, &view, &gate(7), Need::Arbiter),
+                Ok(builder_machine())
+            );
+            assert_eq!(on_builder(&book, &view), Some(2));
+        }
+
+        #[test]
+        fn a_ruling_does_not_jump_a_gate_session_queued_before_it() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::GateSession, true, 100);
+            let refused = place(&book, b, &one_machine(0), &gate(7), Need::Arbiter).unwrap_err();
+            assert!(
+                refused
+                    .reasons
+                    .contains(&"builder: kept for a waiting gate".to_owned()),
+                "{refused:?}"
+            );
+        }
+
+        #[test]
+        fn a_ruling_waiting_for_a_machine_keeps_it_from_a_younger_gate_session() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::Arbiter, true, 100);
+            let refused = place(&book, b, &one_machine(0), &gate(7), Need::GateSession).unwrap_err();
+            assert!(
+                refused
+                    .reasons
+                    .contains(&"builder: kept for a waiting gate".to_owned()),
+                "{refused:?}"
+            );
+        }
+
+        #[test]
+        fn a_ruling_waiting_for_a_machine_keeps_none_from_a_younger_local_gate() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::Arbiter, true, 100);
+            assert_eq!(
+                place(&book, b, &one_machine(1), &gate(7), Need::Gate),
+                Ok(builder_machine())
+            );
+        }
+
+        #[test]
+        fn a_ruling_takes_a_gate_slot_and_with_none_free_takes_none() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            assert!(book.take_gate(a, 1, Some(&gate(5))));
+            assert!(!book.take_gate(a, 1, Some(&gate(7))));
+            book.give_gate(a);
+            assert!(book.take_gate(a, 1, Some(&gate(7))));
+        }
+
+        #[test]
+        fn a_refused_ruling_takes_no_machine() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec!["someone-else".into()],
+                        ..Default::default()
+                    },
+                )
+                .speaks(builder_machine(), foundry_proto::messages::PROTOCOL)
+                .build();
+            assert!(place(&book, a, &view, &gate(5), Need::Arbiter).is_err());
+            assert_eq!(on_builder(&book, &view), None);
+        }
+    }
 }
 
 mod gate_queue_across_projects {

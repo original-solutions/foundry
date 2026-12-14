@@ -2443,13 +2443,6 @@ mod tests {
             holds(&[LOGIN], false)
         }
 
-        fn free(gates: u32) -> Slots {
-            Slots {
-                runs_free: 0,
-                gates_free: gates,
-            }
-        }
-
         fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
             StoreView::builder()
                 .sample(sample(machine, sessions, 0.1))
@@ -2459,48 +2452,32 @@ mod tests {
                 .build()
         }
 
-        #[test]
-        fn an_arbiter_workspace_takes_a_gate_slot() {
-            let (mac, _, settings) = two();
-            let view = one(mac, 0, plain(), ARBITER_SINCE);
-            let mut slots = free(2);
-            assert_eq!(
-                place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut slots),
-                Ok(Target::Machine(mac))
-            );
-            assert_eq!(slots, free(1));
+        fn arbiter(view: &StoreView, settings: &SharedSettings) -> Result<MachineId, Refused> {
+            place_check(
+                view,
+                settings,
+                LOGIN,
+                Need::Arbiter,
+                &|_| 0,
+                &ForGates::default(),
+            )
         }
 
         #[test]
-        fn with_no_gate_slot_free_no_machine_is_chosen_and_no_slot_is_taken() {
-            let (mac, _, settings) = two();
-            let view = one(mac, 0, plain(), ARBITER_SINCE);
-            let mut slots = free(0);
-            let refused = place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut slots).unwrap_err();
-            assert!(!refused.reasons.is_empty());
-            assert_eq!(slots, free(0));
-        }
-
-        #[test]
-        fn a_refused_placement_takes_no_gate_slot() {
+        fn a_refused_placement_names_the_machine_without_the_token() {
             let (mac, _, settings) = two();
             let view = one(mac, 0, holds(&["someone-else"], true), ARBITER_SINCE);
-            let mut slots = free(1);
             assert_eq!(
-                place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut slots).map_err(|r| r.reasons),
+                arbiter(&view, &settings).map_err(|r| r.reasons),
                 Err(vec!["mac: no token for rawphp".to_owned()])
             );
-            assert_eq!(slots, free(1));
         }
 
         #[test]
         fn it_ignores_max_sessions_unless_the_machine_is_paused_as_a_gate_session_does() {
             let (mac, _, settings) = two();
             let full = one(mac, 4, plain(), ARBITER_SINCE);
-            assert_eq!(
-                place_arbiter(&full, &settings, LOGIN, &|_| 0, &mut free(1)),
-                Ok(Target::Machine(mac))
-            );
+            assert_eq!(arbiter(&full, &settings), Ok(mac));
             assert_eq!(
                 place_check(
                     &full,
@@ -2512,16 +2489,7 @@ mod tests {
                 ),
                 Ok(mac)
             );
-            assert!(
-                place_arbiter(
-                    &full,
-                    &paused(settings.clone(), mac),
-                    LOGIN,
-                    &|_| 0,
-                    &mut free(1)
-                )
-                .is_err()
-            );
+            assert!(arbiter(&full, &paused(settings.clone(), mac)).is_err());
             let building = one(mac, 4, holds(&[LOGIN], true), ARBITER_SINCE);
             assert_eq!(
                 place_run(&building, &settings, LOGIN, &mut Reserved::default()),
@@ -2542,10 +2510,7 @@ mod tests {
                 .speaks(mac, ARBITER_SINCE)
                 .speaks(vps, ARBITER_SINCE)
                 .build();
-            assert_eq!(
-                place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut free(1)),
-                Ok(Target::Machine(vps))
-            );
+            assert_eq!(arbiter(&view, &settings), Ok(vps));
         }
 
         #[test]
@@ -2554,10 +2519,7 @@ mod tests {
             let held = plain();
             assert!(!held.review && !held.skill);
             let view = one(mac, 0, held, ARBITER_SINCE);
-            assert_eq!(
-                place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut free(1)),
-                Ok(Target::Machine(mac))
-            );
+            assert_eq!(arbiter(&view, &settings), Ok(mac));
             assert_eq!(could_take(&view, LOGIN, Need::Arbiter), vec![mac]);
         }
 
@@ -2565,11 +2527,9 @@ mod tests {
         fn it_needs_the_project_logins_token_and_returns_a_fleet_machine() {
             let (mac, _, settings) = two();
             let view = one(mac, 0, holds(&["someone-else"], false), ARBITER_SINCE);
-            let refused = place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut free(1));
-            assert!(refused.is_err());
+            assert!(arbiter(&view, &settings).is_err());
             let view = one(mac, 0, plain(), ARBITER_SINCE);
-            let placed = place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut free(1));
-            assert!(matches!(placed, Ok(Target::Machine(_))));
+            assert_eq!(arbiter(&view, &settings), Ok(mac));
         }
 
         #[test]
@@ -2579,7 +2539,7 @@ mod tests {
             assert!(old >= REVIEW_SESSION_SINCE);
             let view = one(mac, 0, plain(), old);
             assert_eq!(
-                place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut free(1)).map_err(|r| r.reasons),
+                arbiter(&view, &settings).map_err(|r| r.reasons),
                 Err(vec![format!(
                     "mac: speaks protocol {old}, below ARBITER_SINCE"
                 )])
@@ -2589,12 +2549,11 @@ mod tests {
                 .held(mac, plain())
                 .online(mac)
                 .build();
-            let reasons = place_arbiter(&unknown, &settings, LOGIN, &|_| 0, &mut free(1))
-                .unwrap_err()
-                .reasons;
             assert_eq!(
-                reasons,
-                vec!["mac: its protocol is not known, so it may be below ARBITER_SINCE".to_owned()]
+                arbiter(&unknown, &settings).map_err(|r| r.reasons),
+                Err(vec![
+                    "mac: its protocol is not known, so it may be below ARBITER_SINCE".to_owned()
+                ])
             );
             assert!(could_take(&view, LOGIN, Need::Arbiter).is_empty());
         }
