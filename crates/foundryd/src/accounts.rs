@@ -2620,6 +2620,271 @@ mod tests {
             assert!(rig.removed().is_empty());
         }
 
+        struct CutOff {
+            coordinator: Arc<Coordinator>,
+        }
+
+        impl Orders for CutOff {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
+                        self.coordinator.edit(edit).await.unwrap();
+                        return std::future::pending().await;
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn a_re_add_cut_off_after_its_un_remove_landed_leaves_a_re_removal_the_keeper_sends()
+        {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let orders: Arc<dyn Orders> = Arc::new(CutOff {
+                coordinator: rig.coordinator.clone(),
+            });
+            rig.rebuilt(orders, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            rig.sign_ins.start().await.unwrap();
+            until("the re-add's un-remove lands", || rig.removed().is_empty()).await;
+
+            opened(&mut rig);
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until(
+                "the keeper puts the identity back in the removed set",
+                || rig.removed() == vec![identity("a@example.com")],
+            )
+            .await;
+            until("the keeper clears what it sent", || {
+                !re_removal(&rig, old).exists()
+            })
+            .await;
+            keeper.abort();
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(records[0].removed);
+        }
+
+        #[tokio::test]
+        async fn a_re_add_an_older_coordinator_refuses_leaves_an_owed_re_removal_owed() {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            let older = Arc::new(NotYetUpgraded {
+                coordinator: rig.coordinator.clone(),
+                upgraded: AtomicBool::new(false),
+                tries: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = older.clone();
+            rig.rebuilt(orders, quick());
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            let owed = re_removal(&rig, old);
+            assert!(owed.exists());
+            older.upgraded.store(true, Ordering::SeqCst);
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until(
+                "the keeper puts the identity back in the removed set",
+                || rig.removed() == vec![identity("a@example.com")],
+            )
+            .await;
+            until("the keeper clears what it sent", || !owed.exists()).await;
+            keeper.abort();
+            still_removed(&rig, old);
+        }
+
+        struct PutBackRefused {
+            coordinator: Arc<Coordinator>,
+            refused: AtomicBool,
+            tries: AtomicUsize,
+        }
+
+        impl Orders for PutBackRefused {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    match edit {
+                        Edit::RemoveAccount { removed: false, .. } => {
+                            self.coordinator.edit(edit).await.unwrap();
+                            Err(CoordinatorError::NoAnswer {
+                                acting: MachineId::random(),
+                            })
+                        }
+                        Edit::RemoveAccount { removed: true, .. } => {
+                            self.tries.fetch_add(1, Ordering::SeqCst);
+                            if self.refused.load(Ordering::SeqCst) {
+                                return Err(CoordinatorError::Refused {
+                                    reason: "refused in this test".into(),
+                                    field: None,
+                                });
+                            }
+                            Err(CoordinatorError::Older {
+                                acting: MachineId::random(),
+                                speaks: 1,
+                            })
+                        }
+                        edit => self.coordinator.edit(edit).await.map(|_| ()),
+                    }
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn a_put_back_answered_older_is_owed_kept_while_older_and_dropped_once_refused() {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let answers = Arc::new(PutBackRefused {
+                coordinator: rig.coordinator.clone(),
+                refused: AtomicBool::new(false),
+                tries: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = answers.clone();
+            rig.rebuilt(
+                orders,
+                Timing {
+                    settle: Duration::from_millis(300),
+                    ..quick()
+                },
+            );
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(answers.tries.load(Ordering::SeqCst), 1);
+            let owed = re_removal(&rig, old);
+            assert!(owed.exists());
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper meets the older coordinator", || {
+                answers.tries.load(Ordering::SeqCst) >= 3
+            })
+            .await;
+            assert!(owed.exists());
+
+            answers.refused.store(true, Ordering::SeqCst);
+            until("the keeper drops what was refused", || !owed.exists()).await;
+            let tries = answers.tries.load(Ordering::SeqCst);
+            tokio::time::sleep(quick().recheck * 6).await;
+            keeper.abort();
+            assert_eq!(answers.tries.load(Ordering::SeqCst), tries);
+            assert!(rig.removed().is_empty());
+        }
+
+        struct Gated {
+            coordinator: Arc<Coordinator>,
+            gate: tokio::sync::Semaphore,
+            entered: AtomicBool,
+            landed: Mutex<Vec<bool>>,
+        }
+
+        impl Orders for Gated {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    let un_removes = match edit {
+                        Edit::RemoveAccount { removed, .. } => Some(removed),
+                        _ => None,
+                    };
+                    if un_removes == Some(true) {
+                        self.entered.store(true, Ordering::SeqCst);
+                        drop(self.gate.acquire().await.unwrap());
+                    }
+                    let answer = self.coordinator.edit(edit).await.map(|_| ());
+                    if let Some(removed) = un_removes {
+                        self.landed.lock().unwrap().push(removed);
+                    }
+                    answer
+                })
+            }
+        }
+
+        fn gated(rig: &Rig) -> Arc<Gated> {
+            Arc::new(Gated {
+                coordinator: rig.coordinator.clone(),
+                gate: tokio::sync::Semaphore::new(0),
+                entered: AtomicBool::new(false),
+                landed: Mutex::new(Vec::new()),
+            })
+        }
+
+        async fn owed_here(rig: &Rig) -> AccountId {
+            let old = removed_here(rig, "a@example.com").await;
+            std::fs::write(re_removal(rig, old), "").unwrap();
+            rig.coordinator
+                .edit(Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity("a@example.com"),
+                    removed: false,
+                })
+                .await
+                .unwrap();
+            old
+        }
+
+        #[tokio::test]
+        async fn a_re_add_that_starts_while_the_keeper_re_removes_lands_after_it_and_stays_added() {
+            let mut rig = Rig::new();
+            let old = owed_here(&rig).await;
+            let gated = gated(&rig);
+            let orders: Arc<dyn Orders> = gated.clone();
+            rig.rebuilt(orders, quick());
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper sends the owed re-removal", || {
+                gated.entered.load(Ordering::SeqCst)
+            })
+            .await;
+
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (re_add, _) = rig.sign_ins.start().await.unwrap();
+            until("the re-add starts", || {
+                lock(&rig.sign_ins.inner.re_adding).contains(&identity("a@example.com"))
+            })
+            .await;
+            tokio::time::sleep(quick().recheck * 3).await;
+            gated.gate.add_permits(64);
+            let outcome = rig.ended(re_add).await;
+            tokio::time::sleep(quick().recheck * 6).await;
+            keeper.abort();
+
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert_eq!(*gated.landed.lock().unwrap(), vec![true, false]);
+            assert!(rig.removed().is_empty());
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+            assert_eq!(records[0].id, old);
+            assert!(!re_removal(&rig, old).exists());
+        }
+
+        #[tokio::test]
+        async fn the_order_keeper_sends_nothing_for_an_identity_being_re_added() {
+            let mut rig = Rig::new();
+            let old = owed_here(&rig).await;
+            let gated = gated(&rig);
+            gated.gate.add_permits(64);
+            let orders: Arc<dyn Orders> = gated.clone();
+            rig.rebuilt(orders, quick());
+            lock(&rig.sign_ins.inner.re_adding).insert(identity("a@example.com"));
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            tokio::time::sleep(quick().recheck * 6).await;
+            assert!(gated.landed.lock().unwrap().is_empty());
+            assert!(re_removal(&rig, old).exists());
+
+            lock(&rig.sign_ins.inner.re_adding).remove(&identity("a@example.com"));
+            until("the keeper sends the owed re-removal", || {
+                rig.removed() == vec![identity("a@example.com")]
+            })
+            .await;
+            until("the keeper clears what it sent", || {
+                !re_removal(&rig, old).exists()
+            })
+            .await;
+            keeper.abort();
+            assert_eq!(*gated.landed.lock().unwrap(), vec![true]);
+        }
+
         #[tokio::test]
         async fn an_append_an_older_coordinator_refuses_stays_owed_until_the_keeper_sends_it() {
             let mut rig = Rig::new();
