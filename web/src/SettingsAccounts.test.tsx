@@ -1,12 +1,52 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AddClaudeAccount } from "./AddAccount";
 import type { AnyRecord, MachineSample, SharedSettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { session, settings } from "./test-fixtures";
-import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
+
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    cols = 80;
+    rows = 24;
+    loadAddon() {}
+    open() {}
+    focus() {}
+    reset() {}
+    write() {}
+    onData() {
+      return { dispose() {} };
+    }
+    onResize() {
+      return { dispose() {} };
+    }
+    onWriteParsed() {
+      return { dispose() {} };
+    }
+    onScroll() {
+      return { dispose() {} };
+    }
+    buffer = { active: { length: 1, viewportY: 0, baseY: 0, cursorY: 0, getLine: () => undefined } };
+    registerLinkProvider() {
+      return { dispose() {} };
+    }
+    registerMarker() {
+      return { dispose() {} };
+    }
+    registerDecoration() {
+      return { dispose() {} };
+    }
+    scrollToLine() {}
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
 
 const sample = (): MachineSample => ({ load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null });
 const machine = (id: string, status: MachineView["status"] = "online"): MachineView => ({ id, name: `name-${id}`, listed: true, status, sample: sample(), workspaces: [] });
@@ -163,32 +203,25 @@ describe("SettingsAccounts disabled", () => {
   });
 });
 
-describe("SettingsAccounts unwired actions", () => {
+describe("SettingsAccounts wired actions", () => {
   const busy = async () =>
     page([account("w4", "a@x.dev"), account("w4", "b@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "ci@x.dev", "signed_out"), account("w4", "old@x.dev")], {
       shared: { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } },
       records: [session("w4", "s9", "ws1", "t9")],
     });
 
-  it("keeps Add Claude account and the sign-in links disabled until #1424 wires them, and wires every other button", async () => {
+  it("wires Add Claude account, the sign-in links and every other button", async () => {
     await busy();
     const buttons = screen.getAllByRole("button");
-    const unwired = buttons.filter((b) => b.getAttribute("aria-disabled") === "true").map((b) => b.textContent);
-    expect(unwired.sort()).toEqual(["Add Claude account", "Sign in again", "Sign in on another machine"].sort());
-    expect(buttons.map((b) => b.textContent)).toEqual(expect.arrayContaining(["Disable", "Remove", "Enable", "Claude", "opus", "high"]));
+    expect(buttons.filter((b) => b.getAttribute("aria-disabled") === "true").map((b) => b.textContent)).toEqual([]);
+    expect(buttons.map((b) => b.textContent)).toEqual(expect.arrayContaining(["Add Claude account", "Sign in again", "Sign in on another machine", "Disable", "Remove", "Enable", "Claude", "opus", "high"]));
     expect(within(rows()[1]).getByRole("link", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
   });
 
-  it("shows a not-allowed cursor only on the unwired buttons, and not on the drag handle or Try again", async () => {
+  it("shows a not-allowed cursor on no button, the drag handle or Try again", async () => {
     await busy();
     const notAllowed = (el: Element) => el.classList.contains("aria-disabled:cursor-not-allowed") || el.classList.contains("cursor-not-allowed");
-    expect(
-      screen
-        .getAllByRole("button")
-        .filter(notAllowed)
-        .map((b) => b.textContent)
-        .sort(),
-    ).toEqual(["Add Claude account", "Sign in again", "Sign in on another machine"].sort());
+    expect(screen.getAllByRole("button").filter(notAllowed)).toEqual([]);
     expect(screen.getAllByLabelText("Drag to reorder").filter(notAllowed)).toEqual([]);
     expect(notAllowed(within(rows()[1]).getByRole("link", { name: "Try again" }))).toBe(false);
   });
@@ -657,5 +690,163 @@ describe("SettingsAccounts defaults and notes", () => {
     expect(screen.getByRole("button", { name: "Add Claude account" })).toBeDefined();
     expect(screen.getByText("Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.")).toBeDefined();
     expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Defaults for new sessions", "Claude"]);
+  });
+});
+
+describe("SettingsAccounts add account", () => {
+  beforeEach(() => {
+    FakeSocket.install();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const started = { sign_in: "s1", terminal: "t1" };
+  const signedIn = { state: "signed_in", email: "new@x.dev", plan: { subscription: "max" } };
+
+  function daemon(outcome: () => Response = () => json(200, signedIn), start: () => Response = () => json(200, started)) {
+    const routes: Routes = {
+      "POST /api/machines/:id/accounts/sign-in": () => start(),
+      "POST /api/machines/:id/accounts/sign-in/:id": () => outcome(),
+    };
+    return fakeDaemon(routes);
+  }
+
+  async function shown(accounts: AccountRecord[] = [account("w4", "a@x.dev")], here = "w4") {
+    const state = { ...emptyState, synced: true, accounts, records: [], settings: settings() };
+    return renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: fleetOf, here })} />), "/settings/accounts");
+  }
+
+  const modal = () => screen.getByTestId("add-claude-account-modal");
+  const radio = (name: string) => within(modal()).getByRole("radio", { name });
+  const openTerminal = () => within(modal()).getByRole("button", { name: "Open sign-in terminal" });
+
+  async function signIn(on = "name-w5") {
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    fireEvent.click(radio(on));
+    fireEvent.click(openTerminal());
+    await waitFor(() => expect(FakeSocket.all.some((s) => s.url.includes("/api/terminals/t1"))).toBe(true));
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+    return socket;
+  }
+
+  it("asks for a machine, listing the fleet with offline machines disabled, and offers Cancel and Open sign-in terminal", async () => {
+    daemon();
+    await shown();
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    expect(within(modal()).getByRole("heading", { name: "Add Claude account" })).toBeDefined();
+    expect(modal().textContent).toContain("Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.");
+    expect(within(modal()).getAllByRole("radio").map((r) => r.textContent)).toEqual(["name-w4online", "name-w5online", "name-maconline", "name-vpsOffline"]);
+    expect(radio("name-vps").hasAttribute("disabled")).toBe(true);
+    expect(radio("name-w5").hasAttribute("disabled")).toBe(false);
+    expect(within(modal()).getByRole("button", { name: "Cancel" })).toBeDefined();
+    expect(openTerminal()).toBeDefined();
+  });
+
+  it("marks the chosen machine, and Cancel closes without starting anything", async () => {
+    const fake = daemon();
+    await shown();
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    fireEvent.click(radio("name-w5"));
+    expect(radio("name-w5").getAttribute("aria-checked")).toBe("true");
+    expect(radio("name-w4").getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(within(modal()).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByTestId("add-claude-account-modal")).toBeNull());
+    expect(fake.reads.filter((c) => c.url.includes("sign-in"))).toEqual([]);
+  });
+
+  it("starts a Claude sign-in on the chosen machine and opens its terminal through that machine", async () => {
+    const fake = daemon();
+    await shown();
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    fireEvent.click(radio("name-w5"));
+    fireEvent.click(openTerminal());
+    await waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(0));
+    expect(fake.reads.find((c) => c.url === "/api/machines/w5/accounts/sign-in")).toMatchObject({ method: "POST", body: { provider: "claude" } });
+    const url = new URL(FakeSocket.last().url);
+    expect(url.pathname).toBe("/api/terminals/t1");
+    expect(url.searchParams.get("machine")).toBe("w5");
+  });
+
+  it("shows the start's refusal and stays on the machine list", async () => {
+    daemon(undefined, () => json(500, { error: "the sign-in could not start; see the daemon log" }));
+    await shown();
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    fireEvent.click(radio("name-w5"));
+    fireEvent.click(openTerminal());
+    expect((await within(modal()).findByRole("alert")).textContent).toBe("the sign-in could not start; see the daemon log");
+    expect(FakeSocket.all).toEqual([]);
+  });
+
+  it("asks for the outcome when the terminal ends, and says who signed in, on which plan and machine, with Done", async () => {
+    const fake = daemon();
+    await shown();
+    await signIn();
+    const result = await screen.findByTestId("signed-in-modal");
+    expect(fake.reads.find((c) => c.url === "/api/machines/w5/accounts/sign-in/s1")).toMatchObject({ method: "POST" });
+    expect(result.textContent).toContain("Signed in as new@x.dev (Max) on name-w5.");
+    fireEvent.click(within(result).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByTestId("signed-in-modal")).toBeNull());
+  });
+
+  it("asks again while the outcome is pending", async () => {
+    let asked = 0;
+    daemon(() => (++asked < 2 ? json(200, { state: "pending" }) : json(200, signedIn)));
+    await shown();
+    await signIn();
+    expect((await screen.findByTestId("signed-in-modal", {}, { timeout: 4000 })).textContent).toContain("Signed in as new@x.dev (Max) on name-w5.");
+    expect(asked).toBe(2);
+  });
+
+  it("says a duplicate sign-in was discarded", async () => {
+    daemon(() => json(200, { state: "duplicate", email: "a@x.dev" }));
+    await shown();
+    await signIn();
+    const result = await screen.findByTestId("already-signed-in-modal");
+    expect(result.textContent).toContain("a@x.dev is already signed in on name-w5. The new sign-in was discarded.");
+    expect(within(result).getByRole("button", { name: "Done" })).toBeDefined();
+  });
+
+  it("shows a failed sign-in's reason", async () => {
+    daemon(() => json(200, { state: "failed", reason: "claude auth status said not logged in" }));
+    await shown();
+    await signIn();
+    const result = await screen.findByTestId("sign-in-failed-modal");
+    expect(result.textContent).toContain("claude auth status said not logged in");
+    expect(within(result).getByRole("button", { name: "Done" })).toBeDefined();
+  });
+
+  it("opens with the signed-out machine chosen from Sign in again", async () => {
+    daemon();
+    await shown([account("w4", "a@x.dev"), account("w5", "ci@x.dev", "signed_out")]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(radio("name-w5").getAttribute("aria-checked")).toBe("true");
+    expect(openTerminal().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("opens with the machines that already hold the identity disabled from Sign in on another machine", async () => {
+    daemon();
+    await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in on another machine" }));
+    expect(radio("name-w4").hasAttribute("disabled")).toBe(true);
+    expect(radio("name-mac").hasAttribute("disabled")).toBe(true);
+    expect(radio("name-w5").hasAttribute("disabled")).toBe(false);
+    expect(radio("name-vps").hasAttribute("disabled")).toBe(true);
+    expect(within(modal()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toEqual([]);
+  });
+
+  it("can be opened by itself with a machine chosen", async () => {
+    daemon();
+    const client = new QueryClient();
+    render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ selected: "w5" }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
+    expect(radio("name-w5").getAttribute("aria-checked")).toBe("true");
   });
 });

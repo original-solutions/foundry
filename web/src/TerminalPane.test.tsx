@@ -866,6 +866,45 @@ describe("TerminalPane", () => {
   });
 });
 
+describe("TerminalPane of a sign-in terminal on another machine", () => {
+  const client = new QueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => <Fleet><QueryClientProvider client={client}>{children}</QueryClientProvider></Fleet>;
+
+  it("names the machine the terminal is on to the socket, so this daemon can relay a terminal it has no record of", () => {
+    render(<TerminalPane id="t1" running machine="m 2" />, { wrapper });
+    const url = new URL(FakeSocket.last().url);
+    expect(url.pathname).toBe("/api/terminals/t1");
+    expect(url.searchParams.get("machine")).toBe("m 2");
+    expect(url.searchParams.get("cols")).not.toBeNull();
+  });
+
+  it("names no machine when it is not given one", () => {
+    render(<TerminalPane id="t1" running />, { wrapper });
+    expect(new URL(FakeSocket.last().url).searchParams.has("machine")).toBe(false);
+  });
+
+  it("says it ended on a 1000 and on a 1011, and not on a drop it retries", () => {
+    const ended = vi.fn();
+    render(<TerminalPane id="t1" running onEnded={ended} />, { wrapper });
+    const first = FakeSocket.last();
+    act(() => first.open());
+    act(() => first.end(1006));
+    expect(ended).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(60_000));
+    const second = FakeSocket.last();
+    act(() => second.open());
+    act(() => second.end(1000, "exited"));
+    expect(ended).toHaveBeenCalledTimes(1);
+
+    const failed = vi.fn();
+    render(<TerminalPane id="t2" running onEnded={failed} />, { wrapper });
+    const third = FakeSocket.last();
+    act(() => third.open());
+    act(() => third.end(1011, "holder gone"));
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("relay session terminal", () => {
   const hostSession = (over: Partial<HostSession> = {}): HostSession => ({
     session: "s1",
