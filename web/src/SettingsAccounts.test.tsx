@@ -395,8 +395,9 @@ describe("SettingsAccounts one edit at a time", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Model sonnet" }), { key: "Enter" });
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "opus" }));
     await waitFor(() => expect(daemon.calls).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     fireEvent.keyDown(screen.getByRole("button", { name: "Effort medium" }), { key: "Enter" });
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "max" }));
+    expect(screen.queryByRole("menu")).toBeNull();
     first.answer(done());
     await waitFor(() => expect(screen.getByRole("button", { name: "Model opus" })).toBeDefined());
     expect(daemon.calls).toHaveLength(1);
@@ -407,8 +408,10 @@ describe("SettingsAccounts one edit at a time", () => {
     const calls = mockFetch(done(), json(409, { error: "the coordinator is busy" }));
     await page(three);
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
-    await waitFor(() => expect(within(rows()[1]).getByRole("button", { name: "Disable" }).hasAttribute("disabled")).toBe(false));
-    expect(calls).toHaveLength(1);
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+      expect(within(rows()[1]).getByRole("button", { name: "Disable" }).getAttribute("aria-disabled")).toBeNull();
+    });
     fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1]).toEqual({ url: "/api/accounts/order", method: "POST", body: { provider: "claude", order: ["org/c@x.dev", "org/b@x.dev", "org/a@x.dev"] } });
@@ -417,9 +420,9 @@ describe("SettingsAccounts one edit at a time", () => {
     expect(listed("Disabled accounts")).toEqual(["a@x.dev"]);
   });
 
-  it("disables every edit control and dims the row buttons while an edit is unanswered, and enables them once it is answered", async () => {
+  it("marks every edit control aria-disabled and dims it while an edit is unanswered, keeps it focusable, and opens no dialog or menu from it", async () => {
     const first = later();
-    fakeDaemon({}, first.response);
+    const daemon = fakeDaemon({}, first.response);
     await page([...three, account("w4", "old@x.dev")], { shared: { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } } });
     const controls = () => [
       ...screen.getAllByRole("button", { name: /^(Disable|Enable|Remove)$/ }),
@@ -427,12 +430,41 @@ describe("SettingsAccounts one edit at a time", () => {
       ...screen.getAllByRole("button", { name: /^(Provider|Model|Effort) / }),
     ];
     expect(controls()).toHaveLength(14);
-    expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]);
+    expect(controls().filter((c) => c.hasAttribute("aria-disabled"))).toEqual([]);
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
-    await waitFor(() => expect(controls().filter((c) => !c.hasAttribute("disabled"))).toEqual([]));
-    for (const button of screen.getAllByRole("button", { name: /^(Disable|Enable|Remove)$/ })) expect(button.classList.contains("disabled:opacity-50")).toBe(true);
+    await waitFor(() => expect(controls().filter((c) => c.getAttribute("aria-disabled") !== "true")).toEqual([]));
+    expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]);
+    expect(controls().filter((c) => !c.classList.contains("aria-disabled:opacity-50"))).toEqual([]);
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Effort / }), { key: "Enter" });
+    fireEvent.pointerDown(screen.getByRole("button", { name: /^Model / }), { button: 0, ctrlKey: false });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[0]);
+    fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
+    expect(daemon.calls).toHaveLength(1);
     first.answer(done());
-    await waitFor(() => expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]));
+    await waitFor(() => expect(controls().filter((c) => c.hasAttribute("aria-disabled"))).toEqual([]));
+    expect(daemon.calls).toHaveLength(1);
+  });
+
+  it("keeps focus on the grip a keyboard user moved a row with, so the next arrow moves it again", async () => {
+    const first = later();
+    const daemon = fakeDaemon({}, first.response, done());
+    await page(three);
+    const grip = within(rows()[2]).getByLabelText("Drag to reorder");
+    grip.focus();
+    fireEvent.keyDown(grip, { key: "ArrowUp" });
+    await waitFor(() => expect(grip.getAttribute("aria-disabled")).toBe("true"));
+    expect(grip.hasAttribute("disabled")).toBe(false);
+    expect(document.activeElement).toBe(grip);
+    first.answer(done());
+    await waitFor(() => expect(grip.getAttribute("aria-disabled")).toBeNull());
+    expect(document.activeElement).toBe(grip);
+    fireEvent.keyDown(grip, { key: "ArrowUp" });
+    await waitFor(() => expect(daemon.calls).toHaveLength(2));
+    expect(daemon.calls[1]).toEqual({ url: "/api/accounts/order", method: "POST", body: { provider: "claude", order: ["org/c@x.dev", "org/a@x.dev", "org/b@x.dev"] } });
   });
 });
 
