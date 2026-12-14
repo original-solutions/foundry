@@ -5080,11 +5080,11 @@ async fn a_pushed_branch_shows_its_pull_request_and_what_is_not_pushed_yet() {
 }
 
 #[tokio::test]
-async fn a_branch_that_moved_on_from_its_merged_pull_request_says_so() {
+async fn a_branch_at_its_merged_pull_requests_head_says_so_and_one_moved_on_does_not() {
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
-    let id = setup.create(&remote, "main", "moved on").await;
-    let worktree = setup.worktree(remote.project, "moved-on");
+    let id = setup.create(&remote, "main", "at head").await;
+    let worktree = setup.worktree(remote.project, "at-head");
     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "done"]);
     git(&worktree, &["push", "-q", "origin", "HEAD"]);
     let done = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
@@ -5100,17 +5100,8 @@ async fn a_branch_that_moved_on_from_its_merged_pull_request_says_so() {
         at_head.pr.as_ref().map(|pr| (pr.number, pr.state)),
         Some((7, PrState::Merged))
     );
-    assert!(!at_head.moved_on, "{at_head:?}");
+    assert!(at_head.at_head, "{at_head:?}");
 
-    git(&worktree, &["checkout", "-q", "-b", "elsewhere"]);
-    let elsewhere = workspaces.shipping(id).await.unwrap();
-    assert_eq!(elsewhere.pr.as_ref().map(|pr| pr.number), Some(7));
-    assert!(
-        elsewhere.moved_on,
-        "a worktree on another branch at the head has moved on: {elsewhere:?}"
-    );
-
-    git(&worktree, &["checkout", "-q", "moved-on"]);
     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "after"]);
     git(&worktree, &["push", "-q", "origin", "HEAD"]);
     let after = workspaces.shipping(id).await.unwrap();
@@ -5121,13 +5112,21 @@ async fn a_branch_that_moved_on_from_its_merged_pull_request_says_so() {
         Some((7, PrState::Merged))
     );
     assert!(
-        after.moved_on,
-        "a branch pushed past its merged pull request has moved on: {after:?}"
+        !after.at_head,
+        "a branch pushed past its merged pull request is not at its head: {after:?}"
+    );
+
+    git(&worktree, &["checkout", "-q", "-b", "elsewhere", &done]);
+    let elsewhere = workspaces.shipping(id).await.unwrap();
+    assert_eq!(elsewhere.pr.as_ref().map(|pr| pr.number), Some(7));
+    assert!(
+        !elsewhere.at_head,
+        "a worktree on another branch at the head is not on the pull request's branch: {elsewhere:?}"
     );
 }
 
 #[tokio::test]
-async fn a_branch_never_pushed_has_not_moved_on() {
+async fn a_branch_never_pushed_is_not_at_a_pull_requests_head() {
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     let id = setup.create(&remote, "main", "never pushed").await;
@@ -5137,7 +5136,22 @@ async fn a_branch_never_pushed_has_not_moved_on() {
 
     let read = workspaces.shipping(id).await.unwrap();
     assert_eq!(read.pr, None);
-    assert!(!read.moved_on);
+    assert!(!read.at_head);
+}
+
+#[test]
+fn a_read_not_at_its_pull_requests_head_sends_no_at_head() {
+    let read = Shipping {
+        branch: "b".to_owned(),
+        pushed: true,
+        unpushed: 0,
+        pr: None,
+        unreachable: false,
+        at_head: false,
+    };
+    let json = serde_json::to_value(&read).unwrap();
+    assert!(json.get("at_head").is_none(), "{json}");
+    assert_eq!(json["branch"], "b");
 }
 
 #[tokio::test]
