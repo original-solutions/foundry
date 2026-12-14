@@ -118,7 +118,7 @@ Rules run in order and the first match wins. `run` is the card's run, if it has 
 | 3 | Building | `run.step` is `claimed` or `triage`, **or** `run.step == "building"` and not gating (this includes a feedback round and a gate send-back, which move the run back to building with `pr_url` still set), **or** it is a manual card with any session `starting` or `working`. |
 | 4 | Ready for merge | `run.step == "pr-open"`, **or** it is a manual card whose workspace has an open pull request that is not a draft (`GET /api/workspaces/{id}/pr`, which stays). |
 | 5 | Up next | it is a ready-entry card. |
-| — | off the board | anything else: workspaces with no session (empty, only ended terminals, or shells only). The widened auto-archive removes those with no running terminal after 24 hours. One with a running shell stays until it is archived from the jump palette. Also a manual card whose sessions are all `idle`, `finished` or `unreachable` and whose pull request merged with nothing unpushed (`pushed` and no `unpushed` commit); the jump palette still finds it. |
+| — | off the board | anything else: workspaces with no session (empty, only ended terminals, or shells only). The widened auto-archive removes those with no running terminal after 24 hours. One with a running shell stays until it is archived from the jump palette. Also a manual card whose sessions are all `idle`, `finished` or `unreachable` and whose pull request merged with nothing unpushed (`pushed` and no `unpushed` commit); the jump palette still finds it. The read does not count uncommitted files, nor commits pushed to the branch after the merge while the merged pull request is still the one the read names, so such a card leaves too, and the machine keeps the workspace because the archive refuses it. |
 
 A merged or closed pull request ends the run, so the card leaves. A manual card leaves when `/api/workspaces/{id}/pr` stops reporting an open pull request, and leaves Ready for merge when its pull request becomes a draft. A quiet manual card whose pull request merged with nothing unpushed leaves the board.
 
@@ -221,7 +221,7 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 
 Two kinds of card land in Need you without an attention item:
 - a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question or state, action `Open`;
-- an idle or finished manual card: no reason, action `Open`, which opens its lead session's terminal.
+- an idle or finished manual card, unless its pull request merged with nothing unpushed: no reason, action `Open`, which opens its lead session's terminal.
 
 `Changes` is hidden on a card with no workspace on this fleet.
 
@@ -293,7 +293,7 @@ Today a machine archives a quiet workspace after an hour once its pull request h
   - A never-pushed branch with commits is refused.
 - The branch is kept. A refusal is logged and retried at the next tidy.
 
-A workspace with a finished or idle session is never archived by this rule. It sits in Need you instead.
+A workspace with a finished or idle session is never archived by this rule. It sits in Need you instead, unless its pull request merged with nothing unpushed: then it leaves the board, and the merged rule archives it an hour after the merge when its checks pass.
 
 ## Where the removed pages go
 
