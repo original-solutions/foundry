@@ -38,7 +38,7 @@ The colours keep clear of the state colours, so a face never reads as a state. E
 
 Each column has a header with its name, a large count and one more fact about it.
 
-- **Need you.** What waits for a person: a session that asked something, is stuck or failed; a factory run that is held up, stuck or needing answers on its issue; a workspace you started whose sessions have all finished their turn and that has no open pull request or only a draft one, unless its pull request merged with nothing left unpushed; and every fleet alert. The header says how long the oldest has waited, such as `oldest 2 h`. See [When something needs you](#when-something-needs-you).
+- **Need you.** What waits for a person: a session that asked something, is stuck or failed; a factory run that is held up, stuck or needing answers on its issue; a workspace you started whose sessions have all finished their turn and that has no open pull request or only a draft one, unless its pull request merged with nothing left unpushed and no commits pushed to its branch after the merge; and every fleet alert. The header says how long the oldest has waited, such as `oldest 2 h`. See [When something needs you](#when-something-needs-you).
 - **Up next.** The issues the factory will build, in the order it will claim them: the first card is the next to start. Issues that wait on other issues come after the rest. The count is the issues that can start, and the header adds `+{n} blocked` for the others.
 - **Building.** A factory run being set up or built, or fixing what the gate or a review sent back, and any workspace you started where an agent is working. The header gives the runs' average time, such as `avg 52 min`.
 - **Gate.** A factory run whose pull request is open and that the factory is gating, or waiting on its required checks. The header reads `gates {held} of {max}`, the gates running against the fleet's limit.
@@ -48,7 +48,7 @@ Up next shows five cards and Building six. After them a dashed row, such as `3 m
 
 A factory run is one card, wherever its workspaces are: its build workspace and its gate workspace, named `fac/<issue>-<attempt>-g<k>`, share it. While the factory tends a run, its card stays in its step's column even when one of its sessions waits or fails; a run whose sessions have all ended while it holds a slot reads `dead`. An instructor's comment on the pull request or the issue starts a feedback round, which puts the run back in **Building**, then **Gate**.
 
-A workspace you started with no session showing on it, and no open pull request or only a draft one, leaves the board, and so does one whose sessions have all finished their turn and whose pull request merged with nothing left unpushed. See [Workspaces off the board](#workspaces-off-the-board).
+A workspace you started with no session showing on it, and no open pull request or only a draft one, leaves the board, and so does one whose sessions have all finished their turn and whose pull request merged with nothing left unpushed and no commits pushed to its branch after the merge. See [Workspaces off the board](#workspaces-off-the-board).
 
 With no workspace, no run and no issue ready anywhere, the board shows the first-run page in place of the columns. See [Getting started](getting-started.md).
 

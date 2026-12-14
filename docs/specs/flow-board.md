@@ -120,7 +120,7 @@ Rules run in order and the first match wins. `run` is the card's run, if it has 
 | 5 | Up next | it is a ready-entry card. |
 | — | off the board | anything else: workspaces with no session (empty, only ended terminals, or shells only). The widened auto-archive removes those with no running terminal after 24 hours. One with a running shell stays until it is archived from the jump palette. Also a manual card whose sessions are all `idle`, `finished` or `unreachable` and whose pull request merged with nothing unpushed, with its worktree still on the merged pull request's head commit (`pushed`, no `unpushed` commit and `moved_on` is `false`); the jump palette still finds it. The read does not count uncommitted files, so such a card with uncommitted files leaves too, and the machine keeps the workspace because the archive refuses it. |
 
-A merged or closed pull request ends the run, so the card leaves. A manual card leaves when `/api/workspaces/{id}/pr` stops reporting an open pull request, and leaves Ready for merge when its pull request becomes a draft. A quiet manual card whose pull request merged with nothing unpushed leaves the board.
+A merged or closed pull request ends the run, so the card leaves. A manual card leaves when `/api/workspaces/{id}/pr` stops reporting an open pull request, and leaves Ready for merge when its pull request becomes a draft. A quiet manual card whose pull request merged with nothing unpushed, and whose worktree is still on the merged pull request's head commit, leaves the board.
 
 The web reads `/api/workspaces/{id}/pr` only for manual cards. It reads once when the card first appears and again when one of that workspace's records changes version. A read that fails with any error except 404 or 400 is read again every 60 s while it keeps failing. A 404 or 400 is not retried on that timer, under the shared poll rule (`pollEvery` in `web/src/poll.ts`). Until a read answers, a failed read makes the card say `PR read failed`, whatever the error. After a read has answered, a later failure leaves the card on that answer, with no message. Otherwise it never reads on a timer or on render.
 
@@ -224,7 +224,7 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 
 Two kinds of card land in Need you without an attention item:
 - a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question or state, action `Open`;
-- an idle or finished manual card, unless its pull request merged with nothing unpushed: no reason, action `Open`, which opens its lead session's terminal.
+- an idle or finished manual card, unless its pull request merged with nothing unpushed and its worktree is still on the merged pull request's head commit: no reason, action `Open`, which opens its lead session's terminal.
 
 `Changes` is hidden on a card with no workspace on this fleet.
 
@@ -296,7 +296,7 @@ Today a machine archives a quiet workspace after an hour once its pull request h
   - A never-pushed branch with commits is refused.
 - The branch is kept. A refusal is logged and retried at the next tidy.
 
-A workspace with a finished or idle session is never archived by this rule. It sits in Need you instead, unless its pull request merged with nothing unpushed: then it leaves the board, and the merged rule archives it an hour after the merge when its checks pass.
+A workspace with a finished or idle session is never archived by this rule. It sits in Need you instead, unless its pull request merged with nothing unpushed and its worktree is still on the merged pull request's head commit: then it leaves the board, and the merged rule archives it an hour after the merge when its checks pass.
 
 ## Where the removed pages go
 
