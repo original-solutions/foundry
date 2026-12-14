@@ -39,7 +39,7 @@
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{EDITS_SINCE, PROTOCOL, PeerMessage};
+use foundry_proto::messages::{EDITS_SINCE, PROTOCOL, PeerMessage, PeerMessageOf};
 use foundry_proto::record::AnyRecord;
 use serde::Serialize;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -47,6 +47,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use super::factory::{self, Cursor, Sent};
 use super::{BATCH, Conn, Inner, OFFLINE_AFTER, RETRY_REFUSED, TICK, WARN_EVERY, on_store};
+use crate::store::factory::Arrived;
 
 /// Runs a link until it closes, the peer is silent for [`OFFLINE_AFTER`], the peer is not (or
 /// is no longer) one this machine links with ([`links_with`]: it is listed, or this machine's
@@ -331,8 +332,8 @@ async fn reading(
             }
             continue;
         }
-        let taken = match factory::arrived(&text) {
-            Some(Ok(records)) => {
+        let taken = match serde_json::from_str::<PeerMessageOf<Arrived>>(&text) {
+            Ok(PeerMessageOf::FactoryRecords { records, .. }) => {
                 if factory_refused.is_none() {
                     let ends = catching
                         .as_ref()
@@ -348,10 +349,11 @@ async fn reading(
                 }
                 Ok(())
             }
+            Ok(message) => take(inner, peer, speak, message).await,
             // A factory message this build cannot read, such as one holding a kind a newer
             // build writes, is refused as a factory record the store refuses is. On a link that
             // carries no factory record it is dropped, as one that can be read is.
-            Some(Err(error)) => {
+            Err(error) if factory::is_message(&text) => {
                 if factory::carried(speak) {
                     factory_refused.get_or_insert_with(|| {
                         refuse_factory(
@@ -362,10 +364,7 @@ async fn reading(
                 }
                 Ok(())
             }
-            None => match serde_json::from_str::<PeerMessage>(&text) {
-                Ok(message) => take(inner, peer, speak, message).await,
-                Err(error) => Err(format!("a message from {peer} could not be read: {error}")),
-            },
+            Err(error) => Err(format!("a message from {peer} could not be read: {error}")),
         };
         match taken {
             Ok(()) => inner.heard_from(peer),
@@ -673,15 +672,15 @@ pub(super) async fn send_text(send: &Sender<String>, text: String) -> bool {
 ///
 /// Shared settings are merged by the coordinator, an edit is handed to it to number or pass
 /// on, and an answer to the edit it waits on; with no coordinator set all three are ignored.
-async fn take(
+async fn take<R>(
     inner: &Inner,
     peer: MachineId,
     speak: u16,
-    message: PeerMessage,
+    message: PeerMessageOf<R>,
 ) -> Result<(), String> {
     let records = match message {
-        PeerMessage::Records { records, .. } => records,
-        PeerMessage::Settings { settings, .. } => {
+        PeerMessageOf::Records { records, .. } => records,
+        PeerMessageOf::Settings { settings, .. } => {
             if let Some(coordinator) = inner.coordinator() {
                 coordinator
                     .take_settings(peer, speak, *settings)
@@ -690,25 +689,25 @@ async fn take(
             }
             return Ok(());
         }
-        PeerMessage::Edit { id, edit, .. } => {
+        PeerMessageOf::Edit { id, edit, .. } => {
             if let Some(coordinator) = inner.coordinator() {
                 coordinator.take_edit(peer, id, edit);
             }
             return Ok(());
         }
-        PeerMessage::Answer { id, outcome, .. } => {
+        PeerMessageOf::Answer { id, outcome, .. } => {
             if let Some(coordinator) = inner.coordinator() {
                 coordinator.take_answer(id, outcome);
             }
             return Ok(());
         }
         // A relay or a call opens a link of its own and means nothing on a record link.
-        PeerMessage::Hello { .. } | PeerMessage::Relay { .. } | PeerMessage::Call { .. } => {
+        PeerMessageOf::Hello { .. } | PeerMessageOf::Relay { .. } | PeerMessageOf::Call { .. } => {
             return Ok(());
         }
         // `reading` takes factory records itself, so that one refused stops only the factory
         // records on the link; none reaches this point.
-        PeerMessage::FactoryRecords { .. } => return Ok(()),
+        PeerMessageOf::FactoryRecords { .. } => return Ok(()),
     };
     if records.is_empty() {
         return Ok(());

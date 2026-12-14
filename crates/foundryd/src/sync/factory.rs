@@ -44,7 +44,6 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
-use serde::Deserialize;
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
@@ -52,7 +51,7 @@ use super::link::send_text;
 use super::{BATCH, Inner, TICK, WARN_EVERY, lock, on_store};
 #[cfg(test)]
 use crate::store::Applied;
-use crate::store::factory::{Arrived, ToStore};
+use crate::store::factory::ToStore;
 use crate::store::{Store, StoreError};
 
 /// The most bytes of records, as JSON, one factory message carries, past its first record. A
@@ -72,23 +71,9 @@ pub(super) fn carried(speak: u16) -> bool {
     speak >= FACTORY_SINCE
 }
 
-pub(super) fn arrived(text: &str) -> Option<Result<Vec<Arrived>, serde_json::Error>> {
-    #[derive(Deserialize)]
-    struct Tag {
-        #[serde(rename = "type")]
-        kind: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    struct Message {
-        #[serde(rename = "protocol")]
-        _protocol: u16,
-        records: Vec<Arrived>,
-    }
-
-    let tag = serde_json::from_str::<Tag>(text).ok()?;
-    (tag.kind.as_deref() == Some("factory_records"))
-        .then(|| serde_json::from_str::<Message>(text).map(|message| message.records))
+pub(super) fn is_message(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|message| message["type"] == "factory_records")
 }
 
 pub(super) async fn versions(
@@ -1720,8 +1705,9 @@ mod tests {
     }
 
     mod arrived_as_sent {
+        use crate::store::factory::Arrived;
         use foundry_proto::factory::AccountStatus;
-        use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL, PeerMessage};
+        use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL, PeerMessage, PeerMessageOf};
         use serde_json::{Value, json};
 
         use super::*;
@@ -1745,7 +1731,9 @@ mod tests {
             record["body"]["owner"] = json!(peer);
             record["body"]["status"] = json!("disabled");
 
-            let Some(Ok(records)) = arrived(&frame(vec![record.clone()])) else {
+            let Ok(PeerMessageOf::<Arrived>::FactoryRecords { records, .. }) =
+                serde_json::from_str(&frame(vec![record.clone()]))
+            else {
                 panic!("a factory message was not read");
             };
             take(&peers.inner, peer, ACCOUNTS_SINCE, records)
@@ -1767,22 +1755,29 @@ mod tests {
         }
 
         #[test]
-        fn only_a_factory_message_is_read_for_its_records() {
+        fn a_factory_message_is_read_in_the_one_pass_that_reads_every_message() {
+            let read = |text: &str| serde_json::from_str::<PeerMessageOf<Arrived>>(text);
             let records = PeerMessage::Records {
                 protocol: PROTOCOL,
                 records: Vec::new(),
             };
-            assert!(arrived(&serde_json::to_string(&records).unwrap()).is_none());
-            assert!(arrived("not a message").is_none());
-            assert!(matches!(arrived(&frame(Vec::new())), Some(Ok(records)) if records.is_empty()));
             assert!(matches!(
-                arrived(&frame(vec![json!({"owner": "not a machine"})])),
-                Some(Err(_))
+                read(&serde_json::to_string(&records).unwrap()),
+                Ok(PeerMessageOf::Records { .. })
             ));
             assert!(matches!(
-                arrived(r#"{"type": "factory_records", "records": "none"}"#),
-                Some(Err(_))
+                read(&frame(Vec::new())),
+                Ok(PeerMessageOf::FactoryRecords { records, .. }) if records.is_empty()
             ));
+            for unreadable in [
+                frame(vec![json!({"owner": "not a machine"})]),
+                r#"{"type": "factory_records", "records": "none"}"#.to_owned(),
+            ] {
+                assert!(read(&unreadable).is_err(), "{unreadable}");
+                assert!(is_message(&unreadable), "{unreadable}");
+            }
+            assert!(!is_message("not a message"));
+            assert!(!is_message(&serde_json::to_string(&records).unwrap()));
         }
     }
 }

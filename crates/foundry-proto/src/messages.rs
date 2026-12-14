@@ -68,7 +68,7 @@ pub struct TerminalSize {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum PeerMessage {
+pub enum PeerMessageOf<R> {
     Hello {
         protocol: u16,
         machine: MachineId,
@@ -109,9 +109,11 @@ pub enum PeerMessage {
     },
     FactoryRecords {
         protocol: u16,
-        records: Vec<FactoryRecord>,
+        records: Vec<R>,
     },
 }
+
+pub type PeerMessage = PeerMessageOf<FactoryRecord>;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Call {
@@ -129,7 +131,7 @@ impl std::fmt::Debug for Call {
     }
 }
 
-impl PeerMessage {
+impl<R> PeerMessageOf<R> {
     pub fn protocol(&self) -> u16 {
         match self {
             Self::Hello { protocol, .. }
