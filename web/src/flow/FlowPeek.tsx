@@ -204,7 +204,13 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
             </span>
           )}
         </div>
-        {first ? <TerminalRows card={card} here={here} gating={live?.gating === true} /> : <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>}
+        {!first ? (
+          <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>
+        ) : card.terminals.length === 0 ? (
+          <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
+        ) : (
+          <TerminalRows card={card} here={here} gating={live?.gating === true} />
+        )}
         {first && onThis(first.machine, here) && !relayed(card, first.workspace.id) && <Changes workspace={first.workspace.id} />}
       </div>
       <div className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
