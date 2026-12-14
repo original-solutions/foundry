@@ -38,6 +38,8 @@ use crate::secrets::{self, Secrets, SecretsError};
 /// The variable the askpass script reads the token from. It is set on one child only.
 pub const TOKEN_VAR: &str = "FOUNDRY_GIT_TOKEN";
 
+pub const GH_TOKEN_VAR: &str = "GH_TOKEN";
+
 const PROTOCOL_VAR: &str = "GIT_ALLOW_PROTOCOL";
 
 const LOCAL_REMOTE_PROTOCOLS: &str = "https:file";
@@ -259,6 +261,16 @@ pub fn allow_local_remote(command: &mut Command, remote: &str) {
     }
 }
 
+pub fn gh_without_prompts(command: &mut Command) {
+    command
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+}
+
+pub fn in_repo(command: &mut Command, dir: &Path) {
+    command.env("GIT_DIR", dir).env("GIT_COMMON_DIR", dir);
+}
+
 pub fn only_local_remotes(command: &mut Command) {
     command.env(PROTOCOL_VAR, LOCAL_ONLY_PROTOCOLS);
 }
@@ -382,7 +394,7 @@ pub fn helpers_off_env() -> Vec<(String, String)> {
         ("GIT_CONFIG_PARAMETERS", ""),
         ("GIT_ASKPASS", ""),
         ("SSH_ASKPASS", ""),
-        ("GH_TOKEN", ""),
+        (GH_TOKEN_VAR, ""),
         ("GITHUB_TOKEN", ""),
         ("GH_ENTERPRISE_TOKEN", ""),
         ("GITHUB_ENTERPRISE_TOKEN", ""),
@@ -1379,6 +1391,44 @@ mod tests {
             ] {
                 assert_eq!(protocol(remote).as_deref(), Some("https"), "{remote}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod owners_round {
+    use std::ffi::OsStr;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::*;
+
+    fn set<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+    }
+
+    #[test]
+    fn in_repo_points_git_at_the_one_repository() {
+        let mut git = Command::new("git");
+        in_repo(&mut git, Path::new("/data/lease.git"));
+        for name in ["GIT_DIR", "GIT_COMMON_DIR"] {
+            assert_eq!(
+                set(&git, name),
+                Some(Some(OsStr::new("/data/lease.git"))),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn gh_without_prompts_turns_off_its_prompts_and_its_update_notice() {
+        let mut gh = Command::new("gh");
+        gh_without_prompts(&mut gh);
+        for name in ["GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"] {
+            assert_eq!(set(&gh, name), Some(Some(OsStr::new("1"))), "{name}");
         }
     }
 }

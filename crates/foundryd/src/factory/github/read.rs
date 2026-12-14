@@ -846,7 +846,7 @@ fn issue_labels_of<G: Gh + ?Sized>(
     ];
     for n in numbers {
         args.push("-f".into());
-        args.push(format!("u{n}=https://github.com/{repo}/issues/{n}"));
+        args.push(format!("u{n}={}", crate::factory::issue_url(repo, *n)));
     }
     let answer: RawLabelledAnswer =
         gh_json(gh, &args, "a GraphQL response with each issue asked for")?;

@@ -789,7 +789,7 @@ impl Round<'_> {
         foundryd::git_auth::harden(&mut git);
         git.env(GRAFT_FILE_VAR, NO_GRAFTS)
             .env_remove(REVIEW_TOKEN_VAR)
-            .env_remove("GH_TOKEN")
+            .env_remove(foundryd::git_auth::GH_TOKEN_VAR)
             .env_remove(foundryd::git_auth::TOKEN_VAR);
         git
     }
@@ -1097,7 +1097,7 @@ impl Round<'_> {
         if self.mode == Mode::Review {
             command
                 .env_remove(REVIEW_TOKEN_VAR)
-                .env_remove("GH_TOKEN")
+                .env_remove(foundryd::git_auth::GH_TOKEN_VAR)
                 .env_remove(foundryd::git_auth::TOKEN_VAR);
         }
         let child = match command.spawn() {
