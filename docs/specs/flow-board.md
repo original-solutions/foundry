@@ -243,7 +243,7 @@ Unlike today's lanes, a held run always shows, whether or not one of its session
 
 ## Selecting a card and the peek
 
-- Clicking a card selects it and opens its peek. While focus is on the board (not in the New task box, the palette or a dialog) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order.
+- Clicking a card selects it and opens its peek. While focus is on the board (not in the New task box, the palette, a dialog or the phone's Blocked view, `## Phone` rule 11) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order.
 - ⌘-click opens the lead terminal directly. Esc or the close button closes the peek, and the selection stays.
 - The selected card takes a 1.5 px `flow-accent` stroke.
 - A ready-entry card and an alert card have no peek. Clicking a ready entry opens its issue in a new tab, and clicking an alert does what its primary action does.
@@ -361,7 +361,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 8. **Blocked row.** When at least one Up next card is blocked, a dashed button follows the last column. It reads `{n} blocked` then `waiting on other issues`, and its accessible name is `{n} blocked, waiting on other issues`. It is not rendered at `md` and wider.
 9. **Blocked view.** Pressing the blocked row replaces region `Slots`, navigation `Stages` and the columns with a view that has button `Back`, heading `Blocked` and the count. `Back` returns to the board. The view lists every blocked Up next card, grouped by the card's first blocker (`ready.blocked_by[0]`). Groups keep the order their first card has in the column. A group's heading reads `AFTER` then the blocker as the card meta writes it (`#73`, or `owner/repo#73` for another repo). When the blocker has no `repo` and a run card for that issue number in the same project is on the board, the heading also shows that card's column name in lower case (`need you`, `up next`, `building`, `gate`, `ready for merge`) in `flow-accent`. Cards with no listed blocker go in a last group headed `OTHER`. Each row shows the project chip, `#{issue}` and the title, and opens the issue the way clicking the card does.
 10. **Need you actions.** Each action button in a Need you card is 40 px tall, and the primary one (`data-primary`) grows to fill the row.
-11. **Selection.** The J and K keys skip blocked Up next cards, which the phone board does not draw; their order is otherwise unchanged (rule 5). When the `card` search param asks for a blocked Up next card, the Blocked view opens and no card is selected. At `md` and wider both behave as `## Selecting a card and the peek` states.
+11. **Selection.** The J and K keys skip blocked Up next cards, which the phone board does not draw; their order is otherwise unchanged (rule 5). When the `card` search param asks for a blocked Up next card, the Blocked view opens and no card is selected; when it asks for any other card, the Blocked view closes if it is open and that card is selected. While the Blocked view is open, J, K, Space and Enter do nothing. At `md` and wider both behave as `## Selecting a card and the peek` states.
 
 ## Pixel test
 
