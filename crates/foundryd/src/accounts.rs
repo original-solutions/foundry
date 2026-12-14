@@ -2157,6 +2157,8 @@ mod tests {
     mod re_add_off_the_lock {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+        use foundry_proto::factory::FactoryRecord;
+
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
@@ -2358,6 +2360,170 @@ mod tests {
             assert_eq!(records.len(), 1, "{records:?}");
             assert!(!records[0].removed);
             assert_eq!(records[0].id, old);
+        }
+
+        struct LostAnswer {
+            coordinator: Arc<Coordinator>,
+            open: AtomicBool,
+            tries: AtomicUsize,
+        }
+
+        impl Orders for LostAnswer {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    match edit {
+                        Edit::RemoveAccount { removed: false, .. } => {
+                            self.coordinator.edit(edit).await.unwrap();
+                            Err(CoordinatorError::NoAnswer {
+                                acting: MachineId::random(),
+                            })
+                        }
+                        Edit::RemoveAccount { removed: true, .. }
+                            if !self.open.load(Ordering::SeqCst) =>
+                        {
+                            self.tries.fetch_add(1, Ordering::SeqCst);
+                            Err(CoordinatorError::NotLinked(MachineId::random()))
+                        }
+                        edit => self.coordinator.edit(edit).await.map(|_| ()),
+                    }
+                })
+            }
+        }
+
+        fn re_removal(rig: &Rig, old: AccountId) -> PathBuf {
+            rig.accounts().join(old.to_string()).join(".removing")
+        }
+
+        async fn put_back_lost(rig: &mut Rig) -> (AccountId, Arc<LostAnswer>) {
+            let old = removed_here(rig, "a@example.com").await;
+            let lost = Arc::new(LostAnswer {
+                coordinator: rig.coordinator.clone(),
+                open: AtomicBool::new(false),
+                tries: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = lost.clone();
+            rig.rebuilt(
+                orders,
+                Timing {
+                    settle: Duration::from_millis(300),
+                    ..quick()
+                },
+            );
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+            assert_eq!(outcome, unchecked());
+            assert!(!rig.accounts().join(new.to_string()).exists());
+            assert!(rig.removed().is_empty());
+            (old, lost)
+        }
+
+        fn opened(rig: &mut Rig) {
+            let orders: Arc<dyn Orders> = rig.coordinator.clone();
+            rig.rebuilt(orders, quick());
+        }
+
+        #[tokio::test]
+        async fn a_put_back_that_cannot_land_is_owed_and_the_order_keeper_sends_it_until_it_lands()
+        {
+            let mut rig = Rig::new();
+            let (old, lost) = put_back_lost(&mut rig).await;
+            let owed = re_removal(&rig, old);
+            assert!(owed.exists());
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            let before = lost.tries.load(Ordering::SeqCst);
+            until("the keeper tries the owed re-removal", || {
+                lost.tries.load(Ordering::SeqCst) >= before + 2
+            })
+            .await;
+            assert!(owed.exists());
+            assert!(rig.removed().is_empty());
+
+            lost.open.store(true, Ordering::SeqCst);
+            until(
+                "the keeper puts the identity back in the removed set",
+                || rig.removed() == vec![identity("a@example.com")],
+            )
+            .await;
+            until("the keeper clears what it sent", || !owed.exists()).await;
+            keeper.abort();
+            still_removed(&rig, old);
+        }
+
+        #[tokio::test]
+        async fn an_identity_signed_in_again_after_a_put_back_that_could_not_land_stays_added() {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            opened(&mut rig);
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            tokio::time::sleep(quick().recheck * 6).await;
+            keeper.abort();
+
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+            assert_eq!(records[0].id, old);
+            assert!(rig.removed().is_empty());
+            assert!(!re_removal(&rig, old).exists());
+        }
+
+        #[tokio::test]
+        async fn the_order_keeper_does_not_remove_an_identity_another_machine_re_added() {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            let other = MachineId::random();
+            let elsewhere = AccountRecord {
+                id: AccountId::random(),
+                owner: other,
+                removed: false,
+                ..rig.kept(AccountId::random(), "a@example.com", false)
+            };
+            rig.store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: other,
+                        version: 1,
+                        body: FactoryBody::Account(elsewhere),
+                    },
+                    other,
+                )
+                .unwrap();
+            opened(&mut rig);
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            tokio::time::sleep(quick().recheck * 6).await;
+            keeper.abort();
+
+            assert!(rig.removed().is_empty());
+            assert!(!re_removal(&rig, old).exists());
+        }
+
+        #[tokio::test]
+        async fn a_re_add_that_failed_can_be_signed_in_again_and_brings_back_the_kept_record() {
+            let rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            rig.answer(&signed_in("a@example.com"));
+            let (failed, _) = rig.sign_ins.start().await.unwrap();
+            rig.store.lock().unwrap().fail(Op::ApplyFactory, 1);
+            rig.go();
+            assert_eq!(rig.ended(failed).await, unchecked());
+            still_removed(&rig, old);
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(
+                matches!(&outcome, Outcome::SignedIn { email, .. } if email == "a@example.com"),
+                "{outcome:?}"
+            );
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+            assert_eq!(records[0].id, old);
+            assert!(rig.removed().is_empty());
         }
 
         #[tokio::test]
