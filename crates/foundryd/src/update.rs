@@ -4069,4 +4069,256 @@ mod tests {
         assert_eq!(current(&path), PathBuf::from("versions/0.3.0"));
         assert_eq!(state(&path).unwrap().ready, None);
     }
+
+    mod release_workflow_optimization {
+        use std::fs;
+        use std::path::Path;
+        use std::process::Command;
+
+        use serde_yaml_ng::Value;
+
+        fn repo_root() -> std::path::PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+        }
+
+        fn unpinned_actions(workflow: &str) -> Vec<&str> {
+            workflow
+                .lines()
+                .filter_map(|l| {
+                    l.trim_start()
+                        .trim_start_matches("- ")
+                        .strip_prefix("uses: ")
+                })
+                .filter(|action| {
+                    let reference = action
+                        .split_whitespace()
+                        .next()
+                        .and_then(|a| a.split_once('@'))
+                        .map(|(_, r)| r);
+                    !reference
+                        .is_some_and(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
+                .collect()
+        }
+
+        #[test]
+        fn every_action_in_release_cache_workflow_is_pinned_to_a_commit() {
+            let path = repo_root().join(".github/workflows/release-cache.yml");
+            let workflow = fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+            assert!(workflow.contains("uses: "));
+            assert_eq!(unpinned_actions(&workflow), Vec::<&str>::new());
+        }
+
+        #[test]
+        fn release_cache_workflow_only_runs_from_main_and_never_on_pull_requests() {
+            let path = repo_root().join(".github/workflows/release-cache.yml");
+            let workflow = fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+            let tree: Value = serde_yaml_ng::from_str(&workflow).unwrap();
+            let on = tree["on"].as_mapping().expect("on mapping");
+
+            assert!(on.get(Value::from("pull_request")).is_none());
+            assert!(on.get(Value::from("pull_request_target")).is_none());
+
+            let branches: Vec<&str> = on[Value::from("push")]["branches"]
+                .as_sequence()
+                .expect("push.branches")
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            assert_eq!(branches, ["main"]);
+            assert!(workflow.contains("actions/cache/save@"));
+            assert!(workflow.contains(".github/scripts/release-deps-hash.py"));
+        }
+
+        #[test]
+        fn release_workflow_gates_publish_on_verify_release_environment_and_attestations() {
+            let workflow = include_str!("../../../.github/workflows/release.yml");
+            let tree: Value = serde_yaml_ng::from_str(workflow).unwrap();
+            let jobs = tree["jobs"].as_mapping().expect("jobs mapping");
+
+            assert!(jobs.contains_key(Value::from("verify")));
+            let publish = &jobs[Value::from("publish")];
+            let needs: Vec<&str> = publish["needs"]
+                .as_sequence()
+                .expect("publish.needs sequence")
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            assert!(needs.contains(&"verify"), "publish needs verify: {needs:?}");
+            assert!(needs.contains(&"build"), "publish needs build: {needs:?}");
+            assert_eq!(publish["environment"].as_str(), Some("release"));
+
+            let perms = publish["permissions"]
+                .as_mapping()
+                .expect("publish.permissions");
+            assert_eq!(perms[Value::from("contents")].as_str(), Some("write"));
+            assert_eq!(perms[Value::from("id-token")].as_str(), Some("write"));
+            assert_eq!(perms[Value::from("attestations")].as_str(), Some("write"));
+
+            for job_name in ["verify", "build"] {
+                let job = &jobs[Value::from(job_name)];
+                let text = serde_yaml_ng::to_string(job).unwrap();
+                assert!(
+                    !text.contains("RELEASE_SIGNING_KEY"),
+                    "{job_name} must not touch RELEASE_SIGNING_KEY"
+                );
+                assert!(
+                    job.get("permissions").is_none(),
+                    "{job_name} inherits top-level read permissions"
+                );
+            }
+            assert!(workflow.contains("actions/attest-build-provenance@"));
+        }
+
+        #[test]
+        fn release_workflow_restores_cache_read_only_and_checks_both_binaries_arch_and_web_embed() {
+            let workflow = include_str!("../../../.github/workflows/release.yml");
+
+            assert!(workflow.contains("actions/cache/restore@"));
+            assert!(!workflow.contains("actions/cache/save@"));
+            assert!(!workflow.contains("uses: actions/cache@"));
+            assert!(workflow.contains(".github/scripts/release-deps-hash.py"));
+            assert!(workflow.contains("foundry-holder ${TAG#v}"));
+            assert!(workflow.contains("lipo -archs"));
+            assert!(workflow.contains("file -b"));
+            assert!(workflow.contains("sha256"));
+            assert!(workflow.contains("web/dist/index.html"));
+        }
+
+        fn run_deps_hash(dir: &Path) -> String {
+            let script = repo_root().join(".github/scripts/release-deps-hash.py");
+            let out = Command::new("python3")
+                .arg(&script)
+                .current_dir(dir)
+                .output()
+                .expect("python3 runs release-deps-hash.py");
+            assert!(
+                out.status.success(),
+                "script failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        #[test]
+        fn release_deps_hash_ignores_workspace_version_and_tracks_third_party_deps_and_profile() {
+            let root = repo_root();
+            let dir = tempfile::tempdir().unwrap();
+            for rel in [
+                "Cargo.toml",
+                "Cargo.lock",
+                "rust-toolchain.toml",
+                "crates/foundryd/Cargo.toml",
+                "crates/foundry-holder/Cargo.toml",
+                "crates/foundry-proto/Cargo.toml",
+            ] {
+                let dst = dir.path().join(rel);
+                fs::create_dir_all(dst.parent().unwrap()).unwrap();
+                fs::copy(root.join(rel), dst).unwrap();
+            }
+
+            let base = run_deps_hash(dir.path());
+            assert_eq!(base.len(), 32, "expected 32-char hex digest, got {base:?}");
+            assert!(base.bytes().all(|b| b.is_ascii_hexdigit()));
+
+            let cargo = fs::read_to_string(dir.path().join("Cargo.toml")).unwrap();
+            let lock = fs::read_to_string(dir.path().join("Cargo.lock")).unwrap();
+            let current_ver = env!("CARGO_PKG_VERSION");
+            let bumped_ver = "99.88.77";
+
+            fs::write(
+                dir.path().join("Cargo.toml"),
+                cargo.replacen(
+                    &format!("version = \"{current_ver}\""),
+                    &format!("version = \"{bumped_ver}\""),
+                    1,
+                ),
+            )
+            .unwrap();
+            let mut bumped_lock = String::new();
+            let mut in_workspace_pkg = false;
+            for line in lock.lines() {
+                if line == "[[package]]" {
+                    in_workspace_pkg = false;
+                }
+                if matches!(
+                    line,
+                    "name = \"foundryd\""
+                        | "name = \"foundry-holder\""
+                        | "name = \"foundry-proto\""
+                        | "name = \"foundry-fake-agent\""
+                ) {
+                    in_workspace_pkg = true;
+                }
+                if in_workspace_pkg && line == format!("version = \"{current_ver}\"") {
+                    bumped_lock.push_str(&format!("version = \"{bumped_ver}\"\n"));
+                } else {
+                    bumped_lock.push_str(line);
+                    bumped_lock.push('\n');
+                }
+            }
+            fs::write(dir.path().join("Cargo.lock"), bumped_lock).unwrap();
+            assert_eq!(
+                run_deps_hash(dir.path()),
+                base,
+                "workspace version bump must not invalidate third-party deps cache"
+            );
+
+            fs::write(
+                dir.path().join("Cargo.toml"),
+                format!("{cargo}\nopt-level = 3\n"),
+            )
+            .unwrap();
+            assert_ne!(
+                run_deps_hash(dir.path()),
+                base,
+                "Cargo.toml profile/deps change must bust the cache"
+            );
+            fs::write(dir.path().join("Cargo.toml"), &cargo).unwrap();
+            fs::write(dir.path().join("Cargo.lock"), &lock).unwrap();
+
+            fs::write(
+                dir.path().join("rust-toolchain.toml"),
+                fs::read_to_string(dir.path().join("rust-toolchain.toml"))
+                    .unwrap()
+                    .replace("1.99.1", "1.99.2"),
+            )
+            .unwrap();
+            assert_ne!(
+                run_deps_hash(dir.path()),
+                base,
+                "rust-toolchain.toml change must bust the cache"
+            );
+            fs::copy(
+                root.join("rust-toolchain.toml"),
+                dir.path().join("rust-toolchain.toml"),
+            )
+            .unwrap();
+
+            let changed_lock = lock.replacen("version = \"0.8.9\"", "version = \"0.8.10\"", 1);
+            assert_ne!(changed_lock, lock);
+            fs::write(dir.path().join("Cargo.lock"), changed_lock).unwrap();
+            assert_ne!(
+                run_deps_hash(dir.path()),
+                base,
+                "third-party Cargo.lock change must bust the cache"
+            );
+            fs::write(dir.path().join("Cargo.lock"), &lock).unwrap();
+
+            let foundryd_toml =
+                fs::read_to_string(dir.path().join("crates/foundryd/Cargo.toml")).unwrap();
+            fs::write(
+                dir.path().join("crates/foundryd/Cargo.toml"),
+                format!("{foundryd_toml}\n# feature tweak\n"),
+            )
+            .unwrap();
+            assert_ne!(
+                run_deps_hash(dir.path()),
+                base,
+                "crate Cargo.toml change must bust the cache"
+            );
+        }
+    }
 }

@@ -1,0 +1,111 @@
+# Pre-warms third-party Rust dependency caches for release.yml on refs/heads/main only.
+#
+# Pull requests never trigger this workflow and cannot write to refs/heads/main's cache scope.
+# release.yml restores these caches read-only by exact key (computed by
+# .github/scripts/release-deps-hash.py, which excludes workspace crate versions so release version
+# bumps keep 100% cache hits on third-party crates).
+#
+# Runs only when dependency/toolchain/profile files change on main (exiting in seconds on
+# version-only commits via lookup-only cache hit), or every 5 days to keep caches within GitHub's
+# 7-day retention window.
+name: release-cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/foundryd/Cargo.toml
+      - crates/foundry-holder/Cargo.toml
+      - crates/foundry-proto/Cargo.toml
+      - .github/scripts/release-deps-hash.py
+      - .github/workflows/release-cache.yml
+  schedule:
+    - cron: '0 4 */5 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warm-release-cache:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Compute third-party release dependency hash
+        id: deps
+        run: echo "hash=$(python3 .github/scripts/release-deps-hash.py)" >> "$GITHUB_OUTPUT"
+
+      - name: Check existing release dependency cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ matrix.target }}/release/deps
+            target/${{ matrix.target }}/release/build
+            target/${{ matrix.target }}/release/.fingerprint
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: v1-release-deps-${{ matrix.target }}-${{ steps.deps.outputs.hash }}
+          lookup-only: ${{ github.event_name != 'schedule' }}
+
+      - name: Rust toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --no-self-update --target "$TARGET"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Build third-party release dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo build --release --locked -p foundryd -p foundry-holder --target "$TARGET"
+          for base in "target/$TARGET/release" "target/release"; do
+            for sub in deps build .fingerprint; do
+              if [ -d "$base/$sub" ]; then
+                find "$base/$sub" -maxdepth 2 -name '*foundry*' -exec rm -rf {} +
+              fi
+            done
+          done
+
+      - name: Save third-party release dependency cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ matrix.target }}/release/deps
+            target/${{ matrix.target }}/release/build
+            target/${{ matrix.target }}/release/.fingerprint
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: v1-release-deps-${{ matrix.target }}-${{ steps.deps.outputs.hash }}
