@@ -392,17 +392,15 @@ impl Rulings {
         let finished = done.clone();
         let (all, mine) = (self.entries.clone(), stopped.clone());
         let task = tokio::spawn(async move {
+            let mut forget = Forget {
+                entries: all,
+                workspace,
+                mine,
+                armed: true,
+            };
             let recorded = job.run().await;
             finished.store(true, Ordering::SeqCst);
-            if !recorded {
-                let mut entries = lock(&all);
-                if entries
-                    .get(&workspace)
-                    .is_some_and(|entry| Arc::ptr_eq(&entry.stopped, &mine))
-                {
-                    entries.remove(&workspace);
-                }
-            }
+            forget.armed = !recorded;
         });
         entries.insert(
             workspace,
@@ -414,6 +412,28 @@ impl Rulings {
                 task,
             },
         );
+    }
+}
+
+struct Forget {
+    entries: Arc<Mutex<HashMap<WorkspaceId, Entry>>>,
+    workspace: WorkspaceId,
+    mine: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl Drop for Forget {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut entries = lock(&self.entries);
+        if entries
+            .get(&self.workspace)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.stopped, &self.mine))
+        {
+            entries.remove(&self.workspace);
+        }
     }
 }
 
@@ -1534,6 +1554,41 @@ mod tests {
                 format!("head {}\nfailed timed-out\n", rig.repo.head)
             );
             assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_replaced_ruling_that_exits_leaves_the_new_ruling_in_place() {
+            let rig = rig(Script::RunsOn);
+            let held = Arc::strong_count(&rig.host);
+            rig.rulings.begin(WS, rig.start());
+            for _ in 0..2000 {
+                if rig.host.starts() > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(rig.host.starts(), 1);
+            assert_eq!(Arc::strong_count(&rig.host), held + 1);
+
+            rig.rulings.begin(
+                WS,
+                RulingStart {
+                    run: "9-1-a2".into(),
+                    ..rig.start()
+                },
+            );
+            for _ in 0..2000 {
+                if rig.host.starts() > 1 && Arc::strong_count(&rig.host) == held + 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+
+            assert_eq!(rig.host.starts(), 2);
+            assert_eq!(Arc::strong_count(&rig.host), held + 1);
+            assert!(rig.rulings.has(WS, "9-1-a2", &rig.repo.head));
+            assert!(rig.rulings.busy(WS));
+            assert!(rig.rulings.running(WS, &rig.repo.head));
         }
 
         #[tokio::test]
