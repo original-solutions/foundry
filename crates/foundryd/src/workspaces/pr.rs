@@ -51,6 +51,9 @@ pub struct Shipping {
     pub pr: Option<PullRequest>,
     /// Whether GitHub was asked and could not answer, so `pr` says nothing.
     pub unreachable: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub at_head: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -160,12 +163,17 @@ impl Workspaces {
         } else {
             (None, false, false)
         };
+        let at_head = match &pr {
+            Some(pr) => self.inner.at_head(worktree, &body.branch, &pr.head).await?,
+            None => false,
+        };
         let shipping = Shipping {
             branch: body.branch,
             pushed,
             unpushed,
             pr,
             unreachable,
+            at_head,
         };
         Ok((shipping, open_by_name))
     }
@@ -220,6 +228,19 @@ impl super::Inner {
             )
             .await?;
         Ok(listed.lines().map(str::to_owned).collect())
+    }
+
+    async fn at_head(
+        &self,
+        worktree: &std::path::Path,
+        branch: &str,
+        head: &str,
+    ) -> Result<bool, WorkspaceError> {
+        let at = self.git(worktree, "rev-parse", ["HEAD"]).await?;
+        let on = self
+            .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
+            .await?;
+        Ok(at.trim() == head && on.trim() == format!("refs/heads/{branch}"))
     }
 
     pub(super) async fn unpushed(
