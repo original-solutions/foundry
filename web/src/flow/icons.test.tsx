@@ -20,7 +20,6 @@ const ICONS: Record<string, keyof typeof icons> = {
   "square-terminal": "LucideSquareTerminal",
   "maximize-2": "LucideMaximize2",
   square: "LucideSquare",
-  "git-merge": "LucideGitMerge",
 };
 
 const PHONE_EXPORTS = ["mobile-quiet-v1.html", "mobile-needs-you-v1.html", "mobile-blocked-v1.html"];
@@ -70,7 +69,7 @@ function children(svg: Element): string {
 describe("the Flow icons", () => {
   it("are every icon the two exports draw, one component each", () => {
     expect([...new Set(drawn.map((d) => d.name))].sort()).toEqual(Object.keys(ICONS).sort());
-    expect(Object.keys(icons).sort()).toEqual([...new Set([...Object.values(ICONS), ...Object.values(PHONE), ...EXTRA])].sort());
+    expect(Object.keys(icons).sort()).toEqual([...Object.values(ICONS), ...Object.values(PHONE), ...EXTRA].sort());
   });
 
   it("include the lock, both chevrons and the merge the phone exports draw", () => {
