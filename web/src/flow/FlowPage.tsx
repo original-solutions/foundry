@@ -1,5 +1,5 @@
 import "./flow.css";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { type MouseEvent, useCallback, useEffect, useEffectEvent, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { Composer, showsLaunchpad, useCreateWorkspace } from "../Composer";
@@ -25,6 +25,8 @@ const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: st
   gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
   merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
 };
+
+export const COLUMN_NAMES = { need: LOOK.need.name, next: LOOK.next.name, building: LOOK.building.name, gate: LOOK.gate.name, merge: LOOK.merge.name } satisfies Record<Column, string>;
 
 function poolMode(overview: FactoryOverview | undefined, settings: SharedSettings): PoolMode | undefined {
   const factory = overview?.settings ?? settings.factory;
@@ -88,6 +90,20 @@ export function FlowPage({
     return shown === undefined || opened.has(id) ? cards : cards.slice(0, shown);
   };
   const order = launchpad ? [] : COLUMNS.flatMap(cut);
+  const asked = useSearch({ from: "__root__", select: (s) => s.card });
+  const [took, setTook] = useState<string>();
+  if (asked !== took) {
+    setTook(asked);
+    const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === asked);
+    if (card) {
+      setChosen(card.key);
+      setPeekOpen(hasPeek(card));
+      setOpened((was) => new Set(was).add(card.column));
+    }
+  }
+  useEffect(() => {
+    if (asked !== undefined) void navigate({ to: ".", search: (s) => ({ ...s, card: undefined }), replace: true });
+  }, [asked, navigate]);
   const selected = chosen === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === chosen);
   if (chosen !== undefined && selected === undefined) {
     setChosen(undefined);

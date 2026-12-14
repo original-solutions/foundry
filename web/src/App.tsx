@@ -6,6 +6,7 @@ import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
 import { FlowRoute } from "./flow/FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./flow/FlowTopBar";
+import { useFlowBoard } from "./flow/useFlowBoard";
 import { LinkBanner, Unreachable } from "./Connection";
 import { JumpPalette } from "./JumpPalette";
 import { ComposerDraftsProvider } from "./composerDraft";
@@ -121,6 +122,7 @@ function Layout() {
   useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
   const next = upNext(machines, terminalId);
   const needs = useFlowNeeds();
+  const board = useFlowBoard();
   const onFlow = useOnFlow();
   const [noneNext, setNoneNext] = useState(0);
   useEffect(() => {
@@ -255,6 +257,8 @@ function Layout() {
                 besideOnly={jump === "beside"}
                 onBeside={openBeside}
                 commands={commands}
+                board={board}
+                projects={state.settings.projects}
               />
               <NewTask
                 projects={state.settings.projects}

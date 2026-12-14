@@ -1379,7 +1379,7 @@ describe("opening a card from the jump palette", () => {
     await within(screen.getByRole("region", { name: "Need you" })).findByRole("article");
     await act(() => router.navigate({ to: "/", search: { card: "i1" } }));
     await waitFor(() => expect(router.state.location.search).toEqual({}));
-    expect(selected()).toEqual(["Machine offline: trilogy-mac"]);
+    expect(selected()).toEqual(["Machine offline"]);
     expect(peeked()).toBeNull();
     expect(router.state.location.pathname).toBe("/");
   });
