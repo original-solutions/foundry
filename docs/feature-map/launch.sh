@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset FOUNDRY_GIT_TOKEN GH_TOKEN GITHUB_TOKEN GIT_ASKPASS GIT_ALLOW_PROTOCOL GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+
 ROOT="${1:?usage: launch.sh <checkout> <run-dir>}"
 RUN="${2:?usage: launch.sh <checkout> <run-dir>}"
 ROOT="$(cd "$ROOT" && pwd)"
@@ -101,7 +103,7 @@ REMOTE="$HOMEDIR/remote"
 mkdir -p "$REMOTE"
 g() { git -c user.name="Feature Map" -c user.email=fm@foundry.invalid -c commit.gpgsign=false -c init.defaultBranch=main "$@"; }
 g -C "$REMOTE" init -q --bare remote.git
-g -C "$REMOTE" clone -q remote.git src 2>/dev/null
+CLONED="$(g -C "$REMOTE" clone -q remote.git src 2>&1)" || fail "cloning the demo repo failed: $CLONED" ""
 echo demo > "$REMOTE/src/README"
 g -C "$REMOTE/src" add .
 g -C "$REMOTE/src" commit -q -m first
