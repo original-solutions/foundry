@@ -104,7 +104,7 @@ use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Schedule,
-    SettingKey, SharedSettings, Skill, Stamp, StampKey,
+    SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
@@ -126,9 +126,9 @@ use futures::future::BoxFuture;
 
 mod merge;
 
-use merge::with_copy;
 #[cfg(test)]
-use merge::{NUMBERED_KEPT, Value, family_seen, put, same_settings, stamp};
+use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
+use merge::{Value, put, with_copy};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -1102,20 +1102,36 @@ impl Coordinator {
                 if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
                     return Ok(Numbering::Numbered(*stamp));
                 }
-                let edit = if id.is_some() {
+                let (edit, enabled) = if id.is_some() {
                     match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
-                        Verdict::Holds(edit) => edit,
+                        Verdict::Holds(edit) => (edit, None),
+                        Verdict::Removes {
+                            provider,
+                            removed,
+                            disabled,
+                        } => (
+                            Edit::SetRemovedAccounts { provider, removed },
+                            Some((provider, disabled)),
+                        ),
                         Verdict::Breaks(refusal) => return Err(Unnumbered::Breaks(refusal)),
                         Verdict::Ask(turn_on) => return Ok(Numbering::Ask(turn_on)),
                     }
                 } else {
-                    edit
+                    (edit, None)
                 };
                 let mut next = numbered(&held, &edit, me);
                 let stamp = Stamp {
                     seq: next.seq,
                     by: me,
                 };
+                if let Some((provider, disabled)) = enabled {
+                    put(
+                        &mut next,
+                        &StampKey::Setting(SettingKey::AccountDisabled(provider)),
+                        Some(Value::Setting(SettingValue::AccountDisabled(disabled))),
+                        stamp,
+                    );
+                }
                 if let Some(id) = id {
                     remember(&mut next, id, stamp);
                 }
@@ -1456,6 +1472,11 @@ enum Numbering {
 enum Verdict {
     /// No rule is broken: number this edit, which is the one given with a login written in.
     Holds(Edit),
+    Removes {
+        provider: Provider,
+        removed: BTreeSet<IdentityKey>,
+        disabled: BTreeSet<IdentityKey>,
+    },
     /// A rule is broken, for this fixed phrase and the field it names.
     Breaks(Refusal),
     /// Every rule that reads this machine's copy and store holds, and the edit is a turn-on, or a
@@ -1858,10 +1879,23 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
         })),
         Edit::RemoveAccount {
             identity, removed, ..
-        } => Some(Verdict::Holds(Edit::SetRemovedAccounts {
-            provider,
-            removed: changed(accounts.map(|held| &held.removed), identity, *removed),
-        })),
+        } => {
+            let held_removed = accounts.map(|held| &held.removed);
+            let in_removed = held_removed.is_some_and(|set| set.contains(identity));
+            let removed_after = changed(held_removed, identity, *removed);
+            let held_disabled = accounts.map(|held| &held.disabled);
+            if held_disabled.is_some_and(|set| set.contains(identity)) && (*removed || in_removed) {
+                return Some(Verdict::Removes {
+                    provider,
+                    removed: removed_after,
+                    disabled: changed(held_disabled, identity, false),
+                });
+            }
+            Some(Verdict::Holds(Edit::SetRemovedAccounts {
+                provider,
+                removed: removed_after,
+            }))
+        }
         Edit::SetAccountDefaults { defaults } => {
             if defaults.model.trim().is_empty() || defaults.effort.trim().is_empty() {
                 return breaks("the defaults name no model or no effort");
@@ -6575,6 +6609,7 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal.why),
                 Verdict::Ask(_) => panic!("asked Vims about a schedule"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for a schedule"),
             }
         }
 
@@ -7989,6 +8024,7 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal),
                 Verdict::Ask(_) => panic!("asked Vims about relay"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for relay"),
             }
         }
 
@@ -9036,6 +9072,7 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal.why),
                 Verdict::Ask(_) => panic!("asked Vims about a skill"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for a skill"),
             }
         }
 
@@ -9657,6 +9694,7 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal),
                 Verdict::Ask(_) => panic!("asked Vims about a lesson"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for a lesson"),
             }
         }
 
@@ -10589,6 +10627,9 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal),
                 Verdict::Ask(_) => panic!("asked Vims about an account setting"),
+                Verdict::Removes { .. } => {
+                    panic!("took an account out of disabled for an account setting")
+                }
             }
         }
 
@@ -11104,6 +11145,175 @@ mod tests {
                 );
             }
             assert!(settings.accounts.is_empty(), "{:?}", settings.accounts);
+        }
+
+        mod remove_takes_out_of_disabled {
+            use foundry_proto::settings::ProviderAccounts;
+
+            use super::*;
+
+            fn removed_key() -> StampKey {
+                StampKey::Setting(SettingKey::AccountRemoved(CLAUDE))
+            }
+
+            fn disabled_key() -> StampKey {
+                StampKey::Setting(SettingKey::AccountDisabled(CLAUDE))
+            }
+
+            async fn holding_sets(
+                removed: &[u8],
+                disabled: &[u8],
+            ) -> (tempfile::TempDir, Arc<Coordinator>) {
+                let (dir, coordinator) = alone();
+                let me = coordinator.me;
+                let mut held = coordinator.held().await.unwrap();
+                for edit in [
+                    Edit::SetDisabledAccounts {
+                        provider: CLAUDE,
+                        disabled: set_of(disabled),
+                    },
+                    Edit::SetRemovedAccounts {
+                        provider: CLAUDE,
+                        removed: set_of(removed),
+                    },
+                ] {
+                    held = numbered(&held, &edit, me);
+                }
+                lock(&coordinator.store).apply_settings(held).unwrap();
+                (dir, coordinator)
+            }
+
+            fn claude(held: &SharedSettings) -> ProviderAccounts {
+                held.accounts
+                    .providers
+                    .get(&CLAUDE)
+                    .cloned()
+                    .unwrap_or_default()
+            }
+
+            #[tokio::test]
+            async fn removing_a_disabled_identity_numbers_removed_and_disabled_under_one_stamp() {
+                let (_dir, coordinator) = holding_sets(&[], &[1, 2]).await;
+                let before = coordinator.held().await.unwrap();
+
+                let stamp = coordinator.edit(remove(1, true)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(claude(&after).removed, set_of(&[1]));
+                assert_eq!(claude(&after).disabled, set_of(&[2]));
+                assert_eq!(after.seq, before.seq + 1);
+                assert_eq!(
+                    stamp,
+                    Stamp {
+                        seq: after.seq,
+                        by: coordinator.me
+                    }
+                );
+                assert_eq!(after.stamps[&removed_key()], stamp);
+                assert_eq!(after.stamps[&disabled_key()], stamp);
+                assert_eq!(after.account_seen[&coordinator.me], stamp.seq);
+            }
+
+            #[tokio::test]
+            async fn putting_back_a_removed_and_disabled_identity_takes_it_out_of_both_under_one_stamp()
+             {
+                let (_dir, coordinator) = holding_sets(&[1, 3], &[1, 2]).await;
+                let before = coordinator.held().await.unwrap();
+
+                let stamp = coordinator.edit(remove(1, false)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(claude(&after).removed, set_of(&[3]));
+                assert_eq!(claude(&after).disabled, set_of(&[2]));
+                assert_eq!(after.seq, before.seq + 1);
+                assert_eq!(after.stamps[&removed_key()], stamp);
+                assert_eq!(after.stamps[&disabled_key()], stamp);
+            }
+
+            #[tokio::test]
+            async fn removing_an_identity_that_is_not_disabled_leaves_the_disabled_key_and_its_stamp()
+             {
+                let (_dir, coordinator) = holding_sets(&[], &[2]).await;
+                let before = coordinator.held().await.unwrap();
+
+                let stamp = coordinator.edit(remove(1, true)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(claude(&after).removed, set_of(&[1]));
+                assert_eq!(claude(&after).disabled, set_of(&[2]));
+                assert_eq!(after.stamps[&removed_key()], stamp);
+                assert_eq!(
+                    after.stamps.get(&disabled_key()),
+                    before.stamps.get(&disabled_key())
+                );
+            }
+
+            #[tokio::test]
+            async fn putting_back_a_disabled_identity_that_is_not_removed_leaves_it_disabled() {
+                let (_dir, coordinator) = holding_sets(&[], &[1]).await;
+                let before = coordinator.held().await.unwrap();
+
+                coordinator.edit(remove(1, false)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert!(claude(&after).removed.is_empty());
+                assert_eq!(claude(&after).disabled, set_of(&[1]));
+                assert_eq!(
+                    after.stamps.get(&disabled_key()),
+                    before.stamps.get(&disabled_key())
+                );
+            }
+
+            #[tokio::test]
+            async fn the_same_remove_sent_again_answers_its_stamp_and_changes_nothing() {
+                let (_dir, coordinator) = holding_sets(&[], &[]).await;
+                let id = EditId::random();
+                let stamp = coordinator
+                    .edit_from(None, Instant::now(), id, remove(1, true))
+                    .await
+                    .unwrap();
+                coordinator.edit(disable(1, true)).await.unwrap();
+                let before = coordinator.held().await.unwrap();
+
+                let again = coordinator
+                    .edit_from(None, Instant::now(), id, remove(1, true))
+                    .await
+                    .unwrap();
+
+                assert_eq!(again, stamp);
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(after, before);
+                assert_eq!(claude(&after).disabled, set_of(&[1]));
+                assert_eq!(claude(&after).removed, set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn a_new_remove_of_an_identity_already_removed_and_disabled_takes_it_out_of_disabled()
+             {
+                let (_dir, coordinator) = holding_sets(&[1], &[1]).await;
+
+                let stamp = coordinator.edit(remove(1, true)).await.unwrap();
+
+                let after = coordinator.held().await.unwrap();
+                assert_eq!(claude(&after).removed, set_of(&[1]));
+                assert!(claude(&after).disabled.is_empty());
+                assert_eq!(after.stamps[&disabled_key()], stamp);
+            }
+
+            #[tokio::test]
+            async fn an_older_routes_enable_after_the_remove_leaves_both_sets_as_the_remove_left_them()
+             {
+                let (_dir, coordinator) = holding_sets(&[], &[1, 2]).await;
+
+                coordinator.edit(remove(1, true)).await.unwrap();
+                let left = claude(&coordinator.held().await.unwrap());
+                coordinator.edit(disable(1, false)).await.unwrap();
+
+                let after = claude(&coordinator.held().await.unwrap());
+                assert_eq!(after, left);
+                assert_eq!(after.removed, set_of(&[1]));
+                assert_eq!(after.disabled, set_of(&[2]));
+            }
         }
     }
 }
