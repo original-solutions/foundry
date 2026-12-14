@@ -92,7 +92,7 @@ function manual(ws: string, extra: Partial<ManualWorkspace> = {}): ManualWorkspa
 }
 
 function shipping(state: "open" | "merged" | "closed", draft = false): Shipping {
-  return { branch: "b", pushed: true, unpushed: 0, pr: { number: 5, title: "x", url: "https://github.com/o/r/pull/5", state, draft, checks: "passing", review: "none" }, unreachable: false };
+  return { branch: "b", pushed: true, unpushed: 0, pr: { number: 5, title: "x", url: "https://github.com/o/r/pull/5", state, draft, checks: "passing", review: "none" }, unreachable: false, moved_on: false };
 }
 
 function manualWith(state: SessionState, extra: { version?: number; since?: number; ws?: string; owner?: string } = {}): AnyRecord[] {
@@ -455,6 +455,21 @@ describe("placement", () => {
     it("keeps a quiet manual card whose pull request merged and whose branch is not pushed in Need you", () => {
       const prs = { w1: { ...shipping("merged"), pushed: false } };
       expect(card(build({ records: manualWith("idle"), prs }), "w1").column).toBe("need");
+    });
+
+    it("keeps a quiet manual card whose branch moved on from its merged pull request in Need you", () => {
+      const prs = { w1: { ...shipping("merged"), moved_on: true } };
+      const board = build({ records: manualWith("idle"), prs });
+      expect(card(board, "w1").column).toBe("need");
+      expect(board.offBoard).toEqual([]);
+    });
+
+    it("keeps a quiet manual card whose merged pull request read has no moved_on field in Need you", () => {
+      const older: Partial<Shipping> = shipping("merged");
+      delete older.moved_on;
+      const board = build({ records: manualWith("idle"), prs: { w1: older as Shipping } });
+      expect(card(board, "w1").column).toBe("need");
+      expect(board.offBoard).toEqual([]);
     });
 
     it.each(["waiting_for_you", "stuck", "failed"] as SessionState[])("keeps a needing %s manual card whose pull request merged in Need you", (state) => {

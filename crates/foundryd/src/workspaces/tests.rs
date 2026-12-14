@@ -5080,6 +5080,67 @@ async fn a_pushed_branch_shows_its_pull_request_and_what_is_not_pushed_yet() {
 }
 
 #[tokio::test]
+async fn a_branch_that_moved_on_from_its_merged_pull_request_says_so() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "moved on").await;
+    let worktree = setup.worktree(remote.project, "moved-on");
+    git(&worktree, &["commit", "-q", "--allow-empty", "-m", "done"]);
+    git(&worktree, &["push", "-q", "origin", "HEAD"]);
+    let done = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (workspaces, _) = with_gh(
+        &setup,
+        &format!(
+            r#"[{{"number":7,"title":"Ship it","url":"https://github.com/o/r/pull/7","state":"MERGED","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[],"headRefOid":"{done}"}}]"#
+        ),
+    );
+
+    let at_head = workspaces.shipping(id).await.unwrap();
+    assert_eq!(
+        at_head.pr.as_ref().map(|pr| (pr.number, pr.state)),
+        Some((7, PrState::Merged))
+    );
+    assert!(!at_head.moved_on, "{at_head:?}");
+
+    git(&worktree, &["checkout", "-q", "-b", "elsewhere"]);
+    let elsewhere = workspaces.shipping(id).await.unwrap();
+    assert_eq!(elsewhere.pr.as_ref().map(|pr| pr.number), Some(7));
+    assert!(
+        elsewhere.moved_on,
+        "a worktree on another branch at the head has moved on: {elsewhere:?}"
+    );
+
+    git(&worktree, &["checkout", "-q", "moved-on"]);
+    git(&worktree, &["commit", "-q", "--allow-empty", "-m", "after"]);
+    git(&worktree, &["push", "-q", "origin", "HEAD"]);
+    let after = workspaces.shipping(id).await.unwrap();
+    assert!(after.pushed);
+    assert_eq!(after.unpushed, 0);
+    assert_eq!(
+        after.pr.as_ref().map(|pr| (pr.number, pr.state)),
+        Some((7, PrState::Merged))
+    );
+    assert!(
+        after.moved_on,
+        "a branch pushed past its merged pull request has moved on: {after:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_never_pushed_has_not_moved_on() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "never pushed").await;
+    let worktree = setup.worktree(remote.project, "never-pushed");
+    git(&worktree, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let (workspaces, _) = with_gh(&setup, "[]");
+
+    let read = workspaces.shipping(id).await.unwrap();
+    assert_eq!(read.pr, None);
+    assert!(!read.moved_on);
+}
+
+#[tokio::test]
 async fn a_pull_request_from_another_branch_of_the_same_name_is_never_shown() {
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
