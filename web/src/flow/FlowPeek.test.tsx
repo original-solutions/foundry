@@ -419,6 +419,17 @@ describe("flow peek manual pull request and empty workspace", () => {
   });
 });
 
+describe("ended gate session row", () => {
+  it("lists no row for the run's ended gate session and does not count it", async () => {
+    const gate = { workspace: view({ id: "w9", name: "fac/42-1-g1" }), machine: studio };
+    const card = runCard({ step: "building", gating: true }, "gate", { workspaces: [{ workspace: view(), machine: studio }, gate], ended: { workspace: "w9", state: "finished", model: "opus", since: GATED } });
+    const { drawer } = await peek(card);
+    expect(rows()).toHaveLength(2);
+    expect(within(screen.getByRole("list", { name: "Terminals" })).queryByText("gate")).toBeNull();
+    expect(within(drawer).getByText("2 sessions · foundry-studio · login-fix")).toBeDefined();
+  });
+});
+
 describe("flow peek changes", () => {
   const changes: Changes = {
     base: "main",

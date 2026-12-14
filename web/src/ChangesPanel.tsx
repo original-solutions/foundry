@@ -12,7 +12,7 @@ import { lineName, NoteBox, NoteRow, SendBar } from "./LineNotes";
 import { button, useReturnFocus } from "./Modal";
 import { paint } from "./paint";
 import { pollEvery } from "./poll";
-import { ShipLine } from "./Shipping";
+import { ShipLine } from "./ShipLine";
 import { freshLines, loadViewed, nextUnviewed, progress, saveViewed, seen, standing, type Seen, type Standing, type Viewed } from "./review";
 
 const SHIPPING_EVERY = 30_000;

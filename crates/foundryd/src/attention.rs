@@ -916,11 +916,18 @@ fn factory_items(
                 .iter()
                 .find(|detail| &detail.run == run)
                 .map(|detail| {
+                    let failed = match detail.failures {
+                        1 => "once".to_owned(),
+                        n => format!("{n} times"),
+                    };
+                    let again = match detail.passes_left {
+                        0 => "on the next pass".to_owned(),
+                        1 => "in 1 pass".to_owned(),
+                        n => format!("in {n} passes"),
+                    };
                     format!(
-                        ": {}; it failed {} times and tries again in {} passes",
-                        redact(&detail.reason),
-                        detail.failures,
-                        detail.passes_left
+                        ": {}; it failed {failed} and tries again {again}",
+                        redact(&detail.reason)
                     )
                 })
                 .unwrap_or_default();
@@ -4322,6 +4329,69 @@ mod tests {
                 world.of(Kind::SetupFailed).is_empty(),
                 "{:?}",
                 world.items()
+            );
+        }
+    }
+
+    mod gate_infra_counts {
+        use foundry_proto::factory::GateInfraDetail;
+
+        use super::*;
+
+        fn what(failures: u32, passes_left: u32) -> String {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            status.gate_infra_detail.push(GateInfraDetail {
+                run: run(30),
+                reason: "no machine holds review-gate".into(),
+                failures,
+                passes_left,
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::GateInfra);
+            assert_eq!(items.len(), 1, "{items:?}");
+            items[0].what.clone()
+        }
+
+        #[test]
+        fn one_failure_reads_once() {
+            let what = what(1, 4);
+            assert!(
+                what.ends_with(
+                    ": no machine holds review-gate; it failed once and tries again in 4 passes"
+                ),
+                "{what}"
+            );
+        }
+
+        #[test]
+        fn three_failures_read_three_times() {
+            let what = what(3, 4);
+            assert!(
+                what.ends_with(
+                    ": no machine holds review-gate; it failed 3 times and tries again in 4 passes"
+                ),
+                "{what}"
+            );
+        }
+
+        #[test]
+        fn no_passes_left_reads_on_the_next_pass() {
+            let what = what(1, 0);
+            assert!(
+                what.ends_with("; it failed once and tries again on the next pass"),
+                "{what}"
+            );
+        }
+
+        #[test]
+        fn one_pass_left_reads_in_1_pass() {
+            let what = what(3, 1);
+            assert!(
+                what.ends_with("; it failed 3 times and tries again in 1 pass"),
+                "{what}"
             );
         }
     }

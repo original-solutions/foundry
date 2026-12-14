@@ -1,6 +1,6 @@
 # 50. A card whose read failed keeps its place while it retries
 
-Status: accepted, 2026-12-01
+Status: superseded by docs/specs/flow-board.md
 
 ## Context
 
@@ -9,7 +9,3 @@ React Query resets a query with no data to pending with no error while it retrie
 ## Decision
 
 `useStaged` keeps a workspace's stage while its branch read retries, and keeps a workspace whose changes read failed in the unread lane.
-
-## Code
-
-- `web/src/staged.ts`: `useStaged`

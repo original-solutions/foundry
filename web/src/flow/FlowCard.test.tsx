@@ -12,7 +12,7 @@ import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
 import { fakeDaemon, renderApp } from "../test-utils";
-import { FlowCard } from "./FlowCard";
+import { FlowCard, leadOf } from "./FlowCard";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
 const NOW = 1_800_000_000_000;
@@ -208,6 +208,50 @@ describe("flow card session rows", () => {
     expect(card.className).not.toContain("@container");
     const model = within(card).getByText("sonnet");
     for (const c of ["font-flow-mono", "text-[10px]", "text-(--flow-dim)", "@max-[200px]:hidden"]) expect(model.className).toContain(c);
+  });
+});
+
+describe("ended gate session row", () => {
+  const build = { workspace: view({ id: "w1", name: "fac/42-1" }), machine: studio };
+  const gate = { workspace: view({ id: "w9", name: "fac/42-1-g1" }), machine: studio };
+  const gating = liveRun({ step: "building", gating: true, holds_gate: true });
+  const ended = (state: SessionState, extra: Partial<NonNullable<Placed["ended"]>> = {}): Placed["ended"] => ({ workspace: "w9", state, model: "opus", since: NOW - 14 * MIN, ...extra });
+
+  it("shows the ended gate session as gate with its model, Ended in the idle colours and its age, after the sessions and before the shells", () => {
+    const card = show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [sessionRow("idle"), shellRow("exited", 0)], ended: ended("finished") }));
+    const [first, second, third] = rows(card);
+    expect(rows(card)).toHaveLength(3);
+    expect(within(first).getByText("claude")).toBeDefined();
+    expect(within(second).getByText("gate").className).toContain("text-(--flow-text)");
+    expect(within(second).getByText("opus").className).toContain("@max-[200px]:hidden");
+    expect(within(second).getByText("Ended").className).toContain("text-(--flow-muted)");
+    expect(dot(second).className).toContain("bg-(--flow-dim)");
+    expect(within(second).getByText("14m")).toBeDefined();
+    expect(within(third).getByText("shell")).toBeDefined();
+  });
+
+  it("shows a failed one as Failed in the error colours", () => {
+    const row = rows(show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [sessionRow("idle")], ended: ended("failed") })))[1];
+    expect(within(row).getByText("gate")).toBeDefined();
+    expect(within(row).getByText("Failed").className).toContain("text-(--flow-err)");
+    expect(dot(row).className).toContain("bg-(--flow-err)");
+  });
+
+  it("shows no age when the ended session has no since", () => {
+    const row = rows(show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [sessionRow("idle")], ended: ended("finished", { since: undefined }) })))[1];
+    expect(within(row).getByText("Ended")).toBeDefined();
+    expect(row.textContent).not.toMatch(/\d+m/);
+  });
+
+  it("shows the row on a card with no terminal rows", () => {
+    const card = show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [], ended: ended("finished") }));
+    expect(rows(card)).toHaveLength(1);
+    expect(within(rows(card)[0]).getByText("gate")).toBeDefined();
+  });
+
+  it("is never the card's lead terminal", () => {
+    expect(leadOf(runCard(gating, "gate", { workspaces: [build, gate], terminals: [], ended: ended("finished") }))).toBeUndefined();
+    expect(leadOf(runCard(gating, "gate", { workspaces: [build, gate], terminals: [shellRow("exited")], ended: ended("finished") }))).toBe("t2");
   });
 });
 

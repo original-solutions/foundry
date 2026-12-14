@@ -159,7 +159,7 @@ The factory archives the workspace on send-back and on ready. A stuck run keeps 
 
 Before placement, the factory reads the issue body. The criteria are the lines under a heading `## Acceptance criteria` that match `- [ ]` or `- [x]` at the start of the line. The heading match is case sensitive. A nested line is not a criterion. No such heading, or no such lines, stops the run `needs-info` before a gate workspace is placed. The comment is `The issue has no acceptance criteria.` The draft pull request stays open.
 
-The session writes `.factory/ac-receipt.txt`. One block per criterion, blocks separated by a blank line:
+The session writes `.factory/ac-receipt.txt`, a path from the top of the gate worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder the session's shell is in. A receipt in a `.factory` folder anywhere else is a write outside `.factory/` and sticks the run with `gate-session-wrote`. One block per criterion, blocks separated by a blank line:
 
 ```text
 criterion: <the checkbox text, trimmed>
@@ -168,7 +168,7 @@ implementation: <path in the git tree at this commit>
 result: pass
 ```
 
-A criterion the issue does not ask the suite to run uses `test: verified <path>` instead of a test path. A block may repeat `test:` and `implementation:`. A failure uses `result: fail` and a `reason:` line.
+A criterion the issue does not ask the suite to run uses `test: verified <path>` instead of a test path. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A block may repeat `test:` and `implementation:`. A failure uses `result: fail` and a `reason:` line.
 
 The worker read returns the file. The factory accepts it only when every criterion line has one block whose `criterion` text matches that line after trim, every path exists in the git tree at the commit (`git cat-file -e`), and every `result` is `pass`. A path that exists only as an untracked worktree file does not count. A `test:` path that names a suite test fails the criterion when that test is ignored, skipped, or not executed by the suite. A `test: verified <path>` line is only for a criterion the issue does not ask the suite to run. The factory checks `<path>` with `git cat-file -e` at the commit, as a blob. It does not grade whether the test asserts the criterion.
 

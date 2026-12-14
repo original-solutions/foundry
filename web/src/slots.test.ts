@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FactoryStatus, LiveRun } from "./api";
-import { slotCounts, slotRows } from "./slots";
+import { runDead, slotCounts } from "./slots";
 import { ME, session } from "./test-fixtures";
 
 const run = (n: number, extra: Partial<LiveRun> = {}): LiveRun => ({
@@ -36,83 +36,59 @@ const status = (runs: LiveRun[]): FactoryStatus => ({
   credential: null,
 });
 
-const rows = (r: LiveRun, records = [session(ME, "s1", "w", "t", "working")], synced = true, onHost = false) =>
-  slotRows([{ name: "foundry", status: status([r]), onHost }], records, synced);
+const dead = (r: LiveRun, records = [session(ME, "s1", "w", "t", "working")], synced = true, onHost = false) => runDead(r, records, synced, onHost);
 
-describe("slotRows", () => {
+describe("runDead", () => {
   it("marks a run dead whose newest session failed", () => {
-    const [row] = rows(run(1), [session(ME, "s1", "w", "t", "failed")]);
-    expect(row).toMatchObject({ project: "foundry", session: "s1", state: "failed", dead: true });
+    expect(dead(run(1), [session(ME, "s1", "w", "t", "failed")])).toBe(true);
   });
 
   it("marks a run dead whose newest session finished", () => {
-    expect(rows(run(1), [session(ME, "s1", "w", "t", "finished")])[0].dead).toBe(true);
+    expect(dead(run(1), [session(ME, "s1", "w", "t", "finished")])).toBe(true);
   });
 
   it("marks a run dead whose session has no record once the page is synced", () => {
-    const [row] = rows(run(1), [], true);
-    expect(row.dead).toBe(true);
-    expect(row.state).toBeUndefined();
+    expect(dead(run(1), [], true)).toBe(true);
   });
 
   it("counts a deleted session record as no record", () => {
-    expect(rows(run(1), [session(ME, "s1", "w", "t", "working", { deleted: true })])[0].dead).toBe(true);
+    expect(dead(run(1), [session(ME, "s1", "w", "t", "working", { deleted: true })])).toBe(true);
   });
 
   it("does not mark a run whose session has no record before the page is synced", () => {
-    expect(rows(run(1), [], false)[0].dead).toBe(false);
+    expect(dead(run(1), [], false)).toBe(false);
   });
 
   it.each(["working", "idle", "starting", "stuck", "unreachable", "waiting_for_you"] as const)("does not mark a %s session", (state) => {
-    expect(rows(run(1), [session(ME, "s1", "w", "t", state)])[0].dead).toBe(false);
+    expect(dead(run(1), [session(ME, "s1", "w", "t", state)])).toBe(false);
   });
 
-  it("never marks a run the factory is relaunching, and says so", () => {
-    const [row] = rows(run(1, { relaunching: true }), [session(ME, "s1", "w", "t", "failed")]);
-    expect(row).toMatchObject({ state: "failed", relaunching: true, dead: false });
-    expect(rows(run(1, { relaunching: true }), [], true)[0].dead).toBe(false);
-    expect(rows(run(1), [session(ME, "s1", "w", "t", "failed")])[0]).toMatchObject({ relaunching: false, dead: true });
+  it("never marks a run the factory is relaunching", () => {
+    expect(dead(run(1, { relaunching: true }), [session(ME, "s1", "w", "t", "failed")])).toBe(false);
+    expect(dead(run(1, { relaunching: true }), [], true)).toBe(false);
   });
 
   it("does not mark a run on a host for a session with no fleet record, but does for a failed one", () => {
     const onVims = run(1, { host: { kind: "vims", workspace: "ws", unreachable: false } });
-    expect(rows(onVims, [], true)[0].dead).toBe(false);
-    expect(rows(run(1), [], true, true)[0].dead).toBe(false);
-    expect(rows(onVims, [session(ME, "s1", "w", "t", "failed")])[0].dead).toBe(true);
-    expect(rows(run(1), [session(ME, "s1", "w", "t", "failed")], true, true)[0].dead).toBe(true);
+    expect(dead(onVims, [], true)).toBe(false);
+    expect(dead(run(1), [], true, true)).toBe(false);
+    expect(dead(onVims, [session(ME, "s1", "w", "t", "failed")])).toBe(true);
+    expect(dead(run(1), [session(ME, "s1", "w", "t", "failed")], true, true)).toBe(true);
   });
 
   it("reads the last of a run's sessions", () => {
     const records = [session(ME, "s1", "w", "t", "failed"), session(ME, "s2", "w", "t", "working")];
-    const [row] = rows(run(1, { sessions: ["s1", "s2"] }), records);
-    expect(row).toMatchObject({ session: "s2", state: "working", dead: false });
+    expect(dead(run(1, { sessions: ["s1", "s2"] }), records)).toBe(false);
   });
 
   it("does not mark a run that lists no session", () => {
-    expect(rows(run(1, { sessions: [] }), [], true)[0].dead).toBe(false);
+    expect(dead(run(1, { sessions: [] }), [], true)).toBe(false);
   });
 
-  it("never marks a row that holds only a gate", () => {
+  it("never marks a run that holds only a gate", () => {
     const gate = run(1, { holds_slot: false, holds_gate: true });
-    expect(rows(gate, [session(ME, "s1", "w", "t", "failed")])[0].dead).toBe(false);
-    expect(rows(gate, [], true)[0].dead).toBe(false);
-  });
-
-  it("lists only the runs that hold a slot or a gate, by project then run order", () => {
-    const listed = slotRows(
-      [
-        { name: "a", status: status([run(1), run(2, { holds_slot: false }), run(3, { holds_slot: false, holds_gate: true })]), onHost: false },
-        { name: "none", status: undefined, onHost: false },
-        { name: "b", status: status([run(4)]), onHost: false },
-      ],
-      [],
-      false,
-    );
-    expect(listed.map((r) => [r.project, r.run.run])).toEqual([
-      ["a", "acme__foundry__1__1"],
-      ["a", "acme__foundry__3__1"],
-      ["b", "acme__foundry__4__1"],
-    ]);
+    expect(dead(gate, [session(ME, "s1", "w", "t", "failed")])).toBe(false);
+    expect(dead(gate, [], true)).toBe(false);
   });
 });
 

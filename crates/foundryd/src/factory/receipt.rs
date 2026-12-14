@@ -1103,6 +1103,14 @@ mod tests {
         }
 
         #[test]
+        fn a_receipt_in_a_factory_folder_below_the_top_of_the_worktree_wrote() {
+            assert!(gate_session_wrote(
+                false,
+                &status(&[("packages/capabilities-cli/.factory/ac-receipt.txt", false)])
+            ));
+        }
+
+        #[test]
         fn a_path_under_factory_does_not_count() {
             assert!(!gate_session_wrote(
                 false,
