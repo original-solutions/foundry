@@ -536,7 +536,7 @@ mod tests {
                 order: vec![who(1), who(2)],
                 disabled: set_of(&[1, 2]),
                 removed: set_of(&[1]),
-                returned: Default::default(),
+                ..ProviderAccounts::default()
             }))
             .await;
 

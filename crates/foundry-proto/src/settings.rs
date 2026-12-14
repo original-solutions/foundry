@@ -194,6 +194,9 @@ pub struct ProviderAccounts {
         ts(optional, as = "Option<BTreeMap<IdentityKey, Returned>>")
     )]
     pub returned: BTreeMap<IdentityKey, Returned>,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub vouched: Stamp,
 }
 
 impl ProviderAccounts {
@@ -202,6 +205,7 @@ impl ProviderAccounts {
             && self.disabled.is_empty()
             && self.removed.is_empty()
             && self.returned.is_empty()
+            && self.vouched.is_none()
     }
 }
 
@@ -337,6 +341,7 @@ impl SharedSettings {
         if protocol < crate::messages::RE_ADDS_SINCE {
             for held in copy.accounts.providers.values_mut() {
                 held.returned.clear();
+                held.vouched = Stamp::NONE;
             }
             copy.accounts.providers.retain(|_, held| !held.is_empty());
         }
@@ -5540,22 +5545,23 @@ pub(crate) mod tests {
 
             fn re_added() -> SharedSettings {
                 let mut settings = settings_with_accounts();
-                settings
+                let stamp = Stamp {
+                    seq: 66,
+                    by: settings.machines[0].id,
+                };
+                let held = settings
                     .accounts
                     .providers
                     .entry(Provider::Claude)
-                    .or_default()
-                    .returned
-                    .insert(
-                        identity(1),
-                        Returned {
-                            re_add: Some(ReAddId::random()),
-                            stamp: Stamp {
-                                seq: 66,
-                                by: settings.machines[0].id,
-                            },
-                        },
-                    );
+                    .or_default();
+                held.returned.insert(
+                    identity(1),
+                    Returned {
+                        re_add: Some(ReAddId::random()),
+                        stamp,
+                    },
+                );
+                held.vouched = stamp;
                 settings
             }
 
@@ -5604,6 +5610,10 @@ pub(crate) mod tests {
                     66,
                     "{json}"
                 );
+                assert_eq!(
+                    json["accounts"]["providers"]["claude"]["vouched"]["seq"], 66,
+                    "{json}"
+                );
                 let read: SharedSettings = serde_json::from_value(json).unwrap();
                 assert_eq!(read, settings);
             }
@@ -5616,10 +5626,11 @@ pub(crate) mod tests {
                     copy.accounts
                         .providers
                         .values()
-                        .all(|held| held.returned.is_empty())
+                        .all(|held| held.returned.is_empty() && held.vouched.is_none())
                 );
                 let json = serde_json::to_value(&copy).unwrap();
                 assert!(!json.to_string().contains("returned"), "{json}");
+                assert!(!json.to_string().contains("vouched"), "{json}");
                 assert_eq!(settings.for_protocol(RE_ADDS_SINCE), settings);
             }
 

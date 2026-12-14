@@ -112,7 +112,7 @@ export type ProjectId = string;
 
 export type Provider = "claude" | "unknown";
 
-export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, returned?: { [key in IdentityKey]: Returned }, };
+export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, returned?: { [key in IdentityKey]: Returned }, vouched?: Stamp, };
 
 export type ReAddId = string;
 

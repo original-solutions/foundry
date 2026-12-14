@@ -84,22 +84,56 @@ pub(super) fn with_copy(
 
 fn keep_returned(held: &SharedSettings, copy: &mut SharedSettings) {
     for (provider, accounts) in &held.accounts.providers {
-        if accounts.returned.is_empty() {
+        if accounts.returned.is_empty() && accounts.vouched.is_none() {
             continue;
         }
-        let key = StampKey::Setting(SettingKey::AccountRemoved(*provider));
-        let theirs = stamp(copy, &key);
-        let mut returned = accounts.returned.clone();
-        if theirs > stamp(held, &key) {
-            for entry in returned.values_mut() {
-                *entry = Returned {
-                    re_add: None,
-                    stamp: theirs,
-                };
-            }
-        }
-        put_accounts(copy, *provider, |copied| copied.returned = returned);
+        put_accounts(copy, *provider, |copied| {
+            copied.returned = accounts.returned.clone();
+            copied.vouched = accounts.vouched;
+        });
     }
+}
+
+pub(super) fn vouch(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) {
+    let providers: Vec<Provider> = next
+        .stamps
+        .iter()
+        .filter_map(|(key, stamp)| match key {
+            StampKey::Setting(SettingKey::AccountRemoved(provider)) if *stamp == at => {
+                Some(*provider)
+            }
+            _ => None,
+        })
+        .collect();
+    for provider in providers {
+        let removed_at = stamp(
+            held,
+            &StampKey::Setting(SettingKey::AccountRemoved(provider)),
+        );
+        put_accounts(next, provider, |accounts| {
+            if removed_at > accounts.vouched {
+                for entry in accounts.returned.values_mut() {
+                    *entry = Returned {
+                        re_add: None,
+                        stamp: at,
+                    };
+                }
+            }
+            accounts.vouched = at;
+        });
+    }
+}
+
+pub(super) fn vouched(settings: &SharedSettings, provider: Provider) -> bool {
+    let removed_at = stamp(
+        settings,
+        &StampKey::Setting(SettingKey::AccountRemoved(provider)),
+    );
+    settings
+        .accounts
+        .providers
+        .get(&provider)
+        .is_some_and(|accounts| removed_at <= accounts.vouched)
 }
 
 fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
@@ -312,6 +346,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                         *kept = *returned;
                     }
                 }
+                held.vouched = held.vouched.max(accounts.vouched);
             });
         }
     }

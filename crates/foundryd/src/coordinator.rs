@@ -128,7 +128,7 @@ mod merge;
 
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
-use merge::{Value, put, with_copy};
+use merge::{Value, put, vouch, vouched, with_copy};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -1141,6 +1141,7 @@ impl Coordinator {
                         stamp,
                     );
                 }
+                vouch(&held, &mut next, stamp);
                 if let Some((provider, identity, re_add)) = returned {
                     next.accounts
                         .providers
@@ -1919,7 +1920,8 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
                     .and_then(|held| held.returned.get(identity))
                     .is_some_and(|returned| {
                         returned.re_add.is_some() && returned.re_add != *re_add
-                    });
+                    })
+                && vouched(held, provider);
             if re_added_since {
                 return Some(Verdict::Holds(Edit::SetRemovedAccounts {
                     provider,
