@@ -1,3 +1,4 @@
+import { type PointerEvent, type MouseEvent, useRef } from "react";
 import { DropdownMenu } from "radix-ui";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
@@ -45,12 +46,23 @@ export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x
 
 export function CardMenuButton({ acts }: { acts: Act[] }) {
   const focus = useReturnFocus();
+  const touched = useRef(false);
+  const press = (event: PointerEvent) => {
+    touched.current = event.pointerType !== "mouse";
+    claimPress(event);
+  };
+  const hold = (event: MouseEvent) => {
+    if (!touched.current) return;
+    claimPress(event);
+    event.preventDefault();
+  };
   return (
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger
         aria-label="Card actions"
         title="Card actions"
-        onPointerDown={claimPress}
+        onPointerDown={press}
+        onContextMenu={hold}
         className="-my-1 shrink-0 rounded p-1 text-(--flow-muted) opacity-0 group-hover/card:opacity-100 hover:bg-(--flow-raised) hover:text-(--flow-text) focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 data-[state=open]:bg-(--flow-raised) data-[state=open]:text-(--flow-text) data-[state=open]:opacity-100"
       >
         <svg viewBox="0 0 16 16" className="size-3.5" fill="currentColor" aria-hidden="true">
