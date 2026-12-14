@@ -9,6 +9,8 @@ use super::github::{Tracker, TrackerError};
 /// Where the coordinator reads a project's config, on the default branch.
 pub const PATH: &str = ".dw/config.yml";
 
+const ARBITER: &str = "factory.arbiter";
+
 const DEFAULT_MINUTES: u64 = 180;
 const DEFAULT_CHECKS_MINUTES: u64 = 30;
 const DEFAULT_INTERRUPTION_RESUMES: u64 = 2;
@@ -83,6 +85,7 @@ pub struct ProjectConfig {
     /// gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
     pub gate_in_ci: bool,
     pub review_gate: bool,
+    pub arbiter: Option<String>,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -280,6 +283,22 @@ impl Checker {
         })
     }
 
+    fn arbiter(&mut self, factory: Option<&Mapping>) -> Option<Option<String>> {
+        let found = get(factory?, "arbiter");
+        if found.is_none() {
+            return Some(None);
+        }
+        let login = self.non_empty_string(found, ARBITER)?;
+        if login.to_ascii_lowercase().ends_with("[bot]") {
+            self.err(
+                ARBITER,
+                "must be a person's login, and no person's login ends `[bot]`",
+            );
+            return None;
+        }
+        Some(Some(login))
+    }
+
     fn project(&mut self, root: &Mapping) -> Option<ProjectConfig> {
         let found = self.child(Some(root), "", "factory");
         let factory = self.mapping(found, "factory");
@@ -310,6 +329,7 @@ impl Checker {
         }
 
         let review_gate = self.optional_bool(factory, "factory", "review_gate");
+        let arbiter = self.arbiter(factory);
 
         let found = self.child(factory, "factory", "limits");
         let limits_map = self.mapping(found, "factory.limits");
@@ -335,10 +355,25 @@ impl Checker {
             required_checks: required_checks?,
             gate_in_ci: gate_in_ci?,
             review_gate: review_gate?,
+            arbiter: arbiter?,
             limits: limits?,
             owner_set: owner_set?,
         })
     }
+}
+
+pub fn arbiter_refusal(config: &ProjectConfig, logins: &[String]) -> Option<ConfigError> {
+    let arbiter = config.arbiter.as_deref()?;
+    let login = logins
+        .iter()
+        .find(|login| login.eq_ignore_ascii_case(arbiter))?;
+    Some(ConfigError {
+        file: PATH.to_string(),
+        field: Some(ARBITER.to_string()),
+        message: format!(
+            "must not be `{login}`, a login of the project's factory, whose settles review-gate ignores"
+        ),
+    })
 }
 
 fn fail(errors: Vec<ConfigError>) -> ConfigErrors {
@@ -1001,7 +1036,9 @@ factory:
                     assert_eq!(refusal.field.as_deref(), Some(KEY));
                     assert_eq!(refusal.file, PATH);
                     assert!(
-                        refusal.to_string().starts_with(".dw/config.yml: factory.arbiter: "),
+                        refusal
+                            .to_string()
+                            .starts_with(".dw/config.yml: factory.arbiter: "),
                         "{refusal}"
                     );
                 }

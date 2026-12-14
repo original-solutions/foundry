@@ -1036,10 +1036,7 @@ mod the_arbiter {
             idle.starts_with("the .dw/config.yml on main does not load: "),
             "{idle}"
         );
-        assert!(
-            idle.contains(".dw/config.yml: factory.arbiter: "),
-            "{idle}"
-        );
+        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
     }
 
     #[test]
