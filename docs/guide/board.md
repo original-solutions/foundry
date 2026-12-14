@@ -48,7 +48,7 @@ Up next shows five cards and Building six. After them a dashed row, such as `3 m
 
 A factory run is one card, wherever its workspaces are: its build workspace and its gate workspace, named `fac/<issue>-<attempt>-g<k>`, share it. While the factory tends a run, its card stays in its step's column even when one of its sessions waits or fails; a run whose sessions have all ended while it holds a slot reads `dead`. An instructor's comment on the pull request or the issue starts a feedback round, which puts the run back in **Building**, then **Gate**.
 
-A workspace you started with no session in it, and no open pull request, leaves the board. See [Workspaces off the board](#workspaces-off-the-board).
+A workspace you started with no session showing on it, and no open pull request, leaves the board. See [Workspaces off the board](#workspaces-off-the-board).
 
 With no workspace, no run and no issue ready anywhere, the board shows the first-run page in place of the columns. See [Getting started](getting-started.md).
 
@@ -170,9 +170,9 @@ On the Flow page, a card "N waiting for a machine" at the bottom right lists the
 
 ## Workspaces off the board
 
-A workspace you started leaves the board when it has no session in it, because it has no terminals or only shells, and no open pull request. With an open pull request it stays in **Ready for merge**. A workspace whose sessions have all ended or are idle is not off the board: it waits in **Need you**, or in **Ready for merge** once its branch has an open pull request. Find a workspace off the board with the jump palette, where its terminal's actions include **Archive**.
+A workspace you started leaves the board when no session shows on it, and it has no open pull request: it has no terminals, only shells, or only sessions whose ended terminals you cleared. With an open pull request it stays in **Ready for merge**. A workspace whose sessions have all ended or are idle is not off the board: it waits in **Need you**, or in **Ready for merge** once its branch has an open pull request. Find a workspace off the board with the jump palette, where its terminal's actions include **Archive**.
 
-Foundry archives a workspace with no session in it by itself once it has been quiet for 24 hours with no running terminal and no open pull request, and only when its branch holds no uncommitted change and no commit that is not on GitHub. A workspace whose pull request merged is archived after an hour. [What Foundry tidies by itself](sessions.md#what-foundry-tidies-by-itself) says more.
+Foundry archives a workspace with no session in it by itself once it has been quiet for 24 hours with no running terminal and no open pull request, and only when its branch holds no uncommitted change and no commit that is not on GitHub. A session you cleared still counts until its record expires, a week after it ended, so such a workspace waits at least that long, and one whose session ended before it was sent a prompt waits for you. A workspace whose pull request merged is archived after an hour. [What Foundry tidies by itself](sessions.md#what-foundry-tidies-by-itself) says more.
 
 ## Theme
 
