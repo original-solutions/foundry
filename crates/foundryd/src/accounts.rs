@@ -26,6 +26,10 @@ pub const TOO_LATE: &str =
 
 const SIGNING_IN: &str = ".signing-in";
 
+const ADDING: &str = ".adding";
+
+const RE_ADDING: &str = ".re-adding";
+
 const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
 
 const REATTACH_AFTER: Duration = Duration::from_millis(200);
@@ -1563,7 +1567,7 @@ mod tests {
             std::fs::write(folder.join(SIGNING_IN), "").unwrap();
         }
 
-        fn shut(rig: &Rig) -> Arc<Shut> {
+        pub(super) fn shut(rig: &Rig) -> Arc<Shut> {
             Arc::new(Shut {
                 coordinator: rig.coordinator.clone(),
                 open: AtomicBool::new(false),
@@ -1571,7 +1575,7 @@ mod tests {
             })
         }
 
-        async fn listed_then_removed(rig: &Rig, email: &str) {
+        pub(super) async fn listed_then_removed(rig: &Rig, email: &str) {
             for edit in [
                 Edit::AppendAccount {
                     provider: Provider::Claude,
@@ -1701,56 +1705,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn the_order_keeper_lists_each_live_account_of_this_machine_once_the_link_opens() {
-            let mut rig = Rig::new();
-            let (missing, held_removed, removed, elsewhere) = (
-                AccountId::random(),
-                AccountId::random(),
-                AccountId::random(),
-                AccountId::random(),
-            );
-            listed_then_removed(&rig, "b@example.com").await;
-            rig.write(rig.kept(held_removed, "b@example.com", false));
-            rig.write(rig.kept(missing, "a@example.com", false));
-            rig.write(rig.kept(removed, "c@example.com", true));
-            let other = MachineId::random();
-            rig.store
-                .lock()
-                .unwrap()
-                .write_own_factory(
-                    other,
-                    FactoryBody::Account(AccountRecord {
-                        owner: other,
-                        ..rig.kept(elsewhere, "d@example.com", false)
-                    }),
-                )
-                .unwrap();
-            let shut = shut(&rig);
-            let orders: Arc<dyn Orders> = shut.clone();
-            rig.rebuilt(orders, quick());
-
-            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
-            until("the keeper tries the link", || {
-                shut.tries.load(Ordering::SeqCst) >= 2
-            })
-            .await;
-            assert_eq!(rig.order(), vec![identity("b@example.com")]);
-            assert_eq!(rig.removed(), vec![identity("b@example.com")]);
-
-            shut.open.store(true, Ordering::SeqCst);
-            until("the keeper lists both live accounts", || {
-                rig.removed().is_empty() && rig.order().len() == 2
-            })
-            .await;
-            keeper.abort();
-
-            assert_eq!(
-                rig.order(),
-                vec![identity("b@example.com"), identity("a@example.com")]
-            );
-        }
-
-        #[tokio::test]
         async fn a_re_added_identity_whose_record_names_a_moved_home_takes_the_login_into_the_folder_here()
          {
             let rig = Rig::new();
@@ -1860,6 +1814,127 @@ mod tests {
             assert_eq!(records[0].status, AccountStatus::AtLimit);
             assert_eq!(records[0].at_limit, Some(limit));
             assert!(!records[0].removed);
+        }
+    }
+
+    mod order_keeper {
+        use super::sign_in_hardening::quick;
+        use super::sign_in_round_two::{listed_then_removed, shut};
+        use super::*;
+
+        fn opened(rig: &mut Rig, timing: Timing) {
+            let orders: Arc<dyn Orders> = rig.coordinator.clone();
+            rig.rebuilt(orders, timing);
+        }
+
+        fn pending(folder: &Path) -> Vec<&'static str> {
+            [ADDING, RE_ADDING]
+                .into_iter()
+                .filter(|name| folder.join(name).exists())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn the_order_keeper_leaves_a_person_s_removal_and_order_as_they_set_them() {
+            let mut rig = Rig::new();
+            for email in ["a@example.com", "b@example.com"] {
+                rig.coordinator
+                    .edit(Edit::AppendAccount {
+                        provider: Provider::Claude,
+                        identity: identity(email),
+                    })
+                    .await
+                    .unwrap();
+            }
+            rig.write(rig.kept(AccountId::random(), "a@example.com", false));
+            rig.write(rig.kept(AccountId::random(), "b@example.com", false));
+            rig.coordinator
+                .edit(Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity("a@example.com"),
+                    removed: true,
+                })
+                .await
+                .unwrap();
+            rig.coordinator
+                .edit(Edit::SetAccountOrder {
+                    provider: Provider::Claude,
+                    order: vec![identity("a@example.com")],
+                })
+                .await
+                .unwrap();
+            opened(&mut rig, quick());
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            tokio::time::sleep(quick().recheck * 6).await;
+            keeper.abort();
+
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+            assert_eq!(rig.order(), vec![identity("a@example.com")]);
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_whose_order_edits_landed_leaves_nothing_for_the_order_keeper() {
+            let mut rig = Rig::new();
+            opened(&mut rig, quick());
+            let old = AccountId::random();
+            rig.write(rig.kept(old, "b@example.com", true));
+            listed_then_removed(&rig, "b@example.com").await;
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let (_, outcome) = rig.signed_in_as("b@example.com").await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+
+            assert!(pending(&rig.accounts().join(new.to_string())).is_empty());
+            assert!(pending(&rig.accounts().join(old.to_string())).is_empty());
+            assert!(rig.removed().is_empty());
+        }
+
+        #[tokio::test]
+        async fn edits_a_sign_in_could_not_send_are_sent_by_the_order_keeper_after_a_restart() {
+            let mut rig = Rig::new();
+            let old = AccountId::random();
+            listed_then_removed(&rig, "b@example.com").await;
+            rig.write(rig.kept(old, "b@example.com", true));
+            let shut = shut(&rig);
+            let orders: Arc<dyn Orders> = shut.clone();
+            rig.rebuilt(
+                orders,
+                Timing {
+                    settle: Duration::from_millis(300),
+                    ..quick()
+                },
+            );
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let (_, outcome) = rig.signed_in_as("b@example.com").await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let (added, re_added) = (
+                rig.accounts().join(new.to_string()),
+                rig.accounts().join(old.to_string()),
+            );
+            assert_eq!(pending(&added), vec![ADDING]);
+            assert_eq!(pending(&re_added), vec![RE_ADDING]);
+            assert_eq!(rig.order(), vec![identity("b@example.com")]);
+            assert_eq!(rig.removed(), vec![identity("b@example.com")]);
+
+            opened(&mut rig, quick());
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper sends the edits the sign-ins left", || {
+                rig.removed().is_empty() && rig.order().len() == 2
+            })
+            .await;
+            until("the keeper clears what it sent", || {
+                pending(&added).is_empty() && pending(&re_added).is_empty()
+            })
+            .await;
+            keeper.abort();
+
+            assert_eq!(
+                rig.order(),
+                vec![identity("b@example.com"), identity("a@example.com")]
+            );
         }
     }
 }
