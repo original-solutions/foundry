@@ -583,11 +583,10 @@ impl Relay {
                     misses.retain(|workspace, _| {
                         passed.left.contains(workspace) || passed.unnamed.contains(workspace)
                     });
-                    let now = self.clock.now();
                     let mut next = BTreeSet::new();
                     for workspace in passed.pending {
-                        let first = *followed.entry(workspace).or_insert(now);
-                        if now.saturating_sub(first) < FOLLOW_FOR {
+                        let first = *followed.entry(workspace).or_insert(since);
+                        if since.saturating_sub(first) < FOLLOW_FOR {
                             next.insert(workspace);
                         } else {
                             tracing::warn!(
