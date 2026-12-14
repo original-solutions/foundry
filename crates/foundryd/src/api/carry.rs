@@ -689,7 +689,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 9);
+        assert_eq!(WORKER_ROUTES.len(), 11);
     }
 
     #[test]
@@ -1410,6 +1410,40 @@ mod tests {
                 }
                 assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
+        }
+    }
+
+    mod arbiter {
+        use super::super::*;
+
+        #[test]
+        fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
+            assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
+            assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
+            assert_eq!(WORKER_ROUTES.len(), 11);
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/arbiter")),
+                Some(Worker::Arbiter(WorkspaceId(id)))
+            );
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/arbiter/state")),
+                Some(Worker::ArbiterState(WorkspaceId(id)))
+            );
+        }
+
+        #[test]
+        fn an_arbiter_path_with_a_bad_id_or_more_parts_is_no_route() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                "/api/workspaces/not-an-id/factory/arbiter".to_owned(),
+                "/api/workspaces/not-an-id/factory/arbiter/state".to_owned(),
+                format!("/api/workspaces/{id}/factory/arbiter/state/more"),
+                format!("/api/workspaces/{id}/factory/arbiter/more"),
+                format!("/api/workspaces/{id}/factory/arbiter?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
             }
         }
     }

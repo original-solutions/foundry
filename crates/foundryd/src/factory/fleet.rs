@@ -1092,6 +1092,161 @@ mod tests {
         }
     }
 
+    mod arbiter {
+        use super::*;
+        use crate::factory::worker::{RulingRead, RulingStart, RulingState};
+
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+        const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const TOKEN: &str = "ghs_arbiterFleetToken0123456789abcdef";
+
+        fn start() -> RulingStart {
+            RulingStart {
+                project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(5)),
+                effort: "high".into(),
+                token: TOKEN.into(),
+                login: "foundry-arbiter".into(),
+                repo: "rawphp/softfac".into(),
+                pull_request: 12,
+                issue_body: "the issue".into(),
+                title: "the title".into(),
+                pull_request_body: "the pr body".into(),
+                findings: vec!["f1 | blocker | src/a.rs:3 | t | fix".into()],
+                message: "f1 is wrong".into(),
+                base: BASE.into(),
+                head: HEAD.into(),
+                run: "9-1-a1".into(),
+            }
+        }
+
+        #[test]
+        fn an_arbiter_start_is_the_arbiter_route_with_every_field_of_the_start() {
+            let id = uuid::Uuid::from_u128(0x55);
+            let request = arbiter_start_request(WorkspaceId(id), &start());
+
+            assert_eq!(
+                request.path,
+                format!("/api/workspaces/{id}/factory/arbiter")
+            );
+            let body = request.body.unwrap();
+            let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(
+                keys,
+                [
+                    "base",
+                    "effort",
+                    "findings",
+                    "head",
+                    "issue_body",
+                    "login",
+                    "message",
+                    "project",
+                    "pull_request",
+                    "pull_request_body",
+                    "repo",
+                    "run",
+                    "title",
+                    "token",
+                ]
+            );
+            assert_eq!(body["token"], TOKEN);
+            assert_eq!(body["run"], "9-1-a1");
+            assert_eq!(body["pull_request"], 12);
+            assert_eq!(
+                serde_json::from_value::<RulingStart>(body).unwrap(),
+                start()
+            );
+        }
+
+        #[test]
+        fn a_start_shown_for_a_log_hides_the_token() {
+            let shown = format!("{:?}", start());
+            assert!(!shown.contains(TOKEN), "{shown}");
+            assert!(shown.contains("9-1-a1"), "{shown}");
+        }
+
+        #[test]
+        fn an_arbiter_state_read_is_the_state_route_with_the_commit() {
+            let id = uuid::Uuid::from_u128(0x55);
+
+            assert_eq!(
+                arbiter_state_request(WorkspaceId(id), HEAD),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/arbiter/state"),
+                    body: Some(serde_json::json!({ "commit": HEAD })),
+                }
+            );
+        }
+
+        #[test]
+        fn a_started_ruling_is_a_2xx_and_any_other_answer_is_a_failure_with_the_owners_words() {
+            assert_eq!(arbiter_started(&answer(202, "")), Ok(()));
+            assert_eq!(
+                arbiter_started(&answer(404, r#"{"error":"no workspace here"}"#)),
+                Err(WorkerError::Failed("no workspace here".into()))
+            );
+        }
+
+        #[test]
+        fn each_state_is_read_with_the_result_the_head_and_the_status() {
+            for (text, state) in [
+                ("running", RulingState::Running),
+                ("done", RulingState::Done),
+                ("lost", RulingState::Lost),
+                ("paused", RulingState::Unknown),
+            ] {
+                let body = format!(r#"{{"state":"{text}"}}"#);
+                assert_eq!(
+                    arbiter_state_read(&answer(200, &body)),
+                    Ok(RulingRead {
+                        state,
+                        result: None,
+                        head: String::new(),
+                        status: Vec::new(),
+                    }),
+                    "{text}"
+                );
+            }
+            let body = serde_json::json!({
+                "state": "done",
+                "result": format!("head {HEAD}\nruling f1 wrong: no\n"),
+                "head": HEAD,
+                "status": ["?? x"],
+            })
+            .to_string();
+            assert_eq!(
+                arbiter_state_read(&answer(200, &body)),
+                Ok(RulingRead {
+                    state: RulingState::Done,
+                    result: Some(format!("head {HEAD}\nruling f1 wrong: no\n")),
+                    head: HEAD.into(),
+                    status: vec!["?? x".into()],
+                })
+            );
+        }
+
+        #[test]
+        fn a_refused_or_unreadable_state_is_a_failure_and_a_result_has_its_secrets_hidden() {
+            assert_eq!(
+                arbiter_state_read(&answer(404, r#"{"error":"no workspace"}"#)),
+                Err(WorkerError::Failed("no workspace".into()))
+            );
+            assert!(matches!(
+                arbiter_state_read(&answer(200, "not json")),
+                Err(WorkerError::Failed(_))
+            ));
+            let body = serde_json::json!({
+                "state": "done",
+                "result": "ruling f1 wrong: see https://bot:ghs_secret0123@github.com/a/b",
+            })
+            .to_string();
+            let read = arbiter_state_read(&answer(200, &body)).unwrap();
+            let result = read.result.unwrap();
+            assert!(!result.contains("ghs_secret0123"), "{result}");
+        }
+    }
+
     mod factory_file {
         use super::*;
 

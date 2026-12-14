@@ -2816,6 +2816,314 @@ mod review_session {
     }
 }
 
+#[cfg(test)]
+mod arbiter {
+    use axum::http::StatusCode;
+
+    use super::*;
+    use crate::api::arbiter::RESULT_PATH;
+
+    const TOKEN: &str = "ghs_arbiterRouteToken0123456789abcdefXYZ";
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+    struct NoDial;
+
+    impl crate::sync::Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> futures::future::BoxFuture<'static, std::io::Result<crate::sync::Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    fn owned(dir: &std::path::Path) -> (Api, WorkspaceId) {
+        let me = MachineId::random();
+        let store = Arc::new(Mutex::new(
+            Store::open(dir.join("foundry.db")).expect("a store opens"),
+        ));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        let terminals = Arc::new(crate::terminals::Terminals::new(
+            me,
+            store.clone(),
+            dir,
+            dir.join("no-holder"),
+        ));
+        let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+            me,
+            store.clone(),
+            dir,
+            terminals.clone(),
+        ));
+        let sessions = Arc::new(crate::sessions::Sessions::new(
+            me,
+            store.clone(),
+            terminals.clone(),
+            dir,
+            crate::sessions::Config {
+                claude: vec!["claude".into()],
+                claude_json: dir.join(".claude.json"),
+                hook_port: 9,
+                gateway_url: None,
+            },
+        ));
+        let mut api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+        api.secrets = Some(Arc::new(crate::secrets::MemorySecrets::default()));
+        let id = WorkspaceId::random();
+        let record = foundry_proto::record::AnyRecord::Workspace(foundry_proto::record::Record {
+            owner: me,
+            version: 1,
+            deleted: false,
+            body: foundry_proto::record::Workspace {
+                id,
+                project: ProjectId(uuid::Uuid::from_u128(5)),
+                name: "fac/9-1-g1".into(),
+                branch: String::new(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        crate::sync::lock(&api.store).apply(&record, me).unwrap();
+        (api, id)
+    }
+
+    fn start(change: impl FnOnce(&mut Value)) -> Bytes {
+        let mut body = serde_json::json!({
+            "project": uuid::Uuid::from_u128(5).to_string(),
+            "effort": "high",
+            "token": TOKEN,
+            "login": "foundry-arbiter",
+            "repo": "rawphp/softfac",
+            "pull_request": 12,
+            "issue_body": "Make the widget turn.",
+            "title": "feat: the widget turns",
+            "pull_request_body": "Closes #9",
+            "findings": ["f1 | blocker | src/a.rs:3 | b is unused | remove b"],
+            "message": "f1 is wrong",
+            "base": BASE,
+            "head": HEAD,
+            "run": "9-1-a1",
+        });
+        change(&mut body);
+        Bytes::from(body.to_string())
+    }
+
+    fn state(commit: &str) -> Bytes {
+        Bytes::from(serde_json::json!({ "commit": commit }).to_string())
+    }
+
+    async fn answer(api: &Api, worker: Worker, body: Bytes) -> (StatusCode, String) {
+        let response = here(api, worker, body).await;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    async fn a_repo_in(api: &Api, id: WorkspaceId) -> (std::path::PathBuf, String) {
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        git(&worktree, &["init", "-q", "-b", "main"]);
+        std::fs::write(worktree.join(".gitignore"), ".factory/\n").unwrap();
+        std::fs::write(worktree.join("a.rs"), "fn a() {}\n").unwrap();
+        git(&worktree, &["add", "."]);
+        git(&worktree, &["commit", "-q", "-m", "one"]);
+        let head = git(&worktree, &["rev-parse", "HEAD"]);
+        (worktree, head)
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_owned_workspace_is_202_and_begins_one_ruling_per_run_and_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+
+        let (status, said) = answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+        assert!(!said.contains(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn a_start_with_no_token_is_taken_so_the_ruling_can_name_the_missing_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+
+        let (status, said) = answer(
+            &api,
+            Worker::Arbiter(id),
+            start(|body| body["token"] = "".into()),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_workspace_this_machine_does_not_own_is_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _) = owned(dir.path());
+
+        let (status, said) =
+            answer(&api, Worker::Arbiter(WorkspaceId::random()), start(|_| {})).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        assert!(!said.contains(TOKEN), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_bad_head_base_run_repo_effort_or_finding_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let bad: Vec<Box<dyn Fn(&mut Value)>> = vec![
+            Box::new(|body| body["head"] = "abc123".into()),
+            Box::new(|body| body["base"] = "main".into()),
+            Box::new(|body| body["run"] = "9-1".into()),
+            Box::new(|body| body["run"] = "9-1-g1".into()),
+            Box::new(|body| body["repo"] = "not a repo".into()),
+            Box::new(|body| body["effort"] = "two words".into()),
+            Box::new(|body| body["findings"] = serde_json::json!([])),
+            Box::new(|body| body["findings"] = serde_json::json!(["f1 has no fields"])),
+        ];
+        for change in bad {
+            let (status, said) = answer(&api, Worker::Arbiter(id), start(change)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+        assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_body_is_refused_with_a_fixed_sentence_that_quotes_nothing_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        for body in [
+            start(|body| body[TOKEN] = "x".into()),
+            start(|body| body["pull_request"] = TOKEN.into()),
+            Bytes::from(serde_json::json!({ "commit": [TOKEN] }).to_string()),
+        ] {
+            for worker in [Worker::Arbiter(id), Worker::ArbiterState(id)] {
+                let (status, said) = answer(&api, worker, body.clone()).await;
+                assert!(status.is_client_error(), "{status}");
+                assert!(!said.contains(TOKEN), "{said}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_state_with_no_ruling_and_no_workspace_is_lost_and_a_bad_commit_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _) = owned(dir.path());
+        let id = WorkspaceId::random();
+
+        let (status, said) = answer(&api, Worker::ArbiterState(id), state(HEAD)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&said).unwrap()["state"],
+            "lost"
+        );
+        let (status, _) = answer(&api, Worker::ArbiterState(id), state("HEAD")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_a_result_that_names_the_head_is_done_with_its_text_head_and_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+        let result = format!("head {head}\nruling f1 wrong: b is used\ncomment https://x/1\n");
+        std::fs::write(worktree.join(RESULT_PATH), &result).unwrap();
+        std::fs::write(worktree.join("a.rs"), "fn a() { }\n").unwrap();
+
+        let (status, said) = answer(&api, Worker::ArbiterState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let read: crate::factory::worker::RulingRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(read.state, crate::factory::worker::RulingState::Done);
+        assert_eq!(read.result.as_deref(), Some(result.as_str()));
+        assert_eq!(read.head, head);
+        assert_eq!(read.status, vec!["a.rs".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_a_result_for_another_head_or_none_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+
+        let (_, said) = answer(&api, Worker::ArbiterState(id), state(&head)).await;
+        let read: crate::factory::worker::RulingRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            read.state,
+            crate::factory::worker::RulingState::Lost,
+            "{said}"
+        );
+        assert_eq!(read.result, None);
+
+        std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+        std::fs::write(worktree.join(RESULT_PATH), format!("head {BASE}\n")).unwrap();
+        let (_, said) = answer(&api, Worker::ArbiterState(id), state(&head)).await;
+        let read: crate::factory::worker::RulingRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            read.state,
+            crate::factory::worker::RulingState::Lost,
+            "{said}"
+        );
+        assert_eq!(read.result, None);
+        assert_eq!(read.head, head);
+    }
+
+    #[tokio::test]
+    async fn the_state_answer_hides_a_secret_in_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+        std::fs::write(
+            worktree.join(RESULT_PATH),
+            format!("head {head}\nruling f1 wrong: see https://bot:pw0123@github.com/a\n"),
+        )
+        .unwrap();
+
+        let (status, said) = answer(&api, Worker::ArbiterState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert!(!said.contains("pw0123"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn ending_the_workspace_stops_its_ruling() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+        assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+
+        let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
+    }
+}
+
 /// The Factory view's routes, served for one or more machines on loopback ports over peers
 /// linked in memory, and called the way the UI calls them.
 #[cfg(test)]
