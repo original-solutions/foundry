@@ -4104,4 +4104,16 @@ mod account_at_start {
         assert_eq!(machine_name(&settings(me, &[]), me), "studio");
         assert_eq!(machine_name(&SharedSettings::default(), me), "this machine");
     }
+
+    #[test]
+    fn a_machine_listed_with_a_name_is_named_and_one_unlisted_or_blank_is_not() {
+        let me = MachineId::random();
+        let mut blank = settings(me, &[]);
+        blank.machines[0].name.clear();
+
+        assert_eq!(listed_name(&settings(me, &[]), me).as_deref(), Some("studio"));
+        assert_eq!(listed_name(&settings(me, &[]), MachineId::random()), None);
+        assert_eq!(listed_name(&blank, me), None);
+        assert_eq!(machine_name(&blank, me), "this machine");
+    }
 }
