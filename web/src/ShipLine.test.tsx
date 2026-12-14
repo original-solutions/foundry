@@ -1,9 +1,9 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PullRequest, Shipping } from "./api";
 import { ShipLine, shipLine } from "./ShipLine";
 import { checksPending } from "./shippingRead";
-import { expectButtonShape, json, renderApp } from "./test-utils";
+import { json, renderApp } from "./test-utils";
 
 function answer(...answers: Shipping[]): string[] {
   const urls: string[] = [];
@@ -63,13 +63,9 @@ describe("shipLine", () => {
     expect(shipLine(at({ pushed: true, pr: pr({ checks: "passing", review: "approved" }) }))?.tone).toBe("good");
   });
 
-  it("offers to archive once the pull request merged, unless work came after it", () => {
-    const merged = shipLine(at({ pushed: true, pr: pr({ state: "merged" }) }));
-    expect(merged?.lead).toBe("PR #12 merged");
-    expect(merged?.done).toBe(true);
-    const after = shipLine(at({ pushed: true, unpushed: 1, pr: pr({ state: "merged" }) }));
+  it("says a pull request merged or closed, and any work that came after it", () => {
+    expect(shipLine(at({ pushed: true, pr: pr({ state: "merged" }) }))?.lead).toBe("PR #12 merged");
     expect(words(at({ pushed: true, unpushed: 1, pr: pr({ state: "merged" }) }))).toBe("PR #12 merged · 1 commit not pushed");
-    expect(after?.done).toBe(false);
     expect(words(at({ pushed: true, pr: pr({ state: "closed" }) }))).toBe("PR #12 closed");
   });
 });
@@ -86,35 +82,32 @@ describe("checksPending", () => {
 });
 
 describe("ShipLine", () => {
-  it("links the pull request to GitHub and archives a merged one in one click", async () => {
+  it("links a merged pull request to GitHub", async () => {
     answer(at({ pushed: true, pr: pr({ state: "merged" }) }));
-    const archive = vi.fn();
-    await renderApp(<ShipLine workspace="w1" name="fix login" enabled onArchive={archive} />);
+    await renderApp(<ShipLine workspace="w1" enabled />);
     const link = await screen.findByRole("link", { name: /PR #12 merged/ });
     expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/12");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("title")).toContain("Fix the login form");
-    expectButtonShape(screen.getByRole("button", { name: "Archive fix login: its pull request merged" }));
-    fireEvent.click(screen.getByRole("button", { name: "Archive fix login: its pull request merged" }));
-    expect(archive).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Archive fix login: its pull request merged" })).toBeNull();
   });
 
   it("offers no archive where this machine cannot archive, and shows nothing until there is something to say", async () => {
     const calls = answer(at({ pushed: true, pr: pr({ state: "merged" }) }));
-    const { unmount } = await renderApp(<ShipLine workspace="w1" name="fix login" enabled />);
+    const { unmount } = await renderApp(<ShipLine workspace="w1" enabled />);
     await screen.findByRole("link", { name: /PR #12 merged/ });
     expect(screen.queryByRole("button", { name: /Archive/ })).toBeNull();
     expect(calls).toEqual(["/api/workspaces/w1/pr"]);
     unmount();
 
     answer(at());
-    const view = await renderApp(<ShipLine workspace="w2" name="tidy" enabled />);
+    const view = await renderApp(<ShipLine workspace="w2" enabled />);
     await waitFor(() => expect(view.container.textContent).toBe(""));
   });
 
   it("reads nothing while not enabled", async () => {
     const calls = answer();
-    await renderApp(<ShipLine workspace="w1" name="fix login" enabled={false} />);
+    await renderApp(<ShipLine workspace="w1" enabled={false} />);
     expect(calls).toEqual([]);
   });
 });
