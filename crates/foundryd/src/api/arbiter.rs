@@ -33,6 +33,12 @@ pub(crate) struct Files {
     body: String,
 }
 
+#[derive(Debug)]
+pub(crate) struct Unprepared {
+    worktree: Option<PathBuf>,
+    why: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Look {
     Ended(String),
@@ -45,7 +51,7 @@ pub(crate) trait ArbiterHost: Send + Sync + 'static {
         &self,
         workspace: WorkspaceId,
         files: Files,
-    ) -> BoxFuture<'static, Result<PathBuf, String>>;
+    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>>;
 
     fn start(
         &self,
@@ -77,7 +83,7 @@ impl LiveHost {
 enum Failed {
     Workspace(WorkspaceError),
     Session(SessionError),
-    Files(String),
+    Unwritten(PathBuf, String),
     Stopped,
 }
 
@@ -92,7 +98,7 @@ impl Failed {
         match self {
             Failed::Workspace(error) => redact(&error.to_string()),
             Failed::Session(error) => redact(&error.to_string()),
-            Failed::Files(why) => why.clone(),
+            Failed::Unwritten(_, why) => why.clone(),
             Failed::Stopped => "the ruling was stopped".to_owned(),
         }
     }
@@ -103,18 +109,27 @@ impl ArbiterHost for LiveHost {
         &self,
         workspace: WorkspaceId,
         files: Files,
-    ) -> BoxFuture<'static, Result<PathBuf, String>> {
+    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
         let workspaces = self.workspaces.clone();
         Box::pin(async move {
             workspaces
                 .start_in(workspace, move |worktree| async move {
-                    write_files(&worktree, &files)
-                        .await
-                        .map_err(Failed::Files)
-                        .map(|()| worktree)
+                    match write_files(&worktree, &files).await {
+                        Ok(()) => Ok(worktree),
+                        Err(why) => Err(Failed::Unwritten(worktree, why)),
+                    }
                 })
                 .await
-                .map_err(|failed: Failed| failed.said())
+                .map_err(|failed: Failed| match failed {
+                    Failed::Unwritten(worktree, why) => Unprepared {
+                        worktree: Some(worktree),
+                        why,
+                    },
+                    other => Unprepared {
+                        worktree: None,
+                        why: other.said(),
+                    },
+                })
         })
     }
 
@@ -176,6 +191,20 @@ impl ArbiterHost for LiveHost {
     }
 }
 
+async fn plain_factory(worktree: &Path) -> Result<(), String> {
+    let factory = worktree.join(".factory");
+    match tokio::fs::symlink_metadata(&factory).await {
+        Ok(found) if found.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(".factory is not a folder".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tokio::fs::create_dir(&factory)
+                .await
+                .map_err(|error| format!(".factory cannot be made: {error}"))
+        }
+        Err(error) => Err(format!(".factory cannot be read: {error}")),
+    }
+}
+
 async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
     match tokio::fs::remove_file(worktree.join(path)).await {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -185,20 +214,30 @@ async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
     }
 }
 
+async fn write_new(worktree: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt as _;
+    remove_stale(worktree, path).await?;
+    let written = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(worktree.join(path))
+            .await?;
+        file.write_all(bytes).await?;
+        file.flush().await
+    };
+    written
+        .await
+        .map_err(|error| format!("{path} cannot be written: {error}"))
+}
+
 pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
+    plain_factory(worktree).await?;
     remove_stale(worktree, RESULT_PATH).await?;
     remove_stale(worktree, RESULT_WRITING).await?;
-    let factory = worktree.join(".factory");
-    tokio::fs::create_dir_all(&factory)
-        .await
-        .map_err(|error| format!(".factory cannot be made: {error}"))?;
     let patch = diff(worktree, &files.base, &files.head).await?;
-    tokio::fs::write(worktree.join(ruling::PATCH_PATH), patch)
-        .await
-        .map_err(|error| format!("{} cannot be written: {error}", ruling::PATCH_PATH))?;
-    tokio::fs::write(worktree.join(ruling::BODY_PATH), &files.body)
-        .await
-        .map_err(|error| format!("{} cannot be written: {error}", ruling::BODY_PATH))
+    write_new(worktree, ruling::PATCH_PATH, &patch).await?;
+    write_new(worktree, ruling::BODY_PATH, files.body.as_bytes()).await
 }
 
 async fn diff(worktree: &Path, base: &str, head: &str) -> Result<Vec<u8>, String> {
@@ -403,8 +442,16 @@ impl Job {
         };
         let worktree = match self.host.prepare(workspace, self.files(run.issue())).await {
             Ok(worktree) => worktree,
-            Err(why) => {
-                tracing::warn!(%workspace, why = %self.hide(&why), "a ruling's files could not be written");
+            Err(unprepared) => {
+                tracing::warn!(%workspace, why = %self.hide(&unprepared.why), "a ruling's files could not be written");
+                if let Some(worktree) = unprepared.worktree
+                    && !self.stopped()
+                {
+                    let result = format!("head {}\nfailed files-not-written\n", self.start.head);
+                    if let Err(error) = write_result(&worktree, &result).await {
+                        tracing::warn!(%workspace, error = %self.hide(&error), "a ruling's result could not be written");
+                    }
+                }
                 return;
             }
         };
@@ -419,7 +466,7 @@ impl Job {
             result.push_str(&format!("failed {failure}\n"));
         }
         if let Err(error) = write_result(&worktree, &result).await {
-            tracing::warn!(%workspace, %error, "a ruling's result could not be written");
+            tracing::warn!(%workspace, error = %self.hide(&error), "a ruling's result could not be written");
         }
     }
 
@@ -458,6 +505,11 @@ impl Job {
         if self.start.token.is_empty() {
             return Some("token-missing");
         }
+        if let Some((url, rulings)) = self.landed(worktree, run, k, ids).await {
+            write_rulings(result, &rulings);
+            result.push_str(&format!("comment {url}\n"));
+            return None;
+        }
         let start = ArbiterStart {
             project: self.start.project,
             effort: self.start.effort.clone(),
@@ -485,14 +537,7 @@ impl Job {
             Ok(_) => return Some("no-last-message"),
         };
         let rulings = ruling::rulings(&self.hide(&message), ids);
-        for found in &rulings {
-            result.push_str(&format!(
-                "ruling {} {}: {}\n",
-                found.id,
-                found.verdict.word(),
-                found.reason
-            ));
-        }
+        write_rulings(result, &rulings);
         if self.stopped() || rulings.iter().any(|r| r.verdict == Verdict::Unsure) {
             return None;
         }
@@ -586,7 +631,20 @@ impl Job {
         if self.stopped() {
             return Posted::Refused;
         }
-        let Some(listed) = self
+        self.landed(worktree, run, k, ids)
+            .await
+            .map_or(Posted::Refused, |(url, _)| Posted::Url(url))
+    }
+
+    async fn landed(
+        &self,
+        worktree: &Path,
+        run: &RunId,
+        k: u32,
+        ids: &[String],
+    ) -> Option<(String, Vec<Ruling>)> {
+        let path = self.comments_path();
+        let listed = self
             .gh(
                 worktree,
                 &[
@@ -597,25 +655,35 @@ impl Job {
                     ".[] | [.user.login, .html_url, .body] | @json",
                 ],
             )
-            .await
-        else {
-            return Posted::Refused;
-        };
+            .await?;
         listed
             .lines()
             .filter_map(|line| serde_json::from_str::<(String, String, String)>(line).ok())
-            .find(|(login, _, body)| {
-                login.eq_ignore_ascii_case(&self.start.login)
-                    && ruling::read_comment(body, run, k, &self.start.head, ids).is_some()
+            .filter(|(login, _, _)| login.eq_ignore_ascii_case(&self.start.login))
+            .find_map(|(_, url, body)| {
+                ruling::read_comment(&self.hide(&body), run, k, &self.start.head, ids)
+                    .map(|rulings| (self.hide(&url), rulings))
             })
-            .map_or(Posted::Refused, |(_, url, _)| Posted::Url(self.hide(&url)))
     }
 }
 
-async fn write_result(worktree: &Path, result: &str) -> std::io::Result<()> {
-    let writing = worktree.join(RESULT_WRITING);
-    tokio::fs::write(&writing, result).await?;
-    tokio::fs::rename(&writing, worktree.join(RESULT_PATH)).await
+fn write_rulings(result: &mut String, rulings: &[Ruling]) {
+    for found in rulings {
+        result.push_str(&format!(
+            "ruling {} {}: {}\n",
+            found.id,
+            found.verdict.word(),
+            found.reason
+        ));
+    }
+}
+
+async fn write_result(worktree: &Path, result: &str) -> Result<(), String> {
+    plain_factory(worktree).await?;
+    write_new(worktree, RESULT_WRITING, result.as_bytes()).await?;
+    tokio::fs::rename(worktree.join(RESULT_WRITING), worktree.join(RESULT_PATH))
+        .await
+        .map_err(|error| format!("{RESULT_PATH} cannot be written: {error}"))
 }
 
 #[cfg(test)]
@@ -727,12 +795,17 @@ mod tests {
             &self,
             _workspace: WorkspaceId,
             files: Files,
-        ) -> BoxFuture<'static, Result<PathBuf, String>> {
+        ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
             self.prepared.fetch_add(1, Ordering::SeqCst);
             let worktree = self.worktree.clone();
             Box::pin(async move {
-                write_files(&worktree, &files).await?;
-                Ok(worktree)
+                match write_files(&worktree, &files).await {
+                    Ok(()) => Ok(worktree),
+                    Err(why) => Err(Unprepared {
+                        worktree: Some(worktree),
+                        why,
+                    }),
+                }
             })
         }
 
@@ -797,7 +870,7 @@ mod tests {
              for a in \"$@\"; do printf 'arg %s\\n' \"$a\" >> \"$here/gh.log\"; done\n\
              case \" $* \" in\n\
              *' --method POST '*)\n\
-               if [ -e \"$here/refuse\" ]; then echo \"HTTP 502: bad credentials $GH_TOKEN https://x:$GH_TOKEN@github.com\" >&2; exit 1; fi\n\
+               if [ -e \"$here/refuse\" ]; then if [ -e \"$here/lands\" ]; then cp \"$here/lands\" \"$here/comments\"; fi; echo \"HTTP 502: bad credentials $GH_TOKEN https://x:$GH_TOKEN@github.com\" >&2; exit 1; fi\n\
                echo 'https://github.com/rawphp/softfac/pull/12#issuecomment-1'; exit 0;;\n\
              *) cat \"$here/comments\" 2>/dev/null; exit 0;;\n\
              esac\n",
@@ -869,6 +942,15 @@ mod tests {
                 .map(|(login, url, body)| format!("{}\n", serde_json::json!([login, url, body])))
                 .collect();
             std::fs::write(self.tools.path().join("comments"), text).unwrap();
+        }
+
+        fn lands(&self, lines: &[(&str, &str, &str)]) {
+            self.comments(lines);
+            std::fs::rename(
+                self.tools.path().join("comments"),
+                self.tools.path().join("lands"),
+            )
+            .unwrap();
         }
 
         fn refuse(&self) {
@@ -1040,7 +1122,7 @@ mod tests {
 
             let result = rig.run(rig.start()).await;
 
-            assert_eq!(rig.gh_log(), "");
+            assert_eq!(rig.posts(), 0);
             assert_eq!(
                 result,
                 format!(
@@ -1176,7 +1258,7 @@ mod tests {
             let rig = rig(Script::EndsWith(wrong_both()));
             rig.refuse();
             let landed = rig.marked(&rig.repo.head, "9-1-a1");
-            rig.comments(&[
+            rig.lands(&[
                 ("someone-else", "https://github.com/x#1", &landed),
                 (
                     LOGIN,
@@ -1196,12 +1278,13 @@ mod tests {
             assert!(result.ends_with(&format!("comment {URL}\n")), "{result}");
             assert!(!result.contains("failed"), "{result}");
             let log = rig.gh_log();
-            assert_eq!(log.matches("\ncall ").count() + 1, 2, "{log}");
+            assert_eq!(log.matches("\ncall ").count() + 1, 3, "{log}");
+            assert_eq!(rig.posts(), 1);
             assert!(log.contains("arg --paginate"), "{log}");
         }
 
         #[tokio::test]
-        async fn the_token_reaches_only_the_post_and_the_comment_read_and_nothing_written() {
+        async fn the_token_reaches_only_the_comment_reads_and_the_post_and_nothing_written() {
             let logged = crate::test_log::Logged::everywhere();
             let rig = rig(Script::EndsWith(wrong_both()));
             rig.refuse();
@@ -1213,7 +1296,7 @@ mod tests {
 
             let log = rig.gh_log();
             let calls: Vec<&str> = log.lines().filter(|l| l.starts_with("call ")).collect();
-            assert_eq!(calls.len(), 2, "{log}");
+            assert_eq!(calls.len(), 3, "{log}");
             for call in calls {
                 assert_eq!(
                     call,
@@ -1260,6 +1343,183 @@ mod tests {
             assert!(!rig.rulings.has(WS, "9-1-a1", &rig.repo.head));
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert_eq!(rig.posts(), 0);
+        }
+
+        #[tokio::test]
+        async fn a_factory_folder_the_head_links_elsewhere_is_never_written_through() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("arbiter-result.txt"), "keep").unwrap();
+            std::os::unix::fs::symlink(outside.path(), rig.repo.path.join(".factory")).unwrap();
+
+            rig.run(rig.start()).await;
+
+            let left: Vec<String> = std::fs::read_dir(outside.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(left, vec!["arbiter-result.txt".to_owned()]);
+            assert_eq!(
+                std::fs::read_to_string(outside.path().join("arbiter-result.txt")).unwrap(),
+                "keep"
+            );
+            assert_eq!(rig.host.starts(), 0);
+            assert_eq!(rig.gh_log(), "");
+        }
+
+        #[tokio::test]
+        async fn files_the_head_links_out_of_the_worktree_are_replaced_and_their_targets_kept() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();
+            for path in [PATCH_PATH, BODY_PATH, RESULT_PATH, RESULT_WRITING] {
+                let target = outside.path().join(Path::new(path).file_name().unwrap());
+                std::fs::write(&target, "keep").unwrap();
+                std::os::unix::fs::symlink(&target, rig.repo.path.join(path)).unwrap();
+            }
+
+            let result = rig.run(rig.start()).await;
+
+            for entry in std::fs::read_dir(outside.path()).unwrap() {
+                let entry = entry.unwrap().path();
+                assert_eq!(
+                    std::fs::read_to_string(&entry).unwrap(),
+                    "keep",
+                    "{entry:?}"
+                );
+            }
+            for path in [PATCH_PATH, BODY_PATH, RESULT_PATH] {
+                let kind = std::fs::symlink_metadata(rig.repo.path.join(path))
+                    .unwrap()
+                    .file_type();
+                assert!(kind.is_file(), "{path}");
+            }
+            assert!(rig.file(PATCH_PATH).contains("+fn b() {}"));
+            assert!(
+                result.starts_with(&format!("head {}\n", rig.repo.head)),
+                "{result}"
+            );
+        }
+
+        #[tokio::test]
+        async fn files_that_cannot_be_written_leave_that_failure_for_the_head() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+
+            let result = rig
+                .run(RulingStart {
+                    base: "0".repeat(40),
+                    ..rig.start()
+                })
+                .await;
+
+            assert_eq!(
+                result,
+                format!("head {}\nfailed files-not-written\n", rig.repo.head)
+            );
+            assert_eq!(rig.host.starts(), 0);
+            assert_eq!(rig.gh_log(), "");
+        }
+
+        #[tokio::test]
+        async fn an_earlier_result_naming_the_head_is_gone_once_the_patch_is_written() {
+            let rig = rig(Script::RunsOn);
+            std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();
+            let earlier = format!(
+                "head {}\nruling f1 wrong: b is used by a\ncomment {URL}\n",
+                rig.repo.head
+            );
+            std::fs::write(rig.repo.path.join(RESULT_PATH), &earlier).unwrap();
+            std::fs::write(rig.repo.path.join(RESULT_WRITING), &earlier).unwrap();
+
+            rig.rulings.begin(
+                WS,
+                RulingStart {
+                    run: "9-1-a2".into(),
+                    ..rig.start()
+                },
+            );
+            for _ in 0..2000 {
+                if rig.host.starts() > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+
+            assert_eq!(rig.host.starts(), 1);
+            assert!(rig.file(PATCH_PATH).contains("+fn b() {}"));
+            assert!(!rig.repo.path.join(RESULT_PATH).exists());
+            assert!(!rig.repo.path.join(RESULT_WRITING).exists());
+            assert!(rig.rulings.running(WS, &rig.repo.head));
+            rig.rulings.stop(WS);
+        }
+
+        #[tokio::test]
+        async fn a_start_for_another_run_stops_the_running_ruling_so_only_the_new_one_posts() {
+            let mut rig = rig(Script::RunsOn);
+            rig.rulings.limit = Duration::from_millis(300);
+            rig.rulings.begin(WS, rig.start());
+            for _ in 0..2000 {
+                if rig.host.starts() > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(rig.host.starts(), 1);
+
+            rig.rulings.begin(
+                WS,
+                RulingStart {
+                    run: "9-1-a2".into(),
+                    ..rig.start()
+                },
+            );
+
+            assert!(!rig.rulings.has(WS, "9-1-a1", &rig.repo.head));
+            assert!(rig.rulings.has(WS, "9-1-a2", &rig.repo.head));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(
+                rig.file(RESULT_PATH),
+                format!("head {}\nfailed timed-out\n", rig.repo.head)
+            );
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_marked_comment_already_on_the_pull_request_is_recorded_and_nothing_is_posted_again()
+         {
+            let rig = rig(Script::EndsWith(one_stands()));
+            rig.comments(&[
+                (
+                    LOGIN,
+                    "https://github.com/x#3",
+                    &rig.marked(&rig.repo.head, "9-1-a2"),
+                ),
+                (
+                    "someone-else",
+                    "https://github.com/x#1",
+                    &rig.marked(&rig.repo.head, "9-1-a1"),
+                ),
+                (
+                    "Foundry-Arbiter",
+                    URL,
+                    &rig.marked(&rig.repo.head, "9-1-a1"),
+                ),
+            ]);
+
+            let result = rig.run(rig.start()).await;
+
+            assert_eq!(
+                result,
+                format!(
+                    "head {}\nruling f1 wrong: b is used by a\nruling f6 wrong: a is tested in t.rs\ncomment {URL}\n",
+                    rig.repo.head
+                )
+            );
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(rig.host.starts(), 0);
+            let log = rig.gh_log();
+            assert!(log.contains("arg --paginate"), "{log}");
         }
 
         #[test]
