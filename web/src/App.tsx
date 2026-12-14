@@ -36,7 +36,7 @@ import { MachinesRoute, SettingsRoute, Shell } from "./pages";
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
 function Layout() {
-  const { sent, state, link, memory, remembering, stale, here, machines } = useFleetView();
+  const { sent, state, link, memory, remembering, stale, here, machines, now } = useFleetView();
   const { terminalId } = useParams({ strict: false });
   const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
@@ -60,7 +60,7 @@ function Layout() {
     : located.session
       ? { kind: "session", id: located.session, name: located.name, title: located.title, glyph: located.glyph, label: located.label, workspace: located.workspace.id }
       : { kind: "shell", name: located.name };
-  const { attached, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located });
+  const { attached, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located, now });
   const landRef = useRef(land);
   useEffect(() => {
     landRef.current = land;

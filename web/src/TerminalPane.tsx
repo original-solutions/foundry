@@ -11,7 +11,9 @@ import { FindBar } from "./FindBar";
 import { DropOverlay, SendingChip } from "./Handoff";
 import { KeyBar } from "./KeyBar";
 import { NextSteps } from "./NextSteps";
-import type { Glyph } from "./labels";
+import { useFleetView } from "./FleetView";
+import { settledTerminal, type SettledSession } from "./fleet";
+import { sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
@@ -25,22 +27,7 @@ const FLOW_ROW_PX = 18;
 const FLOW_MAX_ROWS = 12;
 const sizedByPeek = new Set<string>();
 
-export const TerminalPane = memo(function TerminalPane({
-  id,
-  running,
-  active = true,
-  name,
-  command = false,
-  glyph,
-  finding = 0,
-  onFindClose = () => {},
-  here = false,
-  workspace,
-  changesOf,
-  onFile,
-  look,
-  readOnly = false,
-}: {
+type PaneProps = {
   id: string;
   running: boolean | undefined;
   active?: boolean;
@@ -55,7 +42,43 @@ export const TerminalPane = memo(function TerminalPane({
   onFile?: (path: string) => void;
   look?: "flow";
   readOnly?: boolean;
-}) {
+};
+
+export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
+  const { state, now } = useFleetView();
+  const settled = settledTerminal(state.records, props.id, now);
+  if (settled) return <SettledPane session={settled} flow={props.look === "flow"} />;
+  return <LivePane {...props} />;
+});
+
+function SettledPane({ session, flow }: { session: SettledSession; flow: boolean }) {
+  return (
+    <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-black"}>
+      <div className="m-auto flex max-w-md flex-col gap-1 p-6 text-center">
+        <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
+        <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
+        {sessionEnded(session.state) && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>Ended.</p>}
+      </div>
+    </div>
+  );
+}
+
+const LivePane = memo(function LivePane({
+  id,
+  running,
+  active = true,
+  name,
+  command = false,
+  glyph,
+  finding = 0,
+  onFindClose = () => {},
+  here = false,
+  workspace,
+  changesOf,
+  onFile,
+  look,
+  readOnly = false,
+}: PaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const shown = useRef<{ term: Terminal; size: () => void; send: () => void } | null>(null);
   const flow = look === "flow";
