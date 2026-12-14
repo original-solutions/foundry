@@ -3291,7 +3291,7 @@ mod tests {
     }
 
     mod fresh_sign_in_round_three {
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         use super::fresh_sign_in_of_a_removed_identity::kept_removed;
         use super::re_add_off_the_lock::{stalls, unchecked};
@@ -3525,6 +3525,44 @@ mod tests {
             assert_eq!(records.len(), 1, "{records:?}");
             assert!(!records[0].removed);
             assert_eq!(records[0].id, first);
+        }
+
+        struct Counted {
+            coordinator: Arc<Coordinator>,
+            un_removes: AtomicUsize,
+        }
+
+        impl Orders for Counted {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
+                        self.un_removes.fetch_add(1, Ordering::SeqCst);
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_whose_removed_record_cannot_be_written_stops_before_its_un_remove()
+        {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let counted = Arc::new(Counted {
+                coordinator: rig.coordinator.clone(),
+                un_removes: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = counted.clone();
+            rig.rebuilt(orders, quick());
+            rig.store.lock().unwrap().fail(Op::ApplyFactory, 1);
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+            assert!(rig.records().is_empty());
+            assert!(!rig.accounts().join(new.to_string()).exists());
+            assert_eq!(counted.un_removes.load(Ordering::SeqCst), 0);
         }
 
         #[tokio::test]
