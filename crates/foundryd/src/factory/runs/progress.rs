@@ -7108,6 +7108,86 @@ mod tests {
             assert_eq!(seen.pass.map(|pass| pass.attempt), Some(2));
         }
 
+        fn reopened_again(ms: u64) -> Vec<Line> {
+            vec![
+                sent_back(ms, 2),
+                requested(ms + 1, 2),
+                saved(ms + 2, 2),
+                step(ms + 3, &format!("ruling-gate-requested 3 3 {HEAD} {VPS} 2")),
+                passed(ms + 4, 3),
+            ]
+        }
+
+        #[test]
+        fn a_second_ruling_takes_the_lines_and_base_of_the_attempt_that_was_gated() {
+            let seen = seen_of(&plus(
+                &building(),
+                [
+                    vec![
+                        checkout(MINUTE, 1, BASE),
+                        command(2 * MINUTE, 1, "cargo test"),
+                        passed(4 * MINUTE, 1),
+                        green(5 * MINUTE, 1),
+                        sent_back(6 * MINUTE, 1),
+                    ],
+                    reopened(7 * MINUTE),
+                    reopened_again(9 * MINUTE),
+                ]
+                .concat(),
+            ));
+            assert_eq!(
+                seen.pass,
+                Some(PassRecord {
+                    attempt: 3,
+                    sha: HEAD.into(),
+                    base_sha: BASE.into(),
+                    at_ms: 9 * MINUTE + 4,
+                    lines: vec![CommandLine {
+                        attempt: 1,
+                        command: "cargo test".into(),
+                        exit_code: 0,
+                        duration_ms: 5,
+                    }],
+                    count: 1,
+                })
+            );
+            assert_eq!(seen.checks_passed, None);
+            assert!(seen.checks_passed_read.is_empty());
+            assert!(seen.passed_attempts.contains(&3));
+        }
+
+        #[test]
+        fn a_second_ruling_takes_the_green_read_of_the_attempt_gated_in_ci() {
+            let seen = seen_of(&plus(
+                &building(),
+                [
+                    vec![
+                        step(MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main")),
+                        passed(2 * MINUTE, 1),
+                        green(2 * MINUTE + 1, 1),
+                        sent_back(6 * MINUTE, 1),
+                    ],
+                    reopened(7 * MINUTE),
+                    reopened_again(9 * MINUTE),
+                ]
+                .concat(),
+            ));
+            let pass = seen.pass.expect("a pass");
+            assert_eq!(pass.attempt, 3);
+            assert!(pass.lines.is_empty());
+            assert_eq!(pass.base_sha, "");
+            assert_eq!(seen.checks_passed.as_deref(), Some(HEAD));
+            assert_eq!(
+                seen.checks_passed_read,
+                [CheckStatus {
+                    name: "gate".into(),
+                    state: CheckState::Passed,
+                    conclusion: "success".into(),
+                    url: Some(CHECK_URL.into()),
+                }]
+            );
+        }
+
         #[test]
         fn a_pass_from_an_attempt_gated_locally_takes_no_read() {
             let seen = seen_of(&plus(
