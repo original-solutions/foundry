@@ -190,7 +190,7 @@ A workspace on this machine or on any online machine gets the new entries, and F
 
 End and clear work for a terminal on any machine Foundry can reach. This machine's daemon passes the request to the machine that runs the terminal. If that machine is offline, a refused End says so in its dialog, and a refused Clear in a line at the foot of the screen. Archive works for a workspace on any machine Foundry can reach, and the request goes to the machine that owns it.
 
-- **End** stops a terminal that still runs. Foundry asks first and says what is lost: a turn in progress stops where it is, or Claude closes without your answer. The workspace, its worktree and its branch stay, until you archive the workspace or Foundry [archives it once its pull request is merged](#what-foundry-tidies-by-itself). It is in the terminal's menu.
+- **End** stops a terminal that still runs. Foundry asks first and says what is lost: a turn in progress stops where it is, or Claude closes without your answer. The workspace, its worktree and its branch stay, until you archive the workspace or Foundry [archives it by itself](#what-foundry-tidies-by-itself): an hour after its pull request is merged, or, for a workspace with no session left in it, after a quiet day. It is in the terminal's menu.
 - **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu.
 - **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, which a card on the Flow board and the jump palette also open. When nothing in the workspace runs and no live factory run builds in it, it archives at once. Otherwise Foundry asks first. See [Archive a workspace](#archive-a-workspace) for when it still asks.
 
@@ -217,6 +217,7 @@ The machine still holds the archive up while a factory session runs in the works
 Every 10 minutes each machine looks at its own workspaces, apart from the factory's. A workspace is quiet while nothing runs in it but idle sessions. A shell, a working session or one that needs you makes it busy. So does an idle session that may still have work to do: its last turn left a dev server or another job running in the background, set up a check for later or ended on an error, or it has not finished a turn since it started or since Foundry was updated to do this. Each new turn or shell starts the count again.
 
 - **Quiet for an hour with its pull request merged:** the workspace is archived without asking. Its idle sessions are closed and its branch is kept. Uncommitted or unpushed work keeps the workspace, and so does any commit made after the pull request's last one, or another branch checked out in it. A file git ignores, such as a `.env` or a local database, keeps it too. Archive such a workspace yourself when you no longer need the file. What is inside these ignored folders does not keep it, wherever they are in the worktree, and goes with it: `node_modules`, `vendor`, `target`, `dist`, `build`, `.next`, `test-results`, `playwright-report`, and any folder its tool marked as a cache, except a Python virtualenv, which keeps the workspace. Do not keep a `.env` or a database in one of them.
+- **Quiet for 24 hours with no session in it and no pull request open:** the workspace is archived without asking, and its branch is kept. This is a workspace with no terminals, or whose terminals are shells that have all ended; a workspace with a session in it, even an ended one, waits for its pull request to merge, or for you. Its branch must be the one checked out, with an upstream on GitHub and no commit that is not there. Uncommitted work keeps the workspace, and so does a file git ignores, as above. If Foundry cannot tell whether the branch has a pull request, it keeps the workspace.
 - **Quiet for 12 hours:** its build caches are deleted, whatever its pull request says. These are the folders at the top of the worktree that git ignores and that the build tool marked as a cache, such as Cargo's `target/`. The next build makes them again and takes longer. Python virtualenvs are kept.
 
 ## On a phone
@@ -257,7 +258,7 @@ Press `?` outside a text field or the terminal, or **Keyboard shortcuts** in the
 | | `Esc` | Drop the comment being written |
 | A name being edited | `Enter` | Save it; an empty session name clears it |
 | | `Esc` | Put the name back |
-| A reply box, on a card or a toast | `Enter` | Send the reply |
-| | `Esc` | Close the box; on a toast, dismiss it |
+| A reply box on a toast | `Enter` | Send the reply |
+| | `Esc` | Dismiss the toast |
 
 The task box keys, `Cmd+Enter` to start and `Esc` to leave the Flow board's empty task line, are in [Getting started](getting-started.md). The keys for the Flow board are in [Using the keyboard](board.md#using-the-keyboard), and the jump palette's in [Jump to anything](board.md#jump-to-anything).
