@@ -291,9 +291,10 @@ describe("flow card manual pull request", () => {
 
   it("draws a manual card's pull request link with the same markup as a run card's", () => {
     const url = "https://github.com/o/r/pull/77";
-    const run = within(show(runCard(liveRun({ title: "Fix login", pr_url: url }), "merge", { prUrl: url }))).getByRole("link", { name: "PR #77" });
-    const own = within(show(manual({ prUrl: url }))).getByRole("link", { name: "PR #77" });
-    expect(own.outerHTML).toBe(run.outerHTML);
+    const run = within(show(runCard(liveRun({ title: "Fix login", pr_url: url }), "merge", { prUrl: url }))).getByRole("link", { name: "PR #77" }).outerHTML;
+    cleanup();
+    const own = within(show(manual({ prUrl: url }))).getByRole("link", { name: "PR #77" }).outerHTML;
+    expect(own).toBe(run);
   });
 
   it("shows no pull request link on a manual card with no pull request", () => {
