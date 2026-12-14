@@ -633,7 +633,18 @@ mod tests {
         #[test]
         fn an_arbiter_session_needs_the_protocol_after_accounts_and_this_build_speaks_it() {
             assert_eq!(ARBITER_SINCE, ACCOUNTS_SINCE + 1);
-            assert_eq!(PROTOCOL, ARBITER_SINCE);
+            const { assert!(PROTOCOL >= ARBITER_SINCE) };
+        }
+    }
+
+    mod re_adds {
+        use super::super::*;
+
+        #[test]
+        fn a_conditional_re_removal_needs_the_protocol_after_the_arbiter_and_this_build_speaks_it()
+        {
+            assert_eq!(RE_ADDS_SINCE, ARBITER_SINCE + 1);
+            assert_eq!(PROTOCOL, RE_ADDS_SINCE);
         }
     }
 

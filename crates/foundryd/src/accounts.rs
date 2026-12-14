@@ -2632,6 +2632,66 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_order_keeper_does_not_remove_an_identity_re_added_since_before_its_record_arrives()
+         {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            rig.coordinator
+                .edit(Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity("a@example.com"),
+                    removed: false,
+                    re_add: Some(foundry_proto::settings::ReAddId::random()),
+                })
+                .await
+                .unwrap();
+            opened(&mut rig);
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper clears what it owed", || {
+                !re_removal(&rig, old).exists()
+            })
+            .await;
+            keeper.abort();
+
+            assert!(rig.removed().is_empty());
+            assert!(rig.records().iter().all(|record| record.removed));
+        }
+
+        #[tokio::test]
+        async fn an_owed_re_removal_an_older_coordinator_answers_older_stays_owed() {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            let older = Arc::new(NotYetUpgraded {
+                coordinator: rig.coordinator.clone(),
+                upgraded: AtomicBool::new(false),
+                tries: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = older.clone();
+            rig.rebuilt(orders, quick());
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper meets the older coordinator twice", || {
+                older.tries.load(Ordering::SeqCst) >= 2
+            })
+            .await;
+            assert!(re_removal(&rig, old).exists());
+            assert!(rig.removed().is_empty());
+
+            older.upgraded.store(true, Ordering::SeqCst);
+            until(
+                "the keeper puts the identity back in the removed set",
+                || rig.removed() == vec![identity("a@example.com")],
+            )
+            .await;
+            until("the keeper clears what it sent", || {
+                !re_removal(&rig, old).exists()
+            })
+            .await;
+            keeper.abort();
+        }
+
+        #[tokio::test]
         async fn a_re_add_that_failed_can_be_signed_in_again_and_brings_back_the_kept_record() {
             let rig = Rig::new();
             let old = removed_here(&rig, "a@example.com").await;

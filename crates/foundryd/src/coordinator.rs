@@ -10583,6 +10583,7 @@ mod tests {
                 provider: CLAUDE,
                 identity: who(n),
                 removed,
+                re_add: None,
             }
         }
 
@@ -10812,6 +10813,7 @@ mod tests {
                     provider: unknown,
                     identity: who(1),
                     removed: true,
+                    re_add: None,
                 },
                 Edit::SetAccountDefaults {
                     defaults: SessionDefaults {
@@ -11313,6 +11315,156 @@ mod tests {
                 assert_eq!(after, left);
                 assert_eq!(after.removed, set_of(&[1]));
                 assert_eq!(after.disabled, set_of(&[2]));
+            }
+        }
+
+        mod re_added_since {
+            use foundry_proto::messages::RE_ADDS_SINCE;
+            use foundry_proto::settings::ReAddId;
+
+            use super::*;
+
+            fn un_remove(n: u8, re_add: ReAddId) -> Edit {
+                Edit::RemoveAccount {
+                    provider: CLAUDE,
+                    identity: who(n),
+                    removed: false,
+                    re_add: Some(re_add),
+                }
+            }
+
+            fn re_remove(n: u8, re_add: ReAddId) -> Edit {
+                Edit::RemoveAccount {
+                    provider: CLAUDE,
+                    identity: who(n),
+                    removed: true,
+                    re_add: Some(re_add),
+                }
+            }
+
+            fn removed_of(held: &SharedSettings) -> BTreeSet<IdentityKey> {
+                held.accounts
+                    .providers
+                    .get(&CLAUDE)
+                    .map(|held| held.removed.clone())
+                    .unwrap_or_default()
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_leaves_an_identity_another_machine_re_added_since() {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert!(removed_of(&coordinator.held().await.unwrap()).is_empty());
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_an_identity_nobody_re_added_since() {
+                let (_dir, coordinator) = alone();
+                let b = ReAddId::random();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn an_un_remove_without_an_id_counts_as_a_re_add() {
+                let (_dir, coordinator) = alone();
+                let b = ReAddId::random();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(remove(1, false)).await.unwrap();
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert!(removed_of(&coordinator.held().await.unwrap()).is_empty());
+            }
+
+            #[tokio::test]
+            async fn a_remove_made_after_the_re_add_stands_and_the_owed_re_removal_changes_nothing()
+            {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+
+                coordinator.edit(remove(1, true)).await.unwrap();
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn a_re_removal_with_an_id_needs_an_acting_machine_that_speaks_re_adds() {
+                let (_dir, coordinator) = alone();
+                let b = ReAddId::random();
+                lock(&coordinator.speaks).insert(id(B), RE_ADDS_SINCE - 1);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &re_remove(1, b), Default::default()),
+                    Some(RE_ADDS_SINCE - 1)
+                );
+                assert_eq!(
+                    coordinator.uncarried(id(B), &un_remove(1, b), Default::default()),
+                    None
+                );
+                assert_eq!(
+                    coordinator.uncarried(id(B), &remove(1, true), Default::default()),
+                    None
+                );
+                lock(&coordinator.speaks).insert(id(B), RE_ADDS_SINCE);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &re_remove(1, b), Default::default()),
+                    None
+                );
+            }
+
+            #[tokio::test]
+            async fn a_copy_from_a_machine_below_re_adds_keeps_the_re_adds_this_machine_holds() {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+                let held = coordinator.held().await.unwrap();
+                assert!(!held.accounts.providers[&CLAUDE].returned.is_empty());
+
+                let copy = held.for_protocol(RE_ADDS_SINCE - 1);
+                assert!(
+                    copy.accounts
+                        .providers
+                        .get(&CLAUDE)
+                        .is_none_or(|held| held.returned.is_empty())
+                );
+                assert_eq!(with_copy(&held, RE_ADDS_SINCE - 1, copy), held);
+            }
+
+            #[tokio::test]
+            async fn a_merge_keeps_the_later_re_add_of_an_identity() {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                let earlier = coordinator.held().await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+                let later = coordinator.held().await.unwrap();
+
+                for out in [merge(&earlier, &later), merge(&later, &earlier)] {
+                    assert_eq!(
+                        out.accounts.providers[&CLAUDE].returned[&who(1)].re_add,
+                        Some(c)
+                    );
+                }
             }
         }
     }
