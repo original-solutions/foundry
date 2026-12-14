@@ -1,4 +1,5 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import type { AccountRecord } from "./generated/wire";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { atBuildingStep, gateWorkspace, inReview, issueUrl, runParts, runWorkspace } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
@@ -15,6 +16,7 @@ export interface FleetState {
   acting?: string;
   hostSessions?: HostSession[];
   hostWorkspaces?: ManualWorkspace[];
+  accounts?: AccountRecord[];
 }
 
 export const emptyState: FleetState = {
@@ -55,6 +57,7 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         capabilities: message.capabilities ?? {},
         status: message.status,
         acting: message.acting,
+        accounts: message.accounts,
       };
     case "held":
       return { ...state, held: { ...state.held, [message.machine]: message.held } };
@@ -170,6 +173,66 @@ function endedOf(s: { model: string; state: SessionState; since?: number | null 
   return s ? { ended: { model: s.model, state: s.state, ...(s.since == null ? {} : { since: s.since }) } } : {};
 }
 
+export const SETTLED_FOR = 7 * 24 * 60 * 60 * 1000;
+
+export interface SettledSession {
+  id: string;
+  terminal: string;
+  model: string;
+  name: string;
+  workspace: string;
+  state: SessionState;
+  since?: number;
+}
+
+export type SettledRecord = SettledSession & { owner: string; version: number };
+
+export const settledUntil = (session: Pick<SettledSession, "state" | "since">): number | undefined =>
+  sessionEnded(session.state) && session.since !== undefined ? session.since + SETTLED_FOR : undefined;
+
+const settledCache = new WeakMap<AnyRecord[], SettledRecord[]>();
+
+function allSettled(records: AnyRecord[]): SettledRecord[] {
+  const cached = settledCache.get(records);
+  if (cached) return cached;
+  const closed = new Set<string>();
+  const workspaceNames = new Map<string, string>();
+  for (const r of records) {
+    if (r.kind === "terminal" && r.deleted) closed.add(r.body.id);
+    if (r.kind === "workspace") workspaceNames.set(r.body.id, r.body.name);
+  }
+  const found: SettledRecord[] = [];
+  for (const r of records) {
+    if (r.kind !== "session" || r.deleted || !r.body.conversation || !closed.has(r.body.terminal)) continue;
+    const workspace = workspaceNames.get(r.body.workspace) ?? r.body.workspace;
+    found.push({
+      id: r.body.id,
+      terminal: r.body.terminal,
+      model: r.body.model,
+      name: r.body.name || workspace,
+      workspace,
+      state: r.body.state,
+      ...(r.body.since == null ? {} : { since: r.body.since }),
+      owner: r.owner,
+      version: r.version,
+    });
+  }
+  settledCache.set(records, found);
+  return found;
+}
+
+export function settledSessions(records: AnyRecord[], now: number): SettledRecord[] {
+  return allSettled(records).filter((s) => {
+    const until = settledUntil(s);
+    return until === undefined || now < until;
+  });
+}
+
+const settledView = ({ id, terminal, model, name, workspace, state, since }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, state, ...(since === undefined ? {} : { since }) });
+
+export const settledTerminal = (records: AnyRecord[], terminal: string, now: number): SettledSession | undefined =>
+  settledSessions(records, now).find((s) => s.terminal === terminal);
+
 export interface WorkspaceView {
   id: string;
   name: string;
@@ -194,6 +257,7 @@ export interface MachineView {
   status: MachineStatus;
   sample: SampleFacts | null;
   workspaces: WorkspaceView[];
+  settled?: SettledSession[];
 }
 
 export type SampleFacts = Pick<MachineSample, "version" | "update_ready" | "update_refused">;
@@ -255,7 +319,7 @@ export function fleet(
   briefs: Briefs = {},
   online?: string[],
   here?: string,
-  daemon: { status?: Record<string, MachineStatus>; acting?: string } = {},
+  daemon: { status?: Record<string, MachineStatus>; acting?: string; now?: number } = {},
 ): MachineView[] {
   const machineNames = new Map<string, string>();
   const machineAddresses = new Map<string, string>();
@@ -272,7 +336,7 @@ export function fleet(
   const samplesByOwner = new Map<string, HeldSample>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
-  const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; version: number }[] = [];
+  const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; version: number }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
   const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string }[]>();
 
@@ -326,6 +390,7 @@ export function fleet(
   const endedIn = new Map<string, (typeof liveSessions)[number]>();
   for (const s of liveSessions) {
     if (closed.has(s.terminal)) {
+      if (s.conversation) continue;
       const newest = endedIn.get(s.workspace);
       if (!newest || s.version > newest.version) endedIn.set(s.workspace, s);
       continue;
@@ -361,6 +426,15 @@ export function fleet(
   const others = [...otherSet].sort();
   const ranks = new Map(coordinatorOrder(settings.priority, listed).map((id, i) => [id, i]));
   const acting = daemon.acting ?? (online ? actingMachine(settings.priority, online) : undefined);
+  const shown = (id: string) => !(settings.machines.length > 0 && !machineNames.has(id) && id !== here);
+  const now = daemon.now ?? Date.now();
+  const settledBy = new Map<string, SettledRecord[]>();
+  for (const s of settledSessions(records, now)) {
+    if (!sessionEnded(s.state)) continue;
+    const list = settledBy.get(s.owner) ?? [];
+    list.push(s);
+    settledBy.set(s.owner, list);
+  }
   return [...listed, ...others].map((id) => ({
     id,
     name: machineNames.get(id) ?? shortId(id),
@@ -371,7 +445,8 @@ export function fleet(
     acting: acting === undefined ? undefined : id === acting,
     status: daemon.status?.[id] ?? (onlineSet ? (onlineSet.has(id) ? "online" : "offline") : "unknown"),
     sample: sampleOf(id),
-    workspaces: (settings.machines.length > 0 && !machineNames.has(id) && id !== here ? [] : (workspacesByOwner.get(id) ?? [])).map((w) => {
+    settled: (shown(id) ? (settledBy.get(id) ?? []) : []).sort((a, b) => b.version - a.version).map(settledView),
+    workspaces: (shown(id) ? (workspacesByOwner.get(id) ?? []) : []).map((w) => {
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);
       const sessionNames = numbered(mine.map((s) => s.model));
       const shells = byOpening(shellsOf.get(w.id) ?? [], (t) => t.id);

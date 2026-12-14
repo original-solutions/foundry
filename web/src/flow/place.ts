@@ -1,7 +1,7 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import { atBuildingStep, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
-import { gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
+import { type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
@@ -36,6 +36,8 @@ export interface FlowWorkspace {
   machine?: MachineView;
 }
 
+export type FlowEnded = EndedSession & { workspace: string };
+
 export interface FlowCard {
   key: string;
   kind: "run" | "manual" | "alert" | "ready";
@@ -49,6 +51,7 @@ export interface FlowCard {
   run?: FlowRun;
   workspaces: FlowWorkspace[];
   terminals: FlowTerminal[];
+  ended?: FlowEnded;
   lead?: FlowTerminal;
   items: AttentionItem[];
   feedbackWaiting: boolean;
@@ -112,6 +115,18 @@ function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versio
   return [...byVersion(sessions, versions, (t) => (t.kind === "session" ? t.session : t.terminal)), ...byVersion(shells, versions, (t) => t.terminal)];
 }
 
+export function newestGate(workspaces: FlowWorkspace[]): FlowWorkspace | undefined {
+  return workspaces.reduce<{ at: FlowWorkspace; gate: number } | undefined>((best, at) => {
+    const gate = gateWorkspace(at.workspace.name)?.gate;
+    return gate === undefined || (best !== undefined && best.gate >= gate) ? best : { at, gate };
+  }, undefined)?.at;
+}
+
+function endedGate(workspaces: FlowWorkspace[]): { ended?: FlowEnded } {
+  const gate = newestGate(workspaces)?.workspace;
+  return gate?.ended === undefined || gate.sessions.length > 0 ? {} : { ended: { ...gate.ended, workspace: gate.id } };
+}
+
 function relayTerminal(session: HostSession, machines: MachineView[]): FlowTerminal {
   const machine = relayOwner(session, machines);
   return { kind: "session", terminal: session.session, session: session.session, state: relayState(session, machines), machine, workspace: session.workspace, relay: true };
@@ -142,6 +157,7 @@ function runCards(input: FlowInput, hosts: HostSession[]): Draft[] {
         run,
         workspaces,
         terminals: terminalsOf(workspaces, relays, versions),
+        ...endedGate(workspaces),
         dead: live !== undefined && runDead(live, input.records, input.synced, input.onHost[status.project] ?? false),
         feedbackWaiting: status.feedback_waiting.some((f) => (f.run === null ? parts !== undefined && f.issue === parts.issue : f.run === id)),
         gating: live?.gating === true || unsaid,
@@ -239,12 +255,13 @@ function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSessio
 function placeOf(card: Draft, prs: FlowInput["prs"]): Column | undefined {
   const states = sessionsOf(card).map((t) => t.state);
   const read = card.kind === "manual" ? prs[card.key] : undefined;
-  const open = typeof read === "object" && read.pr?.state === "open";
+  const open = typeof read === "object" && read.pr?.state === "open" && read.pr.draft === false;
+  const shipped = typeof read === "object" && read.pr?.state === "merged" && read.pushed === true && read.unpushed === 0;
   if (card.kind === "alert" || card.kind === "ready") return card.kind === "alert" ? "need" : "next";
   if (card.items.length > 0) return "need";
   if (card.kind === "manual") {
     if (states.some((s) => NEEDING.includes(s))) return "need";
-    if (states.length > 0 && states.every((s) => QUIET.includes(s)) && !open) return "need";
+    if (states.length > 0 && states.every((s) => QUIET.includes(s)) && !open && !shipped) return "need";
     if (states.some((s) => ACTIVE.includes(s))) return "building";
     return open ? "merge" : undefined;
   }

@@ -6,12 +6,13 @@ import type { ReactNode } from "react";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { emptyState, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
-import type { HostSession, ManualWorkspace } from "./api";
+import type { AnyRecord, HostSession, ManualWorkspace } from "./api";
 import { nextSteps } from "./next";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
-import { expectFieldLook, FakeSocket, json, renderApp } from "./test-utils";
+import { terminal, workspace } from "./test-fixtures";
+import { expectFieldLook, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
   ops: [] as string[],
@@ -156,10 +157,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function Fleet({ children }: { children: ReactNode }) {
+  return withFleet(children);
+}
+
 function mount(id = "t1", { running, glyph, here = true }: { running: boolean | undefined; glyph?: Glyph; here?: boolean } = { running: true }) {
   const client = new QueryClient();
   const view = render(<TerminalPane id={id} running={running} name="opus" glyph={glyph} here={here} />, {
-    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    wrapper: ({ children }) => <Fleet><QueryClientProvider client={client}>{children}</QueryClientProvider></Fleet>,
   });
   return { socket: FakeSocket.last(), view };
 }
@@ -182,7 +187,7 @@ describe("TerminalPane taking the session's size back", () => {
 
   it("takes the session back at its own size when it is shown again after the board's peek sized it to 12 rows", () => {
     const client = new QueryClient();
-    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const wrapper = ({ children }: { children: ReactNode }) => <Fleet><QueryClientProvider client={client}>{children}</QueryClientProvider></Fleet>;
     const full = render(<TerminalPane id="p2" running name="opus" here active={false} />, { wrapper });
     const socket = FakeSocket.last();
     const fullTerm = screenOps.term;
@@ -563,9 +568,9 @@ describe("TerminalPane", () => {
       const quiet = { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false };
       vi.stubGlobal("fetch", vi.fn(async (url: string) => json(200, url === "/api/workspaces/w1/changes" ? dirty : quiet)));
       render(
-        <QueryClientProvider client={new QueryClient()}>
+        <Fleet><QueryClientProvider client={new QueryClient()}>
           <TerminalPane id="t1" running name="opus" glyph="ready" here workspace="w1" />
-        </QueryClientProvider>,
+        </QueryClientProvider></Fleet>,
       );
       const socket = FakeSocket.last();
       act(() => socket.open());
@@ -579,14 +584,14 @@ describe("TerminalPane", () => {
       vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("unexpected request"))));
       const client = new QueryClient();
       const { rerender } = render(
-        <QueryClientProvider client={client}>
+        <Fleet><QueryClientProvider client={client}>
           <TerminalPane id="t1" running name="opus" glyph="working" here workspace="w1" />
-        </QueryClientProvider>,
+        </QueryClientProvider></Fleet>,
       );
       rerender(
-        <QueryClientProvider client={client}>
+        <Fleet><QueryClientProvider client={client}>
           <TerminalPane id="t1" running name="opus" glyph="ready" here={false} workspace="w1" />
-        </QueryClientProvider>,
+        </QueryClientProvider></Fleet>,
       );
       expect(screen.queryByRole("group", { name: "Next for opus" })).toBeNull();
       expect(fetch).not.toHaveBeenCalled();
@@ -595,9 +600,9 @@ describe("TerminalPane", () => {
     describe("a gate workspace's terminal", () => {
       const boxFor = (name: string, command: boolean) => {
         const { unmount } = render(
-          <QueryClientProvider client={new QueryClient()}>
+          <Fleet><QueryClientProvider client={new QueryClient()}>
             <TerminalPane id="t1" running name={name} command={command} />
-          </QueryClientProvider>,
+          </QueryClientProvider></Fleet>,
         );
         const box = screen.getByRole("textbox", { name: `Message ${name}` });
         const look = [box.getAttribute("placeholder"), box.getAttribute("autocapitalize"), box.getAttribute("autocorrect"), box.getAttribute("spellcheck")];
@@ -772,9 +777,9 @@ describe("TerminalPane", () => {
       const fetch = vi.fn(async (url: string) => (url === "/api/workspaces/w1/changes" ? json(200, changes) : json(404, {})));
       vi.stubGlobal("fetch", fetch);
       render(
-        <QueryClientProvider client={new QueryClient()}>
+        <Fleet><QueryClientProvider client={new QueryClient()}>
           <TerminalPane id="t1" running name="opus" glyph="ready" here={here} changesOf="w1" onFile={onFile} />
-        </QueryClientProvider>,
+        </QueryClientProvider></Fleet>,
       );
       return { fetch, onFile };
     };
@@ -954,7 +959,7 @@ describe("TerminalPane in the Flow peek's look", () => {
   const peek = () => {
     const client = new QueryClient();
     const view = render(<TerminalPane id="t1" running={true} name="claude" here look="flow" />, {
-      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      wrapper: ({ children }) => <Fleet><QueryClientProvider client={client}>{children}</QueryClientProvider></Fleet>,
     });
     return { socket: FakeSocket.last(), view };
   };
@@ -1104,7 +1109,7 @@ describe("TerminalPane in the Flow peek's look", () => {
   it("sends nothing typed while read-only", () => {
     const client = new QueryClient();
     render(<TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly />, {
-      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      wrapper: ({ children }) => <Fleet><QueryClientProvider client={client}>{children}</QueryClientProvider></Fleet>,
     });
     const socket = FakeSocket.last();
     act(() => socket.open());
@@ -1117,9 +1122,9 @@ describe("TerminalPane in the Flow peek's look", () => {
   it("stops taking keys when it turns read-only while open, and takes them again after", () => {
     const client = new QueryClient();
     const pane = (readOnly: boolean) => (
-      <QueryClientProvider client={client}>
+      <Fleet><QueryClientProvider client={client}>
         <TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly={readOnly} />
-      </QueryClientProvider>
+      </QueryClientProvider></Fleet>
     );
     const view = render(pane(false));
     const socket = FakeSocket.last();
@@ -1140,7 +1145,7 @@ describe("TerminalPane in the Flow peek's look", () => {
     vi.stubGlobal("fetch", fetch);
     const client = new QueryClient();
     render(<TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly />, {
-      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      wrapper: ({ children }) => <Fleet><QueryClientProvider client={client}>{children}</QueryClientProvider></Fleet>,
     });
     act(() => FakeSocket.last().open());
     const list = [new File(["png"], "shot.png", { type: "image/png" })];
@@ -1153,5 +1158,81 @@ describe("TerminalPane in the Flow peek's look", () => {
     pane.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("TerminalPane of a settled session", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const talked = (state: "idle" | "failed" | "finished", since: number, extra: { name?: string; conversation?: string; deleted?: boolean } = {}): AnyRecord => ({
+    kind: "session",
+    owner: "me",
+    version: state === "idle" ? 1 : 3,
+    deleted: extra.deleted ?? false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: extra.name ?? null, since, conversation: extra.conversation ?? "c1" },
+  });
+  const space = (deleted = false) => workspace("me", "w1", "auth-fix", { deleted });
+  const closed = terminal("me", "t1", "w1", "running", { deleted: true, version: 2 });
+  const pane = (records: AnyRecord[], { now, look }: { now?: number; look?: "flow" } = {}) => {
+    const client = new QueryClient();
+    const state = { ...emptyState, synced: true, records };
+    return withFleet(
+      <QueryClientProvider client={client}>
+        <TerminalPane id="t1" running={false} name="opus" here look={look} />
+      </QueryClientProvider>,
+      { state, sent: state, ...(now === undefined ? {} : { now }) },
+    );
+  };
+
+  it("shows the workspace's name and the workspace in place of the terminal from the moment its terminal record is deleted, then Ended. once its state is", () => {
+    const { rerender } = render(pane([space(), closed, talked("idle", Date.now() - 8 * DAY)]));
+    const shown = screen.getByTestId("terminal-pane");
+    expect(within(shown).getByRole("heading", { name: "auth-fix" })).toBeTruthy();
+    expect(within(shown).getByText("auth-fix", { selector: "p" })).toBeTruthy();
+    expect(within(shown).queryByText("Ended.")).toBeNull();
+    expect(FakeSocket.all).toHaveLength(0);
+    rerender(pane([space(), closed, talked("failed", Date.now())]));
+    expect(within(screen.getByTestId("terminal-pane")).getByText("Ended.")).toBeTruthy();
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it("names a renamed session by its rename, and its archived workspace by the deleted record's name", () => {
+    render(pane([space(true), closed, talked("finished", Date.now() - DAY, { name: "login bug" })]));
+    const shown = screen.getByTestId("terminal-pane");
+    expect(within(shown).getByRole("heading", { name: "login bug" })).toBeTruthy();
+    expect(within(shown).getByText("auth-fix", { selector: "p" })).toBeTruthy();
+    expect(within(shown).getByText("Ended.")).toBeTruthy();
+  });
+
+  it("reads the fleet's clock to decide whether its 7 days have run out", () => {
+    const since = Date.now() - 8 * DAY;
+    render(pane([space(), closed, talked("failed", since)], { now: since + DAY }));
+    const shown = screen.getByTestId("terminal-pane");
+    expect(within(shown).getByRole("heading", { name: "auth-fix" })).toBeTruthy();
+    expect(within(shown).getByText("Ended.")).toBeTruthy();
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it("reads in the Flow look's terminal colours in the Flow peek, and in the neutral ones elsewhere", () => {
+    const records = [space(), closed, talked("failed", Date.now())];
+    const { unmount } = render(pane(records, { look: "flow" }));
+    expect(screen.getByRole("heading", { name: "auth-fix" }).className).toContain("text-(--flow-term-text)");
+    expect(screen.getByText("auth-fix", { selector: "p" }).className).toContain("text-(--flow-term-dim)");
+    expect(screen.getByText("Ended.").className).toContain("text-(--flow-term-dim)");
+    expect(screen.getByRole("heading", { name: "auth-fix" }).className).not.toContain("neutral");
+    unmount();
+    render(pane(records));
+    expect(screen.getByRole("heading", { name: "auth-fix" }).className).toContain("text-neutral-100");
+    expect(screen.getByText("Ended.").className).not.toContain("--flow");
+  });
+
+  it.each([
+    ["has expired", talked("failed", Date.now() - 7 * DAY)],
+    ["is deleted", talked("failed", Date.now(), { deleted: true })],
+    ["has no conversation", talked("failed", Date.now(), { conversation: "" })],
+  ])("shows the closed terminal as today when its session %s", (_, session) => {
+    render(pane([space(), closed, session]));
+    expect(screen.queryByRole("heading", { name: "auth-fix" })).toBeNull();
+    expect(screen.queryByText("Ended.")).toBeNull();
+    expect(FakeSocket.all).toHaveLength(1);
   });
 });

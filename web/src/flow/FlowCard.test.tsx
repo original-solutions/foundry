@@ -12,7 +12,7 @@ import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
 import { fakeDaemon, renderApp } from "../test-utils";
-import { FlowCard } from "./FlowCard";
+import { FlowCard, leadOf } from "./FlowCard";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
 const NOW = 1_800_000_000_000;
@@ -211,6 +211,50 @@ describe("flow card session rows", () => {
   });
 });
 
+describe("ended gate session row", () => {
+  const build = { workspace: view({ id: "w1", name: "fac/42-1" }), machine: studio };
+  const gate = { workspace: view({ id: "w9", name: "fac/42-1-g1" }), machine: studio };
+  const gating = liveRun({ step: "building", gating: true, holds_gate: true });
+  const ended = (state: SessionState, extra: Partial<NonNullable<Placed["ended"]>> = {}): Placed["ended"] => ({ workspace: "w9", state, model: "opus", since: NOW - 14 * MIN, ...extra });
+
+  it("shows the ended gate session as gate with its model, Ended in the idle colours and its age, after the sessions and before the shells", () => {
+    const card = show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [sessionRow("idle"), shellRow("exited", 0)], ended: ended("finished") }));
+    const [first, second, third] = rows(card);
+    expect(rows(card)).toHaveLength(3);
+    expect(within(first).getByText("claude")).toBeDefined();
+    expect(within(second).getByText("gate").className).toContain("text-(--flow-text)");
+    expect(within(second).getByText("opus").className).toContain("@max-[200px]:hidden");
+    expect(within(second).getByText("Ended").className).toContain("text-(--flow-muted)");
+    expect(dot(second).className).toContain("bg-(--flow-dim)");
+    expect(within(second).getByText("14m")).toBeDefined();
+    expect(within(third).getByText("shell")).toBeDefined();
+  });
+
+  it("shows a failed one as Failed in the error colours", () => {
+    const row = rows(show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [sessionRow("idle")], ended: ended("failed") })))[1];
+    expect(within(row).getByText("gate")).toBeDefined();
+    expect(within(row).getByText("Failed").className).toContain("text-(--flow-err)");
+    expect(dot(row).className).toContain("bg-(--flow-err)");
+  });
+
+  it("shows no age when the ended session has no since", () => {
+    const row = rows(show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [sessionRow("idle")], ended: ended("finished", { since: undefined }) })))[1];
+    expect(within(row).getByText("Ended")).toBeDefined();
+    expect(row.textContent).not.toMatch(/\d+m/);
+  });
+
+  it("shows the row on a card with no terminal rows", () => {
+    const card = show(runCard(gating, "gate", { workspaces: [build, gate], terminals: [], ended: ended("finished") }));
+    expect(rows(card)).toHaveLength(1);
+    expect(within(rows(card)[0]).getByText("gate")).toBeDefined();
+  });
+
+  it("is never the card's lead terminal", () => {
+    expect(leadOf(runCard(gating, "gate", { workspaces: [build, gate], terminals: [], ended: ended("finished") }))).toBeUndefined();
+    expect(leadOf(runCard(gating, "gate", { workspaces: [build, gate], terminals: [shellRow("exited")], ended: ended("finished") }))).toBe("t2");
+  });
+});
+
 describe("flow card shell rows", () => {
   it.each([
     ["running", "Open"],
@@ -254,11 +298,6 @@ describe("flow card head", () => {
     expect(pr.className).toContain("hover:underline");
   });
 
-  it("shows no PR link on a manual card, even with an open pull request", () => {
-    const card = show(placed({ column: "merge", prUrl: "https://github.com/o/r/pull/77" }));
-    expect(within(card).queryByText("PR #77")).toBeNull();
-  });
-
   it("shows only the chip on a manual card whose branch names no issue", () => {
     const card = show(placed({ workspaces: [{ workspace: view(), machine: studio }] }));
     expect(within(card).queryByRole("link")).toBeNull();
@@ -278,6 +317,40 @@ describe("flow card head", () => {
     const card = show(placed({ workspaces: [{ workspace: view({ branch: "t3/1262" }), machine: studio }] }), { projects: local });
     expect(within(card).queryByRole("link")).toBeNull();
     expect(within(card).getByText("#1262").tagName).toBe("SPAN");
+  });
+});
+
+describe("flow card manual pull request", () => {
+  const manual = (extra: Partial<Placed> = {}) => placed({ column: "merge", workspaces: [{ workspace: view({ branch: "fac/1270-1" }), machine: studio }], ...extra });
+
+  it("links a manual card's pull request in ok, in a new tab, underlined on hover only, after its issue as on a run card", () => {
+    const card = show(manual({ prUrl: "https://github.com/o/r/pull/1441" }));
+    const pr = within(card).getByRole("link", { name: "PR #1441" });
+    expect(pr.getAttribute("href")).toBe("https://github.com/o/r/pull/1441");
+    expect(pr.getAttribute("target")).toBe("_blank");
+    expect(pr.getAttribute("rel")).toBe("noreferrer");
+    for (const c of ["font-flow-mono", "text-[11px]", "text-(--flow-ok)", "hover:underline"]) expect(pr.className).toContain(c);
+    expect(within(card).getAllByRole("link").map((l) => l.textContent)).toEqual(["#1270", "PR #1441"]);
+  });
+
+  it("draws a manual card's pull request link with the same markup as a run card's", () => {
+    const url = "https://github.com/o/r/pull/77";
+    const run = within(show(runCard(liveRun({ title: "Fix login", pr_url: url }), "merge", { prUrl: url }))).getByRole("link", { name: "PR #77" }).outerHTML;
+    cleanup();
+    const own = within(show(manual({ prUrl: url }))).getByRole("link", { name: "PR #77" }).outerHTML;
+    expect(own).toBe(run);
+  });
+
+  it("shows no pull request link on a manual card with no pull request", () => {
+    const card = show(manual());
+    expect(within(card).queryByText(/^PR #/)).toBeNull();
+    expect(within(card).getAllByRole("link").map((l) => l.textContent)).toEqual(["#1270"]);
+  });
+
+  it("still says the PR read failed on a manual card whose pull request read failed", () => {
+    const card = show(manual({ prReadFailed: true }));
+    expect(within(card).getByText("PR read failed").className).toContain("text-(--flow-warn)");
+    expect(within(card).queryByText(/^PR #/)).toBeNull();
   });
 });
 

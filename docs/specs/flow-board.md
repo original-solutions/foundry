@@ -113,18 +113,18 @@ Rules run in order and the first match wins. `run` is the card's run, if it has 
 
 | # | Column | Predicate |
 |---|--------|-----------|
-| 1 | Need you | the card's run is a `HeldUp`, **or** an attention item joins the card (see Need you), **or** it is a manual card or a held run and any of its sessions is `waiting_for_you`, `stuck` or `failed` (as `needsYouIn` does today: a run the factory still tends stays in its step column, and a dead one shows `dead` there), **or** it is a manual card whose sessions are all `idle`, `finished` or `unreachable` (at least one session, none working; shells ignored) and which has no open pull request (until `/api/workspaces/{id}/pr` has answered, or when it fails, the card counts as having none), **or** it is an alert card. |
+| 1 | Need you | the card's run is a `HeldUp`, **or** an attention item joins the card (see Need you), **or** it is a manual card or a held run and any of its sessions is `waiting_for_you`, `stuck` or `failed` (as `needsYouIn` does today: a run the factory still tends stays in its step column, and a dead one shows `dead` there), **or** it is a manual card whose sessions are all `idle`, `finished` or `unreachable` (at least one session, none working; shells ignored) and which has no open pull request (until `/api/workspaces/{id}/pr` has answered, or when it fails, the card counts as having none; a draft pull request counts as none); a manual card whose pull request merged with nothing unpushed (the read says `pushed` and no `unpushed` commit) is not placed here by its quiet sessions, **or** it is an alert card. |
 | 2 | Gate | `run.gating` (building with its pull request reported), **or** today's `gateUnsaid` case (`fleet.ts`: building, not gating, no `pr_url`, and the run's gate workspace is reachable). A run's gate workspace (`fac/{issue}-{k}-g{m}`) joins the run's card, which these rules place by the run's step like any other; its sessions are named `gate` (Terminal rows) and the card's head names it (Head). A run whose `activity` is `gate_slot` waits for a gate slot, in whichever column it is. |
 | 3 | Building | `run.step` is `claimed` or `triage`, **or** `run.step == "building"` and not gating (this includes a feedback round and a gate send-back, which move the run back to building with `pr_url` still set), **or** it is a manual card with any session `starting` or `working`. |
-| 4 | Ready for merge | `run.step == "pr-open"`, **or** it is a manual card whose workspace has an open pull request (`GET /api/workspaces/{id}/pr`, which stays). |
+| 4 | Ready for merge | `run.step == "pr-open"`, **or** it is a manual card whose workspace has an open pull request that is not a draft (`GET /api/workspaces/{id}/pr`, which stays). |
 | 5 | Up next | it is a ready-entry card. |
-| — | off the board | anything else: workspaces with no session (empty, only ended terminals, or shells only). The widened auto-archive removes those with no running terminal after 24 hours. One with a running shell stays until it is archived from the jump palette. |
+| — | off the board | anything else: workspaces with no session (empty, only ended terminals, or shells only). The widened auto-archive removes those with no running terminal after 24 hours. One with a running shell stays until it is archived from the jump palette. Also a manual card whose sessions are all `idle`, `finished` or `unreachable` and whose pull request merged with nothing unpushed (`pushed` and no `unpushed` commit); the jump palette still finds it. The read does not count uncommitted files, nor commits pushed to the branch after the merge while the merged pull request is still the one the read names, so such a card leaves too, and the machine keeps the workspace because the archive refuses it. |
 
-A merged or closed pull request ends the run, so the card leaves. A manual card leaves when `/api/workspaces/{id}/pr` stops reporting an open pull request.
+A merged or closed pull request ends the run, so the card leaves. A manual card leaves when `/api/workspaces/{id}/pr` stops reporting an open pull request, and leaves Ready for merge when its pull request becomes a draft. A quiet manual card whose pull request merged with nothing unpushed leaves the board.
 
 The web reads `/api/workspaces/{id}/pr` only for manual cards. It reads once when the card first appears and again when one of that workspace's records changes version. A read that fails with any error except 404 or 400 is read again every 60 s while it keeps failing. A 404 or 400 is not retried on that timer, under the shared poll rule (`pollEvery` in `web/src/poll.ts`). Until a read answers, a failed read makes the card say `PR read failed`, whatever the error. After a read has answered, a later failure leaves the card on that answer, with no message. Otherwise it never reads on a timer or on render.
 
-The unit tests cover every `SessionState`, both `HeldUpKind`s, every `step`, `gating` on and off, a run whose `activity` is `gate_slot` and a gating run with another `activity`, a feedback round in building with `pr_url` set (Building), a gate send-back, also with its gate workspace still on the fleet (Building), the `gateUnsaid` case and the same run with its gate machine offline (Building), a run with zero, one and two workspaces, a Vims run, a ready entry that duplicates a live run, a manual card in each column, a tended run whose session failed (Building, `dead`), a manual card whose only session finished with unpushed work (Need you), a manual card whose session is `unreachable` (Need you), a manual card whose PR read has not answered (Need you), and a Vims relay item joining its relay card once.
+The unit tests cover every `SessionState`, both `HeldUpKind`s, every `step`, `gating` on and off, a run whose `activity` is `gate_slot` and a gating run with another `activity`, a feedback round in building with `pr_url` set (Building), a gate send-back, also with its gate workspace still on the fleet (Building), the `gateUnsaid` case and the same run with its gate machine offline (Building), a run with zero, one and two workspaces, a Vims run, a ready entry that duplicates a live run, a manual card in each column, a tended run whose session failed (Building, `dead`), a manual card whose only session finished with unpushed work (Need you), a manual card whose session is `unreachable` (Need you), a manual card whose PR read has not answered (Need you), a manual card with a draft pull request (in Need you or Building by its sessions, and off the board with no session), a manual card whose pull request merged with nothing unpushed (off the board when its sessions are quiet) and with unpushed work or an unpushed branch (Need you), and a Vims relay item joining its relay card once.
 
 ### Order
 
@@ -151,13 +151,15 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 
 1. **Head**. The project chip, then `#{issue}` in `flow-muted` linked to the issue, then `PR #{n}` in `flow-ok` linked to the pull request. Links keep these colours and underline on hover only.
    - A run card whose run's gate workspace is on the fleet ends its head with `gate · {workspace name}` in JetBrains Mono 10 `flow-muted` on a `flow-raised` chip, right-aligned and titled `Gate workspace {workspace name}`. It shows whether or not that workspace still has sessions. When more than one of the run's gate workspaces is on the fleet, it names the one with the highest gate number.
-   - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link.
+   - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link. It also shows `PR #{n}`, as a run card does, when its workspace has a pull request.
    - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text. In both cases the chip is followed by `project`, `machine` or `fleet` in `flow-muted`.
 2. **Title**. A factory run shows the issue title, a manual card its task, and an alert its title (below). Inter 13, wraps, with the line height the export gives it (18 px).
 3. **Reason** (Need you and Up next). On Need you, text and colour come from the Need you table. An Up next card shows its entry's `reason` in `flow-muted`, unless that is `no run slot is free`.
 4. **Terminal rows**. One row per terminal of every workspace the card merges, with sessions first and shells after, each group in record-version order. Ready-entry cards and alert cards have none.
    - A **session** row shows a 6 px dot in the state colour, `gate` in Inter 12 for a session in the run's gate workspace and `claude` for any other, and the model in JetBrains Mono 10 `flow-dim`. The model is hidden when the card is narrower than 200 px. Right-aligned come the state label and how long the session has held that state (`since`).
    - A **shell** row shows a `flow-dim` dot and `shell` in `flow-muted`. Right-aligned it shows `Open` in `flow-muted` while the terminal runs, `Ended` once it exits and `Unreachable` when unreachable. It shows no age.
+   - An **ended gate session** row. The factory ends a gate session by closing its terminal, which drops the session from the workspace's sessions and leaves it as the workspace's `ended` (`fleet.ts`). A run card shows one more session row, after its other session rows and before its shells, when the run's newest gate workspace on the fleet (the one the head names) has no session and has `ended`. It reads `gate`, the model from `ended.model`, the label and colours the table below gives `ended.state` (`finished` reads `Ended`, `failed` reads `Failed`), and the age since `ended.since`, with no age when `since` is absent. The model is hidden under 200 px, as on any session row. While that gate workspace has a session (the review session is open), the card shows no row from `ended`. No other workspace adds one: not the build workspace, not an older gate workspace, and not a manual card's workspace.
+   - That row is display only. It has no terminal to open, so it is not one of the card's terminals: it does not change the card's column, its lead terminal, its `dead` mark or its order, an attention item never joins the card through it, and the peek neither lists it nor counts it in `{n} sessions`.
 
    | Session state | Label | Colour |
    |---------------|-------|--------|
@@ -221,7 +223,7 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 
 Two kinds of card land in Need you without an attention item:
 - a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question or state, action `Open`;
-- an idle or finished manual card: no reason, action `Open`, which opens its lead session's terminal.
+- an idle or finished manual card, unless its pull request merged with nothing unpushed: no reason, action `Open`, which opens its lead session's terminal.
 
 `Changes` is hidden on a card with no workspace on this fleet.
 
@@ -253,7 +255,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
 
      Terminals everywhere else keep today's font and size. While its run gates, it also shows `read-only while the gate runs`.
    - Clicking another row expands that row instead.
-   - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows.
+   - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows. A workspace with no terminal shows `No terminals in this workspace` and no rows.
 4. **Changes**. `+{added} −{removed} · {files} files`, from today's changes read.
 5. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
 
@@ -293,7 +295,7 @@ Today a machine archives a quiet workspace after an hour once its pull request h
   - A never-pushed branch with commits is refused.
 - The branch is kept. A refusal is logged and retried at the next tidy.
 
-A workspace with a finished or idle session is never archived by this rule. It sits in Need you instead.
+A workspace with a finished or idle session is never archived by this rule. It sits in Need you instead, unless its pull request merged with nothing unpushed: then it leaves the board, and the merged rule archives it an hour after the merge when its checks pass.
 
 ## Where the removed pages go
 

@@ -34,6 +34,7 @@ A status is one of:
 | [Settled sessions](settled-sessions.md) | building | none | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/workspaces/tidy.rs`, `crates/foundryd/src/workspaces/create.rs`, `crates/foundry-proto/src/record.rs`, `crates/foundryd/src/sync/mod.rs`, `web/src/fleet.ts`, `web/src/panes.ts`, `web/src/JumpPalette.tsx`, `web/src/TerminalPane.tsx` |
 | [Stuck rounds](stuck-rounds.md) | building | none | `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/factory/stuck_rounds.rs` |
 | [Unattended work](unattended-work.md) | draft | none | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx` |
+| [The arbiter](arbiter.md) | draft | none | `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundry-proto/src/messages.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/api/carry.rs`, `crates/foundryd/src/api/factory.rs`, `crates/foundryd/src/api/mod.rs`, `crates/foundryd/src/factory/placing.rs`, `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/runs/progress.rs`, `crates/foundryd/src/factory/ledger/steps.rs`, `crates/foundryd/src/factory/runs/building.rs`, `crates/foundryd/src/factory/github/read.rs`, `crates/foundryd/src/factory/credential.rs`, `crates/foundryd/src/factory/review.rs`, `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/runs/gating/reviewing.rs` |
 
 Steps that are not code and are still open:
 

@@ -4,7 +4,7 @@ import type { AttentionItem } from "../attention/attention";
 import { fleet, withFactory } from "../fleet";
 import { runDead, slotRows } from "../slots";
 import { ME, OTHER, factoryStatus, heldUp, liveRun, session, settings, terminal, waitingIssue, workspace } from "../test-fixtures";
-import { type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge, stoppable } from "./place";
+import { COLUMNS, type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge, stoppable } from "./place";
 
 const SETTINGS = settings({
   machines: [
@@ -91,8 +91,8 @@ function manual(ws: string, extra: Partial<ManualWorkspace> = {}): ManualWorkspa
   return { workspace: ws, owner: OTHER, name: `task ${ws}`, project: "p1", branch: "b", source: "main", power: "running", ...extra };
 }
 
-function shipping(state: "open" | "merged" | "closed"): Shipping {
-  return { branch: "b", pushed: true, unpushed: 0, pr: { number: 5, title: "x", url: "https://github.com/o/r/pull/5", state, draft: false, checks: "passing", review: "none" }, unreachable: false };
+function shipping(state: "open" | "merged" | "closed", draft = false): Shipping {
+  return { branch: "b", pushed: true, unpushed: 0, pr: { number: 5, title: "x", url: "https://github.com/o/r/pull/5", state, draft, checks: "passing", review: "none" }, unreachable: false };
 }
 
 function manualWith(state: SessionState, extra: { version?: number; since?: number; ws?: string; owner?: string } = {}): AnyRecord[] {
@@ -388,6 +388,36 @@ describe("placement", () => {
       expect(card(build({ records: manualWith(state), prs: { w1: shipping("open") } }), "w1").column).toBe("merge");
     });
 
+    describe("draft pull request", () => {
+      it.each(["idle", "finished", "unreachable"] as SessionState[])("keeps a quiet %s manual card with an open draft pull request in Need you", (state) => {
+        expect(card(build({ records: manualWith(state), prs: { w1: shipping("open", true) } }), "w1").column).toBe("need");
+      });
+
+      it.each(["starting", "working"] as SessionState[])("puts a %s manual card with an open draft pull request in Building", (state) => {
+        expect(card(build({ records: manualWith(state), prs: { w1: shipping("open", true) } }), "w1").column).toBe("building");
+      });
+
+      it.each(["waiting_for_you", "stuck", "failed"] as SessionState[])("keeps a needing %s manual card with an open draft pull request in Need you", (state) => {
+        expect(card(build({ records: manualWith(state), prs: { w1: shipping("open", true) } }), "w1").column).toBe("need");
+      });
+
+      it("puts a manual card with no session, no shell and an open draft pull request off the board", () => {
+        const board = build({ records: [workspace(ME, "w1", "empty")], prs: { w1: shipping("open", true) } });
+        expect(all(board)).toEqual([]);
+        expect(board.offBoard).toEqual(["w1"]);
+      });
+
+      it("puts a manual card with only a shell and an open draft pull request off the board", () => {
+        const board = build({ records: [workspace(ME, "w1", "shells"), terminal(ME, "sh1", "w1", "running")], prs: { w1: shipping("open", true) } });
+        expect(all(board)).toEqual([]);
+        expect(board.offBoard).toEqual(["w1"]);
+      });
+
+      it("keeps the pull request link on a manual card whose pull request is a draft", () => {
+        expect(card(build({ records: manualWith("idle"), prs: { w1: shipping("open", true) } }), "w1").prUrl).toBe("https://github.com/o/r/pull/5");
+      });
+    });
+
     it.each(["waiting_for_you", "stuck", "failed"] as SessionState[])("keeps a needing %s manual card in Need you with an open pull request", (state) => {
       expect(card(build({ records: manualWith(state), prs: { w1: shipping("open") } }), "w1").column).toBe("need");
     });
@@ -405,10 +435,41 @@ describe("placement", () => {
   it.each([
     ["pending", "pending" as const],
     ["failed", "failed" as const],
-    ["merged", shipping("merged")],
     ["closed", shipping("closed")],
   ])("counts a %s PR read as no open pull request", (_name, read) => {
     expect(card(build({ records: manualWith("idle"), prs: { w1: read } }), "w1").column).toBe("need");
+  });
+
+  describe("merged pull request", () => {
+    it.each(["idle", "finished", "unreachable"] as SessionState[])("puts a quiet %s manual card whose pull request merged with nothing unpushed off the board", (state) => {
+      const board = build({ records: manualWith(state), prs: { w1: shipping("merged") } });
+      expect(all(board)).toEqual([]);
+      expect(board.offBoard).toEqual(["w1"]);
+    });
+
+    it("keeps a quiet manual card whose pull request merged with unpushed commits in Need you", () => {
+      const prs = { w1: { ...shipping("merged"), unpushed: 2 } };
+      expect(card(build({ records: manualWith("idle"), prs }), "w1").column).toBe("need");
+    });
+
+    it("keeps a quiet manual card whose pull request merged and whose branch is not pushed in Need you", () => {
+      const prs = { w1: { ...shipping("merged"), pushed: false } };
+      expect(card(build({ records: manualWith("idle"), prs }), "w1").column).toBe("need");
+    });
+
+    it.each(["waiting_for_you", "stuck", "failed"] as SessionState[])("keeps a needing %s manual card whose pull request merged in Need you", (state) => {
+      expect(card(build({ records: manualWith(state), prs: { w1: shipping("merged") } }), "w1").column).toBe("need");
+    });
+
+    it.each(["starting", "working"] as SessionState[])("puts a %s manual card whose pull request merged in Building", (state) => {
+      expect(card(build({ records: manualWith(state), prs: { w1: shipping("merged") } }), "w1").column).toBe("building");
+    });
+
+    it("puts a quiet manual card whose pull request merged in Need you when an attention item joins it", () => {
+      const board = build({ records: manualWith("idle"), prs: { w1: shipping("merged") }, attention: [item("a1", { terminal: "t-w1" })] });
+      expect(card(board, "w1").column).toBe("need");
+      expect(board.offBoard).toEqual([]);
+    });
   });
 
   it("ignores shells when it asks whether every session is quiet", () => {
@@ -640,6 +701,80 @@ describe("terminals and lead", () => {
     const board = build({ statuses: statuses(status("p1", { ready: [waitingIssue({ issue: 40 })] })), attention: [item("x")] });
     expect(card(board, "p1#40").lead).toBeUndefined();
     expect(card(board, "x").lead).toBeUndefined();
+  });
+});
+
+describe("ended gate session row", () => {
+  const RUN2 = "o__r__13__1";
+  const build1 = [workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t1", "w1"), terminal(ME, "sh1", "w1", "exited", { exit_code: 0 })];
+  const gateEnded = (id: string, name: string, state: SessionState = "finished", since?: number) => [
+    workspace(OTHER, id, name),
+    session(OTHER, `s-${id}`, id, `t-${id}`, state, { version: 5, ...(since !== undefined && { since }) }),
+    terminal(OTHER, `t-${id}`, id, "exited", { deleted: true }),
+  ];
+  const gating = (run = RUN) => liveRun({ run, workspaces: ["w1"], sessions: ["s1"], gating: true, holds_gate: true });
+
+  it("carries the newest gate workspace's ended session on the run card, apart from its terminals", () => {
+    const board = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1", "finished", 1000)], statuses: runs(gating()) });
+    const c = card(board, RUN);
+    expect(c.ended).toEqual({ workspace: "g1", state: "finished", model: "opus", since: 1000 });
+    expect(c.terminals.map((t) => t.terminal)).toEqual(["t1", "sh1"]);
+  });
+
+  it("carries a failed one with no since when the session never said when", () => {
+    const board = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1", "failed")], statuses: runs(gating()) });
+    expect(card(board, RUN).ended).toEqual({ workspace: "g1", state: "failed", model: "opus" });
+  });
+
+  it("carries nothing while the gate workspace has a session open", () => {
+    const records = [...build1, ...gateEnded("g1", "fac/12-1-g1"), session(OTHER, "review", "g1", "t-review", "working"), terminal(OTHER, "t-review", "g1")];
+    const c = card(build({ records, statuses: runs(gating()) }), RUN);
+    expect(c.ended).toBeUndefined();
+    expect(c.terminals.map((t) => t.terminal)).toContain("t-review");
+  });
+
+  it("carries nothing from the build workspace's ended session", () => {
+    const records = [workspace(ME, "w1", "fac/12-1"), session(ME, "s0", "w1", "t0", "finished"), terminal(ME, "t0", "w1", "exited", { deleted: true }), terminal(ME, "sh1", "w1")];
+    const c = card(build({ records, statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) }), RUN);
+    expect(c.workspaces[0].workspace.ended).toBeDefined();
+    expect(c.ended).toBeUndefined();
+  });
+
+  it("carries nothing from an older gate workspace, only from the newest", () => {
+    const older = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1"), workspace(OTHER, "g2", "fac/12-1-g2")], statuses: runs(gating()) });
+    expect(card(older, RUN).ended).toBeUndefined();
+    const newest = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1", "failed"), ...gateEnded("g10", "fac/12-1-g10")], statuses: runs(gating()) });
+    expect(card(newest, RUN).ended).toEqual({ workspace: "g10", state: "finished", model: "opus" });
+  });
+
+  it("gives a manual card nothing from its workspace's ended session", () => {
+    const records = [workspace(ME, "m1", "task m1"), session(ME, "s-m1", "m1", "t-m1", "working"), terminal(ME, "t-m1", "m1"), session(ME, "s-old", "m1", "t-old", "finished"), terminal(ME, "t-old", "m1", "exited", { deleted: true })];
+    const c = card(build({ records }), "m1");
+    expect(c.workspaces[0].workspace.ended).toBeDefined();
+    expect(c.ended).toBeUndefined();
+  });
+
+  it("leaves the column, the lead, the dead mark and the order as they are without it", () => {
+    const other = [workspace(ME, "w2", "fac/13-1"), session(ME, "s2", "w2", "t2", "working"), terminal(ME, "t2", "w2")];
+    const statuses = runs(gating(), liveRun({ run: RUN2, workspaces: ["w2"], sessions: ["s2"], gating: true, holds_gate: true }));
+    const without = build({ records: [...build1, ...other, workspace(OTHER, "g1", "fac/12-1-g1")], statuses });
+    const withIt = build({ records: [...build1, ...other, ...gateEnded("g1", "fac/12-1-g1", "failed")], statuses });
+    expect(card(withIt, RUN).ended).toBeDefined();
+    expect(card(without, RUN).ended).toBeUndefined();
+    for (const c of COLUMNS) expect(keys(withIt, c)).toEqual(keys(without, c));
+    const a = card(without, RUN);
+    const b = card(withIt, RUN);
+    expect(b.column).toBe(a.column);
+    expect(b.lead).toEqual(a.lead);
+    expect(b.dead).toBe(a.dead);
+  });
+
+  it("joins no attention item to the card through the ended session's terminal or workspace", () => {
+    const attention = [item("a1", { terminal: "t-g1" }), item("a2", { terminal: "g1" })];
+    const board = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1")], statuses: runs(gating()), attention });
+    expect(card(board, RUN).items).toEqual([]);
+    expect(card(board, "a1").kind).toBe("alert");
+    expect(card(board, "a2").kind).toBe("alert");
   });
 });
 

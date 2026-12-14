@@ -2,9 +2,9 @@ import { act, cleanup, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery } from "./api";
 import { FleetViewProvider, useFleetView } from "./FleetView";
-import { emptyState } from "./fleet";
+import { emptyState, SETTLED_FOR } from "./fleet";
 import { keep, KEEP_AFTER, recall } from "./memory";
-import { ME, sample, workspace } from "./test-fixtures";
+import { ME, sample, session, terminal, workspace } from "./test-fixtures";
 import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 import type { MachineView } from "./fleet";
 
@@ -147,5 +147,36 @@ describe("useFleetView", () => {
 
     expect(seen.length).toBe(rendersAfterState);
     expect(seen.at(-1)).toBe(machinesAfterState);
+  });
+});
+
+describe("FleetViewProvider and the settled clock", () => {
+  function Settled() {
+    const { machines, now } = useFleetView();
+    return <p>{`settled:${machines.flatMap((m) => (m.settled ?? []).map((s) => s.id)).join(",")}|${now > 0}`}</p>;
+  }
+
+  it("drops a settled session from the machines once its 7 days run out, with no record arriving, and hands out that one clock", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockFetch(json(200, { id: ME }));
+      const { client } = await renderApp(
+        <FleetViewProvider>
+          <Settled />
+        </FleetViewProvider>,
+      );
+      client.setQueryData(machineQuery.queryKey, ME);
+      const talked = session(ME, "s1", "w1", "t1", "finished", { version: 3, since: Date.now() - SETTLED_FOR + 5_000 });
+      const records = [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "exited", { deleted: true, version: 2 }), { ...talked, body: { ...talked.body, conversation: "c1" } }];
+      const events = FakeSocket.last();
+      act(() => events.open());
+      act(() => events.deliver(JSON.stringify({ type: "state", protocol: 1, records, settings: emptyState.settings, held: {}, capabilities: {} })));
+      expect(screen.getByText("settled:s1|true")).toBeDefined();
+
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      expect(screen.getByText("settled:|true")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

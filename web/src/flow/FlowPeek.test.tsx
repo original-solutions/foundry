@@ -394,6 +394,42 @@ describe("flow peek workspace", () => {
   });
 });
 
+describe("flow peek manual pull request and empty workspace", () => {
+  it("links a manual card's pull request in its header", async () => {
+    const { drawer } = await peek(placed({ column: "merge", workspaces: [{ workspace: view({ branch: "fac/1270-1" }), machine: studio }], prUrl: "https://github.com/o/r/pull/1441" }));
+    const pr = within(drawer).getByRole("link", { name: "PR #1441" });
+    expect(pr.getAttribute("href")).toBe("https://github.com/o/r/pull/1441");
+    expect(pr.className).toContain("text-(--flow-ok)");
+  });
+
+  it("says No terminals in this workspace, as the no-workspace line looks, for a workspace with no terminal rows", async () => {
+    await peek(placed({ column: "merge", terminals: [], lead: undefined }));
+    const line = screen.getByText("No terminals in this workspace");
+    expect(line.tagName).toBe("P");
+    expect(line.className).toBe("text-xs text-(--flow-dim)");
+    expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
+    expect(screen.queryByTestId("pane")).toBeNull();
+    expect(screen.queryByText("No workspace on this fleet")).toBeNull();
+  });
+
+  it("does not say No terminals in this workspace while the workspace has a terminal row", async () => {
+    await peek(placed({ terminals: [shellRow("running")], lead: undefined }));
+    expect(rows()).toHaveLength(1);
+    expect(screen.queryByText("No terminals in this workspace")).toBeNull();
+  });
+});
+
+describe("ended gate session row", () => {
+  it("lists no row for the run's ended gate session and does not count it", async () => {
+    const gate = { workspace: view({ id: "w9", name: "fac/42-1-g1" }), machine: studio };
+    const card = runCard({ step: "building", gating: true }, "gate", { workspaces: [{ workspace: view(), machine: studio }, gate], ended: { workspace: "w9", state: "finished", model: "opus", since: GATED } });
+    const { drawer } = await peek(card);
+    expect(rows()).toHaveLength(2);
+    expect(within(screen.getByRole("list", { name: "Terminals" })).queryByText("gate")).toBeNull();
+    expect(within(drawer).getByText("2 sessions · foundry-studio · login-fix")).toBeDefined();
+  });
+});
+
 describe("flow peek changes", () => {
   const changes: Changes = {
     base: "main",
