@@ -61,6 +61,7 @@ use axum::http::{Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::ACCOUNTS_SINCE;
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
@@ -317,6 +318,12 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
+    if chooses(parts.uri.path(), &body) {
+        let speaks = api.peers.protocols().get(&owner).copied();
+        if let Some(refused) = older_for_choice(&machine_name(&api, owner).await, speaks) {
+            return refused;
+        }
+    }
     let warning = if create {
         match api.placements.warning(&api, owner).await {
             Ok(warning) => warning,
@@ -333,6 +340,50 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         Ok(answer) => answered(warned(answer, warning)),
         Err(refused) => not_carried(&refused),
     }
+}
+
+fn chooses(path: &str, body: &[u8]) -> bool {
+    let start = matches!(
+        path.strip_prefix("/api/workspaces/")
+            .map(|rest| rest.split('/').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "sessions"])
+    );
+    if !start {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(body) else {
+        return false;
+    };
+    let set = |name: &str| fields.get(name).is_some_and(|value| !value.is_null());
+    set("account")
+        || set("effort")
+        || fields.get("try_again") == Some(&serde_json::Value::Bool(true))
+}
+
+fn older_for_choice(name: &str, speaks: Option<u16>) -> Option<Response> {
+    speaks.filter(|speak| *speak < ACCOUNTS_SINCE).map(|_| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "{name} runs an older Foundry, which cannot start a session on a chosen account, try again at a limit or set its effort: start it without them, or update {name}"
+            ),
+        )
+    })
+}
+
+async fn machine_name(api: &Api, machine: MachineId) -> String {
+    on_store(&api.store, |store| store.settings())
+        .await
+        .ok()
+        .and_then(|settings| {
+            settings
+                .machines
+                .into_iter()
+                .find(|listed| listed.id == machine)
+                .map(|listed| listed.name)
+        })
+        .unwrap_or_else(|| machine.to_string())
 }
 
 /// `answer` with `warning` beside its fields, when it is a `201` with a JSON object.
@@ -947,6 +998,68 @@ mod tests {
         }
     }
 
+    mod account_choice {
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+
+        use super::*;
+
+        async fn said(response: Response) -> (u16, serde_json::Value) {
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        }
+
+        #[test]
+        fn a_start_chooses_only_when_it_names_an_account_asks_to_try_again_or_sets_an_effort() {
+            let id = uuid::Uuid::new_v4();
+            let start = format!("/api/workspaces/{id}/sessions");
+            for body in [
+                r#"{"account":{"org":"o","email":"a@example.com"}}"#,
+                r#"{"try_again":true}"#,
+                r#"{"effort":"high"}"#,
+                r#"{"prompt":"go","effort":"low","account":null}"#,
+            ] {
+                assert!(chooses(&start, body.as_bytes()), "{body}");
+            }
+            for body in [
+                "",
+                "{}",
+                "not json",
+                r#"{"prompt":"go","model":"m"}"#,
+                r#"{"account":null,"try_again":false,"effort":null}"#,
+            ] {
+                assert!(!chooses(&start, body.as_bytes()), "{body}");
+            }
+            for other in [
+                format!("/api/workspaces/{id}/shells"),
+                format!("/api/workspaces/{id}/archive"),
+                format!("/api/sessions/{id}/resume"),
+            ] {
+                assert!(!chooses(&other, br#"{"effort":"high"}"#), "{other}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_choice_for_a_machine_below_accounts_since_is_503_naming_it() {
+            let refused = older_for_choice("trilogy-vps", Some(ACCOUNTS_SINCE - 1)).unwrap();
+
+            let (status, body) = said(refused).await;
+            assert_eq!(status, 503);
+            let error = body["error"].as_str().unwrap();
+            assert!(error.starts_with("trilogy-vps "), "{error}");
+            assert!(error.contains("older Foundry"), "{error}");
+        }
+
+        #[test]
+        fn a_choice_for_a_machine_at_accounts_since_or_with_no_link_is_left_to_the_call() {
+            assert!(older_for_choice("vps", Some(ACCOUNTS_SINCE)).is_none());
+            assert!(older_for_choice("vps", Some(ACCOUNTS_SINCE + 1)).is_none());
+            assert!(older_for_choice("vps", None).is_none());
+        }
+    }
+
     mod relay {
         use std::collections::BTreeMap;
         use std::net::SocketAddr;
@@ -1072,6 +1185,7 @@ mod tests {
                 .route("/api/sessions/{id}/resume", post(answer.clone()))
                 .route("/api/sessions/{id}/take-over", post(answer.clone()))
                 .route("/api/sessions/{id}/hand-back", post(answer.clone()))
+                .route("/api/workspaces/{id}/sessions", post(answer.clone()))
                 .route("/api/workspaces/{id}/archive", post(answer))
                 .layer(axum::middleware::from_fn_with_state(api, carry));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1337,6 +1451,54 @@ mod tests {
                 let (status, body) = post_to(&calling, &path).await;
                 assert_eq!(status, 202, "{path}: {body}");
                 assert_eq!(body["ran_on"], calling.me.to_string(), "{path}");
+            }
+        }
+
+        mod account_choice {
+            use super::*;
+
+            async fn start_on(
+                machine: &Machine1,
+                path: &str,
+                body: &str,
+            ) -> (u16, serde_json::Value) {
+                let mut stream = tokio::net::TcpStream::connect(machine.addr).await.unwrap();
+                let request = format!(
+                    "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    machine.addr,
+                    body.len()
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+                    .await
+                    .expect("answered in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+                (status, serde_json::from_str(body).unwrap_or_default())
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_start_with_or_without_a_choice_is_carried_to_an_owner_that_speaks_accounts()
+            {
+                let (calling, owner, owning) = pair(true).await;
+                let owning = owning.unwrap();
+                let workspace = manual(owner);
+                let id = workspace.workspace;
+                hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                for body in [
+                    r#"{"prompt":"go"}"#,
+                    r#"{"account":{"org":"o","email":"a@example.com"},"try_again":true,"effort":"high"}"#,
+                ] {
+                    let (status, answer) =
+                        start_on(&calling, &format!("/api/workspaces/{id}/sessions"), body).await;
+                    assert_eq!(status, 202, "{body}: {answer}");
+                    assert_eq!(answer["ran_on"], owner.to_string(), "{body}");
+                }
+                assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
+                assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
             }
         }
 

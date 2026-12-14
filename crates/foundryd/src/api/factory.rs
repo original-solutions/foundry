@@ -6431,8 +6431,6 @@ mod view_tests {
 
 #[cfg(test)]
 mod account_refusal {
-    use axum::response::IntoResponse as _;
-
     use super::*;
 
     #[tokio::test]
