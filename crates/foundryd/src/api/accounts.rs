@@ -127,6 +127,7 @@ async fn remove(
             provider: known(wanted.provider)?,
             identity: wanted.identity,
             removed: true,
+            re_add: None,
         })
         .await?;
     Ok(done())
@@ -535,6 +536,7 @@ mod tests {
                 order: vec![who(1), who(2)],
                 disabled: set_of(&[1, 2]),
                 removed: set_of(&[1]),
+                returned: Default::default(),
             }))
             .await;
 

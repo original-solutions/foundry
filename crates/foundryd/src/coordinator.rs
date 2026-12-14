@@ -96,14 +96,14 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
-    SKILLS_SINCE,
+    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
+    SCHEDULES_SINCE, SKILLS_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Schedule,
+    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Returned, Schedule,
     SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
@@ -1102,6 +1102,15 @@ impl Coordinator {
                 if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
                     return Ok(Numbering::Numbered(*stamp));
                 }
+                let returned = match &edit {
+                    Edit::RemoveAccount {
+                        provider,
+                        identity,
+                        removed: false,
+                        re_add,
+                    } => Some((*provider, identity.clone(), *re_add)),
+                    _ => None,
+                };
                 let (edit, enabled) = if id.is_some() {
                     match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
                         Verdict::Holds(edit) => (edit, None),
@@ -1131,6 +1140,14 @@ impl Coordinator {
                         Some(Value::Setting(SettingValue::AccountDisabled(disabled))),
                         stamp,
                     );
+                }
+                if let Some((provider, identity, re_add)) = returned {
+                    next.accounts
+                        .providers
+                        .entry(provider)
+                        .or_default()
+                        .returned
+                        .insert(identity, Returned { re_add, stamp });
                 }
                 if let Some(id) = id {
                     remember(&mut next, id, stamp);
@@ -1199,6 +1216,18 @@ impl Coordinator {
         };
         let needs = if changes_pool(edit, held) {
             needs.max(POOL_SINCE)
+        } else {
+            needs
+        };
+        let needs = if matches!(
+            edit,
+            Edit::RemoveAccount {
+                removed: true,
+                re_add: Some(_),
+                ..
+            }
+        ) {
+            needs.max(RE_ADDS_SINCE)
         } else {
             needs
         };
@@ -1878,9 +1907,23 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
             disabled: changed(accounts.map(|held| &held.disabled), identity, *disabled),
         })),
         Edit::RemoveAccount {
-            identity, removed, ..
+            identity,
+            removed,
+            re_add,
+            ..
         } => {
             let held_removed = accounts.map(|held| &held.removed);
+            let re_added_since = *removed
+                && re_add.is_some()
+                && accounts
+                    .and_then(|held| held.returned.get(identity))
+                    .is_some_and(|returned| returned.re_add != *re_add);
+            if re_added_since {
+                return Some(Verdict::Holds(Edit::SetRemovedAccounts {
+                    provider,
+                    removed: held_removed.cloned().unwrap_or_default(),
+                }));
+            }
             let in_removed = held_removed.is_some_and(|set| set.contains(identity));
             let removed_after = changed(held_removed, identity, *removed);
             let held_disabled = accounts.map(|held| &held.disabled);

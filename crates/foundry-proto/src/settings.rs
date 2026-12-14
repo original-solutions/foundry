@@ -188,11 +188,54 @@ pub struct ProviderAccounts {
         ts(optional, as = "Option<BTreeSet<IdentityKey>>")
     )]
     pub removed: BTreeSet<IdentityKey>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<IdentityKey, Returned>>")
+    )]
+    pub returned: BTreeMap<IdentityKey, Returned>,
 }
 
 impl ProviderAccounts {
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty() && self.disabled.is_empty() && self.removed.is_empty()
+        self.order.is_empty()
+            && self.disabled.is_empty()
+            && self.removed.is_empty()
+            && self.returned.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct Returned {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub re_add: Option<ReAddId>,
+    pub stamp: Stamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(type = "string"))]
+#[serde(transparent)]
+pub struct ReAddId(pub uuid::Uuid);
+
+impl ReAddId {
+    pub fn random() -> Self {
+        Self(uuid::Uuid::new_v4())
+    }
+}
+
+impl fmt::Display for ReAddId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for ReAddId {
+    type Err = uuid::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        uuid::Uuid::parse_str(text).map(Self)
     }
 }
 
@@ -290,6 +333,12 @@ impl SharedSettings {
                     }
                 }
             }
+        }
+        if protocol < crate::messages::RE_ADDS_SINCE {
+            for held in copy.accounts.providers.values_mut() {
+                held.returned.clear();
+            }
+            copy.accounts.providers.retain(|_, held| !held.is_empty());
         }
         copy
     }
@@ -833,6 +882,8 @@ pub enum Edit {
         provider: Provider,
         identity: IdentityKey,
         removed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        re_add: Option<ReAddId>,
     },
     SetAccountDefaults {
         defaults: SessionDefaults,

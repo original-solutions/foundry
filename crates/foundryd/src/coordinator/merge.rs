@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
-use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE};
+use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE, RE_ADDS_SINCE};
 use foundry_proto::settings::{
     Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Schedule, SettingKey,
     SettingValue, SharedSettings, Stamp, StampKey,
@@ -75,8 +75,20 @@ pub(super) fn with_copy(
     if speak < POOL_SINCE {
         keep_pool(held, &mut copy);
     }
+    if speak < RE_ADDS_SINCE {
+        keep_returned(held, &mut copy);
+    }
     keep_keys(held, &mut copy);
     merge(held, &copy)
+}
+
+fn keep_returned(held: &SharedSettings, copy: &mut SharedSettings) {
+    for (provider, accounts) in &held.accounts.providers {
+        if !accounts.returned.is_empty() {
+            let returned = accounts.returned.clone();
+            put_accounts(copy, *provider, |theirs| theirs.returned = returned);
+        }
+    }
 }
 
 fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
@@ -277,6 +289,18 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         };
         if replaces {
             put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
+        }
+    }
+    for side in [a, b] {
+        for (provider, accounts) in &side.accounts.providers {
+            put_accounts(&mut out, *provider, |held| {
+                for (identity, returned) in &accounts.returned {
+                    let kept = held.returned.entry(identity.clone()).or_insert(*returned);
+                    if returned.stamp > kept.stamp {
+                        *kept = *returned;
+                    }
+                }
+            });
         }
     }
     out.numbered = a.numbered.clone();
