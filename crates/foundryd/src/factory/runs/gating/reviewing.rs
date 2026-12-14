@@ -695,12 +695,12 @@ impl Gate<'_, '_> {
         });
         match outcome {
             Some(Outcome::Pass(saved)) => {
+                self.save_round(&log, &req, &saved)?;
                 if !log.review_passed.contains(&req.k)
                     && let Some(step) = self.unposted_pass(&log, &req)?
                 {
                     return Ok(step);
                 }
-                self.save_round(&log, &req, &saved)?;
                 if !log.review_passed.contains(&req.k) {
                     self.write(
                         &Step::ReviewPassed { k: req.k },

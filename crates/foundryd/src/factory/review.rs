@@ -318,6 +318,53 @@ fn last_state_block(body: &str) -> Option<&str> {
     last
 }
 
+fn block_pass(state: &serde_json::Value) -> Result<(), String> {
+    if state.get("status").and_then(serde_json::Value::as_str) != Some("done") {
+        return Err("review-gate's posted round is not done".to_owned());
+    }
+    let score = state
+        .get("score")
+        .filter(|score| score.is_i64() || score.is_u64())
+        .and_then(serde_json::Value::as_i64);
+    match score {
+        Some(5) => Ok(()),
+        Some(score) => Err(format!("review-gate's posted round scored {score}/5")),
+        None => Err("review-gate's posted round has no score".to_owned()),
+    }
+}
+
+fn shown_verdict(body: &str) -> Option<(i64, u64, &str)> {
+    body.lines().find_map(|line| {
+        let (_, rest) = line.split_once("score **")?;
+        let (score, rest) = rest.split_once("/5** · round ")?;
+        let (round, status) = rest.split_once(" · ")?;
+        Some((score.parse().ok()?, round.parse().ok()?, status.trim()))
+    })
+}
+
+fn cut_pass(body: &str, state: &serde_json::Value) -> Result<(), String> {
+    let round = state
+        .get("round")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "review-gate's cut comment holds no round number".to_owned())?;
+    let (score, shown, status) = shown_verdict(body)
+        .ok_or_else(|| "review-gate's cut comment shows no verdict line".to_owned())?;
+    if status != "done" {
+        return Err("review-gate's cut comment shows a round that is not done".to_owned());
+    }
+    if score != 5 {
+        return Err(format!(
+            "review-gate's cut comment shows a round that scored {score}/5"
+        ));
+    }
+    if shown != round {
+        return Err(format!(
+            "review-gate's cut comment shows round {shown}, not its posted round {round}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn posted_pass(comments: &[IssueComment], poster: &str, head: &str) -> Result<(), String> {
     let comment = comments
         .iter()
@@ -341,17 +388,10 @@ pub fn posted_pass(comments: &[IssueComment], poster: &str, head: &str) -> Resul
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .filter(serde_json::Value::is_object)
         .ok_or_else(|| "review-gate's state in its comment is corrupt".to_owned())?;
-    if state.get("status").and_then(serde_json::Value::as_str) != Some("done") {
-        return Err("review-gate's posted round is not done".to_owned());
-    }
-    let score = state
-        .get("score")
-        .filter(|score| score.is_i64() || score.is_u64())
-        .and_then(serde_json::Value::as_i64);
-    match score {
-        Some(5) => {}
-        Some(score) => return Err(format!("review-gate's posted round scored {score}/5")),
-        None => return Err("review-gate's posted round has no score".to_owned()),
+    if state.get("status").is_none() && state.get("score").is_none() {
+        cut_pass(&comment.body, &state)?;
+    } else {
+        block_pass(&state)?;
     }
     match state.get("head").and_then(serde_json::Value::as_str) {
         Some(posted) if same_head(posted, head) => Ok(()),
