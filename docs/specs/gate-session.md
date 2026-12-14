@@ -168,7 +168,7 @@ implementation: <path in the git tree at this commit>
 result: pass
 ```
 
-A criterion the issue does not ask the suite to run uses `test: verified <path>` instead of a test path. A block may repeat `test:` and `implementation:`. A failure uses `result: fail` and a `reason:` line.
+A criterion the issue does not ask the suite to run uses `test: verified <path>` instead of a test path. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A block may repeat `test:` and `implementation:`. A failure uses `result: fail` and a `reason:` line.
 
 The worker read returns the file. The factory accepts it only when every criterion line has one block whose `criterion` text matches that line after trim, every path exists in the git tree at the commit (`git cat-file -e`), and every `result` is `pass`. A path that exists only as an untracked worktree file does not count. A `test:` path that names a suite test fails the criterion when that test is ignored, skipped, or not executed by the suite. A `test: verified <path>` line is only for a criterion the issue does not ask the suite to run. The factory checks `<path>` with `git cat-file -e` at the commit, as a blob. It does not grade whether the test asserts the criterion.
 

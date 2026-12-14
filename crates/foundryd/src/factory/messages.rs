@@ -1196,7 +1196,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\
-             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A failure uses `result: fail` and a `reason:` line."
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
         ),
     )
 }
@@ -3799,8 +3799,30 @@ mod tests {
                      test: <path in the git tree at this commit>\n\
                      implementation: <path in the git tree at this commit>\n\
                      result: pass\n\n\
-                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A failure uses `result: fail` and a `reason:` line."
+                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
                 )
+            );
+        }
+
+        #[test]
+        fn it_says_the_verified_path_is_one_file_never_a_folder() {
+            let body = body();
+            assert!(
+                body.contains(
+                    "A criterion the issue does not ask the suite to run uses `test: verified <path>`. The path after `verified` is one file in the git tree at this commit, never a folder."
+                ),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn it_says_a_criterion_that_something_is_gone_names_a_file_that_stays_and_shows_it() {
+            let body = body();
+            assert!(
+                body.contains(
+                    "The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed."
+                ),
+                "{body}"
             );
         }
     }
