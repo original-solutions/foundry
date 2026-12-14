@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { PullRequest, Shipping } from "./api";
-import { plural, words } from "./labels";
-import { buttonShape } from "./Modal";
+import { plural } from "./labels";
 import { pollEvery } from "./poll";
 import { checksPending, CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
 
@@ -17,7 +16,6 @@ interface Line {
   tone: Tone;
   notes: Note[];
   pr?: PullRequest;
-  done: boolean;
 }
 
 const checks: Record<PullRequest["checks"], Note | undefined> = {
@@ -37,19 +35,19 @@ const review: Record<PullRequest["review"], Note | undefined> = {
 export function shipLine(s: Shipping): Line | undefined {
   const unpushed: Note[] = s.unpushed > 0 ? [{ text: `${plural(s.unpushed, "commit")} not pushed`, tone: "warn" }] : [];
   const { pr } = s;
-  if (pr?.state === "merged") return { lead: `PR #${pr.number} merged`, tone: "merged", notes: unpushed, pr, done: unpushed.length === 0 };
-  if (pr?.state === "closed") return { lead: `PR #${pr.number} closed`, tone: "quiet", notes: unpushed, pr, done: false };
+  if (pr?.state === "merged") return { lead: `PR #${pr.number} merged`, tone: "merged", notes: unpushed, pr };
+  if (pr?.state === "closed") return { lead: `PR #${pr.number} closed`, tone: "quiet", notes: unpushed, pr };
   if (pr) {
     const notes = [checks[pr.checks], review[pr.review], ...unpushed].filter((n): n is Note => n !== undefined);
     const tone = notes.some((n) => n.tone === "bad") ? "bad" : notes.some((n) => n.tone === "warn") ? "warn" : notes.some((n) => n.tone === "good") ? "good" : "quiet";
-    return { lead: `${pr.draft ? "Draft PR" : "PR"} #${pr.number}`, tone, notes, pr, done: false };
+    return { lead: `${pr.draft ? "Draft PR" : "PR"} #${pr.number}`, tone, notes, pr };
   }
   if (!s.pushed) {
     if (s.unpushed === 0) return undefined;
-    return { lead: "Not pushed", tone: "quiet", notes: [{ text: `${plural(s.unpushed, "commit")} only here`, tone: "warn" }], done: false };
+    return { lead: "Not pushed", tone: "quiet", notes: [{ text: `${plural(s.unpushed, "commit")} only here`, tone: "warn" }] };
   }
-  if (s.unreachable) return { lead: "Pushed", tone: "quiet", notes: [{ text: "GitHub not reachable", tone: "quiet" }, ...unpushed], done: false };
-  return { lead: "Pushed", tone: "quiet", notes: [{ text: "No PR yet", tone: "quiet" }, ...unpushed], done: false };
+  if (s.unreachable) return { lead: "Pushed", tone: "quiet", notes: [{ text: "GitHub not reachable", tone: "quiet" }, ...unpushed] };
+  return { lead: "Pushed", tone: "quiet", notes: [{ text: "No PR yet", tone: "quiet" }, ...unpushed] };
 }
 
 const toneText: Record<Tone, string> = {
@@ -64,17 +62,13 @@ const PR_ICON = "M4 5.5v5M12 10.5V7a2.5 2.5 0 0 0-2.5-2.5H7m1.5-1.5L7 4.5 8.5 6"
 
 export function ShipLine({
   workspace,
-  name,
   enabled,
   every,
-  onArchive,
   className = "",
 }: {
   workspace: string;
-  name: string;
   enabled: boolean;
   every?: number;
-  onArchive?: () => void;
   className?: string;
 }) {
   const { data } = useQuery({
@@ -125,17 +119,6 @@ export function ShipLine({
         ))}
         {line.pr && <span className="pl-1.5 text-neutral-500">{line.pr.title}</span>}
       </span>
-      {line.done && onArchive && (
-        <button
-          type="button"
-          onClick={onArchive}
-          aria-label={`Archive ${name}: its pull request merged`}
-          title={`Its pull request merged. ${words.archive}`}
-          className={`${buttonShape} shrink-0 border-violet-400/40 bg-violet-400/10 font-medium text-violet-200 transition-colors hover:bg-violet-400/20`}
-        >
-          Archive
-        </button>
-      )}
     </div>
   );
 }
