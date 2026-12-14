@@ -4076,94 +4076,16 @@ mod tests {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
         use std::path::{Path, PathBuf};
-        use std::process::{Command, Output};
+        use std::process::Command;
 
         use serde_yaml_ng::Value;
 
-        use super::unpinned_actions;
-
         const RELEASE: &str = include_str!("../../../.github/workflows/release.yml");
-        const RELEASE_CACHE: &str = include_str!("../../../.github/workflows/release-cache.yml");
-        const CRATE_ARCHIVES: &str = "~/.cargo/registry/cache";
-        const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const DEP_CHECKSUM: &str =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
         fn script() -> PathBuf {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/release.py")
-        }
-
-        fn steps(workflow: &str, job: &str) -> Vec<Value> {
-            let tree: Value = serde_yaml_ng::from_str(workflow).unwrap();
-            tree["jobs"][job]["steps"]
-                .as_sequence()
-                .unwrap_or_else(|| panic!("{job} has steps"))
-                .clone()
-        }
-
-        fn cache_steps(steps: &[Value]) -> Vec<(String, String, String)> {
-            steps
-                .iter()
-                .filter_map(|step| {
-                    let uses = step["uses"].as_str()?;
-                    uses.starts_with("actions/cache").then(|| {
-                        (
-                            uses.split('@').next().unwrap().to_string(),
-                            step["with"]["path"].as_str().unwrap().to_string(),
-                            step["with"]["key"].as_str().unwrap().to_string(),
-                        )
-                    })
-                })
-                .collect()
-        }
-
-        #[test]
-        fn every_action_in_release_cache_workflow_is_pinned_to_a_commit() {
-            assert!(RELEASE_CACHE.contains("uses: "));
-            assert_eq!(unpinned_actions(RELEASE_CACHE), Vec::<&str>::new());
-        }
-
-        #[test]
-        fn release_cache_workflow_runs_only_on_main_and_saves_only_crate_archives() {
-            let tree: Value = serde_yaml_ng::from_str(RELEASE_CACHE).unwrap();
-            let on = tree["on"].as_mapping().expect("on mapping");
-            let mut triggers: Vec<&str> = on.keys().map(|k| k.as_str().unwrap()).collect();
-            triggers.sort_unstable();
-            assert_eq!(triggers, ["push", "schedule"]);
-
-            let branches: Vec<&str> = on[Value::from("push")]["branches"]
-                .as_sequence()
-                .expect("push.branches")
-                .iter()
-                .map(|v| v.as_str().unwrap())
-                .collect();
-            assert_eq!(branches, ["main"]);
-
-            let steps = steps(RELEASE_CACHE, "warm-release-cache");
-            let caches = cache_steps(&steps);
-            let kinds: Vec<&str> = caches.iter().map(|(uses, _, _)| uses.as_str()).collect();
-            assert_eq!(kinds, ["actions/cache/restore", "actions/cache/save"]);
-            for (_, path, key) in &caches {
-                assert_eq!(path, CRATE_ARCHIVES);
-                assert_eq!(key, &caches[0].2);
-            }
-
-            let position = |needle: &str| {
-                steps
-                    .iter()
-                    .position(|step| {
-                        step["run"].as_str().is_some_and(|run| run.contains(needle))
-                            || step["uses"]
-                                .as_str()
-                                .is_some_and(|uses| uses.contains(needle))
-                    })
-                    .unwrap_or_else(|| panic!("a step with {needle}"))
-            };
-            assert!(position("cargo fetch --locked") < position("release.py verify-crates"));
-            assert!(position("release.py verify-crates") < position("actions/cache/save"));
-            assert!(
-                steps[position("release.py verify-crates")]
-                    .get("if")
-                    .is_none()
-            );
         }
 
         #[test]
@@ -4211,49 +4133,22 @@ mod tests {
         }
 
         #[test]
-        fn release_build_restores_only_checked_crate_archives_and_writes_no_cache() {
+        fn no_release_job_restores_or_writes_a_cache() {
             let tree: Value = serde_yaml_ng::from_str(RELEASE).unwrap();
+            let mut steps = 0;
             for (name, job) in tree["jobs"].as_mapping().unwrap() {
                 let name = name.as_str().unwrap();
                 for step in job["steps"].as_sequence().unwrap() {
+                    steps += 1;
                     let uses = step["uses"].as_str().unwrap_or_default();
-                    assert!(
-                        !uses.starts_with("actions/cache") || name == "build",
-                        "{name} uses {uses}"
-                    );
+                    assert!(!uses.contains("cache"), "{name} uses {uses}");
                     assert!(
                         step["with"].get("cache").is_none(),
-                        "{name}: {uses} saves a cache when the job ends"
+                        "{name}: {uses} restores a cache, and saves one when the job ends"
                     );
                 }
             }
-
-            let build = steps(RELEASE, "build");
-            let warm = cache_steps(&steps(RELEASE_CACHE, "warm-release-cache"));
-            assert_eq!(
-                cache_steps(&build),
-                [(
-                    "actions/cache/restore".to_string(),
-                    CRATE_ARCHIVES.to_string(),
-                    warm[1].2.clone()
-                )]
-            );
-
-            let position = |needle: &str| {
-                build
-                    .iter()
-                    .position(|step| {
-                        step["run"].as_str().is_some_and(|run| run.contains(needle))
-                            || step["uses"]
-                                .as_str()
-                                .is_some_and(|uses| uses.contains(needle))
-                    })
-                    .unwrap_or_else(|| panic!("a build step with {needle}"))
-            };
-            let check = position(&format!("release.py verify-crates {CRATE_ARCHIVES}"));
-            assert!(position("actions/cache/restore") < check);
-            assert!(check < position("cargo build"));
-            assert!(build[check].get("if").is_none());
+            assert!(steps > 10, "{steps} steps read");
         }
 
         #[test]
@@ -4263,135 +4158,6 @@ mod tests {
             assert!(RELEASE.contains("file -b"));
             assert!(RELEASE.contains("sha256"));
             assert!(RELEASE.contains("web/dist/index.html"));
-        }
-
-        fn run(dir: &Path, args: &[&str]) -> Output {
-            Command::new("python3")
-                .arg(script())
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .expect("python3 runs release.py")
-        }
-
-        fn sources_key(dir: &Path) -> String {
-            let out = run(dir, &["sources-key"]);
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
-        }
-
-        #[test]
-        fn the_sources_key_ignores_workspace_versions_and_follows_third_party_packages() {
-            let lock = include_str!("../../../Cargo.lock");
-            let dir = tempfile::tempdir().unwrap();
-            let write = |text: &str| fs::write(dir.path().join("Cargo.lock"), text).unwrap();
-
-            write(lock);
-            let base = sources_key(dir.path());
-            assert_eq!(base.len(), 32);
-            assert!(base.bytes().all(|b| b.is_ascii_hexdigit()));
-
-            let version = format!("\nversion = \"{}\"\n", env!("CARGO_PKG_VERSION"));
-            let bumped: Vec<String> = lock
-                .split("[[package]]\n")
-                .map(|block| {
-                    if block.contains("\nsource = ") {
-                        block.to_string()
-                    } else {
-                        block.replace(&version, "\nversion = \"99.88.77\"\n")
-                    }
-                })
-                .collect();
-            let bumped = bumped.join("[[package]]\n");
-            assert_ne!(bumped, lock);
-            write(&bumped);
-            assert_eq!(sources_key(dir.path()), base);
-
-            let changed = lock.replacen("\nchecksum = \"", "\nchecksum = \"0", 1);
-            assert_ne!(changed, lock);
-            write(&changed);
-            assert_ne!(sources_key(dir.path()), base);
-        }
-
-        fn crate_cache(lock_checksum: &str) -> (tempfile::TempDir, PathBuf) {
-            let dir = tempfile::tempdir().unwrap();
-            fs::write(
-                dir.path().join("Cargo.lock"),
-                format!(
-                    "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{lock_checksum}\"\n\n[[package]]\nname = \"foundryd\"\nversion = \"1.2.3\"\n"
-                ),
-            )
-            .unwrap();
-            let index = dir.path().join("cache/index.crates.io-1949cf8c6b5b557f");
-            fs::create_dir_all(&index).unwrap();
-            fs::write(index.join("dep-0.1.0.crate"), "abc").unwrap();
-            (dir, index)
-        }
-
-        fn verify_crates(dir: &Path) -> (bool, String) {
-            let out = run(dir, &["verify-crates", "cache"]);
-            (
-                out.status.success(),
-                format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                ),
-            )
-        }
-
-        #[test]
-        fn verify_crates_passes_archives_that_match_cargo_lock_and_ignores_unlocked_ones() {
-            let (dir, index) = crate_cache(ABC_SHA256);
-            fs::write(index.join("other-9.9.9.crate"), "anything").unwrap();
-
-            let (ok, said) = verify_crates(dir.path());
-
-            assert!(ok, "{said}");
-            assert!(said.contains("Verified 1 crate archive(s)"), "{said}");
-        }
-
-        #[test]
-        fn verify_crates_passes_a_cache_directory_that_does_not_exist() {
-            let (dir, _) = crate_cache(ABC_SHA256);
-            fs::remove_dir_all(dir.path().join("cache")).unwrap();
-
-            let (ok, said) = verify_crates(dir.path());
-
-            assert!(ok, "{said}");
-            assert!(said.contains("Verified 0 crate archive(s)"), "{said}");
-        }
-
-        #[test]
-        fn verify_crates_refuses_an_archive_whose_bytes_are_not_the_ones_cargo_lock_names() {
-            let (dir, index) = crate_cache(ABC_SHA256);
-            fs::write(index.join("dep-0.1.0.crate"), "abd").unwrap();
-
-            let (ok, said) = verify_crates(dir.path());
-
-            assert!(!ok);
-            assert!(said.contains("dep-0.1.0.crate has sha256"), "{said}");
-            assert!(said.contains(ABC_SHA256), "{said}");
-        }
-
-        #[test]
-        fn verify_crates_refuses_a_symlink_in_place_of_a_file_or_a_directory() {
-            let (dir, index) = crate_cache(ABC_SHA256);
-            std::os::unix::fs::symlink(index.join("dep-0.1.0.crate"), index.join("link.crate"))
-                .unwrap();
-            let (ok, said) = verify_crates(dir.path());
-            assert!(!ok);
-            assert!(said.contains("link.crate is a symlink"), "{said}");
-
-            fs::remove_file(index.join("link.crate")).unwrap();
-            std::os::unix::fs::symlink(&index, dir.path().join("cache/elsewhere")).unwrap();
-            let (ok, said) = verify_crates(dir.path());
-            assert!(!ok);
-            assert!(said.contains("elsewhere is a symlink"), "{said}");
         }
 
         const KEY_LINE: &str = "const RELEASE_KEY_HEX: &str = \"1111111111111111111111111111111111111111111111111111111111111111\";\n";
@@ -4404,7 +4170,7 @@ mod tests {
 
         fn cargo_lock(version: &str) -> String {
             format!(
-                "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{ABC_SHA256}\"\n\n[[package]]\nname = \"foundry-holder\"\nversion = \"{version}\"\n\n[[package]]\nname = \"foundryd\"\nversion = \"{version}\"\ndependencies = [\n \"dep\",\n]\n"
+                "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{DEP_CHECKSUM}\"\n\n[[package]]\nname = \"foundry-holder\"\nversion = \"{version}\"\n\n[[package]]\nname = \"foundryd\"\nversion = \"{version}\"\ndependencies = [\n \"dep\",\n]\n"
             )
         }
 

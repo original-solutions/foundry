@@ -11,10 +11,9 @@
 # - Each build job checks foundryd --version and foundry-holder --version, both binaries' target
 #   architecture and executable bits, and that foundryd embeds the web UI it just built, and records
 #   the archive's SHA-256 digest.
-# - A build job compiles every crate itself and writes no cache. The one thing it restores is the
-#   third-party crate archives release-cache.yml saved on main, and it checks each against its
-#   Cargo.lock checksum before cargo reads it (release.py verify-crates): cargo does not check an
-#   archive it finds already downloaded.
+# - A build job restores no cache and writes none, so nothing another workflow run left behind
+#   reaches a release. actions/cache unpacks an entry wherever its paths say, so even a cache of
+#   crate archives could plant a file cargo reads.
 # - publish is the only job in the release environment, the only job with write permissions, and
 #   the only job that reads RELEASE_SIGNING_KEY. It checks every archive's SHA-256 digest, checks
 #   that RELEASE_SIGNING_KEY's public key equals RELEASE_KEY in update.rs, signs and verifies every
@@ -84,19 +83,6 @@ jobs:
             echo "::error::tag $TAG is not v$version, the version in Cargo.toml"
             exit 1
           fi
-
-      - name: Compute the crate archive cache key
-        id: sources
-        run: echo "key=$(python3 .github/scripts/release.py sources-key)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the crate archives main saved
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/registry/cache
-          key: v1-release-sources-${{ runner.os }}-${{ steps.sources.outputs.key }}
-
-      - name: Check the crate archives against Cargo.lock
-        run: python3 .github/scripts/release.py verify-crates ~/.cargo/registry/cache
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:

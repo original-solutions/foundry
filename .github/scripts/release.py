@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
-"""Checks the release workflows run: .github/workflows/release.yml and release-cache.yml.
+"""The check .github/workflows/release.yml runs in its verify job.
 
-sources-key    Print the cache key part for the third-party crate archives Cargo.lock names.
-               Workspace packages are left out, so a version-only release commit keeps the key.
-verify-crates  Check every crate archive in a cargo registry cache directory that Cargo.lock
-               names against its Cargo.lock checksum. Cargo checks an archive when it downloads
-               it, never when it finds one already in the directory.
-verify-tag     Check that the checked-out tag may be released.
+verify-tag  Check that the checked-out tag may be released.
 """
 
 import argparse
-import hashlib
-import os
 import re
 import subprocess
 import sys
@@ -73,49 +66,6 @@ def lock_packages(cargo_lock: str) -> tuple[list[str], dict[str, tuple[str, str]
             rest.append(line)
         workspace[name] = (version, "\n".join(rest))
     return sorted(third_party), workspace
-
-
-def crate_checksums(cargo_lock: str) -> dict[str, str]:
-    checksums = {}
-    for block in lock_packages(cargo_lock)[0]:
-        fields = dict(
-            (line.split(" = ")[0], line.split('"')[1])
-            for line in block.splitlines()
-            if line.startswith(("name = ", "version = ", "checksum = "))
-        )
-        if "checksum" in fields:
-            checksums[f"{fields['name']}-{fields['version']}.crate"] = fields["checksum"]
-    return checksums
-
-
-def sources_key(_: argparse.Namespace) -> None:
-    digest = hashlib.sha256()
-    for block in lock_packages(Path("Cargo.lock").read_text())[0]:
-        digest.update(block.encode())
-        digest.update(b"\0")
-    print(digest.hexdigest()[:32])
-
-
-def verify_crates(args: argparse.Namespace) -> None:
-    checksums = crate_checksums(Path("Cargo.lock").read_text())
-    checked = 0
-    for folder, dirs, files in os.walk(args.dir):
-        for name in dirs + files:
-            path = os.path.join(folder, name)
-            if os.path.islink(path):
-                fail(f"{path} is a symlink: delete this cache and run again")
-        for name in files:
-            if name not in checksums:
-                continue
-            path = os.path.join(folder, name)
-            actual = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-            if actual != checksums[name]:
-                fail(
-                    f"{path} has sha256 {actual}, and Cargo.lock says {checksums[name]}: "
-                    "delete this cache and run again"
-                )
-            checked += 1
-    print(f"Verified {checked} crate archive(s) in {args.dir} against Cargo.lock.")
 
 
 def verify_tag(args: argparse.Namespace) -> None:
@@ -182,10 +132,6 @@ def verify_tag(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("sources-key").set_defaults(run=sources_key)
-    crates = commands.add_parser("verify-crates")
-    crates.add_argument("dir")
-    crates.set_defaults(run=verify_crates)
     tag = commands.add_parser("verify-tag")
     tag.add_argument("--tag", required=True)
     tag.add_argument("--repo", required=True)
