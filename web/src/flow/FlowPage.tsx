@@ -7,6 +7,7 @@ import { useFactoryOverview } from "../factory";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
+import { MD, useMediaQuery } from "../media";
 import { useShell } from "../pages";
 import { FlowCard, leadOf } from "./FlowCard";
 import { FlowBody } from "./FlowBody";
@@ -85,8 +86,12 @@ export function FlowPage({
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
   const [peekOpen, setPeekOpen] = useState(false);
+  const [blockedOpen, setBlockedOpen] = useState(false);
+  const phone = !useMediaQuery(MD, true);
+  if (blockedOpen && (!phone || !board.columns.next.some((c) => c.blocked))) setBlockedOpen(false);
+  const drawn = (id: Column) => (phone && id === "next" ? board.columns.next.filter((c) => !c.blocked) : board.columns[id]);
   const cut = (id: Column) => {
-    const cards = board.columns[id];
+    const cards = drawn(id);
     const shown = LOOK[id].shown;
     return shown === undefined || opened.has(id) ? cards : cards.slice(0, shown);
   };
@@ -96,7 +101,11 @@ export function FlowPage({
   if (asked !== took) {
     setTook(asked);
     const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === asked);
-    if (card) {
+    if (card && phone && card.column === "next" && card.blocked) {
+      setChosen(undefined);
+      setPeekOpen(false);
+      setBlockedOpen(true);
+    } else if (card) {
       setChosen(card.key);
       setPeekOpen(hasPeek(card));
       setOpened((was) => new Set(was).add(card.column));
@@ -157,9 +166,8 @@ export function FlowPage({
     return () => window.removeEventListener("keydown", listen);
   }, []);
   const closePeek = useCallback(() => setPeekOpen(false), []);
-  const column = (id: Column) => {
+  const column = (id: Column, cards = board.columns[id]) => {
     const look = LOOK[id];
-    const cards = board.columns[id];
     return (
       <FlowColumn
         key={id}
@@ -196,6 +204,9 @@ export function FlowPage({
         <div className="flex min-h-full flex-col">
           <FlowBody
             board={board}
+            phone={phone}
+            blockedOpen={blockedOpen}
+            onBlocked={setBlockedOpen}
             slots={<SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />}
             composer={
               <div className="px-6 pt-4.5 max-md:hidden">
@@ -220,37 +231,8 @@ export function FlowPage({
                 </div>
               ) : undefined
             }
-            desktop={<div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">{COLUMNS.map(column)}</div>}
+            desktop={<div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">{COLUMNS.map((id) => column(id))}</div>}
             column={column}
-            upNext={(cards) => (
-              <FlowColumn
-                key="next"
-                name={LOOK.next.name}
-                label={LOOK.next.label}
-                dot={LOOK.next.dot}
-                need={false}
-                tone={LOOK.next.tone}
-                header={header.next}
-                shown={LOOK.next.shown}
-                more={moreText("next", cards.slice(LOOK.next.shown))}
-                open={opened.has("next")}
-                onOpen={() => setOpened((was) => new Set(was).add("next"))}
-                notice={<Notice text={(overview.isError && "Could not read the factory") || undefined} />}
-              >
-                {cards.map((card) => (
-                  <FlowCard
-                    key={card.key}
-                    card={card}
-                    now={now}
-                    projects={settings.projects}
-                    machines={machines}
-                    typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
-                    selected={card.key === selected?.key}
-                    onPick={(event) => pick(card, event)}
-                  />
-                ))}
-              </FlowColumn>
-            )}
             notices={{ need: attentionError !== null, next: overview.isError }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
             names={COLUMN_NAMES}
