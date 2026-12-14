@@ -12,6 +12,7 @@ import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
 import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { toggleProject, useFlowFilter } from "./filter";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, newestGate } from "./place";
 
 const CHIPS = [
@@ -208,7 +209,23 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   const pr = card.kind === "run" || card.kind === "manual" ? prNumber(card.prUrl) : undefined;
   const size = peek ? "text-[12px]" : "text-[11px]";
   const link = `font-flow-mono ${size} hover:underline`;
-  const chip = project && <span className={`rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
+  const chosen = useFlowFilter().project;
+  const chipLook = `rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`;
+  const chip =
+    project &&
+    (peek ? (
+      <span className={chipLook}>{letters(project.name)}</span>
+    ) : (
+      <button
+        type="button"
+        aria-label={`Filter by ${project.name}`}
+        aria-pressed={chosen === project.id}
+        onClick={() => toggleProject(project.id)}
+        className={`${chipLook} cursor-pointer`}
+      >
+        {letters(project.name)}
+      </button>
+    ));
   const alert = card.kind === "alert" ? card.items[0] : undefined;
   if (alert) return <AlertHead item={alert} projectChip={chip} />;
   const gate = card.kind === "run" ? newestGate(card.workspaces)?.workspace.name : undefined;

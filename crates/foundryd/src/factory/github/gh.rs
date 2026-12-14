@@ -972,6 +972,12 @@ impl Gh for GhCli {
         }
         let result = finish(args, answer);
         let ended = match &result {
+            Err(TrackerError::RateLimited { stderr, .. })
+                if !secondary_limit(stderr)
+                    && api_path(args).is_some_and(|path| path.starts_with("search/")) =>
+            {
+                CallEnd::Failed
+            }
             Err(TrackerError::RateLimited { stderr, .. }) if secondary_limit(stderr) => {
                 CallEnd::Throttled
             }
@@ -3199,5 +3205,73 @@ mod tests {
             "GitHub's GraphQL limit for rawphp is spent until 2026-11-28T12:00:00.000Z"
         );
         assert_eq!(Budget::Rest.to_string(), "REST");
+    }
+
+    mod issue_search {
+        use super::*;
+
+        fn search(rig: &PauseRig) -> Result<String, TrackerError> {
+            rig.gh.gh(&args(&[
+                "api",
+                "-X",
+                "GET",
+                "search/issues",
+                "-f",
+                "per_page=30",
+                "-f",
+                "q=palette repo:rawphp/softfac",
+            ]))
+        }
+
+        fn blockers(rig: &PauseRig) -> Result<String, TrackerError> {
+            rig.gh.gh(&args(&[
+                "api",
+                "repos/rawphp/softfac/issues/7/dependencies/blocked_by",
+            ]))
+        }
+
+        #[test]
+        fn a_rate_limited_search_does_not_pause_the_labels_rest_reads() {
+            let rig = PauseRig::new();
+            rig.limit("rest", true);
+            rate_limited_error(search(&rig));
+            rig.limit("rest", false);
+            assert_eq!(blockers(&rig).unwrap().trim(), "ok");
+            assert_eq!(rig.calls(), 2);
+            assert!(rig.budget.lock().unwrap().spent_until.is_empty());
+        }
+
+        #[test]
+        fn a_search_is_refused_without_a_call_while_the_labels_rest_budget_is_paused() {
+            let rig = PauseRig::new();
+            rig.limit("rest", true);
+            rate_limited_error(blockers(&rig));
+            rig.limit("rest", false);
+            paused_until(search(&rig), Budget::Rest);
+            assert_eq!(rig.calls(), 1);
+        }
+
+        #[test]
+        fn a_secondary_limit_or_429_on_a_search_still_pauses_the_labels_rest_reads() {
+            for stderr in [
+                "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+                "gh: HTTP 429: Too Many Requests",
+            ] {
+                let rig = PauseRig::new();
+                limit_saying(rig.dir.path(), "rest", stderr);
+                rate_limited_error(search(&rig));
+                rig.limit("rest", false);
+                paused_until(blockers(&rig), Budget::Rest);
+                assert_eq!(rig.calls(), 1, "{stderr}");
+            }
+        }
+
+        #[test]
+        fn a_search_is_a_rest_call() {
+            assert_eq!(
+                budget_of(&args(&["api", "-X", "GET", "search/issues", "-f", "q=x"])),
+                Budget::Rest
+            );
+        }
     }
 }
