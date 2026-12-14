@@ -2,7 +2,7 @@
 
 The home page at `/`: the slots strip, the New task box and five columns of cards: `Need you`, `Up next`, `Building`, `Gate` and `Ready for merge`. Each card is one workspace, one factory run or one alert. Clicking a card opens a peek beside the board, and the keys Space, Enter, J, K and Esc work the board without the mouse. The jump palette finds every session and shell, and archives a workspace that no card shows.
 
-Source: web/src/flow/FlowPage.tsx, web/src/flow/FlowTopBar.tsx, web/src/flow/SlotsStrip.tsx, web/src/flow/FlowColumn.tsx, web/src/flow/FlowCard.tsx, web/src/flow/NeedYou.tsx, web/src/flow/CardMenu.tsx, web/src/flow/FlowPeek.tsx, web/src/flow/place.ts, web/src/flow/attention.ts, web/src/flow/useFlowBoard.ts, web/src/Composer.tsx, web/src/Launchpad.tsx, web/src/JumpPalette.tsx, web/src/jump.ts, web/src/Archive.tsx
+Source: web/src/flow/FlowPage.tsx, web/src/flow/FlowTopBar.tsx, web/src/flow/SlotsStrip.tsx, web/src/flow/FlowColumn.tsx, web/src/flow/FlowCard.tsx, web/src/flow/NeedYou.tsx, web/src/flow/CardMenu.tsx, web/src/flow/FlowPeek.tsx, web/src/flow/place.ts, web/src/flow/attention.ts, web/src/flow/useFlowBoard.ts, web/src/Composer.tsx, web/src/Launchpad.tsx, web/src/JumpPalette.tsx, web/src/jump.ts, web/src/Archive.tsx, web/src/Toasts.tsx, web/src/Away.tsx, web/src/absence.ts
 
 ## Sub-features
 
@@ -18,6 +18,9 @@ Source: web/src/flow/FlowPage.tsx, web/src/flow/FlowTopBar.tsx, web/src/flow/Slo
 - **Peek**: click a card. Complementary `Peek at <title>` opens beside the board with button `Close peek` (`esc`), heading `Workspace`, `<n> sessions · <machine> · <branch>`, list `Terminals` (each row expands to textbox `Terminal input` and link `Attach`), `Changes` (`+<a> −<r> · <n> files`) and link `Open workspace`. A run's peek adds ordered list `Stages` (`Claimed`, `Built`, `Gate`, `Merge`). Its foot reads `space peek · ↵ open · J/K next card`.
 - **Keys**: Space opens or closes the peek on the selected card, Enter opens its lead terminal, J and K select the next and previous card (and move an open peek with them), Esc closes the peek. Keys do nothing while you type in a field, while a dialog is open, or with ⌘, Ctrl or Alt held. ⌘-click or Ctrl-click on a card opens its lead terminal.
 - **Jump palette**: dialog `Jump to` lists every session and shell as `<workspace> / <name> … <state>`, the views `Flow`, `Machines` and `Settings`, and actions such as `New task`, `New shell in <workspace>` and `Settings: <category>`. Tab (or a row's button `Actions for <workspace> / <name>`) lists what can be done with the row, ending with `Archive <workspace>…`.
+- **Toasts**: section `News from your sessions` holds a card per session that moved, an article named `<title>: <body>` with button `Dismiss` (`Esc`). It shows on every page, not only on `/`, and leaves out the terminals on screen. Switch `Cards in the page` turns it off (see [settings-browser](settings-browser.md)).
+- **While you were away**: complementary `While you were away`, shown when you come back after two minutes or more away from the page. It reads how long you were gone and `<n> sessions · <n> turns · <n> tool calls · <n> need you`, lists a button `Open <session> in <workspace>: <state>` per session that moved, and has button `Dismiss` (`Esc`). Switch `Catch-up when you come back` turns it off.
+- **Notification choices**: switches `Cards in the page`, `Desktop alerts` and `Catch-up when you come back` at `/settings/notifications` decide which of the above show. They are driven in [settings-browser](settings-browser.md).
 - **Read errors**: `Could not read the factory` in `Up next` and `Could not read what needs you` in `Need you` when the daemon does not answer.
 
 ## How to get to it (user POV)
@@ -64,6 +67,7 @@ Preconditions:
 - The fleet alert card has link `Open Settings`; scope the top bar's `Settings` link to role `banner`. Two controls are named `New task`: the top bar's button and the board's textbox.
 - J and K also stop on the alert card, which has no peek, so an open peek closes there.
 - The peek's machine line reads `1 sessions` for one session.
+- Toasts, the `While you were away` card and desktop alerts were not driven here. The fake agent's sessions reached `Ready` and `Idle` without a toast being seen, the catch-up card needs two minutes away from the page, and desktop alerts need the browser's permission. Their lines above come from `web/src/Toasts.tsx` and `web/src/Away.tsx`, not from a drive.
 - The palette matches what you type against each row as a whole, so `fm-flow-create / opus` matches nothing and offers only `New task “…”`. Type the workspace name.
 - The palette's `Views` row shows only before you type.
 - While the launchpad shows, `main` has two task boxes and two buttons `Start`: the New task box's and the launchpad's, which stays disabled until its own textbox has text.
