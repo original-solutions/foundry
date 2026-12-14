@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddClaudeAccount } from "./AddAccount";
@@ -848,5 +848,91 @@ describe("SettingsAccounts add account", () => {
     const client = new QueryClient();
     render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ selected: "w5" }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
     expect(radio("name-w5").getAttribute("aria-checked")).toBe("true");
+  });
+
+  describe("review round 1", () => {
+    async function startOn(on = "name-w5") {
+      fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+      fireEvent.click(radio(on));
+      fireEvent.click(openTerminal());
+      await screen.findByTestId("sign-in-terminal-modal");
+    }
+
+    it("asks for the outcome while the terminal is shown, so a sign-in whose terminal never attaches still shows its result", async () => {
+      daemon();
+      await shown();
+      await startOn();
+      expect((await screen.findByTestId("signed-in-modal", {}, { timeout: 4000 })).textContent).toContain("Signed in as new@x.dev (Max) on name-w5.");
+    });
+
+    it("keeps the sign-in terminal open on Escape and on a click outside it", async () => {
+      daemon(() => json(200, { state: "pending" }));
+      await shown();
+      await startOn();
+      const terminal = screen.getByTestId("sign-in-terminal-modal");
+      fireEvent.keyDown(document.activeElement ?? terminal, { key: "Escape" });
+      fireEvent.pointerDown(document.body);
+      fireEvent.click(document.body);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(screen.getByTestId("sign-in-terminal-modal")).toBe(terminal);
+    });
+
+    it("chooses no machine, and starts nothing, when Sign in again names an offline machine", async () => {
+      const fake = daemon();
+      await shown([account("w4", "a@x.dev"), account("vps", "ci@x.dev", "signed_out")]);
+      fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+      expect(within(modal()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toEqual([]);
+      expect(openTerminal().hasAttribute("disabled")).toBe(true);
+      fireEvent.click(openTerminal());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(fake.reads.filter((c) => c.url.includes("sign-in"))).toEqual([]);
+    });
+
+    it("chooses no machine when opened with a machine that already holds the identity", async () => {
+      daemon();
+      const client = new QueryClient();
+      render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ selected: "w5", held: ["w5"] }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
+      expect(radio("name-w5").getAttribute("aria-checked")).toBe("false");
+      expect(openTerminal().hasAttribute("disabled")).toBe(true);
+    });
+
+    it("asks again after one failed request for the outcome instead of showing a failure", async () => {
+      let asked = 0;
+      daemon(() => (++asked === 1 ? json(502, { error: "the peer is reconnecting" }) : json(200, signedIn)));
+      await shown();
+      await signIn();
+      expect((await screen.findByTestId("signed-in-modal", {}, { timeout: 4000 })).textContent).toContain("Signed in as new@x.dev (Max) on name-w5.");
+      expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
+    });
+
+    it("shows the refusal when the outcome request keeps failing", async () => {
+      daemon(() => json(500, { error: "unknown sign-in" }));
+      await shown();
+      await signIn();
+      const result = await screen.findByTestId("sign-in-failed-modal", {}, { timeout: 8000 });
+      expect(result.textContent).toContain("unknown sign-in");
+      expect(within(result).getByRole("button", { name: "Done" })).toBeDefined();
+    }, 12000);
+
+    it("keeps a shown outcome when the window regains focus or the network comes back", async () => {
+      let asked = 0;
+      daemon(() => (++asked === 1 ? json(200, signedIn) : json(404, { error: "no sign-in s1 was started on this machine" })));
+      await shown();
+      await signIn();
+      const result = await screen.findByTestId("signed-in-modal");
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      try {
+        await act(() => new Promise((resolve) => setTimeout(resolve, 1500)));
+        expect(screen.getByTestId("signed-in-modal")).toBe(result);
+        expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
+      } finally {
+        focusManager.setFocused(undefined);
+      }
+    });
   });
 });
