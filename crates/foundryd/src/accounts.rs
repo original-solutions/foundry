@@ -122,6 +122,18 @@ struct Inner {
     timing: Timing,
     outcomes: Mutex<HashMap<AccountId, Outcome>>,
     finishing: tokio::sync::Mutex<()>,
+    re_adding: Mutex<BTreeSet<IdentityKey>>,
+}
+
+struct ReAdding<'a> {
+    held: &'a Mutex<BTreeSet<IdentityKey>>,
+    identity: IdentityKey,
+}
+
+impl Drop for ReAdding<'_> {
+    fn drop(&mut self) {
+        lock(self.held).remove(&self.identity);
+    }
 }
 
 enum Held {
@@ -170,6 +182,7 @@ impl SignIns {
                 timing,
                 outcomes: Mutex::new(HashMap::new()),
                 finishing: tokio::sync::Mutex::new(()),
+                re_adding: Mutex::new(BTreeSet::new()),
             }),
         }
     }
@@ -302,7 +315,7 @@ impl Inner {
     }
 
     async fn signed_in(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
-        let one = self.finishing.lock().await;
+        let mut one = Some(self.finishing.lock().await);
         let (me, identity) = (self.me, sign_in.identity.clone());
         let held = on_store(&self.store, move |store| -> Result<Held, StoreError> {
             let mine = store.accounts()?.into_iter().filter(|record| {
@@ -329,9 +342,19 @@ impl Inner {
                 remove(dir).await;
                 return Outcome::Duplicate { email };
             }
-            Held::Removed(kept) => Some(kept),
+            Held::Removed(kept) => {
+                if !lock(&self.re_adding).insert(sign_in.identity.clone()) {
+                    remove(dir).await;
+                    return Outcome::Duplicate { email: kept.email };
+                }
+                Some(kept)
+            }
             Held::New => None,
         };
+        let re_adding = kept.as_ref().map(|_| ReAdding {
+            held: &self.re_adding,
+            identity: sign_in.identity.clone(),
+        });
         let (marker, owing) = (dir.join(SIGNING_IN), dir.join(ADDING));
         let unmarked =
             tokio::task::spawn_blocking(move || match std::fs::rename(&marker, &owing) {
@@ -364,18 +387,25 @@ impl Inner {
                         reason: LoggedOut::Unchecked.said().to_owned(),
                     };
                 }
+                drop(one.take());
                 let back = Edit::RemoveAccount {
                     provider: Provider::Claude,
                     identity: sign_in.identity.clone(),
                     removed: false,
                 };
-                let left = tokio::time::timeout(self.timing.settle, self.ordered(id, back)).await;
-                if !matches!(left, Ok(true)) {
-                    tracing::warn!(sign_in = %id, "the account was not taken out of the removed accounts, so it stays removed; sign in again");
-                    sent(home).await;
-                    return Outcome::Failed {
-                        reason: LoggedOut::Unchecked.said().to_owned(),
-                    };
+                match tokio::time::timeout(self.timing.settle, self.ordered(id, back)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the account out of the removed accounts, so it stays removed; sign in again");
+                        sent(home).await;
+                        return Outcome::Failed {
+                            reason: LoggedOut::Unchecked.said().to_owned(),
+                        };
+                    }
+                    Err(_) => {
+                        tracing::warn!(sign_in = %id, "the account was not taken out of the removed accounts in time");
+                        return self.put_back(id, &sign_in.identity, home).await;
+                    }
                 }
                 AccountRecord {
                     email: sign_in.email.clone(),
@@ -408,12 +438,23 @@ impl Inner {
         })
         .await;
         if let Err(error) = written {
-            return self.unwritten(id, dir, &error).await;
+            let failed = self.unwritten(id, dir, &error).await;
+            if re_adding.is_some() {
+                return self.put_back(id, &sign_in.identity, home).await;
+            }
+            return failed;
         }
         drop(one);
         let append = self.ordered(id, appended(&sign_in.identity));
         match tokio::time::timeout(self.timing.settle, append).await {
-            Ok(_) => sent(home).await,
+            Ok(Ok(())) => sent(home).await,
+            Ok(Err(error @ CoordinatorError::Older { .. })) => {
+                tracing::warn!(sign_in = %id, %error, "the account cannot join the shared order until the acting coordinator is upgraded; the order keeper keeps trying");
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(sign_in = %id, %error, "the shared settings refused to add the account to the order; it is not tried again");
+                sent(home).await;
+            }
             Err(_) => {
                 tracing::warn!(sign_in = %id, "the account was not added to the shared order in time; the order keeper keeps trying");
             }
@@ -424,16 +465,36 @@ impl Inner {
         }
     }
 
-    async fn ordered(&self, id: AccountId, edit: Edit) -> bool {
+    async fn put_back(&self, id: AccountId, identity: &IdentityKey, home: PathBuf) -> Outcome {
+        let again = Edit::RemoveAccount {
+            provider: Provider::Claude,
+            identity: identity.clone(),
+            removed: true,
+        };
+        match tokio::time::timeout(self.timing.settle, self.ordered(id, again)).await {
+            Ok(Ok(())) => {
+                tracing::warn!(sign_in = %id, "the account was not re-added, so it stays removed; sign in again");
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(sign_in = %id, %error, "the account was not re-added and may have left the removed accounts; remove it again or sign in again");
+            }
+            Err(_) => {
+                tracing::warn!(sign_in = %id, "the account was not re-added and may have left the removed accounts; remove it again or sign in again");
+            }
+        }
+        sent(home).await;
+        Outcome::Failed {
+            reason: LoggedOut::Unchecked.said().to_owned(),
+        }
+    }
+
+    async fn ordered(&self, id: AccountId, edit: Edit) -> Result<(), CoordinatorError> {
         let mut wait = self.timing.again;
         let mut said: Option<String> = None;
         loop {
             match self.orders.edit(edit.clone()).await {
-                Ok(()) => return true,
-                Err(error) if !passing(&error) => {
-                    tracing::warn!(sign_in = %id, %error, "the shared settings refused the account edit; it is not tried again");
-                    return false;
-                }
+                Ok(()) => return Ok(()),
+                Err(error) if !passing(&error) => return Err(error),
                 Err(error) => {
                     let text = error.to_string();
                     if said.as_deref() != Some(text.as_str()) {
@@ -475,7 +536,9 @@ impl Inner {
         for (identity, home) in owing {
             match self.orders.edit(appended(&identity)).await {
                 Ok(()) => {}
-                Err(error) if passing(&error) => {
+                Err(error)
+                    if passing(&error) || matches!(error, CoordinatorError::Older { .. }) =>
+                {
                     tracing::debug!(%error, "the shared account order was not kept; trying again later");
                     return;
                 }
