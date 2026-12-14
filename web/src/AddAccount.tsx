@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { useState, type ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
+import { ApiError } from "./api";
 import { planName, signInOutcome, startSignIn, type SignInOutcome, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { TerminalPane } from "./TerminalPane";
@@ -148,8 +149,17 @@ function outcomeShown(outcome: SignInOutcome, name: string) {
 
 const settled = (outcome: SignInOutcome | undefined) => outcome !== undefined && outcome.state !== "pending";
 
+const linkDownFor = 30000;
+const linkDown = (error: Error) => !(error instanceof ApiError) || error.status === 502 || error.status === 503 || error.status === 504;
+
+function failedAfter(state: { status: string; error: Error | null; errorUpdatedAt: number }, endedAt: number | undefined) {
+  if (state.status !== "error" || state.error === null || endedAt === undefined || state.errorUpdatedAt < endedAt) return undefined;
+  return !linkDown(state.error) || state.errorUpdatedAt - endedAt >= linkDownFor ? state.error : undefined;
+}
+
 function Signing({ running, name, here }: { running: Running; name: string; here?: string }) {
-  const [ended, setEnded] = useState(false);
+  const [endedAt, setEndedAt] = useState<number>();
+  const ended = endedAt !== undefined;
   const outcome = useQuery({
     queryKey: ["sign-in", running.machine, running.sign_in],
     queryFn: () => signInOutcome(running.machine, running.sign_in),
@@ -157,13 +167,14 @@ function Signing({ running, name, here }: { running: Running; name: string; here
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    refetchInterval: (query) => (settled(query.state.data) || (query.state.status === "error" && ended) ? false : 1000),
+    refetchInterval: (query) => (settled(query.state.data) || failedAfter(query.state, endedAt) ? false : 1000),
   });
   const shown = outcome.data && outcomeShown(outcome.data, name);
   if (shown) return shown;
-  if (outcome.error && ended) return <Result testId="sign-in-failed-modal" ok={false}>{outcome.error.message}</Result>;
+  const failed = failedAfter(outcome, endedAt);
+  if (failed) return <Result testId="sign-in-failed-modal" ok={false}>{failed.message}</Result>;
   const ending = () => {
-    setEnded(true);
+    setEndedAt(Date.now());
     void outcome.refetch();
   };
   return (
