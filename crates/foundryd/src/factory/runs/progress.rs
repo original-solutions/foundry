@@ -6970,6 +6970,30 @@ mod tests {
         }
 
         #[test]
+        fn a_ruling_unseen_keeps_the_clock_held_until_ruling_saved() {
+            let seen = seen_of(&plus(
+                &building(),
+                vec![
+                    requested(10 * MINUTE, 1),
+                    step(12 * MINUTE, "ruling-unseen 1"),
+                    step(14 * MINUTE, "ruling-unseen 1"),
+                ],
+            ));
+            assert_eq!(seen.worked_ms, 10 * MINUTE);
+            assert_eq!(seen.working_since, None);
+            let seen = seen_of(&plus(
+                &building(),
+                vec![
+                    requested(10 * MINUTE, 1),
+                    step(12 * MINUTE, "ruling-unseen 1"),
+                    saved(25 * MINUTE, 1),
+                ],
+            ));
+            assert_eq!(seen.worked_ms, 10 * MINUTE);
+            assert_eq!(seen.working_since, Some(25 * MINUTE));
+        }
+
+        #[test]
         fn a_ruling_saved_with_no_ruling_requested_starts_no_clock() {
             let seen = seen_of(&plus(
                 &building(),
@@ -7159,10 +7183,20 @@ mod tests {
         #[test]
         fn live_workspaces_holds_every_arbiter_workspace_up_to_the_highest_k() {
             let run = run_id(1);
-            let rig = rig_holding("fac/8-1-a2", arbiter_ws());
+            let id = |n: u128| WorkspaceId(uuid::Uuid::from_u128(0xa0 + n));
+            let mut rig = Rig::new();
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .workspace(workspace_record(rig.machine, id(1), "fac/8-1-a1"))
+                .workspace(workspace_record(rig.machine, id(2), "fac/8-1-a2"))
+                .workspace(workspace_record(rig.machine, id(3), "fac/8-1-a3"))
+                .build();
             rig.step(&run, &format!("ruling-requested 2 {HEAD} {VPS} f1"));
             let live = live_workspaces(&rig.ctx(), &run, &rig.events(&run));
-            assert_eq!(live.len(), 1, "{live:?}");
+            let mut held: Vec<(WorkspaceId, bool)> =
+                live.iter().map(|live| (live.id, live.gate)).collect();
+            held.sort();
+            assert_eq!(held, [(id(1), true), (id(2), true)], "{live:?}");
         }
 
         #[test]

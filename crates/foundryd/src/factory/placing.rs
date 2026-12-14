@@ -2494,7 +2494,7 @@ mod tests {
         }
 
         #[test]
-        fn it_counts_against_max_sessions_as_a_gate_session_does() {
+        fn it_ignores_max_sessions_unless_the_machine_is_paused_as_a_gate_session_does() {
             let (mac, _, settings) = two();
             let full = one(mac, 4, plain(), ARBITER_SINCE);
             assert_eq!(
@@ -2562,7 +2562,7 @@ mod tests {
         }
 
         #[test]
-        fn it_is_never_placed_on_a_vims_host() {
+        fn it_needs_the_project_logins_token_and_returns_a_fleet_machine() {
             let (mac, _, settings) = two();
             let view = one(mac, 0, holds(&["someone-else"], false), ARBITER_SINCE);
             let refused = place_arbiter(&view, &settings, LOGIN, &|_| 0, &mut free(1));
