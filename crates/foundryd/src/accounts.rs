@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,19 +9,77 @@ use foundry_proto::factory::{AccountRecord, AccountStatus, FactoryBody, Plan, Pr
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
 use foundry_proto::settings::Edit;
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use serde::Serialize;
 
-use crate::coordinator::Coordinator;
+use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::sessions::claude::{self, LoggedOut};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
-use crate::terminals::{TerminalError, Terminals};
+use crate::terminals::{Output, TerminalError, Terminals};
 
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
+
+pub const TOO_LATE: &str =
+    "the sign-in was not finished within 15 minutes, so it was ended; start it again";
 
 const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
 
 const REATTACH_AFTER: Duration = Duration::from_millis(200);
+
+const REATTACH_MOST: Duration = Duration::from_secs(5);
+
+const EDIT_MOST: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug)]
+struct Timing {
+    deadline: Duration,
+    kept: Duration,
+    again: Duration,
+}
+
+impl Timing {
+    const DAEMON: Self = Self {
+        deadline: Duration::from_secs(15 * 60),
+        kept: Duration::from_secs(60 * 60),
+        again: Duration::from_secs(1),
+    };
+}
+
+trait Watched: Send + Sync {
+    fn attach(&self, terminal: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>>;
+    fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>>;
+}
+
+impl Watched for Terminals {
+    fn attach(&self, terminal: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>> {
+        Box::pin(async move {
+            Terminals::attach(self, terminal)
+                .await
+                .map(|(_, output)| output)
+        })
+    }
+
+    fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>> {
+        Box::pin(Terminals::close(self, terminal))
+    }
+}
+
+trait Orders: Send + Sync {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>>;
+}
+
+impl Orders for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+        Box::pin(async move { Coordinator::edit(self, edit).await.map(|_| ()) })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Watch {
+    Ended,
+    Late,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -50,7 +109,8 @@ struct Inner {
     claude: Vec<String>,
     store: Arc<Mutex<Store>>,
     terminals: Arc<Terminals>,
-    coordinator: Arc<Coordinator>,
+    orders: Arc<dyn Orders>,
+    timing: Timing,
     outcomes: Mutex<HashMap<AccountId, Outcome>>,
     finishing: tokio::sync::Mutex<()>,
 }
@@ -70,6 +130,26 @@ impl SignIns {
         terminals: Arc<Terminals>,
         coordinator: Arc<Coordinator>,
     ) -> Self {
+        Self::build(
+            me,
+            home,
+            claude,
+            store,
+            terminals,
+            coordinator,
+            Timing::DAEMON,
+        )
+    }
+
+    fn build(
+        me: MachineId,
+        home: &Path,
+        claude: Vec<String>,
+        store: Arc<Mutex<Store>>,
+        terminals: Arc<Terminals>,
+        orders: Arc<dyn Orders>,
+        timing: Timing,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 me,
@@ -77,7 +157,8 @@ impl SignIns {
                 claude,
                 store,
                 terminals,
-                coordinator,
+                orders,
+                timing,
                 outcomes: Mutex::new(HashMap::new()),
                 finishing: tokio::sync::Mutex::new(()),
             }),
@@ -115,8 +196,19 @@ impl SignIns {
         self.inner.say(id, Outcome::Pending);
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            inner.watch(terminal).await;
-            inner.finish(id, dir).await;
+            let watched = watch(inner.terminals.as_ref(), terminal, inner.timing).await;
+            let outcome = match watched {
+                Watch::Ended => inner.finish(id, dir).await,
+                Watch::Late => {
+                    remove(dir).await;
+                    Outcome::Failed {
+                        reason: TOO_LATE.to_owned(),
+                    }
+                }
+            };
+            inner.say(id, outcome);
+            tokio::time::sleep(inner.timing.kept).await;
+            lock(&inner.outcomes).remove(&id);
         });
         Ok((id, terminal))
     }
@@ -126,39 +218,56 @@ impl SignIns {
     }
 }
 
+async fn watch(terminals: &dyn Watched, terminal: TerminalId, timing: Timing) -> Watch {
+    let watched = match tokio::time::timeout(timing.deadline, follow(terminals, terminal)).await {
+        Ok(()) => Watch::Ended,
+        Err(_) => Watch::Late,
+    };
+    match terminals.close(terminal).await {
+        Ok(()) | Err(TerminalError::Unknown(_)) => {}
+        Err(error) => {
+            tracing::warn!(%terminal, %error, "the sign-in terminal could not be closed");
+        }
+    }
+    watched
+}
+
+async fn follow(terminals: &dyn Watched, terminal: TerminalId) {
+    let mut wait = REATTACH_AFTER;
+    loop {
+        match terminals.attach(terminal).await {
+            Ok(mut output) => {
+                wait = REATTACH_AFTER;
+                let mut cut = None;
+                while let Some(read) = output.next().await {
+                    if let Err(error) = read {
+                        cut = Some(error);
+                        break;
+                    }
+                }
+                drop(output);
+                let Some(error) = cut else {
+                    return;
+                };
+                tracing::debug!(%terminal, %error, "the sign-in terminal's output was cut; following it again");
+            }
+            Err(TerminalError::Unknown(_) | TerminalError::Gone(_)) => return,
+            Err(error) => {
+                tracing::debug!(%terminal, %error, "the sign-in terminal could not be followed; trying again");
+            }
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(REATTACH_MOST);
+    }
+}
+
 impl Inner {
     fn say(&self, id: AccountId, outcome: Outcome) {
         lock(&self.outcomes).insert(id, outcome);
     }
 
-    async fn watch(&self, terminal: TerminalId) {
-        loop {
-            let Ok((_, mut output)) = self.terminals.attach(terminal).await else {
-                break;
-            };
-            let mut detached = false;
-            while let Some(read) = output.next().await {
-                if let Err(error) = read {
-                    detached = matches!(error, TerminalError::Detached(_));
-                    break;
-                }
-            }
-            drop(output);
-            if !detached {
-                break;
-            }
-            tokio::time::sleep(REATTACH_AFTER).await;
-        }
-        match self.terminals.close(terminal).await {
-            Ok(()) | Err(TerminalError::Unknown(_)) => {}
-            Err(error) => {
-                tracing::warn!(%terminal, %error, "the sign-in terminal could not be closed");
-            }
-        }
-    }
-
-    async fn finish(&self, id: AccountId, dir: PathBuf) {
-        let outcome = match claude::logged_in(&self.claude, Some(&dir)).await {
+    async fn finish(&self, id: AccountId, dir: PathBuf) -> Outcome {
+        match claude::logged_in(&self.claude, Some(&dir)).await {
             Err(logged_out) => {
                 remove(dir).await;
                 Outcome::Failed {
@@ -173,12 +282,11 @@ impl Inner {
                 }
             }
             Ok(Ok(sign_in)) => self.signed_in(id, dir, sign_in).await,
-        };
-        self.say(id, outcome);
+        }
     }
 
     async fn signed_in(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
-        let _one = self.finishing.lock().await;
+        let one = self.finishing.lock().await;
         let (me, identity) = (self.me, sign_in.identity.clone());
         let held = on_store(&self.store, move |store| -> Result<Held, StoreError> {
             let mine = store.accounts()?.into_iter().filter(|record| {
@@ -205,12 +313,29 @@ impl Inner {
                 remove(dir).await;
                 return Outcome::Duplicate { email };
             }
-            Held::Removed(kept) => AccountRecord {
-                email: sign_in.email.clone(),
-                plan: sign_in.plan.clone(),
-                removed: false,
-                ..kept
-            },
+            Held::Removed(kept) => {
+                let (from, into) = (dir.clone(), PathBuf::from(&kept.directory));
+                let adopted = tokio::task::spawn_blocking(move || adopt(&from, &into))
+                    .await
+                    .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
+                if let Err(error) = adopted {
+                    tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the kept folder");
+                    remove(dir).await;
+                    return Outcome::Failed {
+                        reason: LoggedOut::Unchecked.said().to_owned(),
+                    };
+                }
+                AccountRecord {
+                    email: sign_in.email.clone(),
+                    plan: sign_in.plan.clone(),
+                    status: match kept.status {
+                        AccountStatus::AtLimit => AccountStatus::AtLimit,
+                        _ => AccountStatus::Ready,
+                    },
+                    removed: false,
+                    ..kept
+                }
+            }
             Held::New => AccountRecord {
                 id,
                 owner: self.me,
@@ -233,29 +358,48 @@ impl Inner {
         if let Err(error) = written {
             return self.unwritten(id, dir, &error).await;
         }
+        drop(one);
         if re_added {
-            remove(dir).await;
+            self.ordered(
+                id,
+                Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: sign_in.identity.clone(),
+                    removed: false,
+                },
+            )
+            .await;
         }
-        let mut edits = Vec::new();
-        if re_added {
-            edits.push(Edit::RemoveAccount {
+        self.ordered(
+            id,
+            Edit::AppendAccount {
                 provider: Provider::Claude,
                 identity: sign_in.identity.clone(),
-                removed: false,
-            });
-        }
-        edits.push(Edit::AppendAccount {
-            provider: Provider::Claude,
-            identity: sign_in.identity.clone(),
-        });
-        for edit in edits {
-            if let Err(error) = self.coordinator.edit(edit).await {
-                tracing::warn!(sign_in = %id, %error, "the shared account order was not changed");
-            }
-        }
+            },
+        )
+        .await;
         Outcome::SignedIn {
             email: sign_in.email,
             plan: sign_in.plan,
+        }
+    }
+
+    async fn ordered(&self, id: AccountId, edit: Edit) {
+        let mut wait = self.timing.again;
+        let mut said: Option<String> = None;
+        loop {
+            match self.orders.edit(edit.clone()).await {
+                Ok(()) => return,
+                Err(error) => {
+                    let text = error.to_string();
+                    if said.as_deref() != Some(text.as_str()) {
+                        tracing::warn!(sign_in = %id, %error, "the shared account order was not changed; trying again");
+                        said = Some(text);
+                    }
+                }
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(EDIT_MOST);
         }
     }
 
@@ -268,15 +412,44 @@ impl Inner {
     }
 }
 
+fn adopt(from: &Path, into: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(into).is_err() {
+        if let Some(parent) = into.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        return std::fs::rename(from, into);
+    }
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, target) = (entry.path(), into.join(entry.file_name()));
+        let kept = std::fs::symlink_metadata(&target).ok();
+        if entry.file_type()?.is_dir() && kept.as_ref().is_some_and(|kept| kept.is_dir()) {
+            adopt(&source, &target)?;
+            continue;
+        }
+        match kept {
+            Some(kept) if kept.is_dir() => std::fs::remove_dir_all(&target)?,
+            Some(_) => std::fs::remove_file(&target)?,
+            None => {}
+        }
+        std::fs::rename(&source, &target)?;
+    }
+    std::fs::remove_dir(from)
+}
+
 pub fn sweep(accounts: &Path, me: MachineId, store: &Arc<Mutex<Store>>) {
     let Ok(entries) = std::fs::read_dir(accounts) else {
         return;
     };
-    let named: BTreeSet<PathBuf> = match lock(store).accounts() {
+    let named: BTreeSet<OsString> = match lock(store).accounts() {
         Ok(records) => records
             .into_iter()
             .filter(|record| record.owner == me)
-            .map(|record| PathBuf::from(record.directory))
+            .flat_map(|record| {
+                let folder = Path::new(&record.directory).file_name().map(OsString::from);
+                [Some(OsString::from(record.id.to_string())), folder]
+            })
+            .flatten()
             .collect(),
         Err(error) => {
             tracing::warn!(%error, "the account folders were not swept");
@@ -285,7 +458,8 @@ pub fn sweep(accounts: &Path, me: MachineId, store: &Arc<Mutex<Store>>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if named.contains(&path) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if named.contains(&entry.file_name()) || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
             continue;
         }
         if let Err(error) = std::fs::remove_dir_all(&path) {
@@ -901,7 +1075,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         use bytes::Bytes;
-        use futures::stream::{self, StreamExt as _};
+        use futures::stream;
 
         use super::*;
         use crate::coordinator::CoordinatorError;

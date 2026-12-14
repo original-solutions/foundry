@@ -17,10 +17,10 @@ use crate::accounts::SignIns;
 const CLAUDE: &str = "claude";
 
 pub fn router(api: Api, sign_ins: SignIns) -> Router {
-    bare(&api, sign_ins).layer(middleware::from_fn_with_state(api, carry::carry))
+    bare(sign_ins).layer(middleware::from_fn_with_state(api, carry::carry))
 }
 
-pub(crate) fn bare(_api: &Api, sign_ins: SignIns) -> Router {
+pub(crate) fn bare(sign_ins: SignIns) -> Router {
     Router::new()
         .route("/api/machines/{id}/accounts/sign-in", post(start))
         .route(
