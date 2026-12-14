@@ -131,7 +131,7 @@ Blocker rechecks are REST: about 530 an hour for 44 ready issues, against a sepa
 - Changing which machine acts as coordinator, or the lease.
 - Worker sessions' own `gh` use. If they share the `tomkaczocha` login, they spend from the same hour. Checking that is a follow-up, and it does not change this design.
 - Auto-merging, review loops, or anything in P2b.
-- Limiting the palette's issue search by this budget alone. The search spends REST only, never GraphQL, and has search limits of its own on top. A REST pause of its label still refuses it, and only a secondary limit or HTTP 429 on it starts one ([ADR 0111](../adr/0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)).
+- Limiting the palette's issue search by this budget alone. The search spends REST only, never GraphQL, and has search limits of its own on top. A REST pause of its label still refuses it. On a text search, which calls `search/issues`, only a secondary limit or HTTP 429 starts a REST pause. A number, which reads `repos/<repo>/issues/<n>`, is a plain REST read, so any rate limit on it starts one ([ADR 0111](../adr/0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)).
 
 ## Rollout
 
