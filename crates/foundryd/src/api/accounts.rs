@@ -181,7 +181,9 @@ mod tests {
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
     use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL, PeerMessage};
-    use foundry_proto::settings::{Machine, ProviderAccounts, SessionDefaults, SharedSettings};
+    use foundry_proto::settings::{
+        Machine, ProviderAccounts, SessionDefaults, SettingKey, SharedSettings, StampKey,
+    };
     use futures::future::BoxFuture;
     use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -456,7 +458,30 @@ mod tests {
                 assert_eq!(status, 200, "{n}: {body}");
             }
 
-            assert_eq!(served.settings(), before);
+            let after = served.settings();
+            assert_eq!(after.accounts, before.accounts);
+            assert_eq!(after.machines, before.machines);
+        }
+
+        #[tokio::test]
+        async fn remove_asks_the_acting_machine_to_rule_on_disabled_even_when_this_copy_holds_it_enabled()
+         {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1)],
+                ..ProviderAccounts::default()
+            }))
+            .await;
+            let disabled_key = StampKey::Setting(SettingKey::AccountDisabled(Provider::Claude));
+            assert!(!served.settings().stamps.contains_key(&disabled_key));
+
+            let (status, body) = served.post("/api/accounts/remove", &one(1)).await;
+
+            assert_eq!(status, 200, "{body}");
+            let after = served.settings();
+            assert!(after.stamps.contains_key(&disabled_key));
+            let held = served.claude();
+            assert_eq!(held.removed, set_of(&[1]));
+            assert!(held.disabled.is_empty());
         }
 
         #[tokio::test]
@@ -652,6 +677,21 @@ mod tests {
                 );
             }
 
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
+        async fn enable_goes_to_the_acting_machine_even_when_this_copy_holds_the_identity_enabled()
+        {
+            let peer = MachineId::random();
+            let served = acted_by(peer).await;
+            served.hear(peer).await;
+            let before = served.settings();
+
+            let (status, body) = served.post("/api/accounts/enable", &one(2)).await;
+
+            assert_eq!(status, 503, "{body}");
+            assert!(error_of(&body).contains(&peer.to_string()), "{body}");
             assert_eq!(served.settings(), before);
         }
 
