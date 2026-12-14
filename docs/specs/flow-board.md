@@ -216,7 +216,8 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 | `run_needs_info` | issue | — | the held run's reason | warn | `Changes` (primary); the `#{issue}` link is where it is answered |
 | `setup_failed` | terminal | — | item detail | err | `Open` (primary), `Close terminal` when `closable` |
 | `keyboard_held` | terminal | — | item detail | warn | `Open` (primary) |
-| `factory_idle`, `gate_infra`, `foreign_claim` | own (project) | item title | item detail | err | `Open Settings` (primary) to Settings · Factory; `Dismiss` when dismissable |
+| `factory_idle`, `foreign_claim` | own (project) | item title | item detail | err | `Open Settings` (primary) to Settings · Factory; `Dismiss` when dismissable |
+| `gate_infra` | issue, else own (project) | item title | item detail | err | `Open` (primary) when the card has a terminal; `Dismiss` when dismissable |
 | `machine_offline`, `disk_low`, `update_refused`, `claude_logged_out`, `gateway_unhealthy`, `skill_missing` | own (machine) | item title | item detail | err (`disk_low`, `update_refused`: warn) | today's Settings link as `Open Settings` (primary); `Dismiss` when dismissable |
 | `placement_waiting` | own (fleet) | item title | item detail | warn | today's `/machines` link as `Open Machines` (primary) |
 | `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary); `Dismiss` |

@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P2b's review stage and to the gate session's send-back: when a build session disputes review findings, a fresh session on the `fable` model rules on them, and a ruling either settles them on the pull request, sends them back to be fixed, or leaves the run stuck as today.
 
-Status: draft 2026-12-14. Drafted from Tom's decisions in chat on 2026-12-14 (issue #1448), against `main` at `63169ccc`. Rows A1 to A12 are those decisions; rows A13 onward choose the mechanisms they leave open, each from a path `gate-session.md` or `P2b-review-stage.md` already specifies. See [docs/specs/README.md](README.md) for build status.
+Status: approved 2026-12-14 by Tom. Drafted from Tom's decisions in chat on 2026-12-14 (issue #1448), against `main` at `63169ccc`. Rows A1 to A12 are those decisions; rows A13 onward choose the mechanisms they leave open, each from a path `gate-session.md` or `P2b-review-stage.md` already specifies. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
