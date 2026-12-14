@@ -310,6 +310,7 @@ pub(crate) struct AppParts {
     pub machine_priority: Router,
     pub accounts: Router,
     pub factory: Router,
+    pub sign_ins: Router,
     pub shares: Router,
 }
 
@@ -330,6 +331,7 @@ pub(crate) fn app(api: Api, parts: AppParts) -> Router {
         .merge(parts.machine_priority)
         .merge(parts.accounts)
         .merge(parts.factory)
+        .merge(parts.sign_ins)
         .layer(middleware::from_fn_with_state(api.clone(), carry::carry))
         .merge(parts.shares)
         .layer(middleware::from_fn_with_state(api, shares::same_site))

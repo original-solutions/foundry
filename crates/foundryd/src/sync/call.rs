@@ -41,8 +41,8 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL,
-    PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, MACHINE_SETTINGS_SINCE,
+    PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -112,6 +112,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
             .map(HostKind::since)
             .fold(MACHINE_SETTINGS_SINCE, u16::max),
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
+        ["", "api", "machines", _, "accounts", "sign-in"]
+        | ["", "api", "machines", _, "accounts", "sign-in", _] => ACCOUNTS_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
         ["", "api", "projects", _, "host"] => HOSTS_SINCE,
         ["", "api", "projects", _, "factory-config"]
@@ -1341,6 +1343,32 @@ mod tests {
             (status, unhex(&body).as_deref(), version),
             (201, Some(&b"{}"[..]), 9)
         );
+    }
+
+    mod account_sign_in {
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_machines_sign_in_and_its_outcome_need_accounts_since() {
+            let id = uuid::Uuid::new_v4();
+            let sign_in = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/accounts/sign-in"),
+                format!("/api/machines/{id}/accounts/sign-in/{sign_in}"),
+            ] {
+                assert_eq!(
+                    needs(&path, br#"{"provider":"claude"}"#),
+                    ACCOUNTS_SINCE,
+                    "{path}"
+                );
+            }
+            assert_eq!(
+                needs(&format!("/api/machines/{id}/accounts"), b""),
+                CALLS_SINCE
+            );
+        }
     }
 
     mod unsettle {
