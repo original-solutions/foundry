@@ -1,6 +1,6 @@
 # Machines
 
-A user checks every machine of the fleet at `/machines`: whether it is online, its load, memory, disk and limits, its terminals by state and its utilisation. From a card they can start a task on that machine or filter the board to it.
+A user checks every machine of the fleet at `/machines`: whether it is online, its load, memory, disk and limits, its terminals by state and its utilisation. From a card they can start a task on that machine or open the Flow board.
 
 Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, web/src/VimsPool.tsx, web/src/fleet.ts, web/src/machineApi.ts, web/src/samples.ts
 
@@ -9,7 +9,7 @@ Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, 
 - **Machine card**: article `<machine>` with its name, marks `This machine`, `Coordinator` and `Paused` (session limit 0), `online · heard …`, link `Settings`, id, `Version <n>` (or `Version unknown`, with `· <release> waiting` when a release is waiting), limits or `No limits`, `Coordinator order N of M` (two or more machines), meter `Load per core`, `Memory free`, `Disk free`, `Sessions` (or `No sample yet` before the first sample) and list `Terminals by state`.
 - **Room**: a chip reading `Has room`, `Foundry's pick` (several machines, and this one takes the next task) or `Full` with the limits it is over. An offline or unknown machine shows no chip.
 - **New task here**: button `New task here on <machine>` opens dialog `New task` aimed at that machine.
-- **Workspaces link**: a link such as `1 workspace · 1 session` opens the board filtered to that machine.
+- **Workspaces line**: text such as `1 workspace · 1 session` counts the machine's workspaces and sessions, and link `Open the Flow board` under it opens `/`. The board is not filtered to the machine.
 - **Settings link**: link `Settings` on the card opens `/settings/machines/<id>`.
 - **Utilisation**: region `Utilisation` with table `Utilisation by machine` (rows `Fleet` and one per machine, columnheaders `CPU average`, `CPU peak`, `Memory average`) over group `Range` (`1 day`, `7 days`, `30 days`, `90 days`). It notes that Vims sessions are not counted. Pointing at a chart shows that moment in every row, and a machine that cannot be read says so in its row.
 - **Offline card**: a greyed card with the last known numbers, the line `N terminals unreachable until it is heard from`, a `Last try, … : <why>` line and button `Check now`. After a check it reads `Reached <machine> just now. It shows online once it sends its records.` or `Still not reached.`
@@ -29,14 +29,14 @@ Preconditions:
 
 - The app from the README's `Run the app`, with no `fm-machines-*` workspace.
 
-- **Machine card.** Click link `Machines` in navigation `Foundry`. Heading `Machines` shows, and article `fm-machine` shows `This machine`, `online`, `· heard <n> s ago`, `Version <n>` (`Version 0.31.0` here, not `Version unknown`), `No limits`, meter `Load per core`, `Memory free`, `Disk free`, `Sessions` `0`, and link `0 workspaces · 0 sessions`.
+- **Machine card.** Click link `Machines` in navigation `Foundry`. Heading `Machines` shows, and article `fm-machine` shows `This machine`, `online`, `· heard <n> s ago`, `Version <n>` (`Version 0.31.0` here, not `Version unknown`), `No limits`, meter `Load per core`, `Memory free`, `Disk free`, `Sessions` `0`, text `0 workspaces · 0 sessions` and link `Open the Flow board`.
 - **Room.** Article `fm-machine` shows the chip `Has room` and button `New task here on fm-machine`.
-- **New task here.** Click button `New task here on fm-machine`. Dialog `New task` reads `on this machine`. Fill textbox `What should Claude work on?` with `fm-machines-task` and click `Start`. Click link `Machines` again. The card's list `Terminals by state` has `1 ready` and its link reads `1 workspace · 1 session`.
-- **Workspaces link.** Click link `1 workspace · 1 session`. The URL is `/?machine=<id>`, the board shows the chip `fm-machine` with button `Show every machine`, and link `fm-machines-task`. Click `Show every machine`. The URL is `/`.
+- **New task here.** Click button `New task here on fm-machine`. Dialog `New task` reads `on this machine`. Fill textbox `What should Claude work on?` with `fm-machines-task` and click `Start`. Click link `Machines` again. The card's list `Terminals by state` has `1 ready` and its line reads `1 workspace · 1 session`.
+- **Workspaces line.** Click link `Open the Flow board` in article `fm-machine`. The URL is `/`, and the board shows article `fm-machines-task`. Go back.
 - **Settings link.** On `/machines`, click link `Settings` in article `fm-machine`. The URL is `/settings/machines/<id>`. Go back.
 - **Utilisation.** Region `Utilisation` has group `Range` with button `7 days` pressed, and table `Utilisation by machine` with rows `Fleet` and `fm-machine` and columnheaders `CPU average`, `CPU peak` and `Memory average`, each cell a percentage.
-- **Persistence.** Click button `30 days` and reload. Button `30 days` is still pressed, and the card still links `1 workspace · 1 session`.
-- **Cleanup.** Click button `7 days`. On the board, click button `Archive fm-machines-task`, then button `Archive` in dialog `Archive fm-machines-task?`. Back on `/machines`, the card links `0 workspaces · 0 sessions`.
+- **Persistence.** Click button `30 days` and reload. Button `30 days` is still pressed, and the card still reads `1 workspace · 1 session`.
+- **Cleanup.** Click button `7 days`. On the Flow board, right-click heading `fm-machines-task` on its card, choose `Archive fm-machines-task…`, then click button `Archive` in dialog `Archive fm-machines-task?`. Back on `/machines`, the card reads `0 workspaces · 0 sessions`.
 
 ## Gotchas
 

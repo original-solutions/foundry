@@ -1,6 +1,6 @@
 # New task
 
-A user starts Claude on a task from the first-run screen, the New task dialog, the board's task line or the jump palette, and adds a session or shell to a workspace that already exists.
+A user starts Claude on a task from the first-run screen, the New task dialog, the Flow board's task box or the jump palette, and adds a session or shell to a workspace that already exists.
 
 Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, web/src/NewTask.tsx, web/src/NewSession.tsx, web/src/SplitTasks.tsx, web/src/Composer.tsx, web/src/composerPlan.ts, web/src/ScheduleFields.tsx, web/src/composerDraft.tsx, web/src/Attachments.tsx, web/src/launch.ts
 
@@ -11,9 +11,9 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **Dialog start**: the top bar's button `New task` opens dialog `New task`.
 - **Name and branch**: the task text names the workspace and branch. A name typed into `Workspace name` replaces it.
 - **Taken name**: a typed workspace name the project already has is refused.
-- **Board task line**: the board's textbox `New task` opens to the same fields.
+- **Flow task box**: the Flow board's textbox `New task` opens to the same fields.
 - **Machines page task**: button `New task here on <machine>` opens the dialog.
-- **Draft kept**: the board task line keeps its text when you leave the page and come back.
+- **Draft kept**: the Flow task box keeps its text when you leave the page and come back.
 - **Skill suggestions**: a task box holding only `/` and a name lists the fleet's skills; `Tab` or `Enter` fills in `/foundry:<name> `.
 - **Split**: a task written as a list starts one workspace per item.
 - **Attach files**: files go with the task, and their paths are added to the first prompt.
@@ -27,10 +27,10 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 
 - First-run screen: open `/` on a fleet with no workspaces and no live factory runs.
 - Button `New task` in the top bar (role `banner`), on every page.
-- Board: textbox `New task` at the top of the page (placeholder `Give Claude a new task…`).
+- Flow board (`/`): textbox `New task` under the slots strip (placeholder `Give Claude a new task…`).
 - Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. With nothing typed, click option `New task` (below the session rows, not first) to open the dialog empty. Type words and pick option `New task “<words>”`.
 - `⌘ Enter` / `Ctrl Enter` in the task box presses `Start`.
-- New session or shell: button `New in <workspace>` (the `+` at the end of a terminal's tab strip), then menuitem `New session…` or `New shell`. A board card's right-click menu has menuitems `New session in <workspace>` and `New shell in <workspace>`.
+- New session or shell: button `New in <workspace>` (the `+` at the end of a terminal's tab strip), then menuitem `New session…` or `New shell`. A Flow card's right-click menu has menuitems `New session in <workspace>` and `New shell in <workspace>`.
 - Machines page: button `New task here on <machine>` opens the dialog.
 - Share: `/?share=<id>`.
 
@@ -46,32 +46,32 @@ Preconditions:
 - **Dialog start.** Click button `New task` in the top bar. In dialog `New task`, fill textbox `What should Claude work on?` with `fm-newtask-dialog`, check radio `demo`, click button `Start`. The terminal shows `PROMPT="fm-newtask-dialog"`.
 - **Name and branch.** Open dialog `New task` and fill the task with `fm-newtask-name`. Textbox `Workspace name` shows the placeholder `fm-newtask-name`, and the branch under it reads `fm-newtask-name`. Fill `Workspace name` with `fm-newtask-custom`; the branch reads `fm-newtask-custom`. Click `Start`. The terminal's tablist is `Terminals in fm-newtask-custom` and the terminal shows `PROMPT="fm-newtask-name"`.
 - **Taken name.** Open dialog `New task`, fill the task with `fm-newtask-taken` and `Workspace name` with `fm-newtask-custom`. The text `demo already has a workspace on fm-newtask-custom. Pick another name.` shows and button `Start` is disabled. Press `Escape`.
-- **Board task line.** Click link `Board` in navigation `Foundry`. Click textbox `New task` and type `fm-newtask-bar`. Textbox `Base`, combobox `Model`, textbox `Workspace name` and button `Start` appear. Click `Start`. The terminal shows `PROMPT="fm-newtask-bar"`.
-- **Draft kept.** On the board, type `fm-newtask-draft` into textbox `New task`. Click link `Settings` in the top bar, then link `Board`. The textbox still holds `fm-newtask-draft`. Empty it and press `Escape`.
-- **Skill suggestions.** Click link `Board` in navigation `Foundry`. Click textbox `New task` and type `/`. Listbox `Skills` lists option `/foundry:deps-audit` first, each with its description's first line. Type `dep`: only `/foundry:deps-audit` and `/foundry:weekly-deps` remain. Press `ArrowDown`, then `Tab`. The box holds `/foundry:weekly-deps ` and keeps focus, and the list is gone. Type `bump everything` and click `Start`. The terminal shows `PROMPT="/foundry:weekly-deps bump everything"`. Click button `New task` in the top bar. In dialog `New task`, type `/rel` and press `Escape`: the list hides and the dialog stays. A second `Escape` closes it.
-- **Split.** Open dialog `New task` and fill the task with three lines: `- fm-newtask-one`, `- fm-newtask-two`, `- fm-newtask-three`. Click button `Split into 3 tasks`. List `Workspaces to make` shows and the button reads `Start 3`. Click it. The page stays where it was (the board, when you started there), which gains `fm-newtask-one`, `fm-newtask-two` and `fm-newtask-three`.
+- **Flow task box.** Click link `Flow` in navigation `Foundry`. Click textbox `New task` in `main` and type `fm-newtask-bar`. Radiogroup `Project`, textbox `Base`, combobox `Model`, textbox `Workspace name` and button `Start` appear. Click that `Start`. The terminal shows `PROMPT="fm-newtask-bar"`.
+- **Draft kept.** On the Flow board, type `fm-newtask-draft` into textbox `New task`. Click link `Settings` in the top bar, then link `Flow`. The textbox still holds `fm-newtask-draft`. Empty it and press `Escape`.
+- **Skill suggestions.** Click link `Flow` in navigation `Foundry`. Click textbox `New task` and type `/`. Listbox `Skills` lists option `/foundry:deps-audit` first, each with its description's first line. Type `dep`: only `/foundry:deps-audit` and `/foundry:weekly-deps` remain. Press `ArrowDown`, then `Tab`. The box holds `/foundry:weekly-deps ` and keeps focus, and the list is gone. Type `bump everything` and click `Start`. The terminal shows `PROMPT="/foundry:weekly-deps bump everything"`. Click button `New task` in the top bar. In dialog `New task`, type `/rel` and press `Escape`: the list hides and the dialog stays. A second `Escape` closes it.
+- **Split.** Open dialog `New task` and fill the task with three lines: `- fm-newtask-one`, `- fm-newtask-two`, `- fm-newtask-three`. Click button `Split into 3 tasks`. List `Workspaces to make` shows and the button reads `Start 3`. Click it. The page stays where it was (the Flow board, when you started there), which gains `fm-newtask-one`, `fm-newtask-two` and `fm-newtask-three`.
 - **Attach files.** Open dialog `New task`, click the `Attach files` paperclip and choose a small file. List `Attached files` shows its name with button `Remove <name>`. Fill the task with `fm-newtask-attach` and click `Start`. The terminal shows `PROMPT="fm-newtask-attach` followed by the file's path under the daemon's `files/` folder.
 - **New session.** On that terminal, click button `New in fm-newtask-attach`, then menuitem `New session…`. Dialog `New session in fm-newtask-attach` has textbox `Model` (`opus`) and textbox `First prompt`. Click the `Attach files` paperclip under it and choose a small file: list `Attached files` shows its name. Fill `First prompt` with `fm-newtask-session` and click `Start`. A new terminal shows `PROMPT="fm-newtask-session` followed by the file's path under the daemon's `files/` folder.
 - **New shell.** Click button `New in fm-newtask-attach`, then menuitem `New shell`. A new terminal shows a `$` prompt and tablist `Terminals in fm-newtask-attach` gains tab `shell`.
 - **Jump palette task.** Click button `Jump to`, type `fm-newtask-jump`, press `Enter` (the new-task option is then first) on option `New task “fm-newtask-jump”`. Dialog `New task` opens with that text. Click `Start`. The terminal shows `PROMPT="fm-newtask-jump"`.
-- **Machines page task.** Click link `Machines` in navigation `Foundry`, then button `New task here on fm-machine`. Dialog `New task` opens with the text `on this machine`. Press `Escape`. Back on the board, right-click a card: the menu lists menuitems `New session in <workspace>` and `New shell in <workspace>`. Press `Escape`.
-- **Persistence.** Reload. The terminal still shows its `PROMPT=` line. Button `Sessions` opens region `Sessions`, which lists every `fm-newtask-…` session as `<workspace> / opus: Ready`. Sessions are named for their workspace, so the task `fm-newtask-name` shows as `fm-newtask-custom`, and a workspace with two sessions numbers them (`fm-newtask-attach / opus 1`).
-- **Cleanup.** On the board, for each `fm-newtask-*` workspace, point at its card, click button `Archive <workspace>`, then button `Archive` in dialog `Archive <workspace>?`. None remain, and `/` shows the first-run screen again.
+- **Machines page task.** Click link `Machines` in navigation `Foundry`, then button `New task here on fm-machine`. Dialog `New task` opens with the text `on this machine`. Press `Escape`. Back on the Flow board, right-click a card's heading: the menu lists menuitems `New session in <workspace>` and `New shell in <workspace>`. Press `Escape`.
+- **Persistence.** Reload. The terminal still shows its `PROMPT=` line. Click button `Jump to` in the top bar: listbox `Sessions, shells, views and actions` lists every `fm-newtask-…` session as an option reading `<workspace> / opus … Ready`. Sessions are named for their workspace, so the task `fm-newtask-name` shows as `fm-newtask-custom`, and a workspace with two sessions numbers them (`fm-newtask-attach / opus 1`, `fm-newtask-attach / opus 2`). Press `Escape`. Each workspace also has its card on the Flow board.
+- **Cleanup.** On the Flow board, for each `fm-newtask-*` workspace, right-click its card's heading, choose menuitem `Archive <workspace>…`, then click button `Archive` in dialog `Archive <workspace>?`. None remain, and `/` shows the first-run screen again.
 
 ## Gotchas
 
-- The first-run screen shows whenever the fleet has no workspaces and no live factory runs, including after every workspace is archived. A live factory run, such as one waiting for its pull request to merge, keeps `/` on the board; a held-up run does not.
+- The first-run screen shows whenever the fleet has no workspaces and no live factory runs, including after every workspace is archived. A live factory run, such as one waiting for its pull request to merge, keeps `/` on the Flow columns; a held-up run does not.
 - The first repo step (heading `Two steps to Claude at work`, textbox `Repo URL`, textbox `Project name`, button `Add`) needs a fleet with no project. `demo` must stay, so it is not driven here. Likewise the `Projects` dialog's `Add a project` only shows with no projects.
 - The `Machine` combobox replaces `on this machine` only with a second machine or Vims. Attach limits (at most 10 files; paste or drop) and the Share messages were not driven.
 - A task text matching an existing workspace is not refused. The name is numbered instead (`fm-newtask-custom-2`). Only a name typed into `Workspace name` is refused.
-- With a fleet alert, link `Board` in navigation `Foundry` is named `Board , 1 fleet alert`. Match it as `role=link[name=/Board/]`; the exact name `Board` finds nothing.
-- Two controls are named `New task`: the top bar's button and the board's textbox. Scope the button to role `banner`.
+- With a fleet alert or an idle session, link `Flow` in navigation `Foundry` is named `Flow, <n> needs you` / `Flow, <n> need you`. Match it as `role=link[name=/^Flow/]`; the exact name `Flow` finds nothing.
+- Two controls are named `New task`: the top bar's button and the Flow board's textbox. Scope the button to role `banner`. While the first-run screen shows, `main` also has two buttons `Start`: the task box's, then the first-run screen's.
 - `Settings` is also a link inside a fleet alert. Scope it to role `banner` too.
 - The `Attach files` button is a hidden file input. Click the `Attach files` label (the paperclip); the inner button is covered and the click times out.
 - `Start` is disabled with no task text, even with files attached.
-- `Start 3` keeps you on the board. Every other start moves to the new terminal.
+- `Start 3` keeps you on the Flow board. Every other start moves to the new terminal.
 - A skill task's workspace is named from the whole command, `foundry:weekly-deps bump everything`, on branch `foundry-weekly-deps-bump-everything`.
 - The jump palette's option uses curly quotes: `New task “<words>”`.
-- The dialog never keeps a draft. A reload clears the board task line too.
+- The dialog never keeps a draft. A reload clears the Flow task box too.
 - `Repeat` (Schedule), the machine menu (needs a second machine) and Share (needs a stored share) are not driven here.
 - The fresh app shows one fleet alert, `The gateway cannot be checked: the secret gateway-management is not set`. It is expected in this environment.

@@ -39,7 +39,7 @@
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{EDITS_SINCE, PROTOCOL, PeerMessage};
+use foundry_proto::messages::{EDITS_SINCE, PROTOCOL, PeerMessage, PeerMessageOf};
 use foundry_proto::record::AnyRecord;
 use serde::Serialize;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -47,6 +47,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use super::factory::{self, Cursor, Sent};
 use super::{BATCH, Conn, Inner, OFFLINE_AFTER, RETRY_REFUSED, TICK, WARN_EVERY, on_store};
+use crate::store::factory::Arrived;
 
 /// Runs a link until it closes, the peer is silent for [`OFFLINE_AFTER`], the peer is not (or
 /// is no longer) one this machine links with ([`links_with`]: it is listed, or this machine's
@@ -331,8 +332,8 @@ async fn reading(
             }
             continue;
         }
-        let taken = match serde_json::from_str::<PeerMessage>(&text) {
-            Ok(PeerMessage::FactoryRecords { records, .. }) => {
+        let taken = match serde_json::from_str::<PeerMessageOf<Arrived>>(&text) {
+            Ok(PeerMessageOf::FactoryRecords { records, .. }) => {
                 if factory_refused.is_none() {
                     let ends = catching
                         .as_ref()
@@ -671,15 +672,15 @@ pub(super) async fn send_text(send: &Sender<String>, text: String) -> bool {
 ///
 /// Shared settings are merged by the coordinator, an edit is handed to it to number or pass
 /// on, and an answer to the edit it waits on; with no coordinator set all three are ignored.
-async fn take(
+async fn take<R>(
     inner: &Inner,
     peer: MachineId,
     speak: u16,
-    message: PeerMessage,
+    message: PeerMessageOf<R>,
 ) -> Result<(), String> {
     let records = match message {
-        PeerMessage::Records { records, .. } => records,
-        PeerMessage::Settings { settings, .. } => {
+        PeerMessageOf::Records { records, .. } => records,
+        PeerMessageOf::Settings { settings, .. } => {
             if let Some(coordinator) = inner.coordinator() {
                 coordinator
                     .take_settings(peer, speak, *settings)
@@ -688,25 +689,25 @@ async fn take(
             }
             return Ok(());
         }
-        PeerMessage::Edit { id, edit, .. } => {
+        PeerMessageOf::Edit { id, edit, .. } => {
             if let Some(coordinator) = inner.coordinator() {
                 coordinator.take_edit(peer, id, edit);
             }
             return Ok(());
         }
-        PeerMessage::Answer { id, outcome, .. } => {
+        PeerMessageOf::Answer { id, outcome, .. } => {
             if let Some(coordinator) = inner.coordinator() {
                 coordinator.take_answer(id, outcome);
             }
             return Ok(());
         }
         // A relay or a call opens a link of its own and means nothing on a record link.
-        PeerMessage::Hello { .. } | PeerMessage::Relay { .. } | PeerMessage::Call { .. } => {
+        PeerMessageOf::Hello { .. } | PeerMessageOf::Relay { .. } | PeerMessageOf::Call { .. } => {
             return Ok(());
         }
         // `reading` takes factory records itself, so that one refused stops only the factory
         // records on the link; none reaches this point.
-        PeerMessage::FactoryRecords { .. } => return Ok(()),
+        PeerMessageOf::FactoryRecords { .. } => return Ok(()),
     };
     if records.is_empty() {
         return Ok(());
@@ -1287,6 +1288,125 @@ mod tests {
         assert!(recv.try_recv().is_err(), "the heartbeat took a slot");
         drop(recv);
         assert!(!beat(&send, &open), "a closed queue did not end the link");
+    }
+
+    mod arrived_as_sent {
+        use foundry_proto::factory::{
+            AccountRecord, AccountStatus, FactoryBody, FactoryRecord, IdentityKey, Plan, Provider,
+        };
+        use foundry_proto::ids::{AccountId, ProjectId, WorkspaceId};
+        use foundry_proto::record::{Record, Workspace};
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        fn account(owner: MachineId) -> Value {
+            let mut record = serde_json::to_value(FactoryRecord {
+                owner,
+                version: 1,
+                body: FactoryBody::Account(AccountRecord {
+                    id: AccountId::random(),
+                    owner,
+                    provider: Provider::Claude,
+                    identity: IdentityKey::new("org-1", "tom@example.com"),
+                    email: "tom@example.com".into(),
+                    plan: Plan::default(),
+                    directory: "/home/tom/.foundry/accounts/a".into(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                }),
+            })
+            .unwrap();
+            record["body"]["status"] = json!("disabled");
+            record
+        }
+
+        fn frame(records: Vec<Value>) -> String {
+            json!({"type": "factory_records", "protocol": PROTOCOL, "records": records}).to_string()
+        }
+
+        fn stored(link: &Dialed, table: &str) -> Vec<String> {
+            let conn = rusqlite::Connection::open(link._data.path().join("foundry.db")).unwrap();
+            let mut rows = conn
+                .prepare(&format!("SELECT record FROM {table}"))
+                .unwrap();
+            rows.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_factory_message_a_peer_sends_is_stored_as_its_records_arrived() {
+            let peer = MachineId::random();
+            let mut link = Dialed::new(|me| vec![me], peer).await;
+            assert!(link.accepted().await, "the link was refused");
+            let record = account(peer);
+
+            link.theirs
+                .send
+                .send(frame(vec![record.clone()]))
+                .await
+                .unwrap();
+
+            until("the account was not stored", || {
+                !stored(&link, "factory_records").is_empty()
+            })
+            .await;
+            let raw = stored(&link, "factory_records");
+            assert_eq!(raw.len(), 1);
+            assert_eq!(serde_json::from_str::<Value>(&raw[0]).unwrap(), record);
+            assert!(raw[0].contains(r#""status":"disabled""#), "{}", raw[0]);
+        }
+
+        #[tokio::test]
+        async fn a_factory_message_this_build_cannot_read_stops_only_the_factory_records() {
+            let peer = MachineId::random();
+            let mut link = Dialed::new(|me| vec![me], peer).await;
+            assert!(link.accepted().await, "the link was refused");
+            let later = json!({"owner": peer, "version": 1, "kind": "later_kind", "body": {}});
+            let workspace = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: vec![AnyRecord::Workspace(Record {
+                    owner: peer,
+                    version: 1,
+                    deleted: false,
+                    body: Workspace {
+                        id: WorkspaceId::random(),
+                        project: ProjectId(uuid::Uuid::from_u128(1)),
+                        name: "fix login".into(),
+                        branch: "fix-login".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })],
+            };
+
+            for text in [
+                frame(vec![later]),
+                frame(vec![account(peer)]),
+                serde_json::to_string(&workspace).unwrap(),
+            ] {
+                link.theirs.send.send(text).await.unwrap();
+            }
+
+            until(
+                "the records after the factory message were not taken",
+                || !stored(&link, "records").is_empty(),
+            )
+            .await;
+            assert!(
+                stored(&link, "factory_records").is_empty(),
+                "a factory record was taken after one that could not be read"
+            );
+            assert!(
+                link.next().await.is_some(),
+                "the link closed instead of sending"
+            );
+            assert!(!link.accepting.is_finished());
+        }
     }
 }
 

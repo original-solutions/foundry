@@ -282,7 +282,7 @@ fn factory_env(
         return Err(SessionError::NoAskpass);
     };
     let mut env = vec![
-        ("GH_TOKEN".to_owned(), token.clone()),
+        (git_auth::GH_TOKEN_VAR.to_owned(), token.clone()),
         ("GIT_ASKPASS".into(), askpass),
         (git_auth::TOKEN_VAR.into(), token),
         ("GIT_CONFIG_COUNT".into(), "1".into()),
@@ -295,7 +295,7 @@ fn factory_env(
         git_auth::helpers_off_env()
             .into_iter()
             .filter(|(key, value)| {
-                key.ends_with("_TOKEN") && key != "GH_TOKEN" && value.is_empty()
+                key.ends_with("_TOKEN") && key != git_auth::GH_TOKEN_VAR && value.is_empty()
             }),
     );
     Ok(env)

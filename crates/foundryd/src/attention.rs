@@ -76,8 +76,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, Keyboard, ManualWorkspace,
-    NotHolding, RunId, SessionTask, Target,
+    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
+    ManualWorkspace, NotHolding, RunId, SessionTask, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -681,6 +681,16 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     None => "a skill lesson".to_owned(),
                 }
             }
+            SettingKey::AccountOrder(provider) => {
+                format!("the {} account order", provider.as_str())
+            }
+            SettingKey::AccountDisabled(provider) => {
+                format!("the disabled {} accounts", provider.as_str())
+            }
+            SettingKey::AccountRemoved(provider) => {
+                format!("the removed {} accounts", provider.as_str())
+            }
+            SettingKey::AccountDefaults => "the session defaults".to_owned(),
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -951,7 +961,7 @@ fn factory_items(
             );
             item.project = Some(project.id);
             item.issue_url = crate::factory::github_repo(&project.repo)
-                .map(|repo| format!("https://github.com/{repo}/issues/{}", claim.issue));
+                .map(|repo| crate::factory::issue_url(&repo, claim.issue));
             items.push(item);
         }
     }
@@ -960,7 +970,7 @@ fn factory_items(
 
 /// The GitHub page of `run`'s issue.
 fn issue_url(run: &RunId) -> String {
-    format!("https://github.com/{}/issues/{}", run.repo(), run.issue())
+    crate::factory::issue_url(run.repo(), run.issue())
 }
 
 /// `owner/name#N` of `run`'s issue.
@@ -1163,6 +1173,23 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             skill.digest.chars().take(8).collect::<String>()
         ),
         Some(SettingValue::Lesson(lesson)) => format!("a lesson for {}", lesson.skill),
+        Some(SettingValue::AccountOrder(order)) => identities(order),
+        Some(SettingValue::AccountDisabled(accounts) | SettingValue::AccountRemoved(accounts)) => {
+            identities(accounts)
+        }
+        Some(SettingValue::AccountDefaults(defaults)) => format!(
+            "{} {} at {} effort",
+            defaults.provider, defaults.model, defaults.effort
+        ),
+    }
+}
+
+fn identities<'a>(accounts: impl IntoIterator<Item = &'a IdentityKey>) -> String {
+    let listed: Vec<&str> = accounts.into_iter().map(IdentityKey::as_str).collect();
+    if listed.is_empty() {
+        "none".to_owned()
+    } else {
+        listed.join(", ")
     }
 }
 
@@ -3055,6 +3082,101 @@ mod tests {
                 value_text(&fleet, Some(&SettingValue::Lesson(exported))),
                 "a lesson for weekly-deps"
             );
+        }
+    }
+
+    mod account_setting {
+        use foundry_proto::factory::{IdentityKey, Provider};
+        use foundry_proto::settings::SessionDefaults;
+
+        use super::*;
+
+        fn who(n: u8) -> IdentityKey {
+            IdentityKey::new("acme", &format!("dev{n}@acme.dev"))
+        }
+
+        fn overwritten(world: &mut World, key: SettingKey, kept: SettingValue, lost: SettingValue) {
+            let by = world.peer;
+            world.settings.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(kept),
+                    lost: Some(lost),
+                    lost_stamp: Stamp { seq: 2, by },
+                },
+            );
+        }
+
+        #[test]
+        fn each_overwritten_account_setting_is_named_with_both_of_its_values() {
+            let mut world = World::new();
+            let claude = Provider::Claude;
+            overwritten(
+                &mut world,
+                SettingKey::AccountOrder(claude),
+                SettingValue::AccountOrder(vec![who(2), who(1)]),
+                SettingValue::AccountOrder(Vec::new()),
+            );
+            overwritten(
+                &mut world,
+                SettingKey::AccountDisabled(claude),
+                SettingValue::AccountDisabled([who(1)].into()),
+                SettingValue::AccountDisabled([who(1), who(2)].into()),
+            );
+            overwritten(
+                &mut world,
+                SettingKey::AccountRemoved(claude),
+                SettingValue::AccountRemoved([who(3)].into()),
+                SettingValue::AccountRemoved(BTreeSet::new()),
+            );
+            overwritten(
+                &mut world,
+                SettingKey::AccountDefaults,
+                SettingValue::AccountDefaults(SessionDefaults {
+                    provider: claude.as_str().into(),
+                    model: "sonnet".into(),
+                    effort: "max".into(),
+                }),
+                SettingValue::AccountDefaults(SessionDefaults {
+                    provider: claude.as_str().into(),
+                    model: "opus".into(),
+                    effort: "high".into(),
+                }),
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 4, "{items:?}");
+            let find = |key: &str| {
+                items
+                    .iter()
+                    .find(|item| item.id.ends_with(key))
+                    .unwrap_or_else(|| panic!("{key} in {items:?}"))
+                    .what
+                    .clone()
+            };
+            for (key, text) in [
+                (
+                    "account_order:claude",
+                    "edited the claude account order: kept acme/dev2@acme.dev, \
+                     acme/dev1@acme.dev; replaced none",
+                ),
+                (
+                    "account_disabled:claude",
+                    "edited the disabled claude accounts: kept acme/dev1@acme.dev; replaced \
+                     acme/dev1@acme.dev, acme/dev2@acme.dev",
+                ),
+                (
+                    "account_removed:claude",
+                    "edited the removed claude accounts: kept acme/dev3@acme.dev; replaced none",
+                ),
+                (
+                    "account_defaults",
+                    "edited the session defaults: kept claude sonnet at max effort; replaced \
+                     claude opus at high effort",
+                ),
+            ] {
+                let what = find(key);
+                assert!(what.contains(text), "{what}");
+            }
         }
     }
 

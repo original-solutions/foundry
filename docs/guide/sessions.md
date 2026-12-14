@@ -1,6 +1,6 @@
 # Working in a terminal
 
-A terminal is where you talk to Claude Code, watch what it does, read its changes and answer it. Open one from the board, the Sessions list or the jump palette. See [The board and the Sessions list](board.md).
+A terminal is where you talk to Claude Code, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md).
 
 ## The header
 
@@ -14,15 +14,15 @@ One bar runs along the top of the terminal. From left to right:
 - **Changes**, which opens what the workspace changed. Once you have opened it, the button also shows how many lines were added and removed.
 - **Steps**, **Find** and a split button. **More**, the three dots, holds the rest.
 
-On a phone the bar also has a **Sessions** button that shows the Sessions list, and a **Jump to** button.
+On a phone the bar also has a **Jump to** button, which opens the jump palette.
 
-When the bar is short of room, for example with the Sessions list docked and Steps open, what you need least gives way first, so nothing spills out of the bar. First the next steps and the machine name go, and **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
+When the bar is short of room, for example in a split with Steps open, what you need least gives way first, so nothing spills out of the bar. First the next steps and the machine name go, and **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
 
 **+** only shows for workspaces on this machine. For a workspace on another machine, the menu offers the entries that start a session or a shell while that machine is online, and Foundry starts them there.
 
 ## Sessions and shells
 
-A session is Claude Code. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the Sessions list, and both take typing: click in the terminal and type.
+A session is Claude Code. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
 
 Only a session reports what it is doing. A shell shows **Open** while it is open, **Ended** after a clean exit and **Failed · exit N** after any other. In a factory run's workspace, a terminal that has ended says where the run stands instead, and so does an open shell. See [Session states](#session-states).
 
@@ -43,21 +43,21 @@ A session shows its first prompt beside its model until you name it. Double-clic
 
 ## Go through what needs you
 
-While any session needs you, an amber strip heads every page but the board's Lanes lens, where the **Needs you** section at the top is the queue that `Cmd+J` goes through. It heads the board's Shipping and Timeline lenses, the machines, the factory, Settings and an open terminal. It says how many need you, then the workspace of the next one and what it asks. Click it, or press `Cmd+J` anywhere, to open that one. Answer it, then click the strip or press `Cmd+J` again for the one after. Over a terminal that still needs you, the strip counts the others as "1 more needs you" and stays quiet. Once you have answered, it fills and glows once. The order is the board's. After the last, `Cmd+J` goes round to the first.
+The **Need you** column of the [Flow board](board.md#the-columns) is the queue, and the **Flow** link in the top bar counts it from every other page. Press `Cmd+J` anywhere to open the next terminal that needs you. Answer it, then press `Cmd+J` again for the one after. After the last, `Cmd+J` goes round to the first. When no other terminal needs you, a line at the bottom right says **Nothing needs you**, or **Nothing else needs you** over a terminal that still does.
 
 ## Session states
 
-The tab, the Sessions list and the board all show a session's state the same way. Three states matter most.
+The tab, the jump palette and the Flow board all show a session's state the same way. Three states matter most.
 
 | State | What it means | What to do |
 | --- | --- | --- |
 | **Working** | Claude is in the middle of a turn, or its turn ended while a background agent it started still works. Claude goes on when that agent ends. | Nothing. Watch the terminal or open **Steps**. |
-| **Needs you** | Claude asked a question or wants permission. | Open the terminal and answer. On a phone the key bar offers **1**, **2** and **3**. The strip at the top of the page goes on to the next one. A factory run's session never waits here: Foundry refuses the permission prompt for it and Claude tries another way. |
+| **Needs you** | Claude asked a question or wants permission. | Open the terminal and answer. On a phone the key bar offers **1**, **2** and **3**. `Cmd+J` goes on to the next one. A factory run's session never waits here: Foundry refuses the permission prompt for it and Claude tries another way. |
 | **Ready** | The turn is done, no background agent of Claude's is still at work, and Claude waits for your next prompt. A background shell left running, such as a dev server or a watcher, does not keep a session **Working**. In a factory run, a turn whose last line is its `FACTORY-DONE` or `FACTORY-STOP` result line is **Ready** whatever still runs, and while the run is live it shows the run's step instead, such as **Building**. A turn that Claude Code cuts short with an API error, such as a rate limit, also leaves a session **Ready**: Foundry has no separate state for it, so read the terminal. A factory run's build session whose turn ends that way goes stuck, with the error in the reason. See the factory paragraph below the table. | Type a prompt, or pick a next step. |
 
-You may also see **Starting**, before the session has reported anything, and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [Group the board](board.md#group-the-board). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
+You may also see **Starting**, before the session has reported anything, and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [The columns](board.md#the-columns). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
 
-In a factory run's workspace, a session or shell that has ended or failed reads where the run stands instead: **Stuck ·** or **Needs info ·** followed by the reason the factory gave while the run waits on you, else the run's step, such as **Claimed**, **Building**, **Building · gate attempt 2**, **Gate · attempt 2** or **Waiting for merge**. While the run waits on you, a **Ready** session and an open shell read its reason too, since nothing moves until you act. While the run is live, a **Ready** session or an open shell reads the run's step too, such as **Building**, so it does not read as done: the factory still has it, and it archives that workspace itself when the run moves on. A stuck run here is held up on its issue, not ten minutes quiet: read the reason, then act on the issue. A failed one still says it failed: hover its label, or listen with a screen reader, for **Failed** (**Failed · exit N** for a shell) before the run's stage, and type `failed` in **Jump to** to find it. The reason is cut to fit; hover the label to see all of it. The amber strip shows it whole. Hover the run's **#N** mark to see its stage, for example "Factory run, Building: open its issue".
+In a factory run's workspace, a session or shell that has ended or failed reads where the run stands instead: **Stuck ·** or **Needs info ·** followed by the reason the factory gave while the run waits on you, else the run's step, such as **Claimed**, **Building**, **Building · gate attempt 2**, **Gate · attempt 2** or **Waiting for merge**. While the run waits on you, a **Ready** session and an open shell read its reason too, since nothing moves until you act. While the run is live, a **Ready** session or an open shell reads the run's step too, such as **Building**, so it does not read as done: the factory still has it, and it archives that workspace itself when the run moves on. A stuck run here is held up on its issue, not ten minutes quiet: read the reason, then act on the issue. A failed one still says it failed: hover its label, or listen with a screen reader, for **Failed** (**Failed · exit N** for a shell) before the run's stage, and type `failed` in **Jump to** to find it. The reason is cut to fit; hover the label to see all of it. Hover the run's **#N** mark to see its stage, for example "Factory run, Building: open its issue".
 
 ## Steps
 
@@ -137,7 +137,7 @@ When a session on this machine is **Ready**, Foundry looks at its workspace and 
 
 Nothing is offered once the pull request is merged or closed. After you press a chip, all of them stay dimmed until the session starts working, so the same step is never sent twice. If it did not reach the session, **Not sent** appears beside it.
 
-Next steps show in the header only when it has room, with a mouse and outside a split. On a phone they lead the key bar. They also show under the session's row on [the board](board.md#reading-a-card).
+Next steps show in the header only when it has room, with a mouse and outside a split. On a phone they lead the key bar.
 
 ## Hand a file to Claude
 
@@ -190,11 +190,11 @@ A workspace on this machine or on any online machine gets the new entries, and F
 
 End and clear work for a terminal on any machine Foundry can reach. This machine's daemon passes the request to the machine that runs the terminal. If that machine is offline, a refused End says so in its dialog, and a refused Clear in a line at the foot of the screen. Archive works for a workspace on any machine Foundry can reach, and the request goes to the machine that owns it.
 
-- **End** stops a terminal that still runs. Foundry asks first and says what is lost: a turn in progress stops where it is, or Claude closes without your answer. The workspace, its worktree and its branch stay, until you archive the workspace or Foundry [archives it once its pull request is merged](#what-foundry-tidies-by-itself). It is in the terminal's menu.
-- **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu. The Board's **Quiet** lane has **Clear N ended** for every ended terminal of the fleet, and the Sessions list has **Clear N** for its **Ended** group. See [Tidy the fleet](board.md#tidy-the-fleet).
-- **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, behind the box button on a board card, and, for a workspace on this machine, on the board card's pull request line once that pull request is merged. When nothing in the workspace runs and no live factory run builds in it, it archives at once. Otherwise Foundry asks first. See [Archive a workspace](#archive-a-workspace) for when it still asks.
+- **End** stops a terminal that still runs. Foundry asks first and says what is lost: a turn in progress stops where it is, or Claude closes without your answer. The workspace, its worktree and its branch stay, until you archive the workspace or Foundry [archives it by itself](#what-foundry-tidies-by-itself): an hour after its pull request is merged, or, for a workspace that has only ever had shells or no terminals, after a quiet day. Ending a session does not make its workspace one of those: an ended session still counts. It is in the terminal's menu.
+- **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu.
+- **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, which a card on the Flow board and the jump palette also open. When nothing in the workspace runs and no live factory run builds in it, it archives at once. Otherwise Foundry asks first. See [Archive a workspace](#archive-a-workspace) for when it still asks.
 
-When the open terminal goes, its neighbouring tab shows, or the board if it was the last.
+When the open terminal goes, its neighbouring tab shows, or the Flow board if it was the last.
 
 ### Archive a workspace
 
@@ -204,19 +204,20 @@ When the open terminal goes, its neighbouring tab shows, or the board if it was 
 
 The dialog names every terminal that stops, and marks one that would stop mid-turn or without your answer. For a workspace on this machine it also lists the commits that stay on the branch and the uncommitted files that go with the worktree. For another machine's workspace it cannot read those, and says that machine lists any work that would be lost before it archives.
 
-Press **Archive** and the dialog closes at once. The archive runs in the background. The workspace's board card reads **Archiving…** until it is gone. Then a line at the foot of the screen says it was archived and names the branch it kept. The line goes after a few seconds, or press **Dismiss**.
+Press **Archive** and the dialog closes at once. The archive runs in the background. Then a line at the foot of the screen says it was archived and names the branch it kept. The line goes after a few seconds, or press **Dismiss**.
 
 The machine that owns the workspace checks again before it removes anything. If archiving would lose work, it holds the archive up and the dialog opens, or comes back, with **Archiving now would lose this work**. That part lists the uncommitted files, the unpushed commits and any submodules, or says the folder is no longer a git worktree, so nothing in it can be checked. **Archive anyway** forces it. If the archive fails, the dialog opens, or comes back, and says why. The branch is always kept.
 
-A workspace a live factory run builds in opens the dialog with a factory part above everything else, before anything is sent. It links the run's issue, says the run's stage, and says the factory ends the session and archives the workspace itself after the run's gate passes, or when the run ends, so you don't need to archive it. **Leave it running** has the keyboard and closes the dialog; no button of that first view archives. If the run is stopped, held up or ends while the dialog is open, the factory part says it is no longer live and **Leave it running** becomes **Close**; archive the workspace again from there. While the factory's status is not known, as while it is sent again or its machine is not heard from, the run stays as the dialog last saw it. A dialog opened before the factory's status arrived gains the factory part once that status shows a live run there. **Stop the run instead** stops the run as the Factory view's **Stop** does, after the same question, and the run's workspace is then kept for you until the issue leaves `stuck`. **Archive anyway…**, a small text button under the factory part, shows what the run does next and a red **End the run and archive**. Archiving ends the factory's session. While the session is still at work, before it has reported its pull request, the factory resumes the run in a new workspace from its open pull request, or from its branch once that is pushed, and otherwise starts it again from the base; once it has used its resumes, it sends the run stuck instead. After the session has reported its pull request, as while the gate or the checks run (the stage reads **Gate**), the run goes stuck and waits for you, since no session is left to send a failure back to; only a gate that has already passed still marks the pull request ready when its checks pass. **End the run and archive** sends the archive unforced, as **Archive** does. A held-up run's workspace (stuck or needs info), and one in a project whose factory status has not arrived yet, get the dialog without the factory part.
+A workspace a live factory run builds in opens the dialog with a factory part above everything else, before anything is sent. It links the run's issue, says the run's stage, and says the factory ends the session and archives the workspace itself after the run's gate passes, or when the run ends, so you don't need to archive it. **Leave it running** has the keyboard and closes the dialog; no button of that first view archives. If the run is stopped, held up or ends while the dialog is open, the factory part says it is no longer live and **Leave it running** becomes **Close**; archive the workspace again from there. While the factory's status is not known, as while it is sent again or its machine is not heard from, the run stays as the dialog last saw it. A dialog opened before the factory's status arrived gains the factory part once that status shows a live run there. **Stop the run instead** stops the run as the Flow board's **Stop** does, after the same question, and the run's workspace is then kept for you until the issue leaves `stuck`. **Archive anyway…**, a small text button under the factory part, shows what the run does next and a red **End the run and archive**. Archiving ends the factory's session. While the session is still at work, before it has reported its pull request, the factory resumes the run in a new workspace from its open pull request, or from its branch once that is pushed, and otherwise starts it again from the base; once it has used its resumes, it sends the run stuck instead. After the session has reported its pull request, as while the gate or the checks run (the stage reads **Gate**), the run goes stuck and waits for you, since no session is left to send a failure back to; only a gate that has already passed still marks the pull request ready when its checks pass. **End the run and archive** sends the archive unforced, as **Archive** does. A held-up run's workspace (stuck or needs info), and one in a project whose factory status has not arrived yet, get the dialog without the factory part.
 
-The machine still holds the archive up while a factory session runs in the workspace, even when the page shows it as empty: a build session can sit idle there between turns. The dialog comes back with **A factory build is running here. Archiving ends it.** **Archive anyway** ends the build and archives. The Quiet lane's **Archive N empty** never forces, so it keeps such a workspace and counts it among those kept. A factory session that has finished or failed, or whose terminal has exited, holds nothing up.
+The machine still holds the archive up while a factory session runs in the workspace, even when the page shows it as empty: a build session can sit idle there between turns. The dialog comes back with **A factory build is running here. Archiving ends it.** **Archive anyway** ends the build and archives. A factory session that has finished or failed, or whose terminal has exited, holds nothing up.
 
 ### What Foundry tidies by itself
 
 Every 10 minutes each machine looks at its own workspaces, apart from the factory's. A workspace is quiet while nothing runs in it but idle sessions. A shell, a working session or one that needs you makes it busy. So does an idle session that may still have work to do: its last turn left a dev server or another job running in the background, set up a check for later or ended on an error, or it has not finished a turn since it started or since Foundry was updated to do this. Each new turn or shell starts the count again.
 
 - **Quiet for an hour with its pull request merged:** the workspace is archived without asking. Its idle sessions are closed and its branch is kept. Uncommitted or unpushed work keeps the workspace, and so does any commit made after the pull request's last one, or another branch checked out in it. A file git ignores, such as a `.env` or a local database, keeps it too. Archive such a workspace yourself when you no longer need the file. What is inside these ignored folders does not keep it, wherever they are in the worktree, and goes with it: `node_modules`, `vendor`, `target`, `dist`, `build`, `.next`, `test-results`, `playwright-report`, and any folder its tool marked as a cache, except a Python virtualenv, which keeps the workspace. Do not keep a `.env` or a database in one of them.
+- **Quiet for 24 hours with no session in it and no pull request open:** the workspace is archived without asking, and its branch is kept. This is a workspace with no terminals, or whose terminals are shells that have all ended; a workspace with a session in it, even an ended one, waits for its pull request to merge, or for you. A session still counts after you **Clear** its terminal, until its record expires: a week after it ended, and never if it ended before it was sent a prompt. Only then can the workspace be archived this way. Its branch must be the one checked out, with an upstream on GitHub and no commit that is not there. Uncommitted work keeps the workspace, and so does a file git ignores, as above. If Foundry cannot tell whether the branch has a pull request, it keeps the workspace.
 - **Quiet for 12 hours:** its build caches are deleted, whatever its pull request says. These are the folders at the top of the worktree that git ignores and that the build tool marked as a cache, such as Cargo's `target/`. The next build makes them again and takes longer. Python virtualenvs are kept.
 
 ## On a phone
@@ -231,7 +232,7 @@ While a session **Needs you**, the bar leads with **Answer** and amber **1**, **
 
 A ready session on this machine leads with its next steps. The paperclip attaches files.
 
-The bottom bar's **Sessions** tab shows every terminal as a list, as the board's tabs show their pages. Pick a row to open that terminal. The header's **Sessions** button shows the same list from a terminal.
+The bottom bar has **Flow**, **Machines** and **Settings**, and hides while a terminal is open. Open a terminal from a card on the Flow board, or from **Jump to** in the terminal's header, which lists every terminal.
 
 ## Keyboard
 
@@ -245,7 +246,6 @@ Press `?` outside a text field or the terminal, or **Keyboard shortcuts** in the
 | | `Cmd+J` | Go to the next terminal that needs you |
 | | `Cmd+F` | Find in the open terminal |
 | | `Cmd+\` | Open a terminal beside this one, or close the split |
-| | `Cmd+B` | Open or close the Sessions list |
 | | `Cmd+,` | Open [Settings](settings.md), from outside a text field or the terminal |
 | | `Esc` | Close what is on top: a dialog, sheet or card |
 | | `?` | The keyboard list |
@@ -258,7 +258,7 @@ Press `?` outside a text field or the terminal, or **Keyboard shortcuts** in the
 | | `Esc` | Drop the comment being written |
 | A name being edited | `Enter` | Save it; an empty session name clears it |
 | | `Esc` | Put the name back |
-| A reply box, on a card or a toast | `Enter` | Send the reply |
-| | `Esc` | Close the box; on a toast, dismiss it |
+| A reply box on a toast | `Enter` | Send the reply |
+| | `Esc` | Dismiss the toast |
 
-The task box keys, `Cmd+Enter` to start and `Esc` to leave the board's empty task line, are in [Getting started](getting-started.md). The keys for the Sessions list are in [Using the keyboard](board.md#using-the-keyboard), and the jump palette's in [Jump to anything](board.md#jump-to-anything).
+The task box keys, `Cmd+Enter` to start and `Esc` to leave the Flow board's empty task line, are in [Getting started](getting-started.md). The keys for the Flow board are in [Using the keyboard](board.md#using-the-keyboard), and the jump palette's in [Jump to anything](board.md#jump-to-anything).

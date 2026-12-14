@@ -731,7 +731,7 @@ fn program_command(
     command
         .current_dir(worktree)
         .env_remove(REVIEW_TOKEN_VAR)
-        .env_remove("GH_TOKEN")
+        .env_remove(crate::git_auth::GH_TOKEN_VAR)
         .env_remove(crate::git_auth::TOKEN_VAR)
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
