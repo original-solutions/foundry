@@ -938,14 +938,24 @@ fn read_config(
     let tracker = world.tracker;
     let branch = tracker.default_branch(repo)?;
     let head = tracker.branch_tip(repo, &branch)?;
-    if let Some((at, config)) = &memo.config
-        && *at == head
-    {
-        return Ok(config.clone());
-    }
-    let config = config::read_at(tracker, repo, &branch, &head)?;
-    memo.config = Some((head, config.clone()));
-    Ok(config)
+    let config = match &memo.config {
+        Some((at, config)) if *at == head => config.clone(),
+        _ => {
+            let config = config::read_at(tracker, repo, &branch, &head)?;
+            memo.config = Some((head, config.clone()));
+            config
+        }
+    };
+    let logins = world.project.identity().logins;
+    Ok(
+        config.and_then(|config| match config::arbiter_refusal(&config, &logins) {
+            Some(error) => Err(format!(
+                "the {} on {branch} does not load: {error}",
+                config::PATH
+            )),
+            None => Ok(config),
+        }),
+    )
 }
 
 /// One pass that holds the lease.

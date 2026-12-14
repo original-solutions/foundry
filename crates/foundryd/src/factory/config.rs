@@ -9,6 +9,8 @@ use super::github::{Tracker, TrackerError};
 /// Where the coordinator reads a project's config, on the default branch.
 pub const PATH: &str = ".dw/config.yml";
 
+const ARBITER: &str = "factory.arbiter";
+
 const DEFAULT_MINUTES: u64 = 180;
 const DEFAULT_CHECKS_MINUTES: u64 = 30;
 const DEFAULT_INTERRUPTION_RESUMES: u64 = 2;
@@ -83,6 +85,7 @@ pub struct ProjectConfig {
     /// gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
     pub gate_in_ci: bool,
     pub review_gate: bool,
+    pub arbiter: Option<String>,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -280,6 +283,22 @@ impl Checker {
         })
     }
 
+    fn arbiter(&mut self, factory: Option<&Mapping>) -> Option<Option<String>> {
+        let found = get(factory?, "arbiter");
+        if found.is_none() {
+            return Some(None);
+        }
+        let login = self.non_empty_string(found, ARBITER)?;
+        if login.to_ascii_lowercase().ends_with("[bot]") {
+            self.err(
+                ARBITER,
+                "must be a person's login, and no person's login ends `[bot]`",
+            );
+            return None;
+        }
+        Some(Some(login))
+    }
+
     fn project(&mut self, root: &Mapping) -> Option<ProjectConfig> {
         let found = self.child(Some(root), "", "factory");
         let factory = self.mapping(found, "factory");
@@ -310,6 +329,7 @@ impl Checker {
         }
 
         let review_gate = self.optional_bool(factory, "factory", "review_gate");
+        let arbiter = self.arbiter(factory);
 
         let found = self.child(factory, "factory", "limits");
         let limits_map = self.mapping(found, "factory.limits");
@@ -335,10 +355,25 @@ impl Checker {
             required_checks: required_checks?,
             gate_in_ci: gate_in_ci?,
             review_gate: review_gate?,
+            arbiter: arbiter?,
             limits: limits?,
             owner_set: owner_set?,
         })
     }
+}
+
+pub fn arbiter_refusal(config: &ProjectConfig, logins: &[String]) -> Option<ConfigError> {
+    let arbiter = config.arbiter.as_deref()?;
+    let login = logins
+        .iter()
+        .find(|login| login.eq_ignore_ascii_case(arbiter))?;
+    Some(ConfigError {
+        file: PATH.to_string(),
+        field: Some(ARBITER.to_string()),
+        message: format!(
+            "must not be `{login}`, a login of the project's factory, whose settles review-gate ignores"
+        ),
+    })
 }
 
 fn fail(errors: Vec<ConfigError>) -> ConfigErrors {
@@ -917,6 +952,155 @@ factory:
                         "factory.limits.minutes",
                         "factory.limits.interruption_resumes",
                         ROUNDS,
+                        "factory.autonomy",
+                    ]
+                );
+            }
+        }
+
+        mod the_arbiter {
+            use super::*;
+
+            const KEY: &str = "factory.arbiter";
+
+            fn with(login: &str) -> String {
+                edit(PROJECT, |t| set(t, KEY, &format!("\"{login}\"")))
+            }
+
+            fn logins(items: &[&str]) -> Vec<String> {
+                strs(items)
+            }
+
+            #[test]
+            fn the_arbiter_is_none_and_the_config_loads_as_today_when_the_key_is_absent() {
+                let c = project(PROJECT);
+                assert_eq!(c.arbiter, None);
+                assert_eq!(arbiter_refusal(&c, &logins(&["softfac-bot"])), None);
+            }
+
+            #[test]
+            fn the_arbiter_login_is_kept_as_given_and_changes_nothing_else() {
+                let c = project(&with("Foundry-Arbiter"));
+                assert_eq!(
+                    c,
+                    ProjectConfig {
+                        arbiter: Some("Foundry-Arbiter".into()),
+                        ..project(PROJECT)
+                    }
+                );
+            }
+
+            #[test]
+            fn the_arbiter_must_be_a_non_empty_string() {
+                for (bad, message) in [
+                    ("\"\"", "must not be empty"),
+                    ("5", "must be a string"),
+                    ("null", "must be a string"),
+                    ("true", "must be a string"),
+                    ("[foundry-arbiter]", "must be a string"),
+                    ("{ login: foundry-arbiter }", "must be a string"),
+                ] {
+                    let errs = project_err(&edit(PROJECT, |t| set(t, KEY, bad)));
+                    assert_one(&errs, KEY);
+                    assert_eq!(errs[0].message, message, "{bad}");
+                }
+            }
+
+            #[test]
+            fn a_login_ending_bot_in_any_case_does_not_load() {
+                for bad in [
+                    "foundry-app[bot]",
+                    "Foundry-App[BOT]",
+                    "foundry-app[Bot]",
+                    "[bot]",
+                ] {
+                    let errs = project_err(&with(bad));
+                    assert_one(&errs, KEY);
+                    assert!(errs[0].message.contains("[bot]"), "{bad}: {errs:?}");
+                }
+            }
+
+            #[test]
+            fn a_login_that_only_mentions_bot_loads() {
+                for good in ["foundry-bot", "bot-arbiter", "arbiter[bot]x", "arbiter[bot"] {
+                    assert_eq!(project(&with(good)).arbiter.as_deref(), Some(good));
+                }
+            }
+
+            #[test]
+            fn a_login_equal_to_a_project_login_in_any_case_is_refused_on_the_key() {
+                let ours = logins(&["softfac-bot", "tomkaczocha-factory"]);
+                for login in ["softfac-bot", "SoftFac-Bot", "TOMKACZOCHA-FACTORY"] {
+                    let refusal = arbiter_refusal(&project(&with(login)), &ours)
+                        .unwrap_or_else(|| panic!("{login} was not refused"));
+                    assert_eq!(refusal.field.as_deref(), Some(KEY));
+                    assert_eq!(refusal.file, PATH);
+                    assert!(
+                        refusal
+                            .to_string()
+                            .starts_with(".dw/config.yml: factory.arbiter: "),
+                        "{refusal}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_login_that_is_no_project_login_is_not_refused() {
+                let ours = logins(&["softfac-bot", "tomkaczocha-factory"]);
+                for login in ["foundry-arbiter", "softfac-bot2", "softfac"] {
+                    assert_eq!(arbiter_refusal(&project(&with(login)), &ours), None);
+                }
+                assert_eq!(arbiter_refusal(&project(&with("softfac-bot")), &[]), None);
+            }
+
+            #[test]
+            fn the_arbiter_without_the_review_stage_loads_and_changes_nothing_else() {
+                for flag in [None, Some("false")] {
+                    let text = edit(PROJECT, |t| {
+                        set(t, KEY, "foundry-arbiter");
+                        if let Some(flag) = flag {
+                            set(t, "factory.review_gate", flag);
+                        }
+                    });
+                    let c = project(&text);
+                    assert!(!c.review_gate);
+                    assert_eq!(
+                        c,
+                        ProjectConfig {
+                            arbiter: Some("foundry-arbiter".into()),
+                            ..project(PROJECT)
+                        }
+                    );
+                    assert_eq!(arbiter_refusal(&c, &logins(&["softfac-bot"])), None);
+                }
+            }
+
+            #[test]
+            fn the_arbiter_with_the_review_stage_loads() {
+                let c = project(&edit(PROJECT, |t| {
+                    set(t, KEY, "foundry-arbiter");
+                    set(t, "factory.review_gate", "true");
+                }));
+                assert!(c.review_gate);
+                assert_eq!(c.arbiter.as_deref(), Some("foundry-arbiter"));
+            }
+
+            #[test]
+            fn errors_are_reported_with_the_others_in_the_check_order() {
+                let t = edit(PROJECT, |tree| {
+                    set(tree, "factory.autonomy", "merge");
+                    set(tree, "factory.limits.minutes", "0");
+                    set(tree, KEY, "\"app[bot]\"");
+                    set(tree, "factory.review_gate", "yes");
+                    set(tree, "factory.gate_in_ci", "1");
+                });
+                assert_eq!(
+                    fields(&project_err(&t)),
+                    [
+                        "factory.gate_in_ci",
+                        "factory.review_gate",
+                        KEY,
+                        "factory.limits.minutes",
                         "factory.autonomy",
                     ]
                 );
