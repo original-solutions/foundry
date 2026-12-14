@@ -109,6 +109,13 @@ describe("SettingsAccounts status lines", () => {
     expect(messages.map((message) => message.childNodes.length)).toEqual([1, 1]);
   });
 
+  it("shows only the at-limit line when one sign-in is at limit and another is signed out", async () => {
+    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "a@x.dev", "signed_out")]);
+    const lines = within(rows()[0]).getAllByTestId("status-line");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toBe("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.Try again");
+  });
+
   it("adds no status line while every sign-in is ready", async () => {
     await page([account("w4", "a@x.dev")]);
     expect(within(rows()[0]).queryByTestId("status-line")).toBeNull();
@@ -136,21 +143,34 @@ describe("SettingsAccounts disabled", () => {
   });
 });
 
+describe("SettingsAccounts unwired actions", () => {
+  it("marks every button disabled until #1423 and #1424 wire it, and keeps Try again a working link", async () => {
+    await page([account("w4", "a@x.dev"), account("w4", "b@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "ci@x.dev", "signed_out"), account("w4", "old@x.dev")], {
+      shared: { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } },
+      records: [session("w4", "s9", "ws1", "t9")],
+    });
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual(expect.arrayContaining(["Add Claude account", "Sign in on another machine", "Sign in again", "Disable", "Remove", "Enable"]));
+    expect(buttons.filter((b) => b.getAttribute("aria-disabled") !== "true").map((b) => b.textContent)).toEqual([]);
+    expect(within(rows()[1]).getByRole("link", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
+  });
+});
+
 describe("SettingsAccounts defaults and notes", () => {
   it("shows the shared defaults for new sessions, with the factory note under them", async () => {
     await page([], { shared: { accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } } });
     expect(screen.getByRole("heading", { name: "AI accounts" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "Provider" }).textContent).toBe("Claude");
-    expect(screen.getByRole("button", { name: "Model" }).textContent).toBe("sonnet");
-    expect(screen.getByRole("button", { name: "Effort" }).textContent).toBe("medium");
+    expect(screen.getByRole("button", { name: "Provider Claude" }).textContent).toBe("Claude");
+    expect(screen.getByRole("button", { name: "Model sonnet" }).textContent).toBe("sonnet");
+    expect(screen.getByRole("button", { name: "Effort medium" }).textContent).toBe("medium");
     expect(screen.getByText("The factory keeps its own model and effort.")).toBeDefined();
   });
 
   it("shows Claude, opus and high when the settings hold no defaults", async () => {
     await page([]);
-    expect(screen.getByRole("button", { name: "Provider" }).textContent).toBe("Claude");
-    expect(screen.getByRole("button", { name: "Model" }).textContent).toBe("opus");
-    expect(screen.getByRole("button", { name: "Effort" }).textContent).toBe("high");
+    expect(screen.getByRole("button", { name: "Provider Claude" }).textContent).toBe("Claude");
+    expect(screen.getByRole("button", { name: "Model opus" }).textContent).toBe("opus");
+    expect(screen.getByRole("button", { name: "Effort high" }).textContent).toBe("high");
   });
 
   it("puts the separate home note beside Add Claude account, and shows only the Claude section", async () => {

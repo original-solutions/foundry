@@ -63,6 +63,20 @@ describe("SettingsPage AI accounts", () => {
   });
 });
 
+describe("SettingsPage AI accounts nav palette", () => {
+  it("draws every nav entry and sub-list in the Settings palette, not the neutral one", async () => {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview));
+    const state = { ...emptyState, synced: true, settings: settings({ host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } } }) };
+    const sample = { load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null };
+    const machines = [{ id: "w4", name: "foundry-w4", listed: true, status: "online" as const, sample, workspaces: [] }];
+    await renderApp(<SettingsPage {...pageProps({ state, machines })} />, "/settings/integrations/vims");
+    const sublists = within(nav()).getAllByRole("list");
+    expect(sublists.length).toBeGreaterThan(1);
+    const classes = [nav(), ...nav().querySelectorAll("*")].map((element) => element.getAttribute("class") ?? "");
+    expect(classes.filter((c) => /neutral-/.test(c))).toEqual([]);
+  });
+});
+
 describe("SettingsPage schedules", () => {
   it("lists Schedules in the Fleet group directly after Projects, counted from the settings, and shows its page at /settings/schedules", async () => {
     const schedule = { project: "p1", base: "", model: "opus", prompt: "Bump the deps", when: { every: "day" as const, hour: 9, minute: 0 }, zone: "UTC", armed: 0, fired: null };
