@@ -111,7 +111,7 @@ function Panel({
   const all = useMemo(
     () =>
       destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
-        (d) => !(besideOnly && d.kind === "terminal" && d.terminal === current),
+        (d) => !(besideOnly && ((d.kind === "terminal" && d.terminal === current) || d.kind === "settled")),
       ),
     [machines, commands, board, headings, projects, besideOnly, current],
   );
@@ -159,6 +159,11 @@ function Panel({
       else void navigate({ to: "/terminals/$terminalId", params: { terminalId } });
     };
     if (d.kind === "terminal") return show(d.terminal);
+    if (d.kind === "settled") {
+      close();
+      void navigate({ to: "/terminals/$terminalId", params: { terminalId: d.terminal } });
+      return;
+    }
     if (d.kind === "workspace") {
       close();
       onCreate(d.name);
@@ -319,6 +324,8 @@ function Panel({
                       <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>
                     ) : d.kind === "card" ? (
                       <HashIcon className="size-4 shrink-0 text-neutral-500" />
+                    ) : d.kind === "settled" ? (
+                      <ClockIcon className="size-4 shrink-0 text-neutral-500" />
                     ) : (
                       <PlusIcon className="size-4 shrink-0 text-neutral-500" />
                     )}
@@ -331,6 +338,7 @@ function Panel({
                     {d.kind === "terminal" && (
                       <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />
                     )}
+                    {d.kind === "settled" && d.unreachable && <span className="shrink-0 text-xs text-neutral-400">Unreachable</span>}
                     {d.kind === "command" && d.command.hint && (
                       <span className={`shrink-0 text-xs ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>
                     )}
@@ -362,7 +370,7 @@ function Panel({
           {!acts && found.length === 0 && missing !== undefined && <p className="px-4 pb-4 pt-1 text-neutral-500">No issue or pull request #{missing} is on the Flow board.</p>}
           {!acts && found.length === 0 && missing === undefined && <p className="px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{query.trim()}”. ↵ makes it a task for Claude.</p>}
         </div>
-        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]} machines={machines} />}
+        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "settled" ? undefined : shown[at]} machines={machines} />}
       </div>
       {shell.isPending && <p className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">Starting a shell…</p>}
       {shell.isError && (
@@ -395,6 +403,7 @@ function section(d: Destination | undefined): string | undefined {
   if (!d) return undefined;
   if (d.kind === "command") return d.command.group;
   if (d.kind === "terminal") return "Sessions and shells";
+  if (d.kind === "settled") return "Ended sessions";
   if (d.kind === "shell") return "New shell";
   if (d.kind === "card") return "Issues and pull requests";
   return undefined;
@@ -428,6 +437,15 @@ function HashIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <path d="M6.5 2.5l-1.5 11M11 2.5l-1.5 11M3 6h10.5M2.5 10H13" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function ClockIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M8 5v3l2 1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

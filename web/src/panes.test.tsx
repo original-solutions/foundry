@@ -308,6 +308,14 @@ describe("usePanes and a settled session", () => {
             <button onClick={() => put(talk(id, id === "s1" ? "t1" : "t2", "failed", Date.now(), { version: 4, deleted: true }))}>forget {id}</button>
           </span>
         ))}
+        <button
+          onClick={() => {
+            void navigate({ to: "/terminals/$terminalId", params: { terminalId: "t3" } });
+            put(talk("s1", "t1", "failed", Date.now(), { version: 4, deleted: true }));
+          }}
+        >
+          resume s1 into t3
+        </button>
         <output aria-label="panes">{JSON.stringify({ attached: panes.attached, split: panes.split ?? null, pair: panes.pair ?? null, changed: [...panes.changed], pathname })}</output>
         <output aria-label="paths">{JSON.stringify(paths)}</output>
       </div>
@@ -369,6 +377,16 @@ describe("usePanes and a settled session", () => {
     await settle();
     click("forget s1");
     await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
+  });
+
+  it("stays on the terminal a resume opened when the old session's record goes before the router has left its page", async () => {
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "failed", Date.now() - DAY), terminalRecord("t1")]} />, "/terminals/t1");
+    await settle();
+    click("resume s1 into t3");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t3"));
+    await settle();
+    expect(read().pathname).toBe("/terminals/t3");
+    expect(paths()).toEqual(["/terminals/t1", "/terminals/t3"]);
   });
 
   it("leaves a closed terminal whose session has no conversation, and clears its split", async () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -24,6 +24,23 @@ describe("archiveWorkspace", () => {
   it("gives back no factory sessions from an owner that does not name them", async () => {
     answer(json(409, { error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }));
     expect(await archiveWorkspace("w1", false)).toEqual({ error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: [] });
+  });
+});
+
+describe("unsettleSession", () => {
+  it("posts to the session's unsettle route and gives back the terminal the owner opened", async () => {
+    const fetched = vi.fn(async () => json(200, { terminal: "t9" }));
+    vi.stubGlobal("fetch", fetched);
+    expect(await unsettleSession("s 1")).toBe("t9");
+    expect(fetched).toHaveBeenCalledWith("/api/sessions/s%201/unsettle", expect.objectContaining({ method: "POST", body: undefined }));
+  });
+
+  it.each([404, 409, 410, 500, 503])("refuses a %i with the owner's reason and its status", async (status) => {
+    answer(json(status, { error: "The conversation is gone" }));
+    const error = await unsettleSession("s1").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).message).toBe("The conversation is gone");
+    expect((error as ApiError).status).toBe(status);
   });
 });
 

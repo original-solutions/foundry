@@ -1,8 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AnyRecord } from "./api";
 import type { FlowBoard, FlowCard } from "./flow/place";
-import { fleet } from "./fleet";
+import { fleet, type MachineView } from "./fleet";
+import { useSettledNow } from "./FleetView";
 import { JumpPalette } from "./JumpPalette";
 import { TerminalActions } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -207,5 +209,89 @@ describe("issues and pull requests in the palette", () => {
 
     expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("New task “4242 things”")]);
     expect(within(dialog).getByText(/Nothing matches “4242 things”/)).toBeDefined();
+  });
+});
+
+describe("settled sessions in the palette", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const talked = (owner: string, id: string, t: string, state: "idle" | "failed", since: number, extra: { name?: string; version?: number } = {}): AnyRecord => {
+    const r = session(owner, id, "w1", t, state, { since, name: extra.name, version: extra.version });
+    return { ...r, body: { ...r.body, conversation: `c-${id}` } } as AnyRecord;
+  };
+  const records = (since = Date.now() - 2 * DAY): AnyRecord[] => [
+    sample(ME, 1),
+    workspace(ME, "w1", "fix login"),
+    terminal(ME, "t1", "w1", "running"),
+    session(ME, "s1", "w1", "t1", "working", { model: "sonnet" }),
+    terminal(ME, "t5", "w1", "exited", { deleted: true }),
+    talked(ME, "s5", "t5", "failed", since, { name: "auth spike" }),
+  ];
+  const view = (all: AnyRecord[], online = [ME], now = Date.now()) => fleet(all, settings(), {}, online, undefined, { now });
+
+  async function palette(of: MachineView[], extra: { besideOnly?: boolean; current?: string } = {}) {
+    const onBeside = vi.fn();
+    const shown = await renderApp(
+      <JumpPalette
+        machines={of}
+        open
+        onOpenChange={vi.fn()}
+        onCreate={vi.fn()}
+        onBeside={onBeside}
+        besideOnly={extra.besideOnly}
+        current={extra.current ? { terminal: extra.current, title: "fix login / sonnet" } : undefined}
+      />,
+      extra.current ? `/terminals/${extra.current}` : "/",
+    );
+    const dialog = await screen.findByRole("dialog");
+    return { ...shown, dialog, input: within(dialog).getByRole("combobox"), onBeside };
+  }
+
+  it("lists an ended session after the live ones with an empty query and on a search, by its name, model and age, never as Failed", async () => {
+    daemon();
+    const { dialog, input } = await palette(view(records()));
+    const options = within(dialog).getAllByRole("option").map((o) => o.textContent ?? "");
+    expect(options[0]).toMatch(/^fix login \/ sonnet/);
+    expect(options[1]).toBe("auth spike · opus · ended 2d ago");
+    expect(options[2]).toBe("New shell in fix login");
+    expect(within(dialog).queryByText(/Failed/)).toBeNull();
+
+    fireEvent.change(input, { target: { value: "auth" } });
+    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spike · opus · ended 2d ago", "New task “auth”"]);
+  });
+
+  it("opens an ended session's page on Enter, and on Shift Enter too, without resuming it or opening it beside", async () => {
+    const calls = daemon();
+    const { router, input, onBeside } = await palette(view(records()), { current: "t1" });
+    fireEvent.change(input, { target: { value: "auth" } });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t5"));
+    expect(onBeside).not.toHaveBeenCalled();
+    expect(calls.reads.filter((r) => r.method === "POST")).toEqual([]);
+  });
+
+  it("offers no ended session for Open beside", async () => {
+    daemon();
+    const { dialog } = await palette(view(records()), { besideOnly: true, current: "t1" });
+    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).not.toContainEqual(expect.stringMatching(/auth spike/));
+  });
+
+  it("says an ended session's owner is unreachable", async () => {
+    daemon();
+    const { dialog } = await palette(view(records(), []));
+    expect(within(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spike · opus · ended 2d agoUnreachable");
+  });
+
+  it("drops an ended session from a palette left open across its 7-day deadline, with no other event", async () => {
+    daemon();
+    const all = records(Date.now() - 7 * DAY + 300);
+    function Open() {
+      const now = useSettledNow(all);
+      return <JumpPalette machines={view(all, [ME], now)} open onOpenChange={vi.fn()} onCreate={vi.fn()} />;
+    }
+    await renderApp(<Open />);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("option", { name: /auth spike/ })).toBeDefined();
+    await waitFor(() => expect(within(dialog).queryByRole("option", { name: /auth spike/ })).toBeNull(), { timeout: 2000 });
   });
 });

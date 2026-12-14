@@ -5,14 +5,15 @@ import type { ILink, ILinkProvider } from "@xterm/xterm";
 import type { ReactNode } from "react";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
-import { emptyState, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
+import { emptyState, fleet, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
 import type { AnyRecord, HostSession, ManualWorkspace } from "./api";
 import { nextSteps } from "./next";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
-import { terminal, workspace } from "./test-fixtures";
-import { expectFieldLook, FakeSocket, json, renderApp, withFleet } from "./test-utils";
+import { TerminalActions } from "./TerminalMenu";
+import { ME, settings, terminal, workspace } from "./test-fixtures";
+import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
   ops: [] as string[],
@@ -1188,10 +1189,10 @@ describe("TerminalPane of a settled session", () => {
     const shown = screen.getByTestId("terminal-pane");
     expect(within(shown).getByRole("heading", { name: "auth-fix" })).toBeTruthy();
     expect(within(shown).getByText("auth-fix", { selector: "p" })).toBeTruthy();
-    expect(within(shown).queryByText("Ended.")).toBeNull();
+    expect(within(shown).queryByText(/^Ended\./)).toBeNull();
     expect(FakeSocket.all).toHaveLength(0);
     rerender(pane([space(), closed, talked("failed", Date.now())]));
-    expect(within(screen.getByTestId("terminal-pane")).getByText("Ended.")).toBeTruthy();
+    expect(within(screen.getByTestId("terminal-pane")).getByText(/^Ended\. You can resume it until /)).toBeTruthy();
     expect(FakeSocket.all).toHaveLength(0);
   });
 
@@ -1200,7 +1201,7 @@ describe("TerminalPane of a settled session", () => {
     const shown = screen.getByTestId("terminal-pane");
     expect(within(shown).getByRole("heading", { name: "login bug" })).toBeTruthy();
     expect(within(shown).getByText("auth-fix", { selector: "p" })).toBeTruthy();
-    expect(within(shown).getByText("Ended.")).toBeTruthy();
+    expect(within(shown).getByText(/^Ended\. You can resume it until /)).toBeTruthy();
   });
 
   it("reads the fleet's clock to decide whether its 7 days have run out", () => {
@@ -1208,7 +1209,7 @@ describe("TerminalPane of a settled session", () => {
     render(pane([space(), closed, talked("failed", since)], { now: since + DAY }));
     const shown = screen.getByTestId("terminal-pane");
     expect(within(shown).getByRole("heading", { name: "auth-fix" })).toBeTruthy();
-    expect(within(shown).getByText("Ended.")).toBeTruthy();
+    expect(within(shown).getByText(/^Ended\. You can resume it until /)).toBeTruthy();
     expect(FakeSocket.all).toHaveLength(0);
   });
 
@@ -1217,12 +1218,12 @@ describe("TerminalPane of a settled session", () => {
     const { unmount } = render(pane(records, { look: "flow" }));
     expect(screen.getByRole("heading", { name: "auth-fix" }).className).toContain("text-(--flow-term-text)");
     expect(screen.getByText("auth-fix", { selector: "p" }).className).toContain("text-(--flow-term-dim)");
-    expect(screen.getByText("Ended.").className).toContain("text-(--flow-term-dim)");
+    expect(screen.getByText(/^Ended\. You can resume it until /).className).toContain("text-(--flow-term-dim)");
     expect(screen.getByRole("heading", { name: "auth-fix" }).className).not.toContain("neutral");
     unmount();
     render(pane(records));
     expect(screen.getByRole("heading", { name: "auth-fix" }).className).toContain("text-neutral-100");
-    expect(screen.getByText("Ended.").className).not.toContain("--flow");
+    expect(screen.getByText(/^Ended\. You can resume it until /).className).not.toContain("--flow");
   });
 
   it.each([
@@ -1232,7 +1233,150 @@ describe("TerminalPane of a settled session", () => {
   ])("shows the closed terminal as today when its session %s", (_, session) => {
     render(pane([space(), closed, session]));
     expect(screen.queryByRole("heading", { name: "auth-fix" })).toBeNull();
-    expect(screen.queryByText("Ended.")).toBeNull();
+    expect(screen.queryByText(/^Ended\./)).toBeNull();
     expect(FakeSocket.all).toHaveLength(1);
+  });
+});
+
+describe("Resume on a settled session's page", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const until = (since: number) =>
+    new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(since + 7 * DAY);
+  const talked = (state: "idle" | "failed", since: number): AnyRecord => ({
+    kind: "session",
+    owner: ME,
+    version: state === "idle" ? 1 : 3,
+    deleted: false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: null, since, conversation: "c1" },
+  });
+  const closed = terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 });
+  const live = terminal(ME, "t2", "w1", "running");
+  const records = (state: "idle" | "failed" = "failed", since = Date.now() - DAY, extra: AnyRecord[] = []) => [workspace(ME, "w1", "auth-fix"), closed, talked(state, since), ...extra];
+  const page = (all: AnyRecord[], online = [ME]) => {
+    const state = { ...emptyState, synced: true, records: all };
+    return renderApp(withFleet(<TerminalPane id="t1" running={false} name="opus" here />, { state, sent: state, machines: fleet(all, settings(), {}, online) }), "/terminals/t1");
+  };
+
+  beforeEach(() => vi.useRealTimers());
+
+  it("says until when it can be resumed and offers Resume once its state is ended", async () => {
+    const since = Date.now() - DAY;
+    await page(records("failed", since));
+    expect(screen.getByText(`Ended. You can resume it until ${until(since)}.`)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("keeps Resume off until the state is ended, and while its owner is unreachable", async () => {
+    const { unmount } = await page(records("idle"));
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+    unmount();
+    await page(records("failed"), []);
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("asks the owner to unsettle it, says Resuming… meanwhile, and opens the new terminal at its own URL", async () => {
+    let answer: (r: Response) => void = () => {};
+    const { calls } = fakeDaemon({}, new Promise<Response>((resolve) => (answer = resolve)));
+    const { router } = await page(records());
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    const pending = await screen.findByRole("button", { name: "Resuming…" });
+    expect((pending as HTMLButtonElement).disabled).toBe(true);
+    expect(calls).toEqual([{ url: "/api/sessions/s1/unsettle", method: "POST", body: undefined }]);
+    await act(async () => answer(json(200, { terminal: "t9" })));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t9"));
+  });
+
+  it.each([
+    [409, "The branch auth-fix is checked out in another worktree"],
+    [410, "The conversation is gone"],
+    [500, "could not read the transcript"],
+    [503, "machine-2 is not answering"],
+  ])("shows the reason of a %i and stays on the page", async (status, reason) => {
+    fakeDaemon({}, json(status, { error: reason }));
+    const { router } = await page(records());
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(reason);
+    expect(router.state.location.pathname).toBe("/terminals/t1");
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it("leaves the page on a 404 as a closed terminal does, for the workspace's next terminal", async () => {
+    fakeDaemon({}, json(404, { error: "no resumable session s1 on this machine" }));
+    const { router } = await page(records("failed", Date.now() - DAY, [live]));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("leaves the page on a 404 for the start when its workspace has no other terminal", async () => {
+    fakeDaemon({}, json(404, { error: "no resumable session s1 on this machine" }));
+    const { router } = await page(records());
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
+  });
+});
+
+describe("Resume beside Clear", () => {
+  const talked = (state: "working" | "finished", extra: { conversation?: string; since?: number } = {}): AnyRecord => ({
+    kind: "session",
+    owner: ME,
+    version: 3,
+    deleted: false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: null, since: extra.since ?? Date.now(), conversation: extra.conversation ?? "c1" },
+  });
+  const ended = async (session: AnyRecord) => {
+    const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "exited"), session];
+    const state = { ...emptyState, synced: true, records };
+    const view = await renderApp(
+      withFleet(
+        <TerminalActions machines={fleet(records, settings(), {}, [ME])} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running={false} name="opus" here />
+        </TerminalActions>,
+        { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
+      ),
+      "/terminals/t1",
+    );
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+    return view;
+  };
+
+  it("offers Resume beside Clear on an ended session's terminal that is still there", async () => {
+    await ended(talked("finished"));
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    ["has no conversation", talked("finished", { conversation: "" })],
+    ["is past its 7 days", talked("finished", { since: Date.now() - 8 * 24 * 60 * 60 * 1000 })],
+    ["has not ended", talked("working")],
+  ])("offers no Resume when the session %s", async (_, session) => {
+    await ended(session);
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("asks the owner to unsettle it and opens the new terminal at its own URL", async () => {
+    vi.useRealTimers();
+    const { reads } = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(200, { terminal: "t9" }) });
+    const { router } = await ended(talked("finished"));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t9"));
+    expect(reads.filter((r) => r.url.endsWith("/unsettle"))).toEqual([{ url: "/api/sessions/s1/unsettle", method: "POST", body: undefined }]);
+  });
+
+  it.each([
+    [404, "no resumable session s1 on this machine"],
+    [409, "The branch auth-fix is checked out in another worktree"],
+  ])("shows the reason of a %i beside Clear and stays on the terminal", async (status, reason) => {
+    vi.useRealTimers();
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(status, { error: reason }) });
+    const { router } = await ended(talked("finished"));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(reason);
+    expect(router.state.location.pathname).toBe("/terminals/t1");
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
   });
 });

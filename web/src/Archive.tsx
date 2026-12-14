@@ -1,10 +1,11 @@
 import { MutationObserver, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
 import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./api";
 import { changesQuery } from "./changesRead";
 import { splitPath } from "./changes";
 import { Stop } from "./FactoryStop";
+import { FleetViewContext } from "./FleetView";
 import { builtByFactory, rows, runStage, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot, plural, quietGlyph, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
@@ -75,6 +76,8 @@ export function ArchiveDialog({
   const blockers = held ?? null;
   const lost = changes.data?.files.filter((f) => f.uncommitted) ?? [];
   const terminals = rows(workspace);
+  const records = useContext(FleetViewContext)?.state.records ?? [];
+  const resumable = records.some((r) => r.kind === "session" && !r.deleted && r.body.workspace === workspace.id && !!r.body.conversation);
   const cuts = terminals.some((r) => cut[r.glyph]);
   const risky = lost.length > 0 || cuts || blockers !== null;
   const [seen, setSeen] = useState(workspace.factory);
@@ -166,6 +169,8 @@ export function ArchiveDialog({
             <BlockerLines blockers={blockers} branch={workspace.branch ?? ""} />
           </Part>
         )}
+
+        {resumable && <p className="text-xs text-neutral-400">Its sessions can be resumed for 7 days. Uncommitted files are still lost.</p>}
       </div>
       {failed !== undefined && (
         <p role="alert" className="mt-3 text-xs text-red-400">

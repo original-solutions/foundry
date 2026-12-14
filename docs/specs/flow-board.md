@@ -69,6 +69,7 @@ From top to bottom, as in `pipeline-v1.png`:
    - Left: the `Foundry` mark, then the links `Flow` (`/`), `Machines` (`/machines`) and `Settings` (`/settings`). On the Flow page, `Flow` draws no badge and is named `Flow, N need you` (`Flow, 1 needs you` for one) through `aria-label` when something needs you, where N is the Need you column's card count. Off the Flow page it carries today's attention badge. The reference shows the state with nothing extra, since its count is drawn on the board.
    - Right: `Jump to anything ⌘K`, which opens today's jump palette, and the `New task` button, which opens today's New task dialog.
    - The jump palette loses its `Factory`, `Shipping` and `Timeline` entries and keeps finding sessions and shells. Its row for a session or shell gains `Archive`, which archives that workspace with today's archive rules.
+   - The jump palette also lists settled sessions, after the live ones, for 7 days after they ended ([settled sessions](settled-sessions.md)).
 2. **Slots strip** (48 px).
    - `SLOTS`, then `{held}/{max}`: runs holding a run slot against the fleet's `max_runs`, amber when they are equal.
    - Then the qualifier. It joins with ` · ` those parts that are not zero:

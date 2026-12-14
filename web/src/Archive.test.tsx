@@ -1,12 +1,12 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Blockers, type Changes } from "./api";
+import { ApiError, type AnyRecord, type Blockers, type Changes } from "./api";
 import { ArchiveDialog } from "./Archive";
-import { fleet, withFactory, type WorkspaceView } from "./fleet";
+import { emptyState, fleet, withFactory, type WorkspaceView } from "./fleet";
 import { dangerButton, primaryButton } from "./Modal";
 import { factoryStatus, ME, OTHER, session, settings, terminal, workspace } from "./test-fixtures";
-import { json, renderApp, type Call } from "./test-utils";
+import { json, renderApp, withFleet, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -529,5 +529,38 @@ describe("ArchiveDialog", () => {
     expect(onClose).toHaveBeenCalled();
     expect(onArchive).not.toHaveBeenCalled();
     expect(posts(calls)).toEqual([]);
+  });
+});
+
+describe("the Archive dialog of a workspace with a session that can be resumed", () => {
+  const RESUMABLE = "Its sessions can be resumed for 7 days. Uncommitted files are still lost.";
+
+  async function showWith(conversation: string) {
+    stub(() => json(200, changes));
+    const records = [
+      workspace(ME, "w1", "fix login"),
+      terminal(ME, "t1", "w1"),
+      { ...session(ME, "s1", "w1", "t1", "working"), body: { ...session(ME, "s1", "w1", "t1", "working").body, conversation } } as AnyRecord,
+    ];
+    await renderApp(
+      withFleet(<ArchiveDialog workspace={fixLogin()} machine={studio} here={ME} onClose={vi.fn()} onArchive={vi.fn()} />, {
+        state: { ...emptyState, synced: true, records },
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Archive fix login?" });
+    await within(dialog).findByRole("region", { name: "Kept on fix-login" });
+    return dialog;
+  }
+
+  it("says its sessions can be resumed for 7 days under the lists", async () => {
+    const dialog = await showWith("c1");
+    const note = within(dialog).getByText(RESUMABLE);
+    const stops = within(dialog).getByRole("region", { name: "Stops" });
+    expect(stops.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says nothing of resuming when no session in it has a conversation", async () => {
+    const dialog = await showWith("");
+    expect(dialog.textContent).not.toMatch(/resumed/);
   });
 });

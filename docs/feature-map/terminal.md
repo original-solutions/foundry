@@ -1,6 +1,6 @@
 # Terminal
 
-A user works in one terminal of a workspace at `/terminals/<id>`: types into a session or shell, reads its changes and steps, nudges an idle session, finds text, splits the view, and ends, clears or archives.
+A user works in one terminal of a workspace at `/terminals/<id>`: types into a session or shell, reads its changes and steps, nudges an idle session, finds text, splits the view, and ends, clears, archives or resumes.
 
 Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.tsx, web/src/TerminalMenu.tsx, web/src/ChangesPanel.tsx, web/src/StepsPanel.tsx, web/src/NextSteps.tsx, web/src/FindBar.tsx, web/src/KeySheet.tsx, web/src/KeyBar.tsx, web/src/Archive.tsx, web/src/Handoff.tsx, web/src/SessionName.tsx, web/src/StepsFiles.tsx
 
@@ -15,9 +15,10 @@ Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.t
 - **Find**: searchbox `Find in <terminal>` over the terminal, with a match count and buttons `Older match`, `Newer match` and `Close find`.
 - **Keyboard sheet**: dialog `Keyboard` lists every shortcut.
 - **Split**: button `Open beside` puts a second terminal beside this one.
-- **End**: stops a running terminal after a question.
+- **End**: stops a running terminal after a question. An ended session's page stays open.
 - **Clear**: removes an ended or failed terminal, without a question. A terminal that ended by itself shows `Ended` under it with a button `Clear`; the menu has `Clear`, and `Clear N ended in <workspace>` when others have ended too.
 - **Archive**: stops the workspace's terminals and removes its folder, keeping the branch.
+- **Resume**: an ended session's page reads `Ended. You can resume it until <date>.` with a button `Resume`, for 7 days after it ended. The jump palette lists it under `Ended sessions` as `<name> · <model> · ended <age>`.
 - **Key bar**: a touch-only bar of keys under the terminal.
 - **Rename**: menuitem `Rename` on a session, or double-click the session's tab; textbox `Session name`.
 - **Links**: ⌘-click (Ctrl-click elsewhere) a URL in the terminal opens a new tab, and a changed file's path opens its diff. Not driven: the fake agent prints no URL.
@@ -25,7 +26,7 @@ Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.t
 
 ## How to get to it (user POV)
 
-- Starting a task (see [new-task](new-task.md)), link `Open` or `Enter` on the workspace's card on the [Flow](flow.md) board, a terminal row in the card's peek, or the terminal's option in the jump palette. The URL is `/terminals/<id>`.
+- Starting a task (see [new-task](new-task.md)), link `Open` or `Enter` on the workspace's card on the [Flow](flow.md) board, a terminal row in the card's peek, or the terminal's option in the jump palette. The URL is `/terminals/<id>`. An ended session's page is its option under `Ended sessions` in the jump palette.
 - Header buttons: `Changes`, `Steps`, `Find`, `Open beside`, `More`.
 - Button `More`, or right-click a tab, for `Changes in …`, `New session in …`, `New shell in …`, `End …` (a running terminal), `Clear` (an ended one), `Clear N ended in …` (when others have ended) and `Archive …`. `Steps` and `Rename` show for a session only. Right-clicking a tab other than the open one also lists `Open` and `Open beside`.
 - `⌘F` finds and `⌘\` splits. With nothing focused, `⌘,` opens `/settings` and `?` opens the keyboard sheet; neither works while the terminal has focus.
@@ -47,10 +48,11 @@ Preconditions:
 - **Split.** Click button `Open beside`. Dialog `Open beside fm-terminal-start / shell` lists option `fm-terminal-start / opus fm-terminal-start Ready` and option `New shell in fm-terminal-start`. Press `Enter`. Two panes show, each with button `Close pane`. Click one `Close pane`; one pane remains.
 - **Persistence.** Reload. The tabs are still there, and the shell's terminal still shows `fm-terminal-42`.
 - **Rename.** Double-click the session's tab. Textbox `Session name` takes `fm-terminal-renamed` and `Enter` renames the tab to `opus fm-terminal-renamed Ready`. The `More` menu's `Rename` opens the same textbox.
-- **End.** On the shell, click button `More`, then menuitem `End shell…`. Dialog `End shell?` asks. Click button `End`. The shell's tab goes at once and the session's tab is selected. The session keeps running for the next step.
-- **Clear.** Start another shell from `New in fm-terminal-start`, type `exit` and press `Enter`. Its tab reads `shell Failed · exit 1` while selected, and under the terminal `Ended` shows with a button `Clear`. `More` lists menuitem `Clear`. Start and `exit` a second shell the same way; with two shells the tabs read `shell 1` and `shell 2`. Click the session's tab, click `More`, then menuitem `Clear 2 ended in fm-terminal-start`: both shell tabs go, with no question, and the session's tab remains.
-- **End the session.** On the session, `More` then `End fm-terminal-renamed…` asks `End fm-terminal-renamed?`; `End` removes its tab at once too.
-- **Cleanup.** Open `/`. Right-click heading `fm-terminal-start` on its Flow card and choose menuitem `Archive fm-terminal-start…`. Dialog `Archive fm-terminal-start?` lists `fm-terminal-file.txt` (`new`) under `Lost with the worktree`. Click button `Archive`. The dialog adds `Archiving now would lose this work` with `Uncommitted files` `fm-terminal-file.txt`, and the button becomes `Archive anyway`. Click it. The browser stays on `/` and the card is gone.
+- **End.** On the shell, click button `More`, then menuitem `End shell…`. Dialog `End shell?` asks, with no word of resuming. Click button `End`. The shell's tab goes at once and the session's tab is selected. The session keeps running for the next step.
+- **Clear.** Start another shell from `New in fm-terminal-start`, type `exit` and press `Enter`. Its tab reads `shell Ended` while selected, and under the terminal `Ended` shows with a button `Clear` and no `Resume`. `More` lists menuitem `Clear`. Start and `exit` a second shell the same way; with two shells the tabs read `shell 1` and `shell 2`. Click the session's tab, click `More`, then menuitem `Clear 2 ended in fm-terminal-start`: both shell tabs go, with no question, and the session's tab remains.
+- **End the session.** On the session, `More` then `End fm-terminal-renamed…` asks `End fm-terminal-renamed?` and reads `You can resume it for 7 days.` Click `End`. The tab strip goes, but the browser stays on the session's URL: the page shows `fm-terminal-renamed`, `fm-terminal-start` and button `Resume`, and once the ended state arrives, `Ended. You can resume it until <date>.` with `Resume` enabled. A reload keeps the page.
+- **Resume.** Open `/` and click button `Jump to` in the banner. With an empty query, section `Ended sessions` lists option `fm-terminal-renamed · opus · ended 1s ago` before `Do`. Type `renamed`: the option stays, above `New task “renamed”`. Press `Enter`: the browser opens the same ended page, which does not resume. Click button `Resume`. `POST /api/sessions/<id>/unsettle` answers `200` with `{"terminal":"<new id>"}`, and the browser pushes `/terminals/<new id>`, whose terminal shows `fake agent ready` and whose tab reads `opus Ready`. The jump palette then lists `fm-terminal-start / opus` under `Sessions and shells` and no ended session.
+- **Cleanup.** Open `/`. Right-click heading `fm-terminal-start` on its Flow card and choose menuitem `Archive fm-terminal-start…`. Dialog `Archive fm-terminal-start?` lists `fm-terminal-file.txt` (`new`) under `Lost with the worktree`, `opus` under `Stops`, and reads `Its sessions can be resumed for 7 days. Uncommitted files are still lost.` Click button `Archive`. The dialog adds `Archiving now would lose this work` with `Uncommitted files` `fm-terminal-file.txt`, and the button becomes `Archive anyway`. Click it. The browser stays on `/` and the card is gone. Button `Jump to` now lists `fm-terminal-start · opus · ended 1s ago` under `Ended sessions`.
 
 ## Gotchas
 
@@ -58,10 +60,12 @@ Preconditions:
 - The terminal takes keys only after a click in it. `?` goes to the terminal while it has focus (it types a `?`); `⌘K` and `⌘F` still work from the terminal. After `Escape` closes Find, focus is back in the terminal, so blur it before `?` opens the keyboard sheet.
 - The next-steps group is named for the session (`Next for opus`), not the workspace.
 - The fake agent never commits, so after `Commit 1 file` the change stays and the button stays disabled until the session works again.
-- Ending a terminal with `End` removes its tab at once, session or shell. An ended or failed shell stays, with `Ended` and `Clear`, only when it exits by itself, as with `exit`.
+- Ending a terminal with `End` removes its tab at once, session or shell. A shell's page goes with it; a session's page stays, as its ended page with `Resume`. An ended or failed shell stays, with `Ended` and `Clear`, only when it exits by itself, as with `exit`.
 - The header's `Next for <session>` group is hidden in a split; on touch the same buttons lead the key bar.
-- A tab shows its status (`Ready`, `Failed · exit 1`) only for the selected tab, and a session's tab name is the task text until renamed.
-- A plain `exit` in a shell reads `Failed · exit 1`, not `Ended`.
+- A tab shows its status (`Ready`, `Ended`) only for the selected tab, and a session's tab name is the task text until renamed.
+- A plain `exit` in the fake app's shell now reads `Ended`.
+- `Resuming…` shows only while the unsettle call runs; against the fake agent it answers too fast to see.
+- A resumed session starts under its workspace's name: the rename is not carried, so its tab reads `opus` again.
 - Clicking the button `Clear` on the last terminal of a workspace returns the browser to `/`.
 - Archive from a card with uncommitted files and no running terminal shows only `Archive anyway`; the two-step `Archive` then `Archive anyway` was not seen from `More`.
 - The key bar shows only on a touch screen, so it is not driven here.

@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { rows, settledSessions, type Located, type MachineView } from "./fleet";
 import type { AnyRecord } from "./generated/wire";
@@ -15,6 +15,7 @@ interface PanesIn {
 
 export function usePanes({ terminalId, machines, records, located, now }: PanesIn) {
   const navigate = useNavigate();
+  const router = useRouter();
   const [split, setSplit] = useState<Split>();
   const [landing, setLanding] = useState<string>();
   const gone = useMemo(() => {
@@ -39,8 +40,11 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
     setLeft({ from: terminalId, to: withoutTab(lastTabs.filter((id) => id === terminalId || !gone.has(id)), terminalId).next });
   }
   useEffect(() => {
-    if (left) void navigate(left.to ? { to: "/terminals/$terminalId", params: { terminalId: left.to } } : { to: "/" });
-  }, [left, navigate]);
+    if (!left) return;
+    const from = router.buildLocation({ to: "/terminals/$terminalId", params: { terminalId: left.from } }).pathname;
+    if (router.history.location.pathname !== from) return;
+    void navigate(left.to ? { to: "/terminals/$terminalId", params: { terminalId: left.to } } : { to: "/" });
+  }, [left, navigate, router]);
   if (attached.some((id) => id !== terminalId && gone.has(id))) setAttached(attached.filter((id) => id === terminalId || !gone.has(id)));
   if (split && (gone.has(split.left) || gone.has(split.right))) setSplit(undefined);
   const pair = split && terminalId && (split.left === terminalId || split.right === terminalId) ? split : undefined;
