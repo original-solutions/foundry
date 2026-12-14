@@ -682,15 +682,39 @@ describe("flow card shared menu, long-press and keyboard", () => {
     await waitFor(() => expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"]), { timeout: 2000 });
   });
 
+  describe("presses on the card's own content", () => {
+    const title = (card: HTMLElement) => within(card).getByRole("heading");
+    const all = ["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"];
+
+    it("opens on a touch long-press of the card's title", async () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.pointerDown(title(card), { pointerType: "touch", clientX: 10, clientY: 10 });
+      expect(screen.queryByRole("menu")).toBeNull();
+      await waitFor(() => expect(entries()).toEqual(all), { timeout: 2000 });
+    });
+
+    it("opens on a right-click of the card's title", () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      expect(fireEvent.contextMenu(title(card))).toBe(false);
+      expect(entries()).toEqual(all);
+    });
+
+    it("opens the card's menu, not the browser's, on a right-click of the Card actions button", () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      expect(fireEvent.contextMenu(button(card))).toBe(false);
+      expect(entries()).toEqual(all);
+    });
+  });
+
   describe("presses that are not the card's own", () => {
     const hold = () => new Promise((done) => setTimeout(done, 900));
     const fromButton = (card: HTMLElement) => screen.queryAllByRole("menu").map((m) => m.getAttribute("aria-labelledby") === button(card).id);
 
     it("opens only the button's menu when a touch holds the Card actions button", async () => {
       const card = show(live(), { machines: [onFleet], wrap: actions });
-      fireEvent.pointerDown(button(card), { pointerType: "touch", clientX: 10, clientY: 10 });
+      fireEvent.pointerDown(button(card), { pointerType: "touch", button: 0, ctrlKey: false, clientX: 10, clientY: 10 });
       await hold();
-      expect(fromButton(card)).not.toContain(false);
+      expect(fromButton(card)).toEqual([true]);
     });
 
     it("opens no second menu when a touch holds an item of the open Card actions menu", async () => {
