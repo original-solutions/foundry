@@ -194,9 +194,6 @@ pub struct ProviderAccounts {
         ts(optional, as = "Option<BTreeMap<IdentityKey, Returned>>")
     )]
     pub returned: BTreeMap<IdentityKey, Returned>,
-    #[serde(default, skip_serializing_if = "Stamp::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
-    pub vouched: Stamp,
 }
 
 impl ProviderAccounts {
@@ -205,7 +202,6 @@ impl ProviderAccounts {
             && self.disabled.is_empty()
             && self.removed.is_empty()
             && self.returned.is_empty()
-            && self.vouched.is_none()
     }
 }
 
@@ -216,6 +212,9 @@ pub struct Returned {
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub re_add: Option<ReAddId>,
     pub stamp: Stamp,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub vouched: Stamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -341,7 +340,6 @@ impl SharedSettings {
         if protocol < crate::messages::RE_ADDS_SINCE {
             for held in copy.accounts.providers.values_mut() {
                 held.returned.clear();
-                held.vouched = Stamp::NONE;
             }
             copy.accounts.providers.retain(|_, held| !held.is_empty());
         }
@@ -5559,9 +5557,12 @@ pub(crate) mod tests {
                     Returned {
                         re_add: Some(ReAddId::random()),
                         stamp,
+                        vouched: Stamp {
+                            seq: 67,
+                            by: stamp.by,
+                        },
                     },
                 );
-                held.vouched = stamp;
                 settings
             }
 
@@ -5611,7 +5612,9 @@ pub(crate) mod tests {
                     "{json}"
                 );
                 assert_eq!(
-                    json["accounts"]["providers"]["claude"]["vouched"]["seq"], 66,
+                    json["accounts"]["providers"]["claude"]["returned"][identity(1).to_string()]["vouched"]
+                        ["seq"],
+                    67,
                     "{json}"
                 );
                 let read: SharedSettings = serde_json::from_value(json).unwrap();
@@ -5626,7 +5629,7 @@ pub(crate) mod tests {
                     copy.accounts
                         .providers
                         .values()
-                        .all(|held| held.returned.is_empty() && held.vouched.is_none())
+                        .all(|held| held.returned.is_empty())
                 );
                 let json = serde_json::to_value(&copy).unwrap();
                 assert!(!json.to_string().contains("returned"), "{json}");
@@ -5645,6 +5648,7 @@ pub(crate) mod tests {
                             Returned {
                                 re_add: None,
                                 stamp: Stamp::NONE,
+                                vouched: Stamp::NONE,
                             },
                         )]
                         .into(),

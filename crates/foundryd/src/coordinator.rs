@@ -128,7 +128,7 @@ mod merge;
 
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
-use merge::{Value, put, vouch, vouched, with_copy};
+use merge::{Value, known, put, vouch, with_copy};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -1148,7 +1148,14 @@ impl Coordinator {
                         .entry(provider)
                         .or_default()
                         .returned
-                        .insert(identity, Returned { re_add, stamp });
+                        .insert(
+                            identity,
+                            Returned {
+                                re_add,
+                                stamp,
+                                vouched: stamp,
+                            },
+                        );
                 }
                 if let Some(id) = id {
                     remember(&mut next, id, stamp);
@@ -1919,9 +1926,8 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
                 && accounts
                     .and_then(|held| held.returned.get(identity))
                     .is_some_and(|returned| {
-                        returned.re_add.is_some() && returned.re_add != *re_add
-                    })
-                && vouched(held, provider);
+                        returned.re_add != *re_add && known(held, provider, returned)
+                    });
             if re_added_since {
                 return Some(Verdict::Holds(Edit::SetRemovedAccounts {
                     provider,
@@ -11697,25 +11703,26 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn a_merge_keeps_a_known_re_add_over_an_unknown_one_of_the_same_stamp() {
+            async fn a_merge_keeps_the_later_vouch_of_the_same_re_add() {
                 let (_dir, coordinator) = alone();
                 let c = ReAddId::random();
                 coordinator.edit(remove(1, true)).await.unwrap();
                 coordinator.edit(un_remove(1, c)).await.unwrap();
-                let known = coordinator.held().await.unwrap();
-                let mut unknown = known.clone();
-                unknown
-                    .accounts
-                    .providers
-                    .get_mut(&CLAUDE)
-                    .unwrap()
-                    .returned
-                    .get_mut(&who(1))
-                    .unwrap()
-                    .re_add = None;
+                let earlier = coordinator.held().await.unwrap();
+                coordinator.edit(remove(2, true)).await.unwrap();
+                let later = coordinator.held().await.unwrap();
+                let vouched = later.accounts.providers[&CLAUDE].returned[&who(1)];
+                assert!(
+                    vouched.vouched > earlier.accounts.providers[&CLAUDE].returned[&who(1)].vouched
+                );
 
-                for out in [merge(&known, &unknown), merge(&unknown, &known)] {
-                    assert_eq!(returned_of(&out, 1), Some(Some(c)));
+                for out in [merge(&earlier, &later), merge(&later, &earlier)] {
+                    assert_eq!(out.accounts.providers[&CLAUDE].returned[&who(1)], vouched);
+                    assert!(known(
+                        &out,
+                        CLAUDE,
+                        &out.accounts.providers[&CLAUDE].returned[&who(1)]
+                    ));
                 }
             }
 
@@ -11789,12 +11796,12 @@ mod tests {
                 let earlier = coordinator.held().await.unwrap();
                 coordinator.edit(un_remove(1, c)).await.unwrap();
                 let later = coordinator.held().await.unwrap();
+                let kept = later.accounts.providers[&CLAUDE].returned[&who(1)];
 
                 for out in [merge(&earlier, &later), merge(&later, &earlier)] {
-                    assert_eq!(
-                        out.accounts.providers[&CLAUDE].returned[&who(1)].re_add,
-                        Some(c)
-                    );
+                    let returned = out.accounts.providers[&CLAUDE].returned[&who(1)];
+                    assert_eq!(returned.re_add, Some(c));
+                    assert_eq!(returned.vouched, kept.vouched);
                 }
             }
         }

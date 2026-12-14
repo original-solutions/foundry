@@ -84,12 +84,11 @@ pub(super) fn with_copy(
 
 fn keep_returned(held: &SharedSettings, copy: &mut SharedSettings) {
     for (provider, accounts) in &held.accounts.providers {
-        if accounts.returned.is_empty() && accounts.vouched.is_none() {
+        if accounts.returned.is_empty() {
             continue;
         }
         put_accounts(copy, *provider, |copied| {
             copied.returned = accounts.returned.clone();
-            copied.vouched = accounts.vouched;
         });
     }
 }
@@ -111,29 +110,21 @@ pub(super) fn vouch(held: &SharedSettings, next: &mut SharedSettings, at: Stamp)
             &StampKey::Setting(SettingKey::AccountRemoved(provider)),
         );
         put_accounts(next, provider, |accounts| {
-            if removed_at > accounts.vouched {
-                for entry in accounts.returned.values_mut() {
-                    *entry = Returned {
-                        re_add: None,
-                        stamp: at,
-                    };
+            for entry in accounts.returned.values_mut() {
+                if removed_at <= entry.vouched {
+                    entry.vouched = at;
                 }
             }
-            accounts.vouched = at;
         });
     }
 }
 
-pub(super) fn vouched(settings: &SharedSettings, provider: Provider) -> bool {
-    let removed_at = stamp(
-        settings,
-        &StampKey::Setting(SettingKey::AccountRemoved(provider)),
-    );
-    settings
-        .accounts
-        .providers
-        .get(&provider)
-        .is_some_and(|accounts| removed_at <= accounts.vouched)
+pub(super) fn known(settings: &SharedSettings, provider: Provider, entry: &Returned) -> bool {
+    entry.re_add.is_some()
+        && stamp(
+            settings,
+            &StampKey::Setting(SettingKey::AccountRemoved(provider)),
+        ) <= entry.vouched
 }
 
 fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
@@ -341,12 +332,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             put_accounts(&mut out, *provider, |held| {
                 for (identity, returned) in &accounts.returned {
                     let kept = held.returned.entry(identity.clone()).or_insert(*returned);
-                    let known = kept.re_add.is_none() && returned.re_add.is_some();
-                    if returned.stamp > kept.stamp || (returned.stamp == kept.stamp && known) {
+                    if (returned.stamp, returned.vouched) > (kept.stamp, kept.vouched) {
                         *kept = *returned;
                     }
                 }
-                held.vouched = held.vouched.max(accounts.vouched);
             });
         }
     }
