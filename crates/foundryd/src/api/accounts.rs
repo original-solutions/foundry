@@ -10,7 +10,7 @@ use foundry_proto::settings::{Edit, SessionDefaults};
 use serde::Deserialize;
 
 use super::{ApiError, Body, edit_status};
-use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::coordinator::Coordinator;
 
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -49,17 +49,6 @@ fn known(provider: Provider) -> Result<Provider, ApiError> {
         return Err(bad("no provider this build knows is named".to_owned()));
     }
     Ok(provider)
-}
-
-fn still_disabled(identity: &IdentityKey, e: CoordinatorError) -> ApiError {
-    ApiError::MayHaveRun(
-        edit_status(&e),
-        format!(
-            "{} is removed, but taking it out of the disabled accounts may not have happened: \
-             {e}; send remove again",
-            identity.as_str()
-        ),
-    )
 }
 
 fn done() -> Response {
@@ -127,23 +116,13 @@ async fn remove(
     State(accounts): State<Arc<Accounts>>,
     Body(wanted): Body<One>,
 ) -> Result<Response, ApiError> {
-    let provider = known(wanted.provider)?;
     accounts
         .send(Edit::RemoveAccount {
-            provider,
-            identity: wanted.identity.clone(),
+            provider: known(wanted.provider)?,
+            identity: wanted.identity,
             removed: true,
         })
         .await?;
-    accounts
-        .coordinator
-        .edit(Edit::DisableAccount {
-            provider,
-            identity: wanted.identity.clone(),
-            disabled: false,
-        })
-        .await
-        .map_err(|e| still_disabled(&wanted.identity, e))?;
     Ok(done())
 }
 
@@ -630,129 +609,6 @@ mod tests {
 
             assert_eq!(status, 400, "{body}");
             assert_eq!(served.settings(), before);
-        }
-    }
-
-    mod half_removed {
-        use axum::body::to_bytes;
-
-        use super::*;
-
-        #[tokio::test]
-        async fn a_failed_disabled_edit_after_remove_says_the_identity_is_removed_and_may_have_run()
-        {
-            let acting = MachineId::random();
-
-            let response =
-                still_disabled(&who(1), CoordinatorError::NotLinked(acting)).into_response();
-
-            assert_eq!(response.status(), 503);
-            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let json: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(json["reason"], "may_have_run", "{json}");
-            let error = json["error"].as_str().unwrap();
-            assert!(error.contains(who(1).as_str()), "{error}");
-            assert!(error.contains("is removed"), "{error}");
-            assert!(
-                error.contains("taking it out of the disabled accounts may not have happened"),
-                "{error}"
-            );
-            assert!(!error.contains("still disabled"), "{error}");
-            assert!(error.contains("send remove again"), "{error}");
-            assert!(error.contains(&acting.to_string()), "{error}");
-        }
-
-        #[tokio::test]
-        async fn a_remove_numbered_whose_disabled_edit_then_fails_answers_may_have_run_through_the_route()
-         {
-            let peer = MachineId::random();
-            let served = Served::new(move |me, settings| {
-                settings
-                    .machines
-                    .push(machine(peer, "trilogy-mac", "100.64.0.2"));
-                settings.priority = vec![peer, me];
-                settings.accounts.providers.insert(
-                    Provider::Claude,
-                    ProviderAccounts {
-                        order: vec![who(1), who(2)],
-                        disabled: set_of(&[1]),
-                        ..ProviderAccounts::default()
-                    },
-                );
-            })
-            .await;
-            let (ours, theirs) = Conn::pair();
-            tokio::spawn({
-                let peers = served.peers.clone();
-                async move { peers.accept(ours).await }
-            });
-            let Conn { send, mut recv } = theirs;
-            let hello = PeerMessage::Hello {
-                protocol: PROTOCOL,
-                machine: peer,
-                versions: BTreeMap::new(),
-                factory_versions: BTreeMap::new(),
-            };
-            let nothing = PeerMessage::Records {
-                protocol: PROTOCOL,
-                records: Vec::new(),
-            };
-            for message in [hello, nothing] {
-                send.send(serde_json::to_string(&message).unwrap())
-                    .await
-                    .unwrap();
-            }
-            let held = served.settings();
-            let numbering = tokio::spawn(async move {
-                while let Some(text) = recv.recv().await {
-                    let Ok(PeerMessage::Edit {
-                        id: Some(id), edit, ..
-                    }) = serde_json::from_str(&text)
-                    else {
-                        continue;
-                    };
-                    assert!(matches!(edit, Edit::RemoveAccount { .. }), "{edit:?}");
-                    let mut copy = held;
-                    copy.seq += 1;
-                    let stamp = Stamp {
-                        seq: copy.seq,
-                        by: peer,
-                    };
-                    copy.numbered.insert(id, stamp);
-                    copy.accounts
-                        .providers
-                        .get_mut(&Provider::Claude)
-                        .unwrap()
-                        .removed = set_of(&[1]);
-                    let copy = PeerMessage::Settings {
-                        protocol: PROTOCOL,
-                        settings: Box::new(copy),
-                    };
-                    send.send(serde_json::to_string(&copy).unwrap())
-                        .await
-                        .unwrap();
-                    return;
-                }
-            });
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            while !served.peers.online().contains(&peer) {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "the peer was not heard"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-
-            let (status, body) = served.post("/api/accounts/remove", &one(1)).await;
-
-            numbering.await.unwrap();
-            assert_eq!(status, 503, "{body}");
-            let json: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(json["reason"], "may_have_run", "{json}");
-            let error = json["error"].as_str().unwrap();
-            assert!(error.contains(who(1).as_str()), "{error}");
-            assert!(error.contains("send remove again"), "{error}");
-            assert_eq!(served.claude().removed, set_of(&[1]));
         }
     }
 

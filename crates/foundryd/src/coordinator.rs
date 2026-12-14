@@ -104,7 +104,7 @@ use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Schedule,
-    SettingKey, SharedSettings, Skill, Stamp, StampKey,
+    SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
@@ -126,9 +126,9 @@ use futures::future::BoxFuture;
 
 mod merge;
 
-use merge::with_copy;
 #[cfg(test)]
-use merge::{NUMBERED_KEPT, Value, family_seen, put, same_settings, stamp};
+use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
+use merge::{Value, put, with_copy};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -1102,20 +1102,36 @@ impl Coordinator {
                 if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
                     return Ok(Numbering::Numbered(*stamp));
                 }
-                let edit = if id.is_some() {
+                let (edit, enabled) = if id.is_some() {
                     match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
-                        Verdict::Holds(edit) => edit,
+                        Verdict::Holds(edit) => (edit, None),
+                        Verdict::Removes {
+                            provider,
+                            removed,
+                            disabled,
+                        } => (
+                            Edit::SetRemovedAccounts { provider, removed },
+                            Some((provider, disabled)),
+                        ),
                         Verdict::Breaks(refusal) => return Err(Unnumbered::Breaks(refusal)),
                         Verdict::Ask(turn_on) => return Ok(Numbering::Ask(turn_on)),
                     }
                 } else {
-                    edit
+                    (edit, None)
                 };
                 let mut next = numbered(&held, &edit, me);
                 let stamp = Stamp {
                     seq: next.seq,
                     by: me,
                 };
+                if let Some((provider, disabled)) = enabled {
+                    put(
+                        &mut next,
+                        &StampKey::Setting(SettingKey::AccountDisabled(provider)),
+                        Some(Value::Setting(SettingValue::AccountDisabled(disabled))),
+                        stamp,
+                    );
+                }
                 if let Some(id) = id {
                     remember(&mut next, id, stamp);
                 }
@@ -1456,6 +1472,11 @@ enum Numbering {
 enum Verdict {
     /// No rule is broken: number this edit, which is the one given with a login written in.
     Holds(Edit),
+    Removes {
+        provider: Provider,
+        removed: BTreeSet<IdentityKey>,
+        disabled: BTreeSet<IdentityKey>,
+    },
     /// A rule is broken, for this fixed phrase and the field it names.
     Breaks(Refusal),
     /// Every rule that reads this machine's copy and store holds, and the edit is a turn-on, or a
@@ -1858,10 +1879,23 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
         })),
         Edit::RemoveAccount {
             identity, removed, ..
-        } => Some(Verdict::Holds(Edit::SetRemovedAccounts {
-            provider,
-            removed: changed(accounts.map(|held| &held.removed), identity, *removed),
-        })),
+        } => {
+            let held_removed = accounts.map(|held| &held.removed);
+            let in_removed = held_removed.is_some_and(|set| set.contains(identity));
+            let removed_after = changed(held_removed, identity, *removed);
+            let held_disabled = accounts.map(|held| &held.disabled);
+            if held_disabled.is_some_and(|set| set.contains(identity)) && (*removed || in_removed) {
+                return Some(Verdict::Removes {
+                    provider,
+                    removed: removed_after,
+                    disabled: changed(held_disabled, identity, false),
+                });
+            }
+            Some(Verdict::Holds(Edit::SetRemovedAccounts {
+                provider,
+                removed: removed_after,
+            }))
+        }
         Edit::SetAccountDefaults { defaults } => {
             if defaults.model.trim().is_empty() || defaults.effort.trim().is_empty() {
                 return breaks("the defaults name no model or no effort");
@@ -6575,6 +6609,7 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal.why),
                 Verdict::Ask(_) => panic!("asked Vims about a schedule"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for a schedule"),
             }
         }
 
@@ -7989,6 +8024,7 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal),
                 Verdict::Ask(_) => panic!("asked Vims about relay"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for relay"),
             }
         }
 
@@ -9036,6 +9072,7 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal.why),
                 Verdict::Ask(_) => panic!("asked Vims about a skill"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for a skill"),
             }
         }
 
@@ -9657,6 +9694,7 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal),
                 Verdict::Ask(_) => panic!("asked Vims about a lesson"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for a lesson"),
             }
         }
 
@@ -10589,6 +10627,9 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal),
                 Verdict::Ask(_) => panic!("asked Vims about an account setting"),
+                Verdict::Removes { .. } => {
+                    panic!("took an account out of disabled for an account setting")
+                }
             }
         }
 
