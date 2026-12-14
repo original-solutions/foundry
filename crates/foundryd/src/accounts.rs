@@ -28,8 +28,6 @@ const SIGNING_IN: &str = ".signing-in";
 
 const ADDING: &str = ".adding";
 
-const RE_ADDING: &str = ".re-adding";
-
 const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
 
 const REATTACH_AFTER: Duration = Duration::from_millis(200);
@@ -334,8 +332,7 @@ impl Inner {
             Held::Removed(kept) => Some(kept),
             Held::New => None,
         };
-        let pending = if kept.is_some() { RE_ADDING } else { ADDING };
-        let (marker, owing) = (dir.join(SIGNING_IN), dir.join(pending));
+        let (marker, owing) = (dir.join(SIGNING_IN), dir.join(ADDING));
         let unmarked =
             tokio::task::spawn_blocking(move || match std::fs::rename(&marker, &owing) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::write(&owing, ""),
@@ -367,6 +364,19 @@ impl Inner {
                         reason: LoggedOut::Unchecked.said().to_owned(),
                     };
                 }
+                let back = Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: sign_in.identity.clone(),
+                    removed: false,
+                };
+                let left = tokio::time::timeout(self.timing.settle, self.ordered(id, back)).await;
+                if !matches!(left, Ok(true)) {
+                    tracing::warn!(sign_in = %id, "the account was not taken out of the removed accounts, so it stays removed; sign in again");
+                    sent(home).await;
+                    return Outcome::Failed {
+                        reason: LoggedOut::Unchecked.said().to_owned(),
+                    };
+                }
                 AccountRecord {
                     email: sign_in.email.clone(),
                     plan: sign_in.plan.clone(),
@@ -393,7 +403,6 @@ impl Inner {
                 removed: false,
             },
         };
-        let re_added = record.id != id;
         let written = on_store(&self.store, move |store| {
             store.write_own_factory(me, FactoryBody::Account(record))
         })
@@ -402,19 +411,12 @@ impl Inner {
             return self.unwritten(id, dir, &error).await;
         }
         drop(one);
-        let edits = async {
-            for edit in owed(re_added, &sign_in.identity) {
-                if !self.ordered(id, edit).await {
-                    return;
-                }
+        let append = self.ordered(id, appended(&sign_in.identity));
+        match tokio::time::timeout(self.timing.settle, append).await {
+            Ok(_) => sent(home).await,
+            Err(_) => {
+                tracing::warn!(sign_in = %id, "the account was not added to the shared order in time; the order keeper keeps trying");
             }
-            sent(home).await;
-        };
-        if tokio::time::timeout(self.timing.settle, edits)
-            .await
-            .is_err()
-        {
-            tracing::warn!(sign_in = %id, "the shared account order was not changed in time; the order keeper keeps trying");
         }
         Outcome::SignedIn {
             email: sign_in.email,
@@ -429,7 +431,7 @@ impl Inner {
             match self.orders.edit(edit.clone()).await {
                 Ok(()) => return true,
                 Err(error) if !passing(&error) => {
-                    tracing::warn!(sign_in = %id, %error, "the shared account order refused the edit; the order keeper tries it again later");
+                    tracing::warn!(sign_in = %id, %error, "the shared settings refused the account edit; it is not tried again");
                     return false;
                 }
                 Err(error) => {
@@ -456,12 +458,9 @@ impl Inner {
                 })
                 .filter_map(|record| {
                     let home = accounts.join(folder_name(&record));
-                    let re_added = home.join(RE_ADDING).exists();
-                    (re_added || home.join(ADDING).exists()).then_some((
-                        record.identity,
-                        re_added,
-                        home,
-                    ))
+                    home.join(ADDING)
+                        .exists()
+                        .then_some((record.identity, home))
                 })
                 .collect::<Vec<_>>())
         })
@@ -473,14 +472,15 @@ impl Inner {
                 return;
             }
         };
-        'each: for (identity, re_added, home) in owing {
-            for edit in owed(re_added, &identity) {
-                if let Err(error) = self.orders.edit(edit).await {
+        for (identity, home) in owing {
+            match self.orders.edit(appended(&identity)).await {
+                Ok(()) => {}
+                Err(error) if passing(&error) => {
                     tracing::debug!(%error, "the shared account order was not kept; trying again later");
-                    if passing(&error) {
-                        return;
-                    }
-                    continue 'each;
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the shared settings refused to add an account to the order; it is not tried again");
                 }
             }
             sent(home).await;
@@ -496,34 +496,23 @@ impl Inner {
     }
 }
 
-fn owed(re_added: bool, identity: &IdentityKey) -> Vec<Edit> {
-    let back = re_added.then(|| Edit::RemoveAccount {
+fn appended(identity: &IdentityKey) -> Edit {
+    Edit::AppendAccount {
         provider: Provider::Claude,
         identity: identity.clone(),
-        removed: false,
-    });
-    back.into_iter()
-        .chain([Edit::AppendAccount {
-            provider: Provider::Claude,
-            identity: identity.clone(),
-        }])
-        .collect()
+    }
 }
 
 async fn sent(home: PathBuf) {
-    let cleared = tokio::task::spawn_blocking(move || {
-        for name in [ADDING, RE_ADDING] {
-            match std::fs::remove_file(home.join(name)) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-        }
-        Ok(())
-    })
-    .await
-    .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
+    let cleared =
+        tokio::task::spawn_blocking(move || match std::fs::remove_file(home.join(ADDING)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
     if let Err(error) = cleared {
-        tracing::warn!(%error, "an account folder still says its order edits are owed");
+        tracing::warn!(%error, "an account folder still says its place in the order is owed");
     }
 }
 
@@ -1994,7 +1983,7 @@ mod tests {
         }
 
         fn pending(folder: &Path) -> Vec<&'static str> {
-            [ADDING, RE_ADDING]
+            [ADDING]
                 .into_iter()
                 .filter(|name| folder.join(name).exists())
                 .collect()
