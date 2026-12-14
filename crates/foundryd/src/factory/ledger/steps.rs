@@ -31,6 +31,35 @@ fn review_ids(text: &str) -> Option<Vec<String>> {
     Some(ids)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ruling {
+    pub id: String,
+    pub ruling: Ruled,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ruled {
+    Stands,
+    Wrong,
+    Unsure,
+}
+
+fn rulings(text: &str) -> Option<Vec<Ruling>> {
+    let rulings: Vec<Ruling> = serde_json::from_str(text).ok()?;
+    let mut ids: Vec<&str> = Vec::new();
+    for ruling in &rulings {
+        let id = ruling.id.as_str();
+        if id.is_empty() || id.contains([' ', ',']) || ids.contains(&id) {
+            return None;
+        }
+        ids.push(id);
+    }
+    (!rulings.is_empty()).then_some(rulings)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     GateRequested {
@@ -206,6 +235,27 @@ pub enum Step {
     },
     ReviewPassed {
         k: u32,
+    },
+    RulingRequested {
+        k: u32,
+        head: String,
+        machine: String,
+        ids: Vec<String>,
+    },
+    RulingSaved {
+        k: u32,
+        comment: Option<String>,
+        rulings: Vec<Ruling>,
+    },
+    RulingUnseen {
+        k: u32,
+    },
+    RulingGateRequested {
+        attempt: u32,
+        k: u32,
+        head: String,
+        target: String,
+        from: u32,
     },
     BuildSessionEnded,
     BuildSessionWaiting {
@@ -932,6 +982,59 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("review-passed", Some(rest)) => Some(Step::ReviewPassed {
             k: canonical(rest)?,
         }),
+        ("ruling-requested", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [k, head, machine, ids] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) || machine.is_empty() {
+                return None;
+            }
+            Some(Step::RulingRequested {
+                k: canonical(k)?,
+                head: head.to_owned(),
+                machine: machine.to_owned(),
+                ids: review_ids(ids)?,
+            })
+        }
+        ("ruling-saved", Some(rest)) => {
+            let mut part = rest.splitn(3, ' ');
+            let k = canonical(part.next()?)?;
+            let comment = match part.next()? {
+                "" => return None,
+                "-" => None,
+                url => Some(url.to_owned()),
+            };
+            Some(Step::RulingSaved {
+                k,
+                comment,
+                rulings: rulings(part.next()?)?,
+            })
+        }
+        ("ruling-unseen", Some(rest)) => Some(Step::RulingUnseen {
+            k: canonical(rest)?,
+        }),
+        ("ruling-gate-requested", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [attempt, k, head, target, from] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) || target.is_empty() {
+                return None;
+            }
+            let attempt = canonical(attempt)?;
+            let from = canonical(from)?;
+            if from == 0 || from >= attempt {
+                return None;
+            }
+            Some(Step::RulingGateRequested {
+                attempt,
+                k: canonical(k)?,
+                head: head.to_owned(),
+                target: target.to_owned(),
+                from,
+            })
+        }
         ("build-session-waiting", Some(rest)) => {
             let (generation, ms) = rest.split_once(' ')?;
             Some(Step::BuildSessionWaiting {
@@ -1223,6 +1326,32 @@ impl fmt::Display for Step {
                 }
             }
             Step::ReviewPassed { k } => write!(f, "review-passed {k}"),
+            Step::RulingRequested {
+                k,
+                head,
+                machine,
+                ids,
+            } => write!(f, "ruling-requested {k} {head} {machine} {}", ids.join(",")),
+            Step::RulingSaved {
+                k,
+                comment,
+                rulings,
+            } => {
+                let json = serde_json::to_string(rulings).map_err(|_| fmt::Error)?;
+                let comment = comment.as_deref().unwrap_or("-");
+                write!(f, "ruling-saved {k} {comment} {json}")
+            }
+            Step::RulingUnseen { k } => write!(f, "ruling-unseen {k}"),
+            Step::RulingGateRequested {
+                attempt,
+                k,
+                head,
+                target,
+                from,
+            } => write!(
+                f,
+                "ruling-gate-requested {attempt} {k} {head} {target} {from}"
+            ),
             Step::BuildSessionEnded => f.write_str("build-session-ended"),
             Step::BuildSessionWaiting { generation, ms } => {
                 write!(f, "build-session-waiting {generation} {ms}")

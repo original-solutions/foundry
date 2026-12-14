@@ -144,6 +144,10 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::BodyEditForwarded { .. }
         | Step::ClaimRepairedFinished
         | Step::ClaimRepairedReleased
+        | Step::RulingRequested { .. }
+        | Step::RulingSaved { .. }
+        | Step::RulingUnseen { .. }
+        | Step::RulingGateRequested { .. }
         | Step::Unknown(_) => None,
     }
 }

@@ -26,7 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE};
+use foundry_proto::messages::{
+    ARBITER_SINCE, CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE,
+};
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
@@ -334,11 +336,41 @@ pub fn place_gate(
     place_check(view, settings, login, need, &|_| 0, &ForGates::default()).map(Target::Machine)
 }
 
+pub fn place_arbiter(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+    on: &Count<'_>,
+    slots: &mut Slots,
+) -> Result<Target, Refused> {
+    if slots.gates_free == 0 {
+        return Err(Refused {
+            reasons: vec!["no gate slot is free".to_owned()],
+            kept_for: Vec::new(),
+            all_kept: false,
+            busy: false,
+            gates: 0,
+            all_gates: false,
+        });
+    }
+    let machine = place_check(
+        view,
+        settings,
+        login,
+        Need::Arbiter,
+        on,
+        &ForGates::default(),
+    )?;
+    slots.gates_free -= 1;
+    Ok(Target::Machine(machine))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Need {
     Run,
     Gate,
     GateSession,
+    Arbiter,
 }
 
 pub fn could_take(view: &dyn FleetView, login: &str, need: Need) -> Vec<MachineId> {
@@ -366,7 +398,7 @@ pub fn place_check(
         .iter()
         .map(|(machine, limits)| {
             let mut limits = limits.clone();
-            if !matches!(need, Need::GateSession) || limits.max_sessions > 0 {
+            if !matches!(need, Need::GateSession | Need::Arbiter) || limits.max_sessions > 0 {
                 limits.max_sessions = u32::MAX;
             }
             (*machine, limits)
@@ -582,6 +614,7 @@ fn not_held(
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
                 .or_else(|| below(speaks, REVIEW_SESSION_SINCE, "REVIEW_SESSION_SINCE")),
         ),
+        Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE")),
         Need::Run | Need::Gate => {}
     }
     (!why.is_empty()).then(|| why.join(", "))
@@ -2489,8 +2522,9 @@ mod tests {
                 )
                 .is_err()
             );
+            let building = one(mac, 4, holds(&[LOGIN], true), ARBITER_SINCE);
             assert_eq!(
-                place_run(&full, &settings, LOGIN, &mut Reserved::default()),
+                place_run(&building, &settings, LOGIN, &mut Reserved::default()),
                 Err(vec!["mac: sessions 4 at limit 4".to_owned()])
             );
         }

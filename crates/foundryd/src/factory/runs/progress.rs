@@ -772,6 +772,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut command_run: Vec<CommandLine> = Vec::new();
     let mut last_checkout: Option<(u32, String)> = None;
     let mut gate_sessions: BTreeSet<u32> = BTreeSet::new();
+    let mut lines_of: BTreeMap<u32, Vec<CommandLine>> = BTreeMap::new();
+    let mut bases: BTreeMap<u32, String> = BTreeMap::new();
+    let mut ci_attempts: BTreeSet<u32> = BTreeSet::new();
+    let mut reads: BTreeMap<u32, (Option<String>, Vec<CheckStatus>)> = BTreeMap::new();
+    let mut opened_by: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut open_rulings: BTreeSet<u32> = BTreeSet::new();
 
     for event in events {
         let decoded = || Event::from_parts(&event.event, &event.data);
@@ -1022,6 +1028,26 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
                     worked.hold(ms);
                 }
+                if let Some(waiting) = ci_waiting_of(&typed) {
+                    ci_attempts.insert(waiting.attempt);
+                }
+                match &typed {
+                    Step::RulingRequested { k, .. } => {
+                        worked.hold(ms);
+                        open_rulings.insert(*k);
+                    }
+                    Step::RulingSaved { k, .. }
+                        if open_rulings.remove(k)
+                            && working(seen.state)
+                            && worked.since.is_none() =>
+                    {
+                        worked.since = Some(ms);
+                    }
+                    Step::RulingGateRequested { attempt, from, .. } => {
+                        opened_by.insert(*attempt, *from);
+                    }
+                    _ => {}
+                }
                 match &typed {
                     Step::GateSessionRequested { k, .. } => {
                         gate_sessions.insert(*k);
@@ -1064,20 +1090,36 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     let attempt = from_cause.or_else(|| command_run.last().map(|c| c.attempt));
                     if let Some(attempt) = attempt {
                         seen.passed_attempts.insert(attempt);
-                        let base_sha = match &last_checkout {
-                            Some((checked, base)) if *checked == attempt => base.clone(),
-                            _ => String::new(),
+                        let (base_sha, lines) = match opened_by.get(&attempt) {
+                            Some(from) => (
+                                bases.get(from).cloned().unwrap_or_default(),
+                                lines_of.get(from).cloned().unwrap_or_default(),
+                            ),
+                            None => (
+                                match &last_checkout {
+                                    Some((checked, base)) if *checked == attempt => base.clone(),
+                                    _ => String::new(),
+                                },
+                                command_run
+                                    .iter()
+                                    .filter(|line| line.attempt == attempt)
+                                    .cloned()
+                                    .collect(),
+                            ),
                         };
+                        if let Some(from) = opened_by.get(&attempt)
+                            && ci_attempts.contains(from)
+                            && let Some((Some(green), read)) = reads.get(from)
+                        {
+                            seen.checks_passed = Some(green.clone());
+                            seen.checks_passed_read = read.clone();
+                        }
                         seen.pass = Some(PassRecord {
                             attempt,
                             sha,
                             base_sha,
                             at_ms: ms,
-                            lines: command_run
-                                .iter()
-                                .filter(|line| line.attempt == attempt)
-                                .cloned()
-                                .collect(),
+                            lines,
                             count,
                         });
                     }
@@ -1307,6 +1349,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // A new run of commands begins at its checkout: the attempt is open again.
                 seen.passed_attempts.remove(&attempt);
                 command_run.clear();
+                lines_of.remove(&attempt);
+                bases.insert(attempt, base_sha.clone());
                 last_checkout = Some((attempt, base_sha));
             }
             names::GATE_COMMAND => {
@@ -1323,12 +1367,14 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if !waits.is_forward {
                     waits.after = None;
                 }
-                command_run.push(CommandLine {
+                let line = CommandLine {
                     attempt,
                     command,
                     exit_code: i64::from(exit_code),
                     duration_ms,
-                });
+                };
+                lines_of.entry(attempt).or_default().push(line.clone());
+                command_run.push(line);
             }
             names::GATE_SENT_BACK => {
                 let (attempt, ordinal) = match decoded() {
@@ -1418,6 +1464,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     .cause
                     .as_ref()
                     .and_then(|cause| cause_number(cause, "attempt"));
+                if let Some(attempt) = attempt {
+                    reads.insert(
+                        attempt,
+                        (seen.checks_passed.clone(), seen.checks_passed_read.clone()),
+                    );
+                }
                 let failed: Vec<CheckStatus> = checks
                     .iter()
                     .filter(|check| is(check, "failed"))
@@ -1910,7 +1962,17 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
         .filter_map(|step| match Step::parse(&step) {
             Step::GateRequested { k, .. }
             | Step::GateSessionRequested { k, .. }
-            | Step::ReviewRequested { k, .. } => Some(k),
+            | Step::ReviewRequested { k, .. }
+            | Step::RulingGateRequested { k, .. } => Some(k),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let rulings = events
+        .iter()
+        .filter_map(step_text)
+        .filter_map(|step| match Step::parse(&step) {
+            Step::RulingRequested { k, .. } => Some(k),
             _ => None,
         })
         .max()
@@ -1925,6 +1987,7 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
     );
     named.extend((1..=gates.saturating_add(1)).map(|k| (gate::name(run, k), true)));
     named.extend((1..=gates.saturating_add(1)).map(|k| (gate::review_name(run, k), true)));
+    named.extend((1..=rulings).map(|k| (gate::arbiter_name(run, k), true)));
     let mut found: Vec<Live> = Vec::new();
     for (name, is_gate) in named {
         for record in ctx.view.workspaces_named(ctx.project.id, &name) {

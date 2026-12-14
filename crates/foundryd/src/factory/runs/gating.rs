@@ -1685,6 +1685,10 @@ impl Log {
                     .map(|(_, req)| (req.attempt, req.sha.clone()));
                 self.posted = posted;
             }
+            Step::RulingRequested { .. }
+            | Step::RulingSaved { .. }
+            | Step::RulingUnseen { .. }
+            | Step::RulingGateRequested { .. } => {}
         }
     }
 
