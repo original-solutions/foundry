@@ -9,9 +9,9 @@ import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
-import { Modal } from "../Modal";
+import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
-import { AlertHead, BUTTON, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, newestGate } from "./place";
 
 const CHIPS = [
@@ -264,7 +264,7 @@ function MergeActions({ card }: { card: Placed }) {
           <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
           {merge.isSuccess ? "Merged" : "Merge"}
         </button>
-        <a href={url} target="_blank" rel="noreferrer" className={`${BUTTON} bg-(--flow-raised) text-(--flow-text)`}>
+        <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
           Open PR
         </a>
       </div>
@@ -275,10 +275,10 @@ function MergeActions({ card }: { card: Placed }) {
       )}
       <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title}>
         <div className="mt-3 flex justify-end gap-2">
-          <button type="button" onClick={() => setAsking(false)} className={`${BUTTON} bg-(--flow-raised) text-(--flow-text)`}>
+          <button type="button" onClick={() => setAsking(false)} className={button}>
             Cancel
           </button>
-          <button type="button" onClick={confirm} className={`${BUTTON} bg-(--flow-ok) text-(--flow-on-accent)`}>
+          <button type="button" onClick={confirm} className={primaryButton}>
             Merge
           </button>
         </div>

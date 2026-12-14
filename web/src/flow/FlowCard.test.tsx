@@ -12,7 +12,9 @@ import { menu, TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
 import { fakeDaemon, json, renderApp } from "../test-utils";
+import { button, primaryButton } from "../Modal";
 import { FlowCard, leadOf } from "./FlowCard";
+import { look } from "./NeedYou";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
 const NOW = 1_800_000_000_000;
@@ -923,7 +925,7 @@ describe("flow card merge", () => {
     expect(open.getAttribute("href")).toBe(PR);
     expect(open.getAttribute("target")).toBe("_blank");
     for (const look of ["h-[26px]", "max-md:h-10"]) expect(open.className).toContain(look);
-    expect(open.className).not.toContain("bg-(--flow-ok)");
+    expect(open.className).toBe(look(false));
   });
 
   it.each([
@@ -941,7 +943,8 @@ describe("flow card merge", () => {
     fireEvent.click(mergeButton(show(ready())));
     const dialog = screen.getByRole("dialog", { name: "Merge PR #7?" });
     expect(within(dialog).getByText("Fix login")).toBeDefined();
-    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDefined();
+    expect(within(dialog).getByRole("button", { name: "Cancel" }).className).toBe(button);
+    expect(within(dialog).getByRole("button", { name: "Merge" }).className).toBe(primaryButton);
     expect(daemon.calls).toEqual([]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
