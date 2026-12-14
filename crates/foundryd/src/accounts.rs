@@ -392,34 +392,45 @@ impl Inner {
                     };
                 }
                 drop(one.take());
-                let owing = home.join(REMOVING);
+                let removing = home.join(REMOVING);
                 let waited = self.re_removing.lock().await;
-                let owed_before = owing.exists();
-                let marker = owing.clone();
-                let marked = tokio::task::spawn_blocking(move || std::fs::write(marker, ""))
-                    .await
-                    .unwrap_or_else(|_| Err(io::Error::other("the marker was not written")));
+                let marker = removing.clone();
+                let marked = tokio::task::spawn_blocking(move || {
+                    let owed_before = marker.exists();
+                    std::fs::write(&marker, "").map(|()| owed_before)
+                })
+                .await
+                .unwrap_or_else(|_| Err(io::Error::other("the marker was not written")));
                 drop(waited);
-                if let Err(error) = marked {
-                    tracing::warn!(sign_in = %id, %error, "the account folder could not record that a return to the removed accounts may be owed, so the account stays removed; sign in again");
-                    sent(home).await;
-                    return Outcome::Failed {
-                        reason: LoggedOut::Unchecked.said().to_owned(),
-                    };
-                }
+                let owed_before = match marked {
+                    Ok(owed_before) => owed_before,
+                    Err(error) => {
+                        tracing::warn!(sign_in = %id, %error, "the account folder could not record that a return to the removed accounts may be owed, so the account stays removed; sign in again");
+                        sent(home).await;
+                        return Outcome::Failed {
+                            reason: LoggedOut::Unchecked.said().to_owned(),
+                        };
+                    }
+                };
                 let back = Edit::RemoveAccount {
                     provider: Provider::Claude,
                     identity: sign_in.identity.clone(),
                     removed: false,
                 };
-                match tokio::time::timeout(self.timing.settle, self.ordered(id, back)).await {
+                let mut unanswered = false;
+                let un_removed =
+                    tokio::time::timeout(self.timing.settle, self.tried(id, back, &mut unanswered))
+                        .await;
+                match un_removed {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
                         if owed_before {
                             tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the account out of the removed accounts; a return to the removed accounts is still owed and the order keeper keeps trying; sign in again");
+                        } else if unanswered {
+                            tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the account out of the removed accounts after an earlier try went unanswered and may have taken it out; a return to the removed accounts is owed and the order keeper keeps trying; sign in again");
                         } else {
                             tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the account out of the removed accounts, so it stays removed; sign in again");
-                            clear(owing).await;
+                            clear(removing).await;
                         }
                         sent(home).await;
                         return Outcome::Failed {
@@ -526,6 +537,15 @@ impl Inner {
     }
 
     async fn ordered(&self, id: AccountId, edit: Edit) -> Result<(), CoordinatorError> {
+        self.tried(id, edit, &mut false).await
+    }
+
+    async fn tried(
+        &self,
+        id: AccountId,
+        edit: Edit,
+        unanswered: &mut bool,
+    ) -> Result<(), CoordinatorError> {
         let mut wait = self.timing.again;
         let mut said: Option<String> = None;
         loop {
@@ -533,6 +553,7 @@ impl Inner {
                 Ok(()) => return Ok(()),
                 Err(error) if !passing(&error) => return Err(error),
                 Err(error) => {
+                    *unanswered = true;
                     let text = error.to_string();
                     if said.as_deref() != Some(text.as_str()) {
                         tracing::warn!(sign_in = %id, %error, "the shared account order was not changed; trying again");
