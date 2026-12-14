@@ -1,12 +1,14 @@
+import { accountsSummary } from "./accounts";
 import type { FactorySettings, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
 import { offlineCount, type MachineView } from "./fleet";
+import type { AccountRecord, AccountSettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
 import type { Notify } from "./notify";
 import type { Theme } from "./theme";
 
-export type Category = "factory" | "projects" | "schedules" | "skills" | "machines" | "integrations" | "notifications" | "appearance" | "keyboard";
+export type Category = "factory" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "integrations" | "notifications" | "appearance" | "keyboard";
 
 export interface NavInput {
   factory?: FactorySettings;
@@ -17,6 +19,8 @@ export interface NavInput {
   schedules?: SharedSettings["schedules"];
   skills?: SharedSettings["skills"];
   lessons?: SharedSettings["lessons"];
+  accounts?: AccountRecord[];
+  accountSettings?: AccountSettings;
   notify: Notify;
   theme: Theme;
 }
@@ -40,6 +44,7 @@ export const categories: { category: Category; label: string }[] = [
   { category: "schedules", label: "Schedules" },
   { category: "skills", label: "Skills" },
   { category: "machines", label: "Machines" },
+  { category: "accounts", label: "AI accounts" },
   { category: "integrations", label: "Integrations" },
   { category: "notifications", label: "Notifications" },
   { category: "appearance", label: "Appearance" },
@@ -114,6 +119,7 @@ export function navEntries(input: NavInput): NavGroup[] {
             return { id: m.id, name: m.name, ...(c && { chip: c }) };
           }),
         },
+        { category: "accounts", label: label("accounts"), summary: accountsSummary(input.accounts, input.accountSettings) },
         {
           category: "integrations",
           label: label("integrations"),

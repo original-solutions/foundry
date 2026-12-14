@@ -205,3 +205,37 @@ body {
 [data-stale] *:not([data-glyph]) {
   animation-play-state: paused !important;
 }
+
+:root {
+  --set-bg: var(--flow-bg);
+  --set-card: var(--flow-card);
+  --set-raised: var(--flow-raised);
+  --set-border: var(--flow-border);
+  --set-text: var(--flow-text);
+  --set-muted: var(--flow-muted);
+  --set-dim: var(--flow-dim);
+  --set-ok: var(--flow-ok);
+  --set-warn: var(--flow-warn);
+  --set-err: var(--flow-err);
+  --set-accent: var(--flow-accent);
+  --set-accent-text: var(--flow-accent);
+  --set-accent-wash: var(--flow-accent-wash);
+  --set-on-accent: var(--flow-on-accent);
+}
+
+:root[data-theme="light"] {
+  --set-bg: #F5F6F7;
+  --set-card: #FFFFFF;
+  --set-raised: #EDEFF2;
+  --set-border: #E0E3E8;
+  --set-text: #111316;
+  --set-muted: #5A616C;
+  --set-dim: #878E99;
+  --set-ok: #1E9A59;
+  --set-warn: #B5771A;
+  --set-err: #D13B36;
+  --set-accent: #9DD12A;
+  --set-accent-text: #5C8A0C;
+  --set-accent-wash: #9DD12A14;
+  --set-on-accent: #0E0F11;
+}

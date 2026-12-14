@@ -1,0 +1,288 @@
+{
+  "now": 1794457080000,
+  "snapshot": {
+    "type": "state",
+    "protocol": 24,
+    "records": [
+      {
+        "kind": "workspace",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "version": 11,
+        "deleted": false,
+        "body": {
+          "id": "e85bcea6-3b34-5286-b069-5f9e8fe05c8d",
+          "project": "a25c26ea-1811-5562-97c2-aa8a948769b8",
+          "name": "main",
+          "branch": "main",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "version": 12,
+        "deleted": false,
+        "body": {
+          "id": "fe6d382e-b4ef-5688-96d2-35f345b346b7",
+          "workspace": "e85bcea6-3b34-5286-b069-5f9e8fe05c8d",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "version": 13,
+        "deleted": false,
+        "body": {
+          "id": "d48f86fd-6845-5456-bfd9-9f27569cbc30",
+          "workspace": "e85bcea6-3b34-5286-b069-5f9e8fe05c8d",
+          "terminal": "fe6d382e-b4ef-5688-96d2-35f345b346b7",
+          "model": "opus",
+          "state": "waiting",
+          "name": "fix-login-redirect",
+          "since": 1794456480000
+        }
+      }
+    ],
+    "settings": {
+      "seq": 7,
+      "machines": [
+        {
+          "id": "34203e7e-117d-5a87-a912-766ff319f5b6",
+          "name": "foundry-w4",
+          "address": "100.64.0.20",
+          "key": "31b3cb72a4085779affec788c076459631b3cb72a4085779affec788c0764596"
+        },
+        {
+          "id": "0edfa7fb-45b4-5b5e-b820-dea9bd924f00",
+          "name": "foundry-w5",
+          "address": "100.64.0.21",
+          "key": "44b0e6063f95522caa215003c628cb3044b0e6063f95522caa215003c628cb30"
+        },
+        {
+          "id": "39bee8b3-1990-5b89-9dc5-43c4068991b8",
+          "name": "personal-mac",
+          "address": "100.64.0.22",
+          "key": "f8765e6a00145d3bbadba7f6a0ec58a7f8765e6a00145d3bbadba7f6a0ec58a7"
+        },
+        {
+          "id": "804301c5-655a-5008-acf5-d664a4af6765",
+          "name": "foundry-vps-1",
+          "address": "100.64.0.23",
+          "key": "e327a7d9ebc0583c8e4874616aa5ade7e327a7d9ebc0583c8e4874616aa5ade7"
+        }
+      ],
+      "priority": [
+        "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "0edfa7fb-45b4-5b5e-b820-dea9bd924f00",
+        "39bee8b3-1990-5b89-9dc5-43c4068991b8",
+        "804301c5-655a-5008-acf5-d664a4af6765"
+      ],
+      "projects": [
+        {
+          "id": "a25c26ea-1811-5562-97c2-aa8a948769b8",
+          "name": "acme-web",
+          "repo": "https://github.com/example/acme-web"
+        }
+      ],
+      "limits": {},
+      "stamps": {},
+      "seen": {},
+      "overwritten": {},
+      "numbered": {},
+      "accounts": {
+        "providers": {
+          "claude": {
+            "order": [
+              "acme/alex@acme.dev",
+              "acme/alex.personal@gmail.com",
+              "acme/ci@acme.dev",
+              "acme/old@example.com"
+            ],
+            "disabled": [
+              "acme/old@example.com"
+            ]
+          }
+        },
+        "defaults": {
+          "provider": "claude",
+          "model": "opus",
+          "effort": "high"
+        }
+      }
+    },
+    "online": [
+      "34203e7e-117d-5a87-a912-766ff319f5b6",
+      "0edfa7fb-45b4-5b5e-b820-dea9bd924f00",
+      "39bee8b3-1990-5b89-9dc5-43c4068991b8"
+    ],
+    "held": {
+      "34203e7e-117d-5a87-a912-766ff319f5b6": {
+        "logins": [
+          "alex"
+        ],
+        "skill": true,
+        "default": "alex",
+        "gateway": null,
+        "vims": null
+      },
+      "0edfa7fb-45b4-5b5e-b820-dea9bd924f00": {
+        "logins": [
+          "alex"
+        ],
+        "skill": true,
+        "default": "alex",
+        "gateway": null,
+        "vims": null
+      },
+      "39bee8b3-1990-5b89-9dc5-43c4068991b8": {
+        "logins": [
+          "alex"
+        ],
+        "skill": true,
+        "default": "alex",
+        "gateway": null,
+        "vims": null
+      }
+    },
+    "status": {
+      "34203e7e-117d-5a87-a912-766ff319f5b6": "online",
+      "0edfa7fb-45b4-5b5e-b820-dea9bd924f00": "online",
+      "39bee8b3-1990-5b89-9dc5-43c4068991b8": "online",
+      "804301c5-655a-5008-acf5-d664a4af6765": "offline"
+    },
+    "accounts": [
+      {
+        "id": "1b6e0c81-7a0d-5894-99af-d14e63d58ac6",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "provider": "claude",
+        "identity": "acme/alex@acme.dev",
+        "email": "alex@acme.dev",
+        "plan": {
+          "subscription": "max"
+        },
+        "directory": "/home/alex/.foundry/accounts/alex@acme.dev",
+        "status": "ready"
+      },
+      {
+        "id": "e79db585-b630-5527-a12c-008a9b5c591b",
+        "owner": "0edfa7fb-45b4-5b5e-b820-dea9bd924f00",
+        "provider": "claude",
+        "identity": "acme/alex@acme.dev",
+        "email": "alex@acme.dev",
+        "plan": {
+          "subscription": "max"
+        },
+        "directory": "/home/alex/.foundry/accounts/alex@acme.dev",
+        "status": "ready"
+      },
+      {
+        "id": "0d5e9b42-f187-5231-9a19-a91f1e90c0f7",
+        "owner": "39bee8b3-1990-5b89-9dc5-43c4068991b8",
+        "provider": "claude",
+        "identity": "acme/alex@acme.dev",
+        "email": "alex@acme.dev",
+        "plan": {
+          "subscription": "max"
+        },
+        "directory": "/home/alex/.foundry/accounts/alex@acme.dev",
+        "status": "ready"
+      },
+      {
+        "id": "340aa3c4-a852-598a-a4aa-af0126749313",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "provider": "claude",
+        "identity": "acme/alex.personal@gmail.com",
+        "email": "alex.personal@gmail.com",
+        "plan": {
+          "subscription": "max"
+        },
+        "directory": "/home/alex/.foundry/accounts/alex.personal@gmail.com",
+        "status": "at_limit",
+        "at_limit": {
+          "session": "d48f86fd-6845-5456-bfd9-9f27569cbc30",
+          "name": "fix-login-redirect"
+        }
+      },
+      {
+        "id": "36085266-48bf-5459-b2f6-5ed9a495bebb",
+        "owner": "39bee8b3-1990-5b89-9dc5-43c4068991b8",
+        "provider": "claude",
+        "identity": "acme/alex.personal@gmail.com",
+        "email": "alex.personal@gmail.com",
+        "plan": {
+          "subscription": "max"
+        },
+        "directory": "/home/alex/.foundry/accounts/alex.personal@gmail.com",
+        "status": "ready"
+      },
+      {
+        "id": "f581f0cf-3359-595d-aeca-9000c56ca47c",
+        "owner": "0edfa7fb-45b4-5b5e-b820-dea9bd924f00",
+        "provider": "claude",
+        "identity": "acme/ci@acme.dev",
+        "email": "ci@acme.dev",
+        "plan": {
+          "subscription": "pro"
+        },
+        "directory": "/home/alex/.foundry/accounts/ci@acme.dev",
+        "status": "signed_out"
+      },
+      {
+        "id": "538796a4-7ae3-5bb5-bc06-477bb1a8d865",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "provider": "claude",
+        "identity": "acme/old@example.com",
+        "email": "old@example.com",
+        "plan": {
+          "subscription": "pro"
+        },
+        "directory": "/home/alex/.foundry/accounts/old@example.com",
+        "status": "ready"
+      }
+    ]
+  },
+  "api": {
+    "GET /api/machine": {
+      "id": "34203e7e-117d-5a87-a912-766ff319f5b6"
+    },
+    "GET /api/attention": {
+      "items": []
+    },
+    "GET /api/briefs": {},
+    "GET /api/factory": {
+      "settings": {
+        "paused": false,
+        "poll_seconds": 60,
+        "feedback_seconds": 300,
+        "max_runs": 20,
+        "max_gates": 5,
+        "model": "opus",
+        "effort": "high"
+      },
+      "projects": [
+        {
+          "id": "a25c26ea-1811-5562-97c2-aa8a948769b8",
+          "name": "acme-web",
+          "factory": {
+            "on": false,
+            "logins": [],
+            "paused": false,
+            "priority": "normal"
+          },
+          "writer": null,
+          "status": null
+        }
+      ]
+    },
+    "POST /api/workspaces/e85bcea6-3b34-5286-b069-5f9e8fe05c8d/pr": {
+      "branch": "main",
+      "pushed": true,
+      "unpushed": 0,
+      "pr": null,
+      "unreachable": false
+    }
+  }
+}

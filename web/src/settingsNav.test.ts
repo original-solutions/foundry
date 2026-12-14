@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FactorySettings, Lesson, MachineSample, Project, ProjectFactory, Schedule, Skill } from "./api";
 import type { MachineView } from "./fleet";
+import type { AccountRecord } from "./generated/wire";
 import { settingsLine } from "./factory";
 import type { Notify } from "./notify";
 import { heldBySkill, navEntries, type NavEntry, type NavInput } from "./settingsNav";
@@ -26,14 +27,54 @@ const input = (extra: Partial<NavInput> = {}): NavInput => ({
 const entries = (extra?: Partial<NavInput>) => navEntries(input(extra)).flatMap((g) => g.entries);
 const entry = (category: NavEntry["category"], extra?: Partial<NavInput>) => entries(extra).find((e) => e.category === category)!;
 
+describe("navEntries and the AI accounts", () => {
+  const account = (owner: string, email: string, status: AccountRecord["status"] = "ready", extra: Partial<AccountRecord> = {}): AccountRecord => ({
+    id: `${owner}-${email}`,
+    owner,
+    provider: "claude",
+    identity: `org/${email}`,
+    email,
+    directory: `/h/accounts/${email}`,
+    status,
+    ...extra,
+  });
+
+  it("summarises AI accounts as the provider, how many identities are enabled, and how many of them are at their limit", () => {
+    const accounts = [
+      account("m1", "alex@acme.dev"),
+      account("m2", "alex@acme.dev"),
+      account("m1", "alex.personal@gmail.com", "at_limit", { at_limit: { session: "s1", name: "fix-login-redirect" } }),
+      account("m2", "alex.personal@gmail.com"),
+      account("m2", "ci@acme.dev", "signed_out"),
+      account("m1", "old@example.com"),
+    ];
+    const accountSettings = { providers: { claude: { order: ["org/alex@acme.dev"], disabled: ["org/old@example.com"] } } };
+    expect(entry("accounts", { accounts, accountSettings }).summary).toBe("Claude · 3 accounts · 1 at limit");
+  });
+
+  it("leaves out the at limit count when no identity is at its limit, and counts one identity once", () => {
+    expect(entry("accounts", { accounts: [account("m1", "a@x.dev"), account("m2", "a@x.dev")] }).summary).toBe("Claude · 1 account");
+  });
+
+  it("does not count a removed identity or a removed record", () => {
+    const accounts = [account("m1", "a@x.dev"), account("m1", "b@x.dev"), account("m1", "c@x.dev", "ready", { removed: true })];
+    expect(entry("accounts", { accounts, accountSettings: { providers: { claude: { removed: ["org/b@x.dev"] } } } }).summary).toBe("Claude · 1 account");
+  });
+
+  it("summarises AI accounts as None when no account is signed in anywhere", () => {
+    expect(entry("accounts", { accounts: [] }).summary).toBe("None");
+    expect(entry("accounts").summary).toBe("None");
+  });
+});
+
 describe("navEntries", () => {
   it("groups the categories as Fleet and This browser", () => {
     const groups = navEntries(input());
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
-      ["Fleet", ["factory", "projects", "schedules", "skills", "machines", "integrations"]],
+      ["Fleet", ["factory", "projects", "schedules", "skills", "machines", "accounts", "integrations"]],
       ["This browser", ["notifications", "appearance", "keyboard"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Skills", "Machines", "Integrations", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Skills", "Machines", "AI accounts", "Integrations", "Notifications", "Appearance", "Keyboard"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {

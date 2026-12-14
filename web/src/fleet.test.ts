@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
 import { apply, applyBatch, offlineCount, rankedMachines, waitingReleases, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import type { AccountRecord } from "./generated/wire";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -26,6 +27,22 @@ const status = (project: string, generation: number): FactoryStatus => ({
   credential: null,
 });
 const said = (s: FactoryStatus): UiMessage => ({ type: "factory_status", protocol: 5, status: s });
+
+describe("apply and the AI accounts", () => {
+  const account: AccountRecord = { id: "a1", owner: ME, provider: "claude", identity: "org/alex@acme.dev", email: "alex@acme.dev", directory: "/h/accounts/a1", status: "ready" };
+
+  it("keeps the account records a state message sends, and a later message leaves them in place", () => {
+    let state = apply(emptyState, { ...full([]), accounts: [account] } as UiMessage);
+    expect(state.accounts).toEqual([account]);
+    state = apply(state, one(session(ME, "s1", "w1", "t1")));
+    state = apply(state, { type: "settings", protocol: 1, settings: settings() });
+    expect(state.accounts).toEqual([account]);
+  });
+
+  it("holds no account records when the state message has none", () => {
+    expect(apply(emptyState, full([])).accounts).toBeUndefined();
+  });
+});
 
 describe("apply and the factory", () => {
   it("keeps the last status the socket sent for each project, and a later one replaces only its own project's", () => {

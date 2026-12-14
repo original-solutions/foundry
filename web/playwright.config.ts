@@ -13,6 +13,7 @@ export default defineConfig({
   use: { channel: "chrome", trace: "retain-on-failure", launchOptions: { args: ["--disable-webgl"] } },
   projects: [
     { name: "flow-visual", testMatch: "flow-visual.spec.ts", snapshotPathTemplate: "test-results/flow-visual/{arg}{ext}" },
-    { name: "e2e", testIgnore: "flow-visual.spec.ts" },
+    { name: "accounts-visual", testMatch: "accounts-visual.spec.ts", snapshotPathTemplate: "test-results/accounts-visual/{arg}{ext}" },
+    { name: "e2e", testIgnore: ["flow-visual.spec.ts", "accounts-visual.spec.ts"] },
   ],
 });
