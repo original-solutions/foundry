@@ -1,5 +1,5 @@
 import { post, refused } from "./api";
-import type { AccountRecord, AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
+import type { AccountRecord, AccountSettings, IdentityKey, Plan, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 
 export interface SignIn {
@@ -21,6 +21,8 @@ export interface AccountGroups {
 }
 
 const capitalised = (text: string | undefined) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : undefined);
+
+export const planName = (plan: Plan | undefined) => capitalised(plan?.subscription);
 
 export function groupAccounts(records: AccountRecord[] | undefined, settings: AccountSettings | undefined, nameOf: (machine: string) => string = (m) => m): AccountGroups {
   const shared = settings?.providers?.claude ?? {};
@@ -98,8 +100,7 @@ export function withAction(settings: AccountSettings | undefined, action: Accoun
 export const withDefaults = (settings: AccountSettings | undefined, defaults: SessionDefaults): AccountSettings => ({ ...settings, defaults });
 
 async function send(path: string, body: unknown): Promise<void> {
-  const { status, json } = await post(path, body);
-  if (status < 200 || status >= 300) throw refused(status, json);
+  await answer(path, body);
 }
 
 export const saveOrder = (order: IdentityKey[]) => send("/api/accounts/order", { provider: "claude", order });
@@ -107,3 +108,22 @@ export const saveOrder = (order: IdentityKey[]) => send("/api/accounts/order", {
 export const sendAction = (action: AccountAction, identity: IdentityKey) => send(`/api/accounts/${action}`, { provider: "claude", identity });
 
 export const saveDefaults = (defaults: SessionDefaults) => send("/api/accounts/defaults", defaults);
+
+export interface SignInStarted {
+  sign_in: string;
+  terminal: string;
+}
+
+export type SignInOutcome = { state: "pending" } | { state: "signed_in"; email: string; plan?: Plan } | { state: "duplicate"; email: string } | { state: "failed"; reason: string };
+
+const signInPath = (machine: string) => `/api/machines/${encodeURIComponent(machine)}/accounts/sign-in`;
+
+async function answer<T>(path: string, body?: unknown): Promise<T> {
+  const { status, json } = await post(path, body);
+  if (status < 200 || status >= 300) throw refused(status, json);
+  return json as T;
+}
+
+export const startSignIn = (machine: string) => answer<SignInStarted>(signInPath(machine), { provider: "claude" });
+
+export const signInOutcome = (machine: string, signIn: string) => answer<SignInOutcome>(`${signInPath(machine)}/${encodeURIComponent(signIn)}`);

@@ -44,6 +44,8 @@ type PaneProps = {
   onFile?: (path: string) => void;
   look?: "flow";
   readOnly?: boolean;
+  machine?: string;
+  onEnded?: () => void;
 };
 
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
@@ -162,6 +164,8 @@ const LivePane = memo(function LivePane({
   onFile,
   look,
   readOnly = false,
+  machine,
+  onEnded,
 }: PaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const shown = useRef<{ term: Terminal; size: () => void; send: () => void } | null>(null);
@@ -183,6 +187,8 @@ const LivePane = memo(function LivePane({
   }, [running]);
   const client = useQueryClient();
   const [peek, setPeek] = useState<Peeked | null>(null);
+  const ended = useEffectEvent(() => onEnded?.());
+  const socketPath = useEffectEvent((cols: number, rows: number) => `/api/terminals/${encodeURIComponent(id)}?cols=${cols}&rows=${rows}${machine ? `&machine=${encodeURIComponent(machine)}` : ""}`);
   const linking = useRef({ client, changesOf, here, onFile });
   useEffect(() => {
     linking.current = { client, changesOf, here, onFile };
@@ -262,7 +268,7 @@ const LivePane = memo(function LivePane({
     };
 
     const attach = () => {
-      const ws = new WebSocket(socketUrl(`/api/terminals/${encodeURIComponent(id)}?cols=${term.cols}&rows=${term.rows}`));
+      const ws = new WebSocket(socketUrl(socketPath(term.cols, term.rows)));
       socket = ws;
       ws.binaryType = "arraybuffer";
       let opened = false;
@@ -293,8 +299,14 @@ const LivePane = memo(function LivePane({
       };
       ws.onclose = (event) => {
         if (stopped) return;
-        if (opened && event.code === 1000) return setStatus({ text: "Ended", ended: true });
-        if (opened && event.code === 1011) return setStatus({ text: event.reason || "The terminal ended with an error" });
+        if (opened && event.code === 1000) {
+          setStatus({ text: "Ended", ended: true });
+          return ended();
+        }
+        if (opened && event.code === 1011) {
+          setStatus({ text: event.reason || "The terminal ended with an error" });
+          return ended();
+        }
         if (opened && Date.now() - openedAt >= STEADY_AFTER) backoff.reset();
         missedSince ??= Date.now();
         if (attached) setStatus({ text: "Disconnected; reconnecting" });

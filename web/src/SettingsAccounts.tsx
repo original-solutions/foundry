@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { AlertDialog, DropdownMenu } from "radix-ui";
 import { useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
+import { AddClaudeAccount, type AddAccountOpen } from "./AddAccount";
 import {
   EFFORTS,
   fullOrder,
@@ -198,7 +199,7 @@ function Chip({ signin }: { signin: SignIn }) {
   );
 }
 
-function StatusLine({ identity, records }: { identity: Identity; records: AnyRecord[] }) {
+function StatusLine({ identity, records, onSignIn }: { identity: Identity; records: AnyRecord[]; onSignIn: (machine: string) => void }) {
   const atLimit = identity.signins.find((s) => s.record.status === "at_limit");
   const signedOut = identity.signins.find((s) => s.record.status === "signed_out");
   const link = "text-[11px] font-medium whitespace-nowrap";
@@ -222,7 +223,7 @@ function StatusLine({ identity, records }: { identity: Identity; records: AnyRec
     return (
       <div data-testid="status-line" className="flex items-center gap-1 text-(--set-err)">
         <span className="text-[11px] whitespace-nowrap">{`Signed out on ${signedOut.name}.`}</span>
-        <button type="button" aria-disabled="true" className={`aria-disabled:cursor-not-allowed ${link}`}>
+        <button type="button" onClick={() => onSignIn(signedOut.machine)} className={link}>
           Sign in again
         </button>
       </div>
@@ -243,7 +244,7 @@ interface Reorder {
   step: (identity: IdentityKey, by: -1 | 1) => void;
 }
 
-function AccountRow({ identity, position, machines, records, reorder, act, pending }: { identity: Identity; position: number; machines: string[]; records: AnyRecord[]; reorder: Reorder; act: (action: AccountAction) => void; pending: boolean }) {
+function AccountRow({ identity, position, machines, records, reorder, act, pending, onAdd }: { identity: Identity; position: number; machines: string[]; records: AnyRecord[]; reorder: Reorder; act: (action: AccountAction) => void; pending: boolean; onAdd: (open: AddAccountOpen) => void }) {
   const line = hasLine(identity);
   const signedIn = new Set(identity.signins.map((s) => s.machine));
   const another = identity.signins.every((s) => s.record.status === "ready") && machines.some((m) => !signedIn.has(m));
@@ -297,12 +298,12 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
             <Chip key={s.record.id} signin={s} />
           ))}
           {another && (
-            <button type="button" aria-disabled="true" className="aria-disabled:cursor-not-allowed text-[11px] font-medium whitespace-nowrap text-(--set-accent-text)">
+            <button type="button" onClick={() => onAdd({ held: [...signedIn] })} className="text-[11px] font-medium whitespace-nowrap text-(--set-accent-text)">
               Sign in on another machine
             </button>
           )}
         </div>
-        <StatusLine identity={identity} records={records} />
+        <StatusLine identity={identity} records={records} onSignIn={(machine) => onAdd({ selected: machine })} />
       </div>
       <div className="flex items-center gap-2">
         <RowButton pending={pending} onClick={() => act("disable")}>
@@ -399,6 +400,7 @@ export function SettingsAccounts(props: PageProps) {
   const defaults = sessionDefaults(shown);
   const fleet = machines.map((m) => m.id);
   const [dragging, setDragging] = useState<IdentityKey>();
+  const [adding, setAdding] = useState<AddAccountOpen>();
   const keys = [...enabled, ...disabled].map((i) => i.identity);
   const reorderTo = (from: IdentityKey, to: IdentityKey) => {
     const order = moved(fullOrder(shown, keys), from, to);
@@ -462,7 +464,7 @@ export function SettingsAccounts(props: PageProps) {
               <p className="w-[420px] text-right text-[11px] leading-[15px] text-(--set-dim)">
                 Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.
               </p>
-              <button type="button" aria-disabled="true" className="aria-disabled:cursor-not-allowed flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-(--set-on-accent)">
+              <button type="button" onClick={() => setAdding({})} className="flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-(--set-on-accent)">
                 <PlusIcon />
                 <span className="text-[12px] font-semibold whitespace-nowrap">Add Claude account</span>
               </button>
@@ -473,7 +475,7 @@ export function SettingsAccounts(props: PageProps) {
             {enabled.length > 0 && (
               <ul aria-label="Claude accounts" className={table}>
                 {enabled.map((identity, at) => (
-                  <AccountRow key={identity.identity} identity={identity} position={at + 1} machines={fleet} records={state.records} reorder={reorder} act={act(identity.identity)} pending={pending} />
+                  <AccountRow key={identity.identity} identity={identity} position={at + 1} machines={fleet} records={state.records} reorder={reorder} act={act(identity.identity)} pending={pending} onAdd={setAdding} />
                 ))}
               </ul>
             )}
@@ -492,6 +494,7 @@ export function SettingsAccounts(props: PageProps) {
           </div>
         </section>
       </div>
+      <AddClaudeAccount open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} />
     </div>
   );
 }
