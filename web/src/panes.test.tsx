@@ -50,7 +50,8 @@ function Probe() {
     [live, started, exited],
   );
   const located = terminalId ? locate(machines, terminalId) : undefined;
-  const panes = usePanes({ terminalId, machines, records, located, now: Date.now() });
+  const now = useSettledNow(records);
+  const panes = usePanes({ terminalId, machines, records, located, now });
   const go = (id: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } });
   return (
     <div>

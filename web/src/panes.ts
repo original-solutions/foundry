@@ -1,35 +1,22 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { rows, settledSessions, settledUntil, type Located, type MachineView } from "./fleet";
+import { rows, settledSessions, type Located, type MachineView } from "./fleet";
 import type { AnyRecord } from "./generated/wire";
 import { beside, follow, type Split } from "./split";
 import { touched, withoutTab } from "./tabs";
-
-const LONGEST_WAIT = 2 ** 31 - 1;
-
-export function useSettledNow(records: AnyRecord[]): number {
-  const [now, setNow] = useState(() => Date.now());
-  const next = Math.min(...settledSessions(records, now).flatMap((s) => settledUntil(s) ?? []));
-  useEffect(() => {
-    if (!Number.isFinite(next)) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.max(0, next - Date.now()), LONGEST_WAIT));
-    return () => clearTimeout(timer);
-  }, [next, now]);
-  return now;
-}
 
 interface PanesIn {
   terminalId: string | undefined;
   machines: MachineView[];
   records: AnyRecord[];
   located: Located | undefined;
+  now: number;
 }
 
-export function usePanes({ terminalId, machines, records, located }: PanesIn) {
+export function usePanes({ terminalId, machines, records, located, now }: PanesIn) {
   const navigate = useNavigate();
   const [split, setSplit] = useState<Split>();
   const [landing, setLanding] = useState<string>();
-  const now = useSettledNow(records);
   const gone = useMemo(() => {
     const kept = new Set(settledSessions(records, now).map((s) => s.terminal));
     return new Set(records.flatMap((r) => (r.kind === "terminal" && r.deleted && !kept.has(r.body.id) ? [r.body.id] : [])));
