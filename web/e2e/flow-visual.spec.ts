@@ -498,7 +498,8 @@ test.describe("on a phone", () => {
       expect([Math.round(width), Math.round(height)], `${name}'s size`).toEqual([38, 38]);
     }
     const task = page.getByRole("button", { name: "New task", exact: true });
-    await expect(task).toHaveText("");
+    await expect(task).toHaveText("", { useInnerText: true });
+    await expect(task.getByText("New task", { exact: true })).toBeHidden();
     await expect(task.locator("svg")).toBeVisible();
   });
 
