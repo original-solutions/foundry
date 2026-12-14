@@ -1555,17 +1555,17 @@ mod tests {
         use super::*;
         use crate::coordinator::CoordinatorError;
 
-        struct Older {
+        struct Refusing {
             tries: AtomicUsize,
         }
 
-        impl Orders for Older {
+        impl Orders for Refusing {
             fn edit(&self, _: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
                 Box::pin(async move {
                     self.tries.fetch_add(1, Ordering::SeqCst);
-                    Err(CoordinatorError::Older {
-                        acting: MachineId::random(),
-                        speaks: 1,
+                    Err(CoordinatorError::Refused {
+                        reason: "refused in this test".into(),
+                        field: None,
                     })
                 })
             }
@@ -1681,16 +1681,16 @@ mod tests {
         async fn an_order_edit_refused_for_good_is_not_tried_again_and_the_sign_in_ends_signed_in()
         {
             let mut rig = Rig::new();
-            let older = Arc::new(Older {
+            let refusing = Arc::new(Refusing {
                 tries: AtomicUsize::new(0),
             });
-            let orders: Arc<dyn Orders> = older.clone();
+            let orders: Arc<dyn Orders> = refusing.clone();
             rig.rebuilt(orders, quick());
             let (id, outcome) = rig.signed_in_as("a@example.com").await;
             assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
             assert_eq!(rig.records().len(), 1);
             tokio::time::sleep(quick().again * 6).await;
-            assert_eq!(older.tries.load(Ordering::SeqCst), 1);
+            assert_eq!(refusing.tries.load(Ordering::SeqCst), 1);
             assert!(!rig.accounts().join(id.to_string()).join(ADDING).exists());
         }
 
@@ -1851,9 +1851,9 @@ mod tests {
                     };
                     if *identity == self.refused {
                         self.tries.fetch_add(1, Ordering::SeqCst);
-                        return Err(CoordinatorError::Older {
-                            acting: MachineId::random(),
-                            speaks: 1,
+                        return Err(CoordinatorError::Refused {
+                            reason: "refused in this test".into(),
+                            field: None,
                         });
                     }
                     self.coordinator.edit(edit).await.map(|_| ())
@@ -2088,6 +2088,246 @@ mod tests {
                 vec![identity("a@example.com"), identity("b@example.com")]
             );
             assert!(rig.removed().is_empty());
+        }
+    }
+
+    mod re_add_off_the_lock {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use super::sign_in_hardening::quick;
+        use super::sign_in_round_two::listed_then_removed;
+        use super::*;
+        use crate::coordinator::CoordinatorError;
+        use crate::store::Op;
+
+        fn named(edit: &Edit) -> &IdentityKey {
+            let (Edit::AppendAccount { identity, .. } | Edit::RemoveAccount { identity, .. }) =
+                edit
+            else {
+                panic!("{edit:?} is not an edit a sign-in sends");
+            };
+            identity
+        }
+
+        struct Stalls {
+            coordinator: Arc<Coordinator>,
+            stalled: IdentityKey,
+            open: AtomicBool,
+            tries: AtomicUsize,
+        }
+
+        impl Orders for Stalls {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if *named(&edit) == self.stalled && !self.open.load(Ordering::SeqCst) {
+                        self.tries.fetch_add(1, Ordering::SeqCst);
+                        return Err(CoordinatorError::NotLinked(MachineId::random()));
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        fn stalls(rig: &Rig, email: &str) -> Arc<Stalls> {
+            Arc::new(Stalls {
+                coordinator: rig.coordinator.clone(),
+                stalled: identity(email),
+                open: AtomicBool::new(false),
+                tries: AtomicUsize::new(0),
+            })
+        }
+
+        struct Unanswered {
+            coordinator: Arc<Coordinator>,
+        }
+
+        impl Orders for Unanswered {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
+                        self.coordinator.edit(edit).await.unwrap();
+                        return Err(CoordinatorError::NoAnswer {
+                            acting: MachineId::random(),
+                        });
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        struct NotYetUpgraded {
+            coordinator: Arc<Coordinator>,
+            upgraded: AtomicBool,
+            tries: AtomicUsize,
+        }
+
+        impl Orders for NotYetUpgraded {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if !self.upgraded.load(Ordering::SeqCst) {
+                        self.tries.fetch_add(1, Ordering::SeqCst);
+                        return Err(CoordinatorError::Older {
+                            acting: MachineId::random(),
+                            speaks: 1,
+                        });
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        fn unchecked() -> Outcome {
+            Outcome::Failed {
+                reason: LoggedOut::Unchecked.said().into(),
+            }
+        }
+
+        async fn removed_here(rig: &Rig, email: &str) -> AccountId {
+            let old = AccountId::random();
+            rig.write(rig.kept(old, email, true));
+            listed_then_removed(rig, email).await;
+            old
+        }
+
+        fn still_removed(rig: &Rig, old: AccountId) {
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(records[0].removed);
+            assert!(!rig.accounts().join(old.to_string()).join(ADDING).exists());
+        }
+
+        #[tokio::test]
+        async fn a_re_add_whose_record_cannot_be_written_puts_the_identity_back_in_the_removed_set()
+        {
+            let rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            rig.answer(&signed_in("a@example.com"));
+            let (new, _) = rig.sign_ins.start().await.unwrap();
+            rig.store.lock().unwrap().fail(Op::ApplyFactory, 1);
+            rig.go();
+
+            assert_eq!(rig.ended(new).await, unchecked());
+            assert!(!rig.accounts().join(new.to_string()).exists());
+            still_removed(&rig, old);
+        }
+
+        #[tokio::test]
+        async fn a_re_add_whose_un_remove_landed_unanswered_is_put_back_and_fails() {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let orders: Arc<dyn Orders> = Arc::new(Unanswered {
+                coordinator: rig.coordinator.clone(),
+            });
+            rig.rebuilt(
+                orders,
+                Timing {
+                    settle: Duration::from_millis(300),
+                    ..quick()
+                },
+            );
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert!(!rig.accounts().join(new.to_string()).exists());
+            still_removed(&rig, old);
+        }
+
+        #[tokio::test]
+        async fn another_sign_in_ends_while_a_re_add_waits_on_its_un_remove() {
+            let mut rig = Rig::new();
+            removed_here(&rig, "a@example.com").await;
+            let stalls = stalls(&rig, "a@example.com");
+            let orders: Arc<dyn Orders> = stalls.clone();
+            rig.rebuilt(orders, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (re_add, _) = rig.sign_ins.start().await.unwrap();
+            until("the re-add sends its un-remove", || {
+                stalls.tries.load(Ordering::SeqCst) >= 1
+            })
+            .await;
+
+            let (other, outcome) = rig.signed_in_as("b@example.com").await;
+
+            assert!(
+                matches!(&outcome, Outcome::SignedIn { email, .. } if email == "b@example.com"),
+                "{outcome:?}"
+            );
+            assert!(rig.accounts().join(other.to_string()).is_dir());
+            assert_eq!(rig.sign_ins.outcome(re_add), Some(Outcome::Pending));
+            stalls.open.store(true, Ordering::SeqCst);
+            let outcome = rig.ended(re_add).await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert!(rig.removed().is_empty());
+            assert_eq!(rig.records().iter().filter(|r| !r.removed).count(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_second_sign_in_of_an_identity_being_re_added_is_a_duplicate() {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let stalls = stalls(&rig, "a@example.com");
+            let orders: Arc<dyn Orders> = stalls.clone();
+            rig.rebuilt(orders, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (first, _) = rig.sign_ins.start().await.unwrap();
+            until("the re-add sends its un-remove", || {
+                stalls.tries.load(Ordering::SeqCst) >= 1
+            })
+            .await;
+
+            let (second, _) = rig.sign_ins.start().await.unwrap();
+
+            assert_eq!(
+                rig.ended(second).await,
+                Outcome::Duplicate {
+                    email: "a@example.com".into()
+                }
+            );
+            assert!(!rig.accounts().join(second.to_string()).exists());
+            stalls.open.store(true, Ordering::SeqCst);
+            let outcome = rig.ended(first).await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+            assert_eq!(records[0].id, old);
+        }
+
+        #[tokio::test]
+        async fn an_append_an_older_coordinator_refuses_stays_owed_until_the_keeper_sends_it() {
+            let mut rig = Rig::new();
+            let older = Arc::new(NotYetUpgraded {
+                coordinator: rig.coordinator.clone(),
+                upgraded: AtomicBool::new(false),
+                tries: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = older.clone();
+            rig.rebuilt(orders, quick());
+
+            let (id, outcome) = rig.signed_in_as("a@example.com").await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let owing = rig.accounts().join(id.to_string()).join(ADDING);
+            assert!(owing.exists());
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper meets the older coordinator", || {
+                older.tries.load(Ordering::SeqCst) >= 2
+            })
+            .await;
+            assert!(owing.exists());
+            assert!(rig.order().is_empty());
+
+            older.upgraded.store(true, Ordering::SeqCst);
+            until(
+                "the keeper appends the account once the coordinator is upgraded",
+                || rig.order() == vec![identity("a@example.com")],
+            )
+            .await;
+            until("the keeper clears what it sent", || !owing.exists()).await;
+            keeper.abort();
         }
     }
 }
