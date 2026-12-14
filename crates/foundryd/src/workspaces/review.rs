@@ -5698,6 +5698,7 @@ exit 0
                 gated: HEAD,
                 head: HEAD,
                 state_must_name: None,
+                arbiter_settled: 0,
             };
             for code in CODES {
                 for state in states() {
@@ -5799,6 +5800,7 @@ exit 0
                 gated: HEAD,
                 head: HEAD,
                 state_must_name: None,
+                arbiter_settled: 0,
             };
             match reader::verdict(text.as_bytes(), &round) {
                 Some(Outcome::Findings { saved, .. }) => saved.open,

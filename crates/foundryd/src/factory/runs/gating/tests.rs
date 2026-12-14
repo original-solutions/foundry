@@ -15716,6 +15716,50 @@ mod review_session {
             assert_eq!(seen.working_since, None);
             assert_eq!(seen.worked_ms, before);
         }
+
+        mod arbiter {
+            use super::*;
+
+            fn ruled_wrong(flow: &mut Flow, ids: &[&str]) {
+                let rulings: Vec<String> = ids
+                    .iter()
+                    .map(|id| {
+                        format!(r#"{{"id":"{id}","ruling":"wrong","reason":"the test covers it"}}"#)
+                    })
+                    .collect();
+                flow.rig.step(
+                    &flow.run,
+                    &format!("ruling-saved 1 {COMMENT} [{}]", rulings.join(",")),
+                );
+            }
+
+            fn round_two_settled(flow: &mut Flow, settled: u64) -> GateStep {
+                assert_eq!(found_round(flow, 1, (2, 0)), sent_back_at(1));
+                ruled_wrong(flow, &["f1", "f2"]);
+                begun(flow, 2);
+                let state = format!("review-gate-state: round 1 head {HEAD} settled {settled}\n");
+                let text = tail(&flow.head.clone(), 10, "open", 2, (1, 0), &state);
+                flow.finishes_exact(ReviewState::Done, Some(text))
+            }
+
+            #[test]
+            fn a_round_counting_the_saved_settles_plus_the_arbiters_goes_on() {
+                let mut flow = Flow::ci();
+                assert_eq!(round_two_settled(&mut flow, 2), sent_back_at(2));
+            }
+
+            #[test]
+            fn one_settle_more_than_the_arbiters_is_still_a_state_changed() {
+                let mut flow = Flow::ci();
+                let step = round_two_settled(&mut flow, 3);
+                stuck_with(
+                    &flow,
+                    &step,
+                    "review-state-changed",
+                    "review-gate's state on the pull request changed under the run",
+                );
+            }
+        }
     }
 }
 

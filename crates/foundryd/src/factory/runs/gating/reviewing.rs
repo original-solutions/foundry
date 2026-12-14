@@ -653,6 +653,7 @@ impl Gate<'_, '_> {
             gated: &req.sha,
             head: &req.sha,
             state_must_name: last,
+            arbiter_settled: 0,
         };
         let file = review::parse(text.as_bytes());
         let outcome = review::verdict(text.as_bytes(), &round).filter(|_| {
