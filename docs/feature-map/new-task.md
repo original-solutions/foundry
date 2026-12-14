@@ -19,7 +19,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **Attach files**: files go with the task, and their paths are added to the first prompt.
 - **New session**: another Claude session in an existing workspace.
 - **New shell**: a plain shell in an existing workspace.
-- **Jump palette task**: the palette's last row starts a task from what you typed. A query that is only a number, such as `4242` or `#4242`, gets no such row. With nothing typed, option `New task` opens the dialog empty.
+- **Jump palette task**: the palette's last row starts a task from what you typed. A number that matches nothing, such as `4242` or `#4242`, gets no such row. With nothing typed, option `New task` opens the dialog empty.
 - **Repeat**: combobox `Repeat` turns `Start` into `Schedule`.
 - **Share**: a phone or browser share opens the dialog filled in.
 
@@ -28,7 +28,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - First-run screen: open `/` on a fleet with no workspaces and no live factory runs.
 - Button `New task` in the top bar (role `banner`), on every page.
 - Flow board (`/`): textbox `New task` under the slots strip (placeholder `Give Claude a new task…`).
-- Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. With nothing typed, click option `New task` (below the session rows, not first) to open the dialog empty. Type words and pick option `New task “<words>”`. A number alone offers no `New task` row; add a word (`4242 things`).
+- Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. With nothing typed, click option `New task` (below the session rows, not first) to open the dialog empty. Type words and pick option `New task “<words>”`. A number that matches nothing offers no `New task` row; add a word (`4242 things`).
 - `⌘ Enter` / `Ctrl Enter` in the task box presses `Start`.
 - New session or shell: button `New in <workspace>` (the `+` at the end of a terminal's tab strip), then menuitem `New session…` or `New shell`. A Flow card's right-click menu has menuitems `New session in <workspace>` and `New shell in <workspace>`.
 - Machines page: button `New task here on <machine>` opens the dialog.
@@ -72,7 +72,7 @@ Preconditions:
 - `Start 3` keeps you on the Flow board. Every other start moves to the new terminal.
 - A skill task's workspace is named from the whole command, `foundry:weekly-deps bump everything`, on branch `foundry-weekly-deps-bump-everything`.
 - The jump palette's option uses curly quotes: `New task “<words>”`.
-- A palette query that is only a number, with or without `#`, never becomes a task. With no Flow card of that issue or pull request number, the palette reads `No issue or pull request #<n> is on the Flow board.` and `Enter` does nothing. Add a word for a task that starts with a number: `4242 things` still offers `New task “4242 things”`.
+- A palette query that is only a number, with or without `#`, and that matches nothing reads `No issue or pull request #<n> is on the Flow board.`, lists no option and `Enter` does nothing. A number that matches a row keeps the New task row: with workspace `fm-newtask-4242`, `4242` lists `fm-newtask-4242 / opus fm-newtask-4242 Ready`, `New shell in fm-newtask-4242` and `New task “4242”`, and `Enter` opens the session's terminal. Clicking `New task “4242”` opens dialog `New task` with `4242`. `#4242` matches nothing there and shows the message. Add a word for a task that starts with a number: `4242 things` still offers `New task “4242 things”`.
 - The dialog never keeps a draft. A reload clears the Flow task box too.
 - `Repeat` (Schedule), the machine menu (needs a second machine) and Share (needs a stored share) are not driven here.
 - The fresh app shows one fleet alert, `The gateway cannot be checked: the secret gateway-management is not set`. It is expected in this environment.
