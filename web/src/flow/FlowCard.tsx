@@ -6,7 +6,8 @@ import { branchIssue, gateWorkspace, issueUrl, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
-import { CardMenu, StopDialog, useCardActs } from "./CardMenu";
+import { PointMenuTrigger } from "../TerminalMenu";
+import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { GithubMark, LucideLoader } from "./icons";
 import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, newestGate } from "./place";
@@ -260,11 +261,7 @@ export function FlowCard({
   const menu = card.kind !== "ready" && card.kind !== "alert" && acts.length > 0;
   const title = titleOf(card);
   const need = card.column === "need" ? needOf(card) : undefined;
-  const onContextMenu = (event: MouseEvent) => {
-    if (!menu) return;
-    event.preventDefault();
-    setMenuAt({ x: event.clientX, y: event.clientY });
-  };
+  const openMenu = menu ? setMenuAt : undefined;
   const onClick = (event: MouseEvent) => {
     if (!(event.target instanceof Element) || event.target.closest(INNER) || !box.current?.contains(event.target)) return;
     if (card.kind === "alert") {
@@ -275,48 +272,54 @@ export function FlowCard({
   };
   return (
     <div className="@container">
-      <article
-        ref={box}
-        tabIndex={-1}
-        aria-label={title}
-        onContextMenu={onContextMenu}
-        onClick={onClick}
-        className={`flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
-      >
-        <Head card={card} projects={projects} />
-        <h3 className="text-[13px] leading-[18px] font-normal text-(--flow-text)">{title}</h3>
-        {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
-          <p data-ready-reason className="text-xs leading-[17px] text-(--flow-muted)">
-            {card.ready.reason}
-          </p>
-        )}
-        {need && (
-          <p data-reason className={`text-xs leading-[17px] ${TONE[need.tone]}`}>
-            {need.reason}
-          </p>
-        )}
-        {card.kind !== "alert" && (card.terminals.length > 0 || card.ended) && (
-          <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">
-            {card.terminals
-              .filter((t) => t.kind === "session")
-              .map((t) => (
-                <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
-              ))}
-            {card.ended && <EndedRow key={card.ended.workspace} ended={card.ended} card={card} now={now} />}
-            {card.terminals
-              .filter((t) => t.kind === "shell")
-              .map((t) => (
-                <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
-              ))}
-          </ul>
-        )}
-        <Activity card={card} now={now} />
-        <Meta card={card} machines={machines} />
-        <Progress card={card} typical={typical} />
-        {card.column === "need" && <NeedActions card={card} />}
-        {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
-        <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
-      </article>
+      <PointMenuTrigger open={openMenu}>
+        <article
+          ref={box}
+          tabIndex={-1}
+          aria-label={title}
+          onClick={onClick}
+          className={`group/card flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
+        >
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <Head card={card} projects={projects} />
+            </div>
+            {menu && <CardMenuButton acts={acts} />}
+          </div>
+          <h3 className="text-[13px] leading-[18px] font-normal text-(--flow-text)">{title}</h3>
+          {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
+            <p data-ready-reason className="text-xs leading-[17px] text-(--flow-muted)">
+              {card.ready.reason}
+            </p>
+          )}
+          {need && (
+            <p data-reason className={`text-xs leading-[17px] ${TONE[need.tone]}`}>
+              {need.reason}
+            </p>
+          )}
+          {card.kind !== "alert" && (card.terminals.length > 0 || card.ended) && (
+            <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">
+              {card.terminals
+                .filter((t) => t.kind === "session")
+                .map((t) => (
+                  <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
+                ))}
+              {card.ended && <EndedRow key={card.ended.workspace} ended={card.ended} card={card} now={now} />}
+              {card.terminals
+                .filter((t) => t.kind === "shell")
+                .map((t) => (
+                  <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
+                ))}
+            </ul>
+          )}
+          <Activity card={card} now={now} />
+          <Meta card={card} machines={machines} />
+          <Progress card={card} typical={typical} />
+          {card.column === "need" && <NeedActions card={card} />}
+          {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
+          <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
+        </article>
+      </PointMenuTrigger>
     </div>
   );
 }

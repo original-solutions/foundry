@@ -295,7 +295,7 @@ function wide(): boolean {
   return matches(MD, true);
 }
 
-const menu =
+export const menu =
   "z-50 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 p-1 text-sm text-neutral-200 shadow-xl shadow-black/40";
 const item = "flex cursor-default select-none items-center gap-2.5 rounded-md px-2 py-1.5 outline-none data-highlighted:bg-neutral-800 data-highlighted:text-neutral-50";
 
@@ -306,14 +306,15 @@ interface Kit {
 }
 const dropdownKit: Kit = { Item: DropdownMenu.Item, Separator: DropdownMenu.Separator, Label: DropdownMenu.Label };
 
-function useReturnFocus() {
+export function useReturnFocus(onEscape?: () => void) {
   const escaped = useRef(false);
   return {
     onEscapeKeyDown: () => {
       escaped.current = true;
     },
     onCloseAutoFocus: (event: Event) => {
-      if (!escaped.current) event.preventDefault();
+      if (!escaped.current || onEscape) event.preventDefault();
+      if (escaped.current) onEscape?.();
       escaped.current = false;
     },
   };
@@ -407,7 +408,7 @@ function WorkspaceEntries({ workspace, machine, at }: { workspace: WorkspaceView
   );
 }
 
-function ActItems({ kit: { Item, Separator }, acts }: { kit: Kit; acts: Act[] }) {
+export function ActItems({ kit: { Item, Separator } = dropdownKit, acts }: { kit?: Kit; acts: Act[] }) {
   return (
     <>
       {acts.map((act, i) => (
@@ -512,6 +513,17 @@ export function WorkspaceMenu({ workspace, children }: { workspace: WorkspaceVie
   const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none]", (event) => !claimed.has(event.nativeEvent), (at) => opener?.openWorkspace(workspace.id, at));
   if (!opener) return children;
   return cloneElement(child, trigger);
+}
+
+export function claimPress(event: SyntheticEvent) {
+  claimed.add(event.nativeEvent);
+}
+
+export function PointMenuTrigger({ open, children }: { open?: (at: { x: number; y: number }) => void; children: ReactElement }) {
+  const child = children as ReactElement<TriggerProps>;
+  const own = (event: SyntheticEvent) => !claimed.has(event.nativeEvent) && event.target instanceof Node && (event.currentTarget as Node).contains(event.target);
+  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none]", own, ({ x, y }) => open?.({ x, y }));
+  return open ? cloneElement(child, trigger) : children;
 }
 
 export function TerminalMenuButton({ id }: { id: string }) {

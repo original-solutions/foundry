@@ -185,7 +185,7 @@ function Sheet({ workspace, file, onClose, notes, onNotes }: SheetProps) {
                 {files.length > 0 && <span className="text-neutral-600 md:hidden">Tap a line number to comment for Claude</span>}
               </div>
             </Dialog.Description>
-            <ShipLine workspace={workspace.id} name={workspace.name} enabled every={SHIPPING_EVERY} className="mt-1.5" />
+            <ShipLine workspace={workspace.id} enabled every={SHIPPING_EVERY} className="mt-1.5" />
           </div>
           <Dialog.Close aria-label="Close changes" className="-mr-1 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100">
             <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
