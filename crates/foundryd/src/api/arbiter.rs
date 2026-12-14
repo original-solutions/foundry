@@ -350,6 +350,12 @@ impl Rulings {
         })
     }
 
+    pub(crate) fn busy(&self, workspace: WorkspaceId) -> bool {
+        lock(&self.entries)
+            .get(&workspace)
+            .is_some_and(|entry| !entry.done.load(Ordering::SeqCst))
+    }
+
     pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
         match lock(&self.entries).remove(&workspace) {
             Some(entry) => {

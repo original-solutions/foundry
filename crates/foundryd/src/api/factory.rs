@@ -502,11 +502,18 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
         }),
     };
     let (sessions, store, me) = (api.sessions.clone(), api.store.clone(), api.peers.me());
+    let arbiters = api.arbiters.clone();
     // The workspace's lifecycle lock is held from the look to the start, so two starts of one
     // workspace never both find none running.
     let started = api
         .workspaces
         .start_in(id, move |worktree| async move {
+            if arbiters.busy(id) {
+                return Err(ApiError::Rejected(
+                    StatusCode::CONFLICT,
+                    "a ruling runs in this workspace".to_owned(),
+                ));
+            }
             // Only the project's factory sessions that run here are read, each by its id, and
             // the one with the lowest version answers.
             let running = sessions.factory_sessions(project);
@@ -628,6 +635,7 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
         return Ok(StatusCode::ACCEPTED.into_response());
     }
     api.rounds.stop(id);
+    api.arbiters.stop(id);
     api.sessions.end_factory(id).await?;
     api.workspaces
         .start_in(id, move |worktree| async move {
@@ -711,6 +719,7 @@ async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
         return Ok(StatusCode::ACCEPTED.into_response());
     }
     api.arbiters.stop(id);
+    api.rounds.stop(id);
     api.sessions.end_factory(id).await?;
     api.arbiters.begin(id, ask);
     Ok(StatusCode::ACCEPTED.into_response())
@@ -721,6 +730,7 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
     if !is_commit_id(&ask.commit) {
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
+    let running = api.arbiters.running(id, &ask.commit);
     let commit = ask.commit.clone();
     let found = api
         .workspaces
@@ -750,7 +760,6 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
         }
         Err(error) => return Err(error),
     };
-    let running = api.arbiters.running(id, &ask.commit);
     let mut read = RulingRead::from(if running {
         RulingState::Running
     } else {
@@ -3228,6 +3237,299 @@ mod arbiter {
 
         assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
         assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
+    }
+
+    struct Held {
+        go: tokio::sync::Notify,
+        elsewhere: std::path::PathBuf,
+    }
+
+    impl crate::api::arbiter::ArbiterHost for Arc<Held> {
+        fn prepare(
+            &self,
+            _: WorkspaceId,
+            _: crate::api::arbiter::Files,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<std::path::PathBuf, crate::api::arbiter::Unprepared>,
+        > {
+            let held = self.clone();
+            Box::pin(async move {
+                held.go.notified().await;
+                Ok(held.elsewhere.clone())
+            })
+        }
+
+        fn start(
+            &self,
+            _: WorkspaceId,
+            _: crate::sessions::factory::ArbiterStart,
+            _: crate::factory::messages::Message,
+            _: Arc<std::sync::atomic::AtomicBool>,
+        ) -> futures::future::BoxFuture<'static, Result<SessionId, String>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn look(
+            &self,
+            _: SessionId,
+        ) -> futures::future::BoxFuture<'static, crate::api::arbiter::Look> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct Waits;
+
+    impl crate::api::review_round::RoundHost for Waits {
+        fn prepare(
+            &self,
+            _: WorkspaceId,
+            _: ReviewSetup,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<std::path::PathBuf, crate::api::review_round::Unprepared>,
+        > {
+            Box::pin(futures::future::pending())
+        }
+
+        fn env(
+            &self,
+            _: String,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<Vec<(String, String)>, crate::api::review_round::Unprepared>,
+        > {
+            Box::pin(futures::future::pending())
+        }
+
+        fn program(&self) -> std::path::PathBuf {
+            "foundryd".into()
+        }
+
+        fn reviews(&self) -> std::path::PathBuf {
+            "reviews".into()
+        }
+
+        fn start(
+            &self,
+            _: WorkspaceId,
+            _: GateStart,
+            _: crate::factory::messages::Message,
+            _: Arc<std::sync::atomic::AtomicBool>,
+        ) -> futures::future::BoxFuture<'static, Result<SessionId, String>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn send(
+            &self,
+            _: SessionId,
+            _: crate::factory::messages::Message,
+        ) -> futures::future::BoxFuture<'static, Result<u64, SendRefused>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn held(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
+        let (mut api, id) = owned(dir);
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let held = Arc::new(Held {
+            go: tokio::sync::Notify::new(),
+            elsewhere,
+        });
+        api.arbiters = crate::api::arbiter::Rulings::new(Arc::new(held.clone()));
+        api.rounds = crate::api::review_round::Rounds::new(Arc::new(Waits));
+        (api, held, id)
+    }
+
+    fn review_body() -> Bytes {
+        Bytes::from(
+            serde_json::json!({
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "model": "opus",
+                "effort": "high",
+                "review": {
+                    "repo": "rawphp/softfac", "pr": 12, "issue": 9, "attempt": 1, "k": 1,
+                    "base": "main", "head": HEAD, "title": "t", "body": "b",
+                    "poster": "bot", "token": TOKEN,
+                },
+            })
+            .to_string(),
+        )
+    }
+
+    async fn read_state(api: &Api, id: WorkspaceId, head: &str) -> (StatusCode, String) {
+        answer(api, Worker::ArbiterState(id), state(head)).await
+    }
+
+    mod one_job_per_workspace {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_ruling_on_the_head_is_running_even_beside_a_result_that_names_the_head() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            let (worktree, head) = a_repo_in(&api, id).await;
+            std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+            std::fs::write(
+                worktree.join(RESULT_PATH),
+                format!("head {head}\nfailed timed-out\n"),
+            )
+            .unwrap();
+            let (status, said) = answer(
+                &api,
+                Worker::Arbiter(id),
+                start(|body| body["head"] = head.clone().into()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+
+            let (status, said) = read_state(&api, id, &head).await;
+
+            assert_eq!(status, StatusCode::OK, "{said}");
+            let read: crate::factory::worker::RulingRead = serde_json::from_str(&said).unwrap();
+            assert_eq!(read.state, crate::factory::worker::RulingState::Running);
+            assert_eq!(read.result, None);
+        }
+
+        #[tokio::test]
+        async fn a_git_read_that_fails_is_503() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+            let (worktree, head) = a_repo_in(&api, id).await;
+            std::fs::remove_dir_all(worktree.join(".git")).unwrap();
+            std::fs::write(worktree.join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
+
+            let (status, said) = read_state(&api, id, &head).await;
+
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_that_ends_while_the_file_is_read_answers_running_not_lost() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, held, id) = held(dir.path());
+            let (_, head) = a_repo_in(&api, id).await;
+            answer(
+                &api,
+                Worker::Arbiter(id),
+                start(|body| {
+                    body["head"] = head.clone().into();
+                    body["token"] = "".into();
+                }),
+            )
+            .await;
+            assert!(api.arbiters.running(id, &head));
+            let (unlock, locked) = tokio::sync::oneshot::channel::<()>();
+            let (taken, take) = tokio::sync::oneshot::channel::<()>();
+            let workspaces = api.workspaces.clone();
+            let lock = tokio::spawn(async move {
+                workspaces
+                    .start_in(id, move |_| async move {
+                        taken.send(()).unwrap();
+                        locked.await.ok();
+                        Ok::<_, ApiError>(())
+                    })
+                    .await
+            });
+            take.await.unwrap();
+            let asking = {
+                let (api, head) = (api.clone(), head.clone());
+                tokio::spawn(async move { read_state(&api, id, &head).await })
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            held.go.notify_one();
+            for _ in 0..200 {
+                if !api.arbiters.running(id, &head) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert!(!api.arbiters.running(id, &head));
+            unlock.send(()).unwrap();
+            assert!(lock.await.unwrap().is_ok());
+
+            let (status, said) = asking.await.unwrap();
+
+            assert_eq!(status, StatusCode::OK, "{said}");
+            let read: crate::factory::worker::RulingRead = serde_json::from_str(&said).unwrap();
+            assert_eq!(read.state, crate::factory::worker::RulingState::Running);
+        }
+
+        #[tokio::test]
+        async fn a_start_for_another_run_replaces_the_running_ruling() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+
+            let (status, said) = answer(
+                &api,
+                Worker::Arbiter(id),
+                start(|body| body["run"] = "9-1-a2".into()),
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+            assert!(api.arbiters.has(id, "9-1-a2", HEAD));
+            assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
+        }
+
+        #[tokio::test]
+        async fn a_review_start_stops_a_ruling_in_the_workspace() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+            assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+
+            let (status, said) = answer(&api, Worker::Review(id), review_body()).await;
+
+            assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+            assert!(api.rounds.has(id, HEAD, 1));
+            assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
+        }
+
+        #[tokio::test]
+        async fn a_ruling_start_stops_a_review_round_in_the_workspace() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            answer(&api, Worker::Review(id), review_body()).await;
+            assert!(api.rounds.has(id, HEAD, 1));
+
+            let (status, said) = answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+
+            assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+            assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+            assert!(!api.rounds.has(id, HEAD, 1));
+        }
+
+        #[tokio::test]
+        async fn a_session_start_while_a_ruling_runs_is_409_and_the_ruling_keeps_running() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+            let body = Bytes::from(
+                serde_json::json!({
+                    "project": uuid::Uuid::from_u128(5).to_string(),
+                    "model": "opus",
+                    "effort": "high",
+                    "message": { "line": "Read the gate brief" },
+                })
+                .to_string(),
+            );
+
+            let (status, said) = answer(&api, Worker::Start(id), body).await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "{said}");
+            assert!(api.arbiters.running(id, HEAD));
+        }
     }
 }
 
