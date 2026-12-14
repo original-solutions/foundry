@@ -142,7 +142,7 @@ impl Drop for ReAdding<'_> {
 enum Held {
     Here(String),
     Removed(AccountRecord),
-    New,
+    New { removed: bool },
 }
 
 impl SignIns {
@@ -334,13 +334,15 @@ impl Inner {
                 }
                 removed.get_or_insert(record);
             }
-            Ok(removed.map_or(Held::New, Held::Removed))
+            let listed = claude::removed_claude(&store.settings()?).contains(&identity);
+            Ok(removed.map_or(Held::New { removed: listed }, Held::Removed))
         })
         .await;
         let held = match held {
             Ok(held) => held,
             Err(error) => return self.unwritten(id, dir, &error).await,
         };
+        let mut un_remove = false;
         let kept = match held {
             Held::Here(email) => {
                 remove(dir).await;
@@ -353,7 +355,10 @@ impl Inner {
                 }
                 Some(kept)
             }
-            Held::New => None,
+            Held::New { removed } => {
+                un_remove = removed;
+                None
+            }
         };
         let re_adding = kept.as_ref().map(|_| ReAdding {
             held: &self.re_adding,
@@ -458,19 +463,25 @@ impl Inner {
                     ..kept
                 }
             }
-            None => AccountRecord {
-                id,
-                owner: self.me,
-                provider: Provider::Claude,
-                identity: sign_in.identity.clone(),
-                email: sign_in.email.clone(),
-                plan: sign_in.plan.clone(),
-                directory: dir.display().to_string(),
-                default_login: false,
-                status: AccountStatus::Ready,
-                at_limit: None,
-                removed: false,
-            },
+            None => {
+                if un_remove && let Err(failed) = self.came_back(id, &sign_in.identity).await {
+                    remove(dir).await;
+                    return failed;
+                }
+                AccountRecord {
+                    id,
+                    owner: self.me,
+                    provider: Provider::Claude,
+                    identity: sign_in.identity.clone(),
+                    email: sign_in.email.clone(),
+                    plan: sign_in.plan.clone(),
+                    directory: dir.display().to_string(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                }
+            }
         };
         let written = on_store(&self.store, move |store| {
             store.write_own_factory(me, FactoryBody::Account(record))
@@ -480,6 +491,9 @@ impl Inner {
             let failed = self.unwritten(id, dir, &error).await;
             if re_adding.is_some() {
                 return self.put_back(id, &sign_in.identity, home).await;
+            }
+            if un_remove {
+                self.removed_again(id, &sign_in.identity).await;
             }
             return failed;
         }
@@ -507,6 +521,52 @@ impl Inner {
         }
     }
 
+    async fn came_back(&self, id: AccountId, identity: &IdentityKey) -> Result<(), Outcome> {
+        let back = Edit::RemoveAccount {
+            provider: Provider::Claude,
+            identity: identity.clone(),
+            removed: false,
+        };
+        let un_removed = tokio::time::timeout(self.timing.settle, async {
+            self.ordered(id, back).await?;
+            self.left_removed(identity).await;
+            Ok::<(), CoordinatorError>(())
+        })
+        .await;
+        let failed = Outcome::Failed {
+            reason: LoggedOut::Unchecked.said().to_owned(),
+        };
+        match un_removed {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the signed-in account out of the removed accounts, so it was not added; sign in again");
+                Err(failed)
+            }
+            Err(_) => {
+                tracing::warn!(sign_in = %id, "the signed-in account was not taken out of the removed accounts in time, so it was not added");
+                self.removed_again(id, identity).await;
+                Err(failed)
+            }
+        }
+    }
+
+    async fn removed_again(&self, id: AccountId, identity: &IdentityKey) {
+        let again = Edit::RemoveAccount {
+            provider: Provider::Claude,
+            identity: identity.clone(),
+            removed: true,
+        };
+        match tokio::time::timeout(self.timing.settle, self.ordered(id, again)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(sign_in = %id, %error, "the account was not added and may have left the removed accounts; remove it again or sign in again");
+            }
+            Err(_) => {
+                tracing::warn!(sign_in = %id, "the account was not added and was not put back in the removed accounts in time; remove it again or sign in again");
+            }
+        }
+    }
+
     async fn left_removed(&self, identity: &IdentityKey) {
         let mut changes = self
             .store
@@ -516,13 +576,9 @@ impl Inner {
         loop {
             let held = identity.clone();
             let still = on_store(&self.store, move |store| {
-                store.settings().map(|settings| {
-                    settings
-                        .accounts
-                        .providers
-                        .get(&Provider::Claude)
-                        .is_some_and(|claude| claude.removed.contains(&held))
-                })
+                store
+                    .settings()
+                    .map(|settings| claude::removed_claude(&settings).contains(&held))
             })
             .await;
             if let Ok(false) = still {

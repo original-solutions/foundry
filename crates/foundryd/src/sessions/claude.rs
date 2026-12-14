@@ -619,7 +619,7 @@ fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus
     (status != record.status).then_some(status)
 }
 
-fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
+pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
     settings
         .accounts
         .providers
