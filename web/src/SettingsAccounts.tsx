@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { AlertDialog, DropdownMenu } from "radix-ui";
-import { useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import {
   EFFORTS,
@@ -98,8 +98,8 @@ function DefaultRow({ label, sub, value, current, options, onChoose, disabled }:
       </div>
       <div className="flex w-[340px] flex-col items-end">
         <DropdownMenu.Root modal={false}>
-          <DropdownMenu.Trigger asChild>
-            <button type="button" disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left disabled:opacity-50 ${outlined}`}>
+          <DropdownMenu.Trigger asChild onPointerDown={held(disabled)} onKeyDown={held(disabled)}>
+            <button type="button" aria-disabled={disabled || undefined} aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`}>
               <span id={`${id}-value`} className="flex-1 text-[12px] text-(--set-text)">
                 {value}
               </span>
@@ -123,19 +123,33 @@ function DefaultRow({ label, sub, value, current, options, onChoose, disabled }:
   );
 }
 
-function RowButton({ children, danger, ...rest }: { children: string; danger?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+function held(pending: boolean) {
+  return (e: SyntheticEvent) => {
+    if (pending) e.preventDefault();
+  };
+}
+
+function RowButton({ children, danger, held, onClick, ...rest }: { children: string; danger?: boolean; held?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button type="button" {...rest} className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap disabled:opacity-50 ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
+    <button
+      type="button"
+      {...rest}
+      aria-disabled={held || undefined}
+      onClick={(e) => {
+        if (held) e.preventDefault();
+        else onClick?.(e);
+      }}
+      className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap aria-disabled:opacity-50 ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
       {children}
     </button>
   );
 }
 
-function RemoveButton({ email, onConfirm, disabled }: { email: string; onConfirm: () => void; disabled: boolean }) {
+function RemoveButton({ email, onConfirm, pending }: { email: string; onConfirm: () => void; pending: boolean }) {
   return (
     <AlertDialog.Root>
       <AlertDialog.Trigger asChild>
-        <RowButton danger disabled={disabled}>
+        <RowButton danger held={pending}>
           Remove
         </RowButton>
       </AlertDialog.Trigger>
@@ -151,7 +165,7 @@ function RemoveButton({ email, onConfirm, disabled }: { email: string; onConfirm
               <RowButton>Cancel</RowButton>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
-              <RowButton danger disabled={disabled} onClick={onConfirm}>
+              <RowButton danger held={pending} onClick={onConfirm}>
                 Remove
               </RowButton>
             </AlertDialog.Action>
@@ -245,9 +259,9 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
         <button
           type="button"
           draggable={!pending}
-          disabled={pending}
+          aria-disabled={pending || undefined}
           aria-label="Drag to reorder"
-          className="flex cursor-grab active:cursor-grabbing disabled:cursor-default disabled:opacity-50"
+          className="flex cursor-grab active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50"
           onDragStart={(e: DragEvent<HTMLButtonElement>) => {
             reorder.start(identity.identity);
             e.dataTransfer?.setData("text/plain", identity.email);
@@ -259,6 +273,7 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
             const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
             if (by === 0) return;
             e.preventDefault();
+            if (pending) return;
             reorder.step(identity.identity, by);
           }}
         >
@@ -288,10 +303,10 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
         <StatusLine identity={identity} records={records} />
       </div>
       <div className="flex items-center gap-2">
-        <RowButton disabled={pending} onClick={() => act("disable")}>
+        <RowButton held={pending} onClick={() => act("disable")}>
           Disable
         </RowButton>
-        <RemoveButton email={identity.email} disabled={pending} onConfirm={() => act("remove")} />
+        <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
       </div>
     </li>
   );
@@ -309,10 +324,10 @@ function DisabledRow({ identity, act, pending }: { identity: Identity; act: (act
         </span>
       </div>
       <div className="flex items-center gap-2">
-        <RowButton disabled={pending} onClick={() => act("enable")}>
+        <RowButton held={pending} onClick={() => act("enable")}>
           Enable
         </RowButton>
-        <RemoveButton email={identity.email} disabled={pending} onConfirm={() => act("remove")} />
+        <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
       </div>
     </li>
   );
