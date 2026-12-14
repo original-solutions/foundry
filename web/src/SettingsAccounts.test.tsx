@@ -937,6 +937,65 @@ describe("SettingsAccounts add account", () => {
     });
   });
 
+  describe("review round 3", () => {
+    const asks = (fake: { reads: { url: string }[] }) => fake.reads.filter((c) => c.url === "/api/machines/w5/accounts/sign-in/s1").length;
+    const settle = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+    it("keeps checking when the terminal ends after polls that failed while it was open", async () => {
+      let answer = () => json(200, { state: "pending" });
+      const fake = daemon(() => answer());
+      await shown();
+      fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+      fireEvent.click(radio("name-w5"));
+      fireEvent.click(openTerminal());
+      await waitFor(() => expect(asks(fake)).toBe(1));
+      answer = () => json(503, { error: "the peer is down" });
+      await waitFor(() => expect(asks(fake)).toBeGreaterThanOrEqual(4), { timeout: 6000 });
+      await settle(50);
+      const terminal = screen.getByTestId("sign-in-terminal-modal");
+      const socket = FakeSocket.last();
+      act(() => socket.open());
+      answer = () => json(200, { state: "pending" });
+      act(() => socket.end(1011, "lost"));
+      expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
+      expect(screen.getByTestId("sign-in-terminal-modal")).toBe(terminal);
+      expect(terminal.textContent).toContain("Checking the sign-in on name-w5.");
+      await settle(300);
+      expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
+      answer = () => json(200, signedIn);
+      expect(await screen.findByTestId("signed-in-modal", {}, { timeout: 3000 })).toBeTruthy();
+    }, 15000);
+
+    it("keeps checking through a link outage after the terminal ends", async () => {
+      let answer = () => json(200, { state: "pending" });
+      const fake = daemon(() => answer());
+      await shown();
+      answer = () => json(504, { error: "the peer did not answer" });
+      await signIn();
+      const before = asks(fake);
+      await settle(6000);
+      expect(asks(fake)).toBeGreaterThan(before + 3);
+      expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
+      expect(screen.getByTestId("sign-in-terminal-modal").textContent).toContain("Checking the sign-in on name-w5.");
+      answer = () => json(200, signedIn);
+      expect(await screen.findByTestId("signed-in-modal", {}, { timeout: 3000 })).toBeTruthy();
+    }, 20000);
+
+    it("says the sign-in failed when the link stays down long after the terminal ends", async () => {
+      daemon(() => json(503, { error: "the peer is down" }));
+      await shown();
+      await signIn();
+      const now = Date.now.bind(Date);
+      const later = vi.spyOn(Date, "now").mockImplementation(() => now() + 120000);
+      try {
+        const failed = await screen.findByTestId("sign-in-failed-modal", {}, { timeout: 8000 });
+        expect(failed.textContent).toContain("the peer is down");
+      } finally {
+        later.mockRestore();
+      }
+    }, 15000);
+  });
+
   describe("review round 2", () => {
     async function startOn(on = "name-w5") {
       fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
