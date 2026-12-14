@@ -333,6 +333,19 @@ pub fn watching_factory_args(effort: &str) -> Vec<String> {
     args
 }
 
+pub const ARBITER_MODEL: &str = "fable";
+
+pub fn arbiter_factory_args(effort: &str) -> Vec<String> {
+    let mut args = factory_args(effort);
+    args.extend([
+        "--setting-sources".into(),
+        String::new(),
+        "--tools".into(),
+        "Read,Grep,Glob".into(),
+    ]);
+    args
+}
+
 pub(super) fn stage_factory_skill(
     data_dir: &Path,
     skill_file: Option<&Path>,
@@ -1132,6 +1145,45 @@ mod tests {
             ]
             .concat()
         );
+    }
+
+    mod arbiter {
+        use super::*;
+
+        #[test]
+        fn the_arbiter_runs_on_fable_with_read_grep_and_glob_only_and_no_setting_sources() {
+            assert_eq!(ARBITER_MODEL, "fable");
+            assert_eq!(
+                arbiter_factory_args("high"),
+                [
+                    factory_args("high"),
+                    vec![
+                        "--setting-sources".into(),
+                        String::new(),
+                        "--tools".into(),
+                        "Read,Grep,Glob".into(),
+                    ],
+                ]
+                .concat()
+            );
+        }
+
+        #[test]
+        fn the_review_sessions_arguments_keep_the_read_tool_only() {
+            assert_eq!(
+                watching_factory_args("high"),
+                [
+                    factory_args("high"),
+                    vec![
+                        "--setting-sources".into(),
+                        String::new(),
+                        "--tools".into(),
+                        "Read".into(),
+                    ],
+                ]
+                .concat()
+            );
+        }
     }
 
     #[test]
