@@ -233,14 +233,14 @@ describe("a task written as a list", () => {
     expect(report).not.toHaveBeenCalled();
   });
 
-  it("on the board's line, empties the box once every item started, ready for the next task", async () => {
+  it("with no onDone, empties the box once every item started, ready for the next task", async () => {
     const calls = mockFetch(json(201, { id: "w7" }), json(201, { id: "s7" }), json(201, { id: "w8" }), json(201, { id: "s8" }));
-    function Bar() {
+    function Box() {
       const launch = useCreateWorkspace();
-      return <Composer mode="bar" id="board-task" projects={projects} workspaces={open} launch={launch} onCreated={() => {}} doneLabel="Clear" />;
+      return <Composer id="board-task" projects={projects} workspaces={open} launch={launch} onCreated={() => {}} doneLabel="Clear" />;
     }
-    await renderApp(<Bar />);
-    const box = screen.getByLabelText("New task") as HTMLTextAreaElement;
+    await renderApp(<Box />);
+    const box = document.getElementById("board-task") as HTMLTextAreaElement;
 
     fireEvent.change(box, { target: { value: "1. Fix the footer\n2. Tidy the README" } });
     fireEvent.click(screen.getByRole("button", { name: "Split into 2 tasks" }));

@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./api";
@@ -26,7 +26,7 @@ function Harness({ initial, onDone, onCreated = () => {}, shared }: { initial: P
       <button type="button" onClick={() => setProjects([...initial, api])}>
         Settings arrive
       </button>
-      <Composer mode="page" id="task" projects={projects} workspaces={[]} launch={launch} onCreated={onCreated} onDone={onDone} doneLabel="Close" />
+      <Composer id="task" projects={projects} workspaces={[]} launch={launch} onCreated={onCreated} onDone={onDone} doneLabel="Close" />
     </>
   );
 }
@@ -100,39 +100,19 @@ describe("Composer projects", () => {
     expect(calls.map((c) => c.url)).toEqual(["/api/projects"]);
     expect(screen.queryByText(/^Making /)).toBeNull();
   });
-
-  it("keeps the bar's options row open while the Projects dialog is up", async () => {
-    function Bar() {
-      const launch = useCreateWorkspace();
-      return <Composer mode="bar" id="bar" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Clear" />;
-    }
-    await renderApp(<Bar />);
-    fireEvent.focus(document.getElementById("bar") as HTMLTextAreaElement);
-    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
-    const dialog = await screen.findByRole("dialog", { name: "Projects" });
-
-    fireEvent.focus(within(dialog).getByLabelText("Name"));
-    fireEvent.blur(document.getElementById("bar") as HTMLTextAreaElement, { relatedTarget: within(dialog).getByLabelText("Name") });
-
-    expect(screen.getByRole("button", { name: "Projects", hidden: true })).toBeDefined();
-  });
 });
 
-describe("Composer flow palette", () => {
-  it("keeps the board's classes on the open box when it has no look", async () => {
+describe("Composer palette", () => {
+  it("keeps the neutral classes on the open box", async () => {
     const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
     const other = { ...skill, id: "tidy-up", name: "tidy-up", description: "Tidy the repo." };
-    function Bar() {
+    function Box() {
       const launch = useCreateWorkspace();
-      return (
-        <Composer mode="bar" id="bar" projects={[demo, api]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Clear" settings={settings({ skills: { [skill.id]: skill, [other.id]: other } })} />
-      );
+      return <Composer id="task" projects={[demo, api]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={settings({ skills: { [skill.id]: skill, [other.id]: other } })} />;
     }
     fakeDaemon({ "/api/machines": () => json(200, { me: "me", machines: [{ id: "m2", name: "laptop", online: true }] }) });
-    await renderApp(<Bar />);
-    const box = document.getElementById("bar") as HTMLTextAreaElement;
-    fireEvent.focus(box);
-    fireEvent.change(box, { target: { value: "/" } });
+    await renderApp(<Box />);
+    fireEvent.change(taskBox(), { target: { value: "/" } });
     const listbox = screen.getByRole("listbox", { name: "Skills" });
     const row = screen.getByRole("button", { name: "Projects" }).parentElement!;
     const chip = radio("demo").closest("label")!;
@@ -155,143 +135,6 @@ describe("Composer flow palette", () => {
       "flex cursor-pointer items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1 font-medium has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400 border-neutral-700 text-neutral-300 hover:border-neutral-500",
     );
     expect((await screen.findByRole("combobox", { name: "Machine" })).className).toBe(`${inlineField} font-sans`);
-  });
-});
-
-describe("Composer bar on a phone", () => {
-  function Bar() {
-    const launch = useCreateWorkspace();
-    return <Composer mode="bar" id="bar" projects={[demo, api]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Clear" />;
-  }
-  const barBox = () => document.getElementById("bar") as HTMLTextAreaElement;
-  const chip = (name: string) => radio(name).closest("label") as HTMLLabelElement;
-
-  function tap(target: Element) {
-    fireEvent.pointerDown(target);
-    fireEvent.blur(barBox(), { relatedTarget: null });
-    fireEvent.click(target);
-  }
-
-  it("chooses a tapped project chip and stays open, with no task typed", async () => {
-    await renderApp(<Bar />);
-    fireEvent.focus(barBox());
-    expect(radio("demo").checked).toBe(true);
-
-    tap(chip("api"));
-
-    expect(radio("api").checked).toBe(true);
-    expect(radio("demo").checked).toBe(false);
-    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
-  });
-
-  it("opens the Projects dialog from a tapped Projects button and stays open, with no task typed", async () => {
-    await renderApp(<Bar />);
-    fireEvent.focus(barBox());
-
-    tap(screen.getByRole("button", { name: "Projects" }));
-
-    expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
-    expect(screen.getByRole("radiogroup", { name: "Project", hidden: true })).toBeDefined();
-  });
-
-  it("closes on a tap outside the bar with no task typed", async () => {
-    await renderApp(<Bar />);
-    act(() => barBox().focus());
-    expect(document.activeElement).toBe(barBox());
-
-    tap(document.body);
-
-    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
-  });
-
-  it("closes on a tap outside the bar after a chip was tapped, with focus already gone", async () => {
-    await renderApp(<Bar />);
-    fireEvent.focus(barBox());
-    tap(chip("api"));
-    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
-
-    fireEvent.pointerDown(document.body);
-    fireEvent.click(document.body);
-
-    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
-  });
-
-  it("stays open on a press outside that leaves focus in the task box, such as a scroll of the Board", async () => {
-    await renderApp(<Bar />);
-    act(() => barBox().focus());
-
-    fireEvent.pointerDown(document.body);
-    fireEvent.pointerCancel(document.body);
-
-    expect(document.activeElement).toBe(barBox());
-    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
-  });
-
-  it("closes when focus moves to a control outside the bar, even during a press inside it", async () => {
-    const elsewhere = document.body.appendChild(document.createElement("button"));
-    try {
-      await renderApp(<Bar />);
-      fireEvent.focus(barBox());
-      fireEvent.pointerDown(chip("api"));
-
-      fireEvent.blur(barBox(), { relatedTarget: elsewhere });
-
-      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
-    } finally {
-      elsewhere.remove();
-    }
-  });
-
-  it("closes on a later blur to nothing after a press inside ended with focus moved outside the bar", async () => {
-    const elsewhere = document.body.appendChild(document.createElement("button"));
-    try {
-      await renderApp(<Bar />);
-      fireEvent.focus(barBox());
-      fireEvent.pointerDown(chip("api"));
-      fireEvent.blur(barBox(), { relatedTarget: elsewhere });
-      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
-
-      fireEvent.focus(barBox());
-      expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
-      fireEvent.blur(barBox(), { relatedTarget: null });
-
-      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
-    } finally {
-      elsewhere.remove();
-    }
-  });
-
-  it("closes on a blur to nothing once a press inside has finished with its click", async () => {
-    await renderApp(<Bar />);
-    fireEvent.focus(barBox());
-    fireEvent.pointerDown(barBox());
-    fireEvent.click(barBox());
-
-    fireEvent.blur(barBox(), { relatedTarget: null });
-
-    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
-  });
-
-  it("closes on a blur to nothing once a press inside was cancelled", async () => {
-    await renderApp(<Bar />);
-    fireEvent.focus(barBox());
-    fireEvent.pointerDown(chip("api"));
-    fireEvent.pointerCancel(chip("api"));
-
-    fireEvent.blur(barBox(), { relatedTarget: null });
-
-    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
-  });
-
-  it("closes on Escape in an empty bar, even after a press inside it", async () => {
-    await renderApp(<Bar />);
-    act(() => barBox().focus());
-    fireEvent.pointerDown(barBox());
-    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
-
-    fireEvent.keyDown(barBox(), { key: "Escape" });
-
-    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
   });
 });
 
@@ -567,7 +410,7 @@ describe("Composer draft", () => {
   it("opens on a task it is given, over nothing kept, and keeps what is typed after", async () => {
     function Open({ task }: { task?: string }) {
       const launch = useCreateWorkspace();
-      return <Composer mode="page" id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" initialTask={task} />;
+      return <Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" initialTask={task} />;
     }
     function Away() {
       const [shown, setShown] = useState(true);
@@ -605,7 +448,7 @@ describe("Composer attachments", () => {
   const mount = (extra: Partial<ComponentProps<typeof Composer>> = {}) => {
     function Box() {
       const launch = useCreateWorkspace();
-      return <Composer mode="page" id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" {...extra} />;
+      return <Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" {...extra} />;
     }
     return renderApp(<Box />);
   };
@@ -639,7 +482,7 @@ describe("Composer on Vims", () => {
     });
   function OnVims({ shown, has, onDone }: { shown: ReturnType<typeof settings>; has: ReturnType<typeof held> | undefined; onDone?: () => void }) {
     const launch = useCreateWorkspace();
-    return <Composer mode="page" id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} onDone={onDone} doneLabel="Close" settings={shown} held={has} />;
+    return <Composer id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} onDone={onDone} doneLabel="Close" settings={shown} held={has} />;
   }
   const machine = () => screen.queryByRole("combobox", { name: "Machine" });
 
@@ -715,7 +558,7 @@ describe("Composer on Vims", () => {
     mockFetch();
     function WithFile() {
       const launch = useCreateWorkspace();
-      return <Composer mode="page" id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={shared("tpl")} held={held(true)} attachable initialFiles={[new File(["a"], "a.txt")]} />;
+      return <Composer id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={shared("tpl")} held={held(true)} attachable initialFiles={[new File(["a"], "a.txt")]} />;
     }
     await renderApp(<WithFile />);
     fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
@@ -756,7 +599,7 @@ describe("Composer skill suggestions", () => {
   });
   function WithSkills({ shared = library, onCreated = () => {} }: { shared?: ReturnType<typeof settings>; onCreated?: (session: string) => void }) {
     const launch = useCreateWorkspace();
-    return <Composer mode="page" id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={onCreated} doneLabel="Close" settings={shared} />;
+    return <Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={onCreated} doneLabel="Close" settings={shared} />;
   }
   const type = (value: string) => fireEvent.change(taskBox(), { target: { value } });
   const options = () => within(screen.getByRole("listbox", { name: "Skills" })).getAllByRole("option");
