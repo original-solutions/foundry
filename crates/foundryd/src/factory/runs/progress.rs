@@ -772,8 +772,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut command_run: Vec<CommandLine> = Vec::new();
     let mut last_checkout: Option<(u32, String)> = None;
     let mut gate_sessions: BTreeSet<u32> = BTreeSet::new();
-    let mut lines_of: BTreeMap<u32, Vec<CommandLine>> = BTreeMap::new();
-    let mut bases: BTreeMap<u32, String> = BTreeMap::new();
+    let mut passes: BTreeMap<u32, PassRecord> = BTreeMap::new();
     let mut ci_attempts: BTreeSet<u32> = BTreeSet::new();
     let mut reads: BTreeMap<u32, (Option<String>, Vec<CheckStatus>)> = BTreeMap::new();
     let mut opened_by: BTreeMap<u32, u32> = BTreeMap::new();
@@ -1091,10 +1090,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     if let Some(attempt) = attempt {
                         seen.passed_attempts.insert(attempt);
                         let (base_sha, lines) = match opened_by.get(&attempt) {
-                            Some(from) => (
-                                bases.get(from).cloned().unwrap_or_default(),
-                                lines_of.get(from).cloned().unwrap_or_default(),
-                            ),
+                            Some(from) => passes
+                                .get(from)
+                                .map(|pass| (pass.base_sha.clone(), pass.lines.clone()))
+                                .unwrap_or_default(),
                             None => (
                                 match &last_checkout {
                                     Some((checked, base)) if *checked == attempt => base.clone(),
@@ -1114,14 +1113,16 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                             seen.checks_passed = Some(green.clone());
                             seen.checks_passed_read = read.clone();
                         }
-                        seen.pass = Some(PassRecord {
+                        let record = PassRecord {
                             attempt,
                             sha,
                             base_sha,
                             at_ms: ms,
                             lines,
                             count,
-                        });
+                        };
+                        passes.insert(attempt, record.clone());
+                        seen.pass = Some(record);
                     }
                 }
             }
@@ -1349,8 +1350,6 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // A new run of commands begins at its checkout: the attempt is open again.
                 seen.passed_attempts.remove(&attempt);
                 command_run.clear();
-                lines_of.remove(&attempt);
-                bases.insert(attempt, base_sha.clone());
                 last_checkout = Some((attempt, base_sha));
             }
             names::GATE_COMMAND => {
@@ -1367,14 +1366,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if !waits.is_forward {
                     waits.after = None;
                 }
-                let line = CommandLine {
+                command_run.push(CommandLine {
                     attempt,
                     command,
                     exit_code: i64::from(exit_code),
                     duration_ms,
-                };
-                lines_of.entry(attempt).or_default().push(line.clone());
-                command_run.push(line);
+                });
             }
             names::GATE_SENT_BACK => {
                 let (attempt, ordinal) = match decoded() {
