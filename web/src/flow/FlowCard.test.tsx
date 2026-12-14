@@ -8,11 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryWaiting, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
 import type { RunActivity } from "../generated/wire";
 import type { MachineView, SessionView, WorkspaceView } from "../fleet";
-import { TerminalActions } from "../TerminalMenu";
+import { menu, TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
 import { fakeDaemon, renderApp } from "../test-utils";
-import { FlowCard, leadOf } from "./FlowCard";
+import { FlowCard, Head, leadOf } from "./FlowCard";
+import { clearFlowFilter, setFlowFilter } from "./filter";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
 const NOW = 1_800_000_000_000;
@@ -654,6 +655,144 @@ describe("flow card menu", () => {
   });
 });
 
+describe("flow card shared menu, long-press and keyboard", () => {
+  const actions = (ui: ReactNode) => (
+    <TerminalActions machines={[studio]} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+      {ui}
+    </TerminalActions>
+  );
+  const fleetWorkspace = view({ id: "w1", name: "login-fix" });
+  const onFleet: MachineView = { ...studio, workspaces: [fleetWorkspace] };
+  const entries = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
+  const live = () => runCard(liveRun({ run: "o__r__42__1" }), "building", { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] });
+  const button = (card: HTMLElement) => within(card).getByRole("button", { name: "Card actions" });
+
+  it("draws the menu with the workspace menu's classes", () => {
+    const card = show(live(), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(screen.getByRole("menu").className).toBe(menu);
+    const source = readFileSync(join(import.meta.dirname, "CardMenu.tsx"), "utf8");
+    expect(source).not.toMatch(/const (menu|item)\s*=/);
+    expect(source).not.toContain("data-highlighted:");
+  });
+
+  it("opens on a touch long-press", async () => {
+    const card = show(live(), { machines: [onFleet], wrap: actions });
+    fireEvent.pointerDown(card, { pointerType: "touch", clientX: 10, clientY: 10 });
+    expect(screen.queryByRole("menu")).toBeNull();
+    await waitFor(() => expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"]), { timeout: 2000 });
+  });
+
+  describe("presses on the card's own content", () => {
+    const title = (card: HTMLElement) => within(card).getByRole("heading");
+    const all = ["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"];
+
+    it("opens on a touch long-press of the card's title", async () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.pointerDown(title(card), { pointerType: "touch", clientX: 10, clientY: 10 });
+      expect(screen.queryByRole("menu")).toBeNull();
+      await waitFor(() => expect(entries()).toEqual(all), { timeout: 2000 });
+    });
+
+    it("opens on a right-click of the card's title", () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      expect(fireEvent.contextMenu(title(card))).toBe(false);
+      expect(entries()).toEqual(all);
+    });
+
+    it("opens the card's menu, not the browser's, on a right-click of the Card actions button", () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.pointerDown(button(card), { pointerType: "mouse", button: 2, clientX: 10, clientY: 10 });
+      expect(fireEvent.contextMenu(button(card))).toBe(false);
+      expect(entries()).toEqual(all);
+    });
+  });
+
+  describe("presses that are not the card's own", () => {
+    const hold = () => new Promise((done) => setTimeout(done, 900));
+    const fromButton = (card: HTMLElement) => screen.queryAllByRole("menu").map((m) => m.getAttribute("aria-labelledby") === button(card).id);
+
+    it("opens only the button's menu when a touch holds the Card actions button", async () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.pointerDown(button(card), { pointerType: "touch", button: 0, ctrlKey: false, clientX: 10, clientY: 10 });
+      await hold();
+      expect(fromButton(card)).toEqual([true]);
+    });
+
+    it("opens only the button's menu, and not the browser's, when a touch hold on the Card actions button ends in a contextmenu", () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.pointerDown(button(card), { pointerType: "touch", button: 0, ctrlKey: false, clientX: 10, clientY: 10 });
+      expect(fireEvent.contextMenu(button(card), { clientX: 10, clientY: 10 })).toBe(false);
+      expect(fromButton(card)).toEqual([true]);
+    });
+
+    it("opens no second menu when a touch holds an item of the open Card actions menu", async () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.keyDown(button(card), { key: "Enter" });
+      fireEvent.pointerDown(screen.getByRole("menuitem", { name: "Stop" }), { pointerType: "touch", clientX: 10, clientY: 10 });
+      await hold();
+      expect(fromButton(card)).toEqual([true]);
+    });
+
+    it("opens no menu when a touch holds the Stop dialog", async () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.keyDown(button(card), { key: "Enter" });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+      fireEvent.pointerDown(screen.getByRole("dialog", { name: "Stop this run" }), { pointerType: "touch", clientX: 10, clientY: 10 });
+      await hold();
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("leaves a card with no menu as it was, with no touch callout class or menu state", () => {
+      const card = show(placed({ key: "p0#7", kind: "ready", column: "next", issue: 7 }), { machines: [onFleet], wrap: actions });
+      expect(card.className).not.toContain("touch-callout");
+      expect(card.hasAttribute("data-state")).toBe(false);
+    });
+  });
+
+  it("opens no menu when a touch press ends before the hold", async () => {
+    const card = show(live(), { machines: [onFleet], wrap: actions });
+    fireEvent.pointerDown(card, { pointerType: "touch", clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(card, { pointerType: "touch", clientX: 10, clientY: 10 });
+    await new Promise((done) => setTimeout(done, 900));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it.each([
+    ["Enter", "Enter"],
+    ["Space", " "],
+  ])("opens the same entries from its Card actions button with %s, and Escape returns focus to the button", async (_, key) => {
+    const card = show(live(), { machines: [onFleet], wrap: actions });
+    const trigger = button(card);
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key });
+    expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("asks before it stops a run picked from the Card actions button", () => {
+    const card = show(live(), { machines: [onFleet], wrap: actions });
+    fireEvent.keyDown(button(card), { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+    expect(screen.getByRole("dialog", { name: "Stop this run" })).toBeDefined();
+  });
+
+  it.each([
+    ["a ready card", placed({ key: "p0#7", kind: "ready", column: "next", issue: 7 })],
+    ["an alert card", placed({ key: "a1", kind: "alert", column: "need" })],
+    ["a manual card whose machine does not list its workspace", placed({ workspaces: [{ workspace: fleetWorkspace, machine: studio }] })],
+  ])("has no Card actions button and no long-press menu on %s", async (_, base) => {
+    const workspaces = base.workspaces.length > 0 ? base.workspaces : [{ workspace: fleetWorkspace, machine: onFleet }];
+    const card = await (base.column === "need" ? showNeed : show)({ ...base, workspaces }, { machines: [onFleet], wrap: actions });
+    expect(within(card).queryByRole("button", { name: "Card actions" })).toBeNull();
+    fireEvent.pointerDown(card, { pointerType: "touch", clientX: 10, clientY: 10 });
+    await new Promise((done) => setTimeout(done, 900));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
 describe("flow card activity row", () => {
   const copy: [RunActivity, string][] = [
     ["setting_up", "Setting up the build"],
@@ -767,5 +906,52 @@ describe("flow card activity row", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.flow-activity-spin \{ animation: none; \} \}/);
     expect(css.match(/animation:/g)).toHaveLength(2);
     expect(css.match(/@keyframes/g)).toHaveLength(1);
+  });
+});
+
+describe("flow filter chip", () => {
+  beforeEach(() => clearFlowFilter());
+
+  it("makes the project chip a button named for the project that sets and clears the project half", () => {
+    const onPick = vi.fn();
+    render(
+      <QueryClientProvider client={client()}>
+        <FlowCard card={placed({ project: "p1" })} now={NOW} projects={projects} machines={[studio]} typical={undefined} onPick={onPick} />
+      </QueryClientProvider>,
+    );
+    const chip = screen.getByRole("button", { name: "Filter by beta" });
+    expect(chip.textContent).toBe("BE");
+    expect(chip.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(chip);
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    expect(JSON.parse(localStorage.getItem("foundry.flow.filter") ?? "null")).toEqual({ project: "p1" });
+    fireEvent.click(chip);
+    expect(chip.getAttribute("aria-pressed")).toBe("false");
+    expect(localStorage.getItem("foundry.flow.filter")).toBeNull();
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("switches the project half to the chip's project and keeps the machine half", () => {
+    setFlowFilter({ project: "p0", machine: ME });
+    show(placed({ project: "p1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Filter by beta" }));
+    expect(JSON.parse(localStorage.getItem("foundry.flow.filter") ?? "null")).toEqual({ project: "p1", machine: ME });
+  });
+
+  it("looks the same pressed and unpressed, with a pointer and the board's own focus outline", () => {
+    show(placed({ project: "p0" }));
+    const chip = screen.getByRole("button", { name: "Filter by alpha" });
+    const before = chip.className;
+    for (const c of ["cursor-pointer", "text-(--flow-chip-1)", "bg-(--flow-chip-1-fill)", "px-[5px]", "py-0.5", "text-[10px]"]) expect(before).toContain(c);
+    expect(before).not.toMatch(/(^| )(ring|outline|border|underline)( |$)/);
+    expect(before).not.toMatch(/focus|ring-|outline-/);
+    fireEvent.click(chip);
+    expect(chip.className).toBe(before);
+  });
+
+  it("leaves the chip a plain span in the peek", () => {
+    render(<Head card={placed({ project: "p0" })} projects={projects} peek />);
+    expect(screen.queryByRole("button", { name: "Filter by alpha" })).toBeNull();
+    expect(screen.getByText("AL").tagName).toBe("SPAN");
   });
 });

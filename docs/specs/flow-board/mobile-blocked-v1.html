@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter%3Awght%40100..900&family=JetBrains+Mono%3Awght%40100..800&display=swap"
+      rel="stylesheet"
+    />
+
+    <style>
+      *, ::before, ::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body style="background-color: #0E0F11">
+    <div
+      data-pencil-name="Flow · Mobile, blocked issues (dark)"
+      style="align-items: flex-start; background-color: #0E0F11; box-sizing: border-box; display: flex; flex-direction: column; gap: 0px; height: fit-content; justify-content: flex-start; overflow: hidden; width: 390px"
+    >
+      <div
+        data-pencil-name="Status Bar"
+        style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 62px; justify-content: space-between; padding: 0px 30px; width: 100%"
+      >
+        <div
+          data-pencil-name="12:12 Text"
+          style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 16px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+        >
+          12:12
+        </div>
+        <div
+          data-pencil-name="Status Icons"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: fit-content"
+        >
+          <svg
+            data-pencil-name="signal icon"
+            viewBox="0 0 17 17"
+            preserveAspectRatio="xMidYMid meet"
+            data-icon-name="signal"
+            data-icon-set="lucide"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 17px; overflow: visible; width: 17px"
+          >
+            <path
+              d="M15.419 2.142q-.17 .049-.316 .186-.145 .137-.195 .307-.033 .121-.033 5.865 0 5.744 .033 5.865 .071 .257 .282 .394 .212 .133 .457 .108 .249-.025 .436-.212 .153-.154 .187-.357 .033-.137 .033-5.798 0-5.661-.033-5.798-.034-.203-.187-.357-.121-.137-.307-.187-.187-.05-.357-.016zM11.932 4.98q-.22 .017-.381 .179-.162 .162-.195 .382-.034 .137-.034 4.395 0 4.258 .034 4.362 .033 .22 .186 .357 .241 .237 .561 .212 .323-.025 .51-.299l.033-.033q.054-.067 .071-.237 .016-.203 .033-.971v-7.786l-.05-.116q-.104-.258-.307-.374-.203-.12-.461-.071zM8.313 7.819q-.307 .104-.46 .374l-.05 .104v6.001l.033 .116q.104 .258 .357 .395 .12 .049 .307 .049 .187 0 .307-.049 .253-.137 .357-.395l.033-.116v-6.001l-.049-.104q-.121-.22-.341-.324-.104-.05-.274-.058-.17-.008-.22 .008zM4.794 10.642q-.17 .049-.316 .186-.145 .137-.195 .308-.033 .12-.033 1.626 0 1.503 .033 1.603 .071 .257 .282 .394 .212 .133 .457 .108 .249-.025 .436-.212 .153-.154 .187-.357 .033-.137 .033-1.548 0-1.411-.033-1.548-.034-.203-.187-.357-.121-.137-.307-.187-.187-.05-.357-.016zM1.307 13.48q-.286 .034-.464 .283-.179 .245-.113 .535 .034 .22 .187 .357 .204 .203 .511 .203 .17 0 .29-.049 .253-.121 .345-.357 .095-.241 .037-.486-.058-.249-.282-.39-.22-.145-.511-.096z"
+              fill="#ecedee"
+            />
+          </svg>
+          <svg
+            data-pencil-name="wifi icon"
+            viewBox="0 0 17 17"
+            preserveAspectRatio="xMidYMid meet"
+            data-icon-name="wifi"
+            data-icon-set="lucide"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 17px; overflow: visible; width: 17px"
+          >
+            <path
+              d="M8.039 2.855q-1.917 .071-3.714 .777-1.793 .701-3.254 1.979-.22 .187-.291 .332-.066 .141-.066 .295 0 .307 .212 .511 .211 .203 .535 .186 .154 0 .253-.05 .104-.049 .378-.273 .494-.407 .917-.698 2.021-1.357 4.462-1.602 2.44-.249 4.702 .635 1.461 .594 2.735 1.665 .274 .224 .374 .273 .104 .05 .257 .05 .324 .017 .536-.186 .211-.204 .211-.511 0-.154-.07-.295-.067-.145-.287-.332-1.701-1.481-3.876-2.195-1.511-.511-2.993-.561l-.477-.016q-.116 0-.544 .016zM7.923 6.392q-1.158 .087-2.262 .518-1.104 .432-2.042 1.183-.253 .204-.456 .407-.204 .203-.237 .291-.087 .149-.087 .319 0 .17 .075 .324 .078 .153 .24 .257 .162 .1 .332 .116 .171 .017 .303-.041 .137-.058 .307-.212 1.258-1.174 2.823-1.565 1.564-.39 3.092-.016 1.531 .373 2.706 1.428 .324 .274 .465 .348 .145 .075 .332 .058 .186-.016 .34-.116 .154-.104 .228-.245 .079-.145 .079-.332 0-.191-.079-.332-.074-.145-.473-.494-.398-.348-.793-.606-1.104-.73-2.345-1.05-1.24-.323-2.548-.24zM7.956 9.961q-.664 .087-1.257 .357-.407 .187-.818 .502-.407 .316-.494 .519-.133 .307 0 .598 .137 .286 .461 .39 .357 .099 .714-.224 .834-.764 1.938-.764 1.104 0 1.938 .764 .357 .323 .731 .224 .307-.104 .44-.39 .137-.291 .004-.598-.087-.203-.498-.519-.407-.315-.814-.502-.527-.253-1.158-.345-.626-.095-1.187-.012zM8.38 13.48q-.22 .034-.39 .204-.254 .257-.187 .614 .066 .357 .39 .511 .12 .049 .307 .049 .307 0 .511-.203 .153-.154 .186-.357 .067-.373-.191-.627-.253-.257-.626-.191z"
+              fill="#ecedee"
+            />
+          </svg>
+          <svg
+            data-pencil-name="battery-full icon"
+            viewBox="0 0 17 17"
+            preserveAspectRatio="xMidYMid meet"
+            data-icon-name="battery-full"
+            data-icon-set="lucide"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 17px; overflow: visible; width: 17px"
+          >
+            <path
+              d="M2.399 3.586q-.681 .153-1.133 .656-.448 .502-.536 1.199-.033 .187-.033 3.059 0 2.872 .033 3.059 .034 .373 .204 .714 .187 .394 .535 .685 .349 .286 .793 .423l.187 .066 8.616-.016q.664 0 .768-.034 .593-.17 .992-.568 .402-.403 .573-.996 .033-.104 .033-.577l.016-2.756-.016-2.756q0-.473-.033-.577-.154-.593-.557-.992-.398-.402-.975-.572l-.17-.05h-8.484q-.68 .016-.813 .033zM11.613 5.014q.253 .12 .373 .373l.05 .121v5.984l-.05 .121q-.17 .336-.527 .407-.12 .033-4.37 .033-4.25 0-4.379-.025-.124-.025-.211-.067-.083-.045-.171-.137-.083-.095-.137-.195l-.049-.12v-6.018l.049-.12q.071-.154 .204-.262 .137-.112 .307-.129 .12-.033 4.453-.016h4.337zM4.08 6.392q-.154 .033-.291 .161-.132 .129-.203 .283-.033 .083-.033 .303v1.361 1.361q0 .22 .033 .303 .104 .258 .357 .395 .12 .049 .307 .049 .187 0 .307-.049 .253-.137 .357-.395 .033-.083 .033-.303v-1.361-1.361q0-.22-.033-.303-.104-.241-.344-.366-.237-.128-.49-.078zM6.919 6.392q-.17 .049-.316 .186-.145 .137-.195 .307-.033 .121-.033 1.627 0 1.503 .033 1.603 .071 .257 .282 .394 .212 .133 .457 .108 .249-.025 .436-.212 .153-.154 .187-.357 .033-.137 .033-1.548 0-1.411-.033-1.548-.034-.203-.187-.357-.121-.137-.307-.187-.187-.05-.357-.016zM9.741 6.392q-.137 .033-.266 .137-.124 .099-.186 .22-.058 .12-.075 .386-.017 .261-.017 1.365 0 1.104 .017 1.37 .017 .261 .066 .381 .054 .083 .146 .171 .095 .083 .195 .137 .29 .132 .585 0 .299-.137 .386-.444 .033-.1 .033-1.615 0-1.515-.033-1.615-.071-.219-.241-.348-.17-.129-.39-.145-.137-.017-.22 0zM15.419 6.392q-.17 .049-.316 .186-.145 .137-.195 .307-.033 .121-.033 1.627 0 1.503 .033 1.603 .071 .257 .282 .394 .212 .133 .457 .108 .249-.025 .436-.212 .153-.154 .187-.357 .033-.137 .033-1.548 0-1.411-.033-1.548-.034-.203-.187-.357-.121-.137-.307-.187-.187-.05-.357-.016z"
+              fill="#ecedee"
+            />
+          </svg>
+        </div>
+      </div>
+      <div
+        data-pencil-name="Sheet Bar"
+        style="align-items: center; border-color: #26292E; border-style: solid; border-width: 0px 0px 1px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: 51.5px; justify-content: flex-start; margin: 0px 0px -0.5px 0px; padding: 0px 12px; width: 390px"
+      >
+        <svg
+          data-pencil-name="chevron-left icon"
+          viewBox="0 0 22 22"
+          preserveAspectRatio="xMidYMid meet"
+          data-icon-name="chevron-left"
+          data-icon-set="lucide"
+          xmlns="http://www.w3.org/2000/svg"
+          style="box-sizing: border-box; flex-shrink: 0; height: 22px; overflow: visible; width: 22px"
+        >
+          <path
+            d="M13.508 4.619q-.134 .043-.306 .177-.22 .199-.838 .811l-2.025 2.004q-2.857 2.863-2.927 2.997-.064 .129-.064 .392 0 .263 .075 .408 .08 .14 2.927 2.992 2.852 2.847 2.992 2.927 .145 .075 .387 .075 .241 0 .37-.053 .134-.059 .285-.21 .156-.156 .209-.284 .059-.135 .059-.376 0-.242-.069-.371-.065-.134-2.546-2.621l-2.487-2.487 2.487-2.487q2.481-2.487 2.546-2.616 .069-.134 .069-.376 0-.241-.059-.37-.053-.134-.182-.29-.263-.242-.618-.263-.22 0-.285 .021z"
+            fill="#8b9099"
+          />
+        </svg>
+        <div
+          data-pencil-name="Blocked Text"
+          style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 16px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+        >
+          Blocked
+        </div>
+        <div
+          data-pencil-name="Blocked Count"
+          style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+        >
+          25
+        </div>
+      </div>
+      <div
+        data-pencil-name="Blocked Content"
+        style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 4px 16px 20px 16px; width: 100%"
+      >
+        <div
+          data-pencil-name="Blocker #73"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; padding: 16px 2px 8px 2px; width: 100%"
+        >
+          <div
+            data-pencil-name="Blocker Label"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="AFTER Text"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              AFTER
+            </div>
+            <div
+              data-pencil-name="Blocker #73 Id"
+              style='box-sizing: border-box; color: #ECEDEE; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #73
+            </div>
+          </div>
+          <div
+            data-pencil-name="building · w2 · 31m Text"
+            style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            building
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocked #97"
+          style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 78.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 11px 2px; width: 358px"
+        >
+          <div
+            data-pencil-name="Chip Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 2px 0px 0px 0px; width: 66px"
+          >
+            <div
+              data-pencil-name="Project Chip"
+              style="align-items: flex-start; background-color: #B49CFF26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+            >
+              <div
+                data-pencil-name="RE Text"
+                style='box-sizing: border-box; color: #B49CFF; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                RE
+              </div>
+            </div>
+            <div
+              data-pencil-name="#97 Text"
+              style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #97
+            </div>
+          </div>
+          <div
+            data-pencil-name="Blocked Title Wrap"
+            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start"
+          >
+            <div
+              data-pencil-name="Blocked Title"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 19px; text-align: left; width: 100%"
+            >
+              Remove the leftover subscribed-trial wording from the terms, usage email and analytics
+              docs
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocked #98"
+          style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 59.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 11px 2px; width: 358px"
+        >
+          <div
+            data-pencil-name="Chip Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 2px 0px 0px 0px; width: 66px"
+          >
+            <div
+              data-pencil-name="Project Chip"
+              style="align-items: flex-start; background-color: #B49CFF26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+            >
+              <div
+                data-pencil-name="RE Text"
+                style='box-sizing: border-box; color: #B49CFF; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                RE
+              </div>
+            </div>
+            <div
+              data-pencil-name="#98 Text"
+              style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #98
+            </div>
+          </div>
+          <div
+            data-pencil-name="Blocked Title Wrap"
+            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start"
+          >
+            <div
+              data-pencil-name="Blocked Title"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 19px; text-align: left; width: 100%"
+            >
+              Usage email names the plan a trial converts to
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocker #1652"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; padding: 16px 2px 8px 2px; width: 100%"
+        >
+          <div
+            data-pencil-name="Blocker Label"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="AFTER Text"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              AFTER
+            </div>
+            <div
+              data-pencil-name="Blocker #1652 Id"
+              style='box-sizing: border-box; color: #ECEDEE; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #1652
+            </div>
+          </div>
+          <div
+            data-pencil-name="building · w4 · 1h 12m Text"
+            style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            building
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocked #1653"
+          style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 78.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 11px 2px; width: 358px"
+        >
+          <div
+            data-pencil-name="Chip Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 2px 0px 0px 0px; width: 66px"
+          >
+            <div
+              data-pencil-name="Project Chip"
+              style="align-items: flex-start; background-color: #5B8DEF26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+            >
+              <div
+                data-pencil-name="TS Text"
+                style='box-sizing: border-box; color: #5B8DEF; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                TS
+              </div>
+            </div>
+            <div
+              data-pencil-name="#1653 Text"
+              style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #1653
+            </div>
+          </div>
+          <div
+            data-pencil-name="Blocked Title Wrap"
+            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start"
+          >
+            <div
+              data-pencil-name="Blocked Title"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 19px; text-align: left; width: 100%"
+            >
+              docs/testing.md and the build.yml comments say main requires ci-result and Gitleaks
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocked #1654"
+          style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 40.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 11px 2px; width: 358px"
+        >
+          <div
+            data-pencil-name="Chip Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 2px 0px 0px 0px; width: 66px"
+          >
+            <div
+              data-pencil-name="Project Chip"
+              style="align-items: flex-start; background-color: #5B8DEF26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+            >
+              <div
+                data-pencil-name="TS Text"
+                style='box-sizing: border-box; color: #5B8DEF; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                TS
+              </div>
+            </div>
+            <div
+              data-pencil-name="#1654 Text"
+              style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #1654
+            </div>
+          </div>
+          <div
+            data-pencil-name="Blocked Title Wrap"
+            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start"
+          >
+            <div
+              data-pencil-name="Blocked Title"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 19px; text-align: left; width: 100%"
+            >
+              Branch rules are read from one file
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocker #1623"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; padding: 16px 2px 8px 2px; width: 100%"
+        >
+          <div
+            data-pencil-name="Blocker Label"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="AFTER Text"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              AFTER
+            </div>
+            <div
+              data-pencil-name="Blocker #1623 Id"
+              style='box-sizing: border-box; color: #ECEDEE; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #1623
+            </div>
+          </div>
+          <div
+            data-pencil-name="building · w4 · 48m Text"
+            style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            building
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocked #1624"
+          style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 78.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 11px 2px; width: 358px"
+        >
+          <div
+            data-pencil-name="Chip Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 2px 0px 0px 0px; width: 66px"
+          >
+            <div
+              data-pencil-name="Project Chip"
+              style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+            >
+              <div
+                data-pencil-name="OP Text"
+                style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                OP
+              </div>
+            </div>
+            <div
+              data-pencil-name="#1624 Text"
+              style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #1624
+            </div>
+          </div>
+          <div
+            data-pencil-name="Blocked Title Wrap"
+            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start"
+          >
+            <div
+              data-pencil-name="Blocked Title"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 19px; text-align: left; width: 100%"
+            >
+              Create in Xero makes a missing employee in the organisation their entity pays through
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocked #1625"
+          style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 40.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 11px 2px; width: 358px"
+        >
+          <div
+            data-pencil-name="Chip Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 2px 0px 0px 0px; width: 66px"
+          >
+            <div
+              data-pencil-name="Project Chip"
+              style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+            >
+              <div
+                data-pencil-name="OP Text"
+                style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                OP
+              </div>
+            </div>
+            <div
+              data-pencil-name="#1625 Text"
+              style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #1625
+            </div>
+          </div>
+          <div
+            data-pencil-name="Blocked Title Wrap"
+            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start"
+          >
+            <div
+              data-pencil-name="Blocked Title"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 19px; text-align: left; width: 100%"
+            >
+              Xero sync retries a rejected payslip once
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Blocked #1626"
+          style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: 59.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 11px 2px; width: 358px"
+        >
+          <div
+            data-pencil-name="Chip Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 2px 0px 0px 0px; width: 66px"
+          >
+            <div
+              data-pencil-name="Project Chip"
+              style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+            >
+              <div
+                data-pencil-name="OP Text"
+                style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                OP
+              </div>
+            </div>
+            <div
+              data-pencil-name="#1626 Text"
+              style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              #1626
+            </div>
+          </div>
+          <div
+            data-pencil-name="Blocked Title Wrap"
+            style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 0px; height: fit-content; justify-content: flex-start"
+          >
+            <div
+              data-pencil-name="Blocked Title"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 19px; text-align: left; width: 100%"
+            >
+              Payroll page shows each entity's Xero organisation
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="More Blocked"
+          style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 28.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 14px 2px 0px 2px; width: 358px"
+        >
+          <div
+            data-pencil-name="18 more, behind 9 other issu Text"
+            style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            18 more, behind 9 other issues
+          </div>
+        </div>
+      </div>
+      <div
+        data-pencil-name="Tab Bar"
+        style="align-items: flex-start; background-color: #0E0F11; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 77.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 0px 16px 22px 16px; width: 390px"
+      >
+        <div
+          data-pencil-name="Flow Tab"
+          style="align-items: center; border-color: #ECEDEE; border-style: solid; border-width: 2px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 5px; height: 55px; justify-content: flex-start; margin: -1px 0px 0px 0px; padding: 10px 0px 8px 0px; width: 119.333px"
+        >
+          <div
+            data-pencil-name="Flow Icon Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <svg
+              data-pencil-name="kanban icon"
+              viewBox="0 0 20 20"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="kanban"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 20px; overflow: visible; width: 20px"
+            >
+              <path
+                d="M3.901 1.719q-.341 .122-.503 .483l-.058 .117v5.923q-.02 5.918 .019 6.079 .039 .259 .22 .42 .283 .279 .659 .249 .381-.029 .601-.351l.039-.039q.063-.078 .083-.298 .019-.283 .039-1.323l-.02-10.699-.058-.141q-.064-.118-.195-.235-.127-.122-.259-.171-.127-.053-.298-.053-.171 0-.269 .039zM9.78 1.699q-.361 .122-.542 .44l-.058 .122v7.06l.039 .137q.122 .303 .42 .464 .141 .058 .361 .058 .22 0 .361-.058 .298-.161 .42-.464l.039-.137v-7.06l-.058-.122q-.142-.259-.401-.381-.122-.059-.322-.069-.2-.009-.259 .01zM15.542 1.719q-.142 .063-.273 .185-.127 .117-.191 .235l-.058 .141v15.44l.058 .141q.181 .381 .601 .45 .42 .068 .722-.21 .118-.122 .201-.259l.058-.161v-15.362l-.058-.161q-.142-.278-.42-.42-.122-.058-.313-.058-.19 0-.327 .039z"
+                fill="#ecedee"
+              />
+            </svg>
+          </div>
+          <div
+            data-pencil-name="Flow Text"
+            style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Flow
+          </div>
+        </div>
+        <div
+          data-pencil-name="Machines Tab"
+          style="align-items: center; border-color: #00000000; border-style: solid; border-width: 2px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 5px; height: 55px; justify-content: flex-start; margin: -1px 0px 0px 0px; padding: 10px 0px 8px 0px; width: 119.333px"
+        >
+          <div
+            data-pencil-name="Machines Icon Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <svg
+              data-pencil-name="server icon"
+              viewBox="0 0 20 20"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="server"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 20px; overflow: visible; width: 20px"
+            >
+              <path
+                d="M3.081 .859q-.42 .039-.84 .24-.42 .2-.722 .522-.44 .479-.621 1.157-.039 .181-.058 .464v3.779l.058 .24q.103 .361 .259 .63 .161 .268 .42 .532 .264 .259 .532 .42 .269 .156 .63 .259l.24 .058h14.043l.239-.058q.361-.103 .63-.259 .268-.161 .527-.42 .264-.264 .42-.532 .161-.269 .264-.63l.058-.24v-4.043l-.058-.239q-.181-.659-.62-1.098-.64-.699-1.622-.801-.239-.02-6.879-.02-6.641 0-6.9 .039zM17.002 2.578q.278 .142 .42 .42l.059 .142v3.72l-.04 .122q-.18 .376-.542 .479-.117 .039-6.899 .039-6.782 0-6.899-.039-.362-.103-.542-.479l-.039-.122v-3.72l.058-.142q.161-.356 .542-.459 .122-.039 6.939-.039l6.801 .019zM4.78 4.199q-.361 .122-.542 .44-.058 .122-.058 .341 0 .22 .049 .342 .053 .117 .19 .259 .22 .22 .571 .239 .352 .02 .601-.229 .249-.249 .249-.591 0-.342-.239-.571-.24-.23-.562-.249-.2 0-.259 .019zM3.081 10.859q-.42 .039-.84 .24-.42 .2-.722 .542-.44 .459-.621 1.137-.039 .181-.058 .464v3.78l.058 .239q.103 .361 .259 .63 .161 .268 .42 .532 .264 .259 .532 .42 .269 .156 .63 .259l.24 .058h14.043l.239-.058q.361-.103 .63-.259 .268-.161 .527-.42 .264-.264 .42-.532 .161-.269 .264-.63l.058-.239v-4.043l-.058-.24q-.181-.659-.62-1.118-.64-.679-1.622-.781-.239-.02-6.879-.02-6.641 0-6.9 .039zM17.002 12.578q.278 .142 .42 .42l.059 .142v3.72l-.04 .122q-.18 .376-.542 .479-.117 .039-6.899 .039-6.782 0-6.899-.039-.362-.103-.542-.479l-.039-.122v-3.72l.058-.142q.161-.356 .542-.459 .122-.039 6.939-.039l6.801 .02zM4.78 14.199q-.361 .122-.542 .44-.058 .122-.058 .341 0 .22 .049 .342 .053 .117 .19 .259 .22 .22 .571 .239 .352 .02 .601-.229 .249-.249 .249-.591 0-.342-.239-.571-.24-.23-.562-.249-.2 0-.259 .019z"
+                fill="#5d626b"
+              />
+            </svg>
+          </div>
+          <div
+            data-pencil-name="Machines Text"
+            style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Machines
+          </div>
+        </div>
+        <div
+          data-pencil-name="Settings Tab"
+          style="align-items: center; border-color: #00000000; border-style: solid; border-width: 2px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 5px; height: 55px; justify-content: flex-start; margin: -1px 0px 0px 0px; padding: 10px 0px 8px 0px; width: 119.333px"
+        >
+          <div
+            data-pencil-name="Settings Icon Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <svg
+              data-pencil-name="sliders-horizontal icon"
+              viewBox="0 0 20 20"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="sliders-horizontal"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 20px; overflow: visible; width: 20px"
+            >
+              <path
+                d="M11.401 1.719q-.341 .122-.503 .483-.039 .078-.058 .317l-.02 1.563q0 1.738 .02 1.88 .078 .356 .356 .547 .284 .19 .625 .132 .137-.02 .235-.069 .102-.053 .2-.161 .102-.112 .151-.22 .054-.112 .064-.2 .01-.093 .029-.469v-.522l5.22-.02 .141-.058q.381-.181 .459-.601 .079-.42-.219-.722-.201-.201-.479-.24-.161-.039-2.641-.039h-2.481v-.522q-.019-.376-.029-.464-.01-.093-.064-.2-.049-.113-.18-.23-.127-.122-.259-.171-.127-.053-.298-.053-.171 0-.269 .039zM2.358 3.359q-.258 .039-.459 .24-.297 .302-.219 .722 .078 .42 .459 .601l.141 .058h6.26l.142-.058q.117-.064 .224-.161 .113-.103 .161-.2 .054-.103 .074-.259 .058-.283-.074-.523-.127-.239-.405-.381l-.141-.058h-3.023q-3.018-.02-3.14 .019zM6.46 7.52q-.2 .058-.371 .229-.171 .171-.22 .352-.049 .18-.049 .639v.44h-3.559l-.122 .078q-.259 .141-.401 .381-.058 .122-.058 .361 0 .239 .058 .352 .064 .107 .181 .229 .122 .117 .22 .181l.122 .058h3.559v.44q0 .459 .049 .639 .049 .181 .21 .342 .283 .279 .659 .249 .381-.029 .601-.351l.019-.02q.083-.098 .103-.215 .02-.122 .039-.503v-2.783q-.019-.4-.039-.517-.02-.122-.103-.22v-.02q-.136-.2-.4-.298-.259-.102-.498-.043zM9.78 9.199q-.161 .039-.312 .171-.147 .132-.22 .264-.068 .127-.068 .366 0 .239 .058 .352 .064 .107 .181 .229 .122 .117 .22 .181l.122 .058h7.978l.122-.058q.098-.064 .215-.181 .122-.122 .181-.229 .063-.113 .063-.352 0-.239-.058-.361-.142-.24-.401-.381l-.122-.078h-3.96q-3.94 0-3.999 .019zM13.179 13.359q-.181 .02-.352 .152-.166 .127-.249 .307l-.058 .142v3.76l.058 .141q.181 .381 .601 .45 .42 .068 .722-.21 .118-.122 .201-.259 .039-.122 .048-.21 .01-.093 .03-.454v-.498l3.501-.02 .161-.058q.298-.162 .415-.459 .122-.303 .01-.601-.108-.303-.406-.464l-.141-.058-3.54-.02v-.42q0-.42-.039-.561-.059-.337-.332-.528-.269-.19-.63-.132zM2.3 15.02q-.181 .039-.342 .19-.156 .151-.239 .332-.098 .298 .019 .61 .122 .308 .42 .45l.161 .058h7.862l.161-.058q.298-.162 .415-.459 .122-.303 .01-.601-.108-.303-.406-.464l-.141-.058-3.902-.02q-3.896 0-4.018 .02z"
+                fill="#5d626b"
+              />
+            </svg>
+          </div>
+          <div
+            data-pencil-name="Settings Text"
+            style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Settings
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

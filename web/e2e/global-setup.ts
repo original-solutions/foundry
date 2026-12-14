@@ -37,11 +37,19 @@ async function until<T>(what: string, check: () => Promise<T | undefined | false
   }
 }
 
+const sessionVars = ["FOUNDRY_GIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "GIT_ALLOW_PROTOCOL", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"];
+
+function withoutSessionVars(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of sessionVars) delete env[name];
+  return env;
+}
+
 function git(cwd: string, ...args: string[]) {
   execFileSync(
     "git",
     ["-c", "user.name=Foundry E2E", "-c", "user.email=e2e@foundry.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args],
-    { cwd, stdio: "pipe" },
+    { cwd, stdio: "pipe", env: withoutSessionVars() },
   );
 }
 
@@ -105,7 +113,7 @@ export default async function globalSetup() {
     chmodSync(tailscale, 0o755);
 
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...withoutSessionVars(),
       FOUNDRY_HOME: data,
       FOUNDRY_PORT: String(apiPort),
       FOUNDRY_SECRETS: "file",
@@ -155,7 +163,7 @@ export default async function globalSetup() {
     const uiPort = await freePort();
     const preview = spawn(path.join(web, "node_modules/.bin/vite"), ["preview", "--port", String(uiPort), "--strictPort"], {
       cwd: web,
-      env: { ...process.env, FOUNDRY_API: `http://127.0.0.1:${apiPort}` },
+      env: { ...withoutSessionVars(), FOUNDRY_API: `http://127.0.0.1:${apiPort}` },
       stdio: "ignore",
     });
     children.push(preview);

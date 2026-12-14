@@ -1,5 +1,15 @@
 {
   "now": 1794457080000,
+  "signIn": {
+    "machine": "0edfa7fb-45b4-5b5e-b820-dea9bd924f00",
+    "sign_in": "7c3f0a52-6b1e-5d84-9f2a-3e8c1d4b6a90",
+    "terminal": "b2d94e17-0c6a-5f38-8e1b-4a7d2c9f5e63",
+    "bytes": "Opening the browser to sign in to Claude.\r\nLogin successful.\r\n",
+    "duplicate": {
+      "state": "duplicate",
+      "email": "alex@acme.dev"
+    }
+  },
   "snapshot": {
     "type": "state",
     "protocol": 24,
@@ -283,6 +293,17 @@
       "unpushed": 0,
       "pr": null,
       "unreachable": false
+    },
+    "POST /api/machines/0edfa7fb-45b4-5b5e-b820-dea9bd924f00/accounts/sign-in": {
+      "sign_in": "7c3f0a52-6b1e-5d84-9f2a-3e8c1d4b6a90",
+      "terminal": "b2d94e17-0c6a-5f38-8e1b-4a7d2c9f5e63"
+    },
+    "POST /api/machines/0edfa7fb-45b4-5b5e-b820-dea9bd924f00/accounts/sign-in/7c3f0a52-6b1e-5d84-9f2a-3e8c1d4b6a90": {
+      "state": "signed_in",
+      "email": "alex@acme.dev",
+      "plan": {
+        "subscription": "max"
+      }
     }
   }
 }

@@ -1,4 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
+import { useContext } from "react";
+import { clearFlowFilter, filterOn, toggleMachine, toggleProject, useFlowFilter } from "./flow/filter";
+import { FleetViewContext } from "./FleetView";
 import { BoardIcon, MachinesIcon } from "./icons";
 import { SparkIcon } from "./FirstPrompt";
 import type { Command } from "./jump";
@@ -58,6 +61,39 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
     },
   ];
   const needs = next ? next.others : 0;
+  const fleet = useContext(FleetViewContext);
+  const filter = useFlowFilter();
+  const filtering = (half: "project" | "machine", id: string, name: string, about: string): Command => ({
+    key: `filter-${half}-${id}`,
+    title: `Filter Flow: ${name}`,
+    group: "Do",
+    about,
+    also: "filter flow show only",
+    hint: filter[half] === id ? "On" : undefined,
+    icon: <BoardIcon />,
+    run: () => {
+      if (half === "project") toggleProject(id);
+      else toggleMachine(id);
+      void navigate({ to: "/" });
+    },
+  });
+  const filters: Command[] = [
+    ...(fleet?.state.settings.projects ?? []).map((project) => filtering("project", project.id, project.name, `Show only ${project.name}'s cards on Flow, or every project's again.`)),
+    ...(fleet?.machines ?? []).map((machine) => filtering("machine", machine.id, machine.name, `Show only the cards on ${machine.name} on Flow, or every machine's again.`)),
+    ...(filterOn(filter)
+      ? [
+          {
+            key: "filter-clear",
+            title: "Clear Flow filter",
+            group: "Do" as const,
+            about: "Show every card on Flow again.",
+            also: "filter flow show all",
+            icon: <BoardIcon />,
+            run: clearFlowFilter,
+          },
+        ]
+      : []),
+  ];
   const actions: Command[] = [
     {
       key: "new-task",
@@ -115,6 +151,7 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
       icon: <KeyIcon />,
       run: onKeys,
     },
+    ...filters,
   ];
   const pages: Command[] = categories.map(({ category, label }) => ({
     key: `settings-${category}`,

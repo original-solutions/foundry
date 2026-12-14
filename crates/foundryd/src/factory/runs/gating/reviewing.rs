@@ -1,6 +1,7 @@
 use super::{
     ARCHIVE_TRIES, Archive, GATE_CUT_OFF, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log,
-    Mode, Req, ReqKind, end_call, end_session_in, end_surfacing_refusal_in, live, session_shown,
+    Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
+    session_shown,
 };
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
@@ -76,6 +77,27 @@ fn spent_as(stuck: gate_spend::Stuck) -> Stuck {
         gate_spend::Stuck::ReviewNoProgress => Stuck::NoProgress,
         _ => Stuck::RoundsSpent,
     }
+}
+
+fn unshown_pass(log: &Log, round: &SavedRound) -> bool {
+    round.saved.status == "done"
+        && round.saved.score == "5"
+        && !log.review_passed.contains(&round.k)
+}
+
+fn may_name<'a>(log: &'a Log, req: &Req) -> Vec<Option<&'a Saved>> {
+    let mut states = Vec::new();
+    for round in log.saved.iter().rev() {
+        if round.k == req.k {
+            break;
+        }
+        states.push(Some(&round.saved));
+        if !unshown_pass(log, round) {
+            return states;
+        }
+    }
+    states.push(None);
+    states
 }
 
 fn summary(saved: &Saved, findings: &[String]) -> String {
@@ -649,20 +671,28 @@ impl Gate<'_, '_> {
             .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
-        let round = review::Round {
-            gated: &req.sha,
-            head: &req.sha,
-            state_must_name: last,
-            arbiter_settled: super::super::ruling::arbiter_settled(
-                &self.ctx.ledger.read(self.run)?,
-                req.k,
-            ),
-        };
+        let arbiter_settled =
+            super::super::ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
         let file = review::parse(text.as_bytes());
-        let outcome = review::verdict(text.as_bytes(), &round).filter(|_| {
-            file.as_ref()
-                .is_some_and(|file| file.exit == i64::from(code))
-        });
+        let outcome = may_name(&log, &req)
+            .into_iter()
+            .map(|state_must_name| {
+                review::verdict(
+                    text.as_bytes(),
+                    &review::Round {
+                        gated: &req.sha,
+                        head: &req.sha,
+                        state_must_name,
+                        arbiter_settled,
+                    },
+                )
+            })
+            .find(|outcome| *outcome != Some(Outcome::StateChanged))
+            .unwrap_or(Some(Outcome::StateChanged))
+            .filter(|_| {
+                file.as_ref()
+                    .is_some_and(|file| file.exit == i64::from(code))
+            });
         let findings = file.as_ref().map_or(&[][..], |file| &file.findings[..]);
         let stale = file
             .as_ref()
@@ -685,7 +715,9 @@ impl Gate<'_, '_> {
                     if saved.status == "open"
                         && saved.head.eq_ignore_ascii_case(&req.sha)
                         && !log.saved.iter().any(|round| {
-                            round.k != req.k && round.saved.head.eq_ignore_ascii_case(&req.sha)
+                            round.k != req.k
+                                && round.saved.head.eq_ignore_ascii_case(&req.sha)
+                                && !unshown_pass(&log, round)
                         }) =>
                 {
                     Outcome::Findings {
@@ -699,12 +731,12 @@ impl Gate<'_, '_> {
         });
         match outcome {
             Some(Outcome::Pass(saved)) => {
+                self.save_round(&log, &req, &saved)?;
                 if !log.review_passed.contains(&req.k)
                     && let Some(step) = self.unposted_pass(&log, &req)?
                 {
                     return Ok(step);
                 }
-                self.save_round(&log, &req, &saved)?;
                 if !log.review_passed.contains(&req.k) {
                     self.write(
                         &Step::ReviewPassed { k: req.k },

@@ -5,6 +5,7 @@ import type { MachineView } from "../fleet";
 import type { PoolMode } from "../generated/wire";
 import { claimsPaused, poolState, poolSuffix, poolWords } from "../SettingsFactoryStatus";
 import { slotCounts } from "../slots";
+import { toggleMachine, useFlowFilter } from "./filter";
 
 export const stripLabel = (name: string): string => name.split("-").filter((part) => part !== "foundry")[0] ?? name;
 
@@ -40,6 +41,16 @@ function Bars({ n }: { n: number }) {
   );
 }
 
+function Meter({ taken, max }: { taken: number; max: number }) {
+  return (
+    <span data-slot-meter aria-hidden className="flex flex-1 items-center gap-0.5 md:hidden">
+      {Array.from({ length: max }, (_, i) => (
+        <span key={i} className={`h-2.5 flex-1 rounded-[1px] ${i < taken ? "bg-(--flow-accent)" : "bg-(--flow-raised)"}`} />
+      ))}
+    </span>
+  );
+}
+
 const bars = (n: number) => (n > 0 ? <Bars n={n} /> : null);
 
 export function SlotsStrip({
@@ -64,24 +75,34 @@ export function SlotsStrip({
   const taken = slotCounts(statuses).runs;
   const qualifier = [...readyParts(statuses), ...pauseParts(settings, paused), ...poolParts(statuses, pool)].join(" · ");
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
+  const chosen = useFlowFilter().machine;
   return (
-    <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-[13.5px] font-flow leading-[normal]">
-      <div className="flex items-center gap-3">
+    <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-[13.5px] font-flow leading-[normal] max-md:min-h-0 max-md:flex-nowrap max-md:px-4 max-md:py-[11px]">
+      <div className="flex items-center gap-3 max-md:flex-1 max-md:gap-2.5">
         <span className={`font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
-        <span className={`font-flow-mono text-xl leading-5 font-medium ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
+        <span className={`font-flow-mono text-xl leading-5 font-medium max-md:text-[15px] max-md:leading-[normal] ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
           {max === undefined ? `${taken}` : `${taken}/${max}`}
         </span>
-        {qualifier && <span className="text-xs leading-[normal] text-(--flow-dim)">{qualifier}</span>}
+        {qualifier && <span className="text-xs leading-[normal] text-(--flow-dim) max-md:hidden">{qualifier}</span>}
+        {max !== undefined && <Meter taken={taken} max={max} />}
       </div>
-      <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5">
+      <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5 max-md:hidden">
         {machines.map((m) => {
           const off = m.status === "offline";
           const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || m.limits?.max_sessions === 0);
           return (
             <li key={m.id} className="flex items-center gap-1.25" title={m.name}>
-              <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{stripLabel(m.name)}</span>
-              {bars(holding.filter((run) => run.machine === m.id && !run.host).length)}
-              {(off || stopped) && <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
+              <button
+                type="button"
+                aria-label={`Filter by ${m.name}`}
+                aria-pressed={chosen === m.id}
+                onClick={() => toggleMachine(m.id)}
+                className="flex cursor-pointer items-center gap-1.25"
+              >
+                <span className={`font-flow-mono text-[10px] ${chosen === m.id ? "text-(--flow-text)" : "text-(--flow-dim)"}`}>{stripLabel(m.name)}</span>
+                {bars(holding.filter((run) => run.machine === m.id && !run.host).length)}
+                {(off || stopped) && <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
+              </button>
             </li>
           );
         })}

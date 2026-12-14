@@ -221,6 +221,8 @@ body {
   --set-accent-text: var(--flow-accent);
   --set-accent-wash: var(--flow-accent-wash);
   --set-on-accent: var(--flow-on-accent);
+  --set-scrim: #00000070;
+  --set-shadow: var(--flow-shadow);
 }
 
 :root[data-theme="light"] {
@@ -238,4 +240,6 @@ body {
   --set-accent-text: #5C8A0C;
   --set-accent-wash: #9DD12A14;
   --set-on-accent: #0E0F11;
+  --set-scrim: #0E0F1129;
+  --set-shadow: #0E0F1126;
 }

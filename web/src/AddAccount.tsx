@@ -1,0 +1,219 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Dialog } from "radix-ui";
+import { useState, type ReactNode } from "react";
+import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
+import { ApiError } from "./api";
+import { planName, signInOutcome, startSignIn, type SignInOutcome, type SignInStarted } from "./accounts";
+import type { MachineView } from "./fleet";
+import { TerminalPane } from "./TerminalPane";
+
+export interface AddAccountOpen {
+  selected?: string;
+  held?: string[];
+}
+
+const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
+const scrim = "absolute inset-0 z-50 bg-(--set-scrim)";
+const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
+const card = `absolute top-[max(16px,calc(50vh-220px))] left-1/2 z-50 flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
+const buttonText = "text-[12px] font-semibold whitespace-nowrap";
+const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
+const plainButton = `flex h-[30px] shrink-0 items-center rounded-md px-3 text-(--set-text) ${outlined} ${buttonText}`;
+
+function Head() {
+  return (
+    <div className="flex w-full shrink-0 items-center px-5 pt-[18px]">
+      <Dialog.Title className="flex-1 text-[15px] font-semibold text-(--set-text)">Add Claude account</Dialog.Title>
+      <Dialog.Close aria-label="Close" className="flex">
+        <XIcon className="text-(--set-dim)" />
+      </Dialog.Close>
+    </div>
+  );
+}
+
+function Footer({ children }: { children: ReactNode }) {
+  return <div className="mt-[-0.5px] box-content flex h-[53.5px] w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">{children}</div>;
+}
+
+function Done() {
+  return (
+    <Dialog.Close className={accentButton}>Done</Dialog.Close>
+  );
+}
+
+function Status({ online }: { online: boolean }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5">
+      <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${online ? "bg-(--set-ok)" : "bg-(--set-dim)"}`} />
+      <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{online ? "online" : "Offline"}</span>
+    </span>
+  );
+}
+
+function MachineRow({ machine, checked, held, last, onPick }: { machine: MachineView; checked: boolean; held: boolean; last: boolean; onPick: () => void }) {
+  const online = machine.status === "online";
+  const shape = last ? "w-full" : "mb-[-0.5px] box-content h-[38.5px] w-full border-b border-(--set-border)";
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      aria-label={machine.name}
+      disabled={!online || held}
+      onClick={onPick}
+      className={`flex shrink-0 items-center gap-2.5 px-3 py-[11px] text-left disabled:cursor-not-allowed disabled:opacity-50 ${shape} ${checked ? "bg-(--set-raised)" : ""}`}
+    >
+      <span
+        aria-hidden="true"
+        className={`size-3.5 shrink-0 rounded-[7px] outline-solid ${checked ? "outline-4 outline-offset-[-2px] outline-(--set-accent)" : "outline-1 outline-offset-[-0.5px] outline-(--set-dim)"}`}
+      />
+      <span className="flex-1 font-flow-mono text-[13px] text-(--set-text)">{machine.name}</span>
+      <Status online={online} />
+    </button>
+  );
+}
+
+function Pick({ open, machines, onStarted }: { open: AddAccountOpen; machines: MachineView[]; onStarted: (machine: string, started: SignInStarted) => void }) {
+  const held = new Set(open.held ?? []);
+  const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && machines.some((m) => m.id === id && m.status === "online");
+  const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : undefined));
+  const start = useMutation({
+    mutationFn: (machine: string) => startSignIn(machine),
+    onSuccess: (started, machine) => onStarted(machine, started),
+  });
+  return (
+    <Dialog.Content data-testid="add-claude-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`}>
+      <Head />
+      <div className="flex w-full shrink-0 flex-col items-start gap-4 px-5 pt-2.5 pb-5">
+        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">
+          Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.
+        </p>
+        <div role="radiogroup" aria-label="Machine" className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
+          {machines.map((m, at) => (
+            <MachineRow key={m.id} machine={m} checked={m.id === selected} held={held.has(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
+          ))}
+        </div>
+        {start.error && (
+          <p role="alert" className="text-[12px] text-(--set-err)">
+            {start.error.message}
+          </p>
+        )}
+      </div>
+      <Footer>
+        <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
+        <button type="button" disabled={!choosable(selected) || start.isPending} onClick={() => selected !== undefined && choosable(selected) && start.mutate(selected)} className={accentButton}>
+          Open sign-in terminal
+        </button>
+      </Footer>
+    </Dialog.Content>
+  );
+}
+
+interface Running {
+  machine: string;
+  sign_in: string;
+  terminal: string;
+}
+
+function Result({ testId, ok, children }: { testId: string; ok: boolean; children: ReactNode }) {
+  return (
+    <Dialog.Content data-testid={testId} aria-describedby={undefined} className={`${card} w-[420px]`}>
+      <Head />
+      <div className="flex w-full shrink-0 items-start gap-2.5 px-5 pt-3 pb-5">
+        {ok ? <CheckCircleIcon className="text-(--set-ok)" /> : <AlertCircleIcon className="text-(--set-err)" />}
+        <p className="flex-1 text-[13px] leading-[19px] text-(--set-text)">{children}</p>
+      </div>
+      <Footer>
+        <Done />
+      </Footer>
+    </Dialog.Content>
+  );
+}
+
+function outcomeShown(outcome: SignInOutcome, name: string) {
+  switch (outcome.state) {
+    case "signed_in":
+      return (
+        <Result testId="signed-in-modal" ok>
+          {`Signed in as ${outcome.email}${outcome.plan ? ` (${planName(outcome.plan)})` : ""} on ${name}.`}
+        </Result>
+      );
+    case "duplicate":
+      return <Result testId="already-signed-in-modal" ok={false}>{`${outcome.email} is already signed in on ${name}. The new sign-in was discarded.`}</Result>;
+    case "failed":
+      return <Result testId="sign-in-failed-modal" ok={false}>{outcome.reason}</Result>;
+    case "pending":
+      return undefined;
+  }
+}
+
+const settled = (outcome: SignInOutcome | undefined) => outcome !== undefined && outcome.state !== "pending";
+
+const linkDownFor = 30000;
+const linkDown = (error: Error) => !(error instanceof ApiError) || error.status === 502 || error.status === 503 || error.status === 504;
+
+function failedAfter(state: { status: string; error: Error | null; errorUpdatedAt: number }, endedAt: number | undefined) {
+  if (state.status !== "error" || state.error === null || endedAt === undefined || state.errorUpdatedAt < endedAt) return undefined;
+  return !linkDown(state.error) || state.errorUpdatedAt - endedAt >= linkDownFor ? state.error : undefined;
+}
+
+function Signing({ running, name, here }: { running: Running; name: string; here?: string }) {
+  const [endedAt, setEndedAt] = useState<number>();
+  const ended = endedAt !== undefined;
+  const outcome = useQuery({
+    queryKey: ["sign-in", running.machine, running.sign_in],
+    queryFn: () => signInOutcome(running.machine, running.sign_in),
+    retry: 2,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: (query) => (settled(query.state.data) || failedAfter(query.state, endedAt) ? false : 1000),
+  });
+  const shown = outcome.data && outcomeShown(outcome.data, name);
+  if (shown) return shown;
+  const failed = failedAfter(outcome, endedAt);
+  if (failed) return <Result testId="sign-in-failed-modal" ok={false}>{failed.message}</Result>;
+  const ending = () => {
+    setEndedAt(Date.now());
+    void outcome.refetch();
+  };
+  return (
+    <Dialog.Content
+      data-testid="sign-in-terminal-modal"
+      aria-describedby={undefined}
+      onEscapeKeyDown={(event) => event.preventDefault()}
+      onInteractOutside={(event) => event.preventDefault()}
+      className={`${card} w-[720px]`}
+    >
+      <Head />
+      <div className="flex w-full shrink-0 flex-col items-start gap-3 px-5 pt-2.5 pb-5">
+        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{ended ? `Checking the sign-in on ${name}.` : `Signing in on ${name}. Finish the sign-in in your browser.`}</p>
+        <div className={`h-[360px] w-full overflow-hidden rounded-lg bg-(--set-bg) ${outlined}`}>
+          <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} onEnded={ending} />
+        </div>
+      </div>
+    </Dialog.Content>
+  );
+}
+
+export function AddClaudeAccount({ open, onClose, machines, here }: { open: AddAccountOpen | undefined; onClose: () => void; machines: MachineView[]; here?: string }) {
+  const [running, setRunning] = useState<Running>();
+  const close = () => {
+    setRunning(undefined);
+    onClose();
+  };
+  const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
+  return (
+    <Dialog.Root open={open !== undefined} onOpenChange={(next) => !next && close()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={scrim} />
+        {open !== undefined &&
+          (running ? (
+            <Signing key={running.sign_in} running={running} name={nameOf(running.machine)} here={here} />
+          ) : (
+            <Pick open={open} machines={machines} onStarted={(machine, started) => setRunning({ machine, ...started })} />
+          ))}
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

@@ -23,18 +23,18 @@
 //!   secret or a default login there ([`super::machine_settings`]), and goes only on a link that
 //!   speaks [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE) or
 //!   later. Their body is read up to [`SETTINGS_BODY_LIMIT`] bytes, a longer one `413`.
-//! - `POST /api/machines/{id}/usage` for another machine: it answers from the utilisation history
-//!   that machine keeps ([`super::machine_usage`]). An owner on a build from before it was carried
-//!   answers it `400`, as it answers any route it does not carry, and that answer comes back
-//!   unchanged.
+//! - `POST /api/machines/{id}/accounts/sign-in` and `.../sign-in/{sign_in}` for another machine: a
+//!   Claude sign-in there and how it ended ([`super::accounts`]), only on a link that speaks
+//!   [`ACCOUNTS_SINCE`](foundry_proto::messages::ACCOUNTS_SINCE) or later.
+//! - `POST /api/machines/{id}/usage` for another machine: its utilisation history
+//!   ([`super::machine_usage`]). An owner too old to carry it answers `400`, passed back as is.
 //!
-//! Each goes to its owner over [`Peers::call`](crate::sync::Peers::call), its body passed as
-//! bytes, and the owner's status and body come back unchanged. A call for a machine not in the
-//! machine list, offline, whose link is down, or that runs an older Foundry is `503` and names
-//! the cause, and was never sent. One whose link went down after it was sent may have run there,
-//! and is `504`. A request marked [`CARRIED`] arrived from another
-//! machine: it runs here, where a handler refuses anything this machine does not own, and is
-//! never carried on. Every other request, and one that names nothing elsewhere, runs here.
+//! Each goes to its owner over [`Peers::call`](crate::sync::Peers::call), its body as bytes, and
+//! the owner's status and body come back unchanged. A call for a machine that is unlisted, offline,
+//! unlinked or on an older Foundry is `503`, names the cause and was never sent; one whose link
+//! went down after it was sent may have run there, and is `504`. A request marked [`CARRIED`] came
+//! from another machine: it runs here, where a handler refuses what this machine does not own, and
+//! is never carried on. Any other request runs here.
 //!
 //! Six Factory view routes are taken from a peer too, and carried by their own handlers, never
 //! by this layer ([`super::factory::view_router`], [`super::attention`], [`super::projects`]):
@@ -222,7 +222,9 @@ fn target(path: &str) -> Option<Target> {
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "usage"]
-        | ["machines", id, "github", "default"] => {
+        | ["machines", id, "github", "default"]
+        | ["machines", id, "accounts", "sign-in"]
+        | ["machines", id, "accounts", "sign-in", _] => {
             Some(Target::Machine(MachineId(id.parse().ok()?)))
         }
         ["factory", "workspaces"] => Some(Target::Worker(Worker::Create)),
@@ -915,6 +917,33 @@ mod tests {
             assert!(worker(&path).is_none());
             assert!(!carries("/api/sessions/not-an-id/unsettle"));
             assert!(!carries(&format!("/api/sessions/{id}/unsettle/more")));
+        }
+    }
+
+    mod account_sign_in {
+        use super::*;
+
+        #[test]
+        fn a_machines_sign_in_and_its_outcome_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            let sign_in = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/accounts/sign-in"),
+                format!("/api/machines/{id}/accounts/sign-in/{sign_in}"),
+            ] {
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+            }
+            for other in [
+                "/api/machines/not-an-id/accounts/sign-in".to_owned(),
+                format!("/api/machines/{id}/accounts"),
+                format!("/api/machines/{id}/accounts/sign-in/{sign_in}/more"),
+                "/api/machines/accounts/sign-in".to_owned(),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
         }
     }
 

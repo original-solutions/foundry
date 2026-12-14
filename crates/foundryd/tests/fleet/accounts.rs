@@ -1,0 +1,423 @@
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use foundry_proto::factory::{AccountRecord, IdentityKey, Provider};
+use foundry_proto::ids::MachineId;
+use foundry_proto::messages::{ACCOUNTS_SINCE, PeerMessage};
+use foundry_proto::settings::Machine;
+use foundryd::accounts::SignIns;
+use foundryd::api::{self, Api};
+use foundryd::coordinator::Coordinator;
+use foundryd::sessions::{self, Sessions};
+use foundryd::store::Store;
+use foundryd::sync::{Conn, Dialer, Peers};
+use foundryd::terminals::Terminals;
+use foundryd::workspaces::Workspaces;
+use futures::future::BoxFuture;
+use serde_json::Value;
+use tempfile::TempDir;
+use tokio::task::JoinHandle;
+
+use crate::*;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+const TOKEN: &str = "sk-ant-oat01-FleetSignInFixture0123456789abcdefABCDEF";
+
+fn holder() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let path = exe
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("foundry-holder");
+    assert!(
+        path.exists(),
+        "{} is not built: run `cargo test --workspace`",
+        path.display()
+    );
+    path
+}
+
+fn status(email: &str) -> String {
+    serde_json::json!({
+        "loggedIn": true,
+        "authMethod": "claude.ai",
+        "apiProvider": "firstParty",
+        "email": email,
+        "orgId": "ORG",
+        "orgName": "Org",
+        "subscriptionType": "max",
+        "planTier": "default_claude_max_5x",
+        "accessToken": TOKEN,
+    })
+    .to_string()
+}
+
+struct Served {
+    addr: SocketAddr,
+    data: TempDir,
+    server: JoinHandle<()>,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        use std::io::Write as _;
+        self.server.abort();
+        let Ok(entries) = std::fs::read_dir(self.data.path().join("terminals").join("held")) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
+                let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
+            }
+        }
+    }
+}
+
+impl Served {
+    async fn of(daemon: &Daemon, email: &str) -> Self {
+        Self::over(
+            daemon.id,
+            daemon.store.clone(),
+            daemon.peers.clone(),
+            daemon.coordinator(),
+            email,
+        )
+        .await
+    }
+
+    async fn over(
+        me: MachineId,
+        store: Arc<Mutex<Store>>,
+        peers: Peers,
+        coordinator: Arc<Coordinator>,
+        email: &str,
+    ) -> Self {
+        let data = tempfile::Builder::new()
+            .prefix("fs")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let bin = data.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("answer"), status(email)).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\n\
+             here=$(dirname \"$0\")\n\
+             case \"$1 $2\" in\n\
+             \"auth login\")\n\
+               cp \"$here/answer\" \"$CLAUDE_CONFIG_DIR/status.json\"\n\
+               printf 'signed in\\n'\n\
+               exit 0 ;;\n\
+             \"auth status\")\n\
+               if [ -f \"$CLAUDE_CONFIG_DIR/status.json\" ]; then cat \"$CLAUDE_CONFIG_DIR/status.json\"; exit 0; fi\n\
+               printf '{\"loggedIn\": false}'\n\
+               exit 1 ;;\n\
+             esac\n\
+             exit 2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder()));
+        let workspaces = Arc::new(Workspaces::new(
+            me,
+            store.clone(),
+            data.path(),
+            terminals.clone(),
+        ));
+        let sessions = Arc::new(Sessions::new(
+            me,
+            store.clone(),
+            terminals.clone(),
+            data.path(),
+            sessions::Config {
+                claude: vec!["false".into()],
+                claude_json: data.path().join(".claude.json"),
+                hook_port: 9,
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+            },
+        ));
+        let sign_ins = SignIns::new(
+            me,
+            &data.path().join("home"),
+            vec![claude.display().to_string()],
+            store.clone(),
+            terminals.clone(),
+            coordinator,
+        );
+        let api = Api::new(
+            store,
+            peers.clone(),
+            terminals,
+            workspaces,
+            sessions,
+            Vec::new(),
+        );
+        let app = api::accounts::sign_in_router(api, sign_ins);
+        let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        peers.serve_calls(addr, foundryd::api::carries);
+        Self { addr, data, server }
+    }
+
+    fn accounts(&self) -> PathBuf {
+        self.data.path().join("home").join("accounts")
+    }
+
+    async fn post(&self, path: &str, body: &str) -> (u16, String) {
+        let url = format!("http://{}{path}", self.addr);
+        let body = body.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(WAIT))
+                .build()
+                .into();
+            let mut answer = agent
+                .post(url)
+                .header("content-type", "application/json")
+                .send(body.as_bytes())
+                .unwrap();
+            let text = answer.body_mut().read_to_string().unwrap();
+            (answer.status().as_u16(), text)
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn sign_in(&self, machine: MachineId) -> (String, String) {
+        let (status, text) = self
+            .post(
+                &format!("/api/machines/{machine}/accounts/sign-in"),
+                r#"{"provider":"claude"}"#,
+            )
+            .await;
+        assert_eq!(status, 200, "{text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        let keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["sign_in", "terminal"], "{text}");
+        (
+            answer["sign_in"].as_str().unwrap().to_owned(),
+            answer["terminal"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    async fn ended(&self, machine: MachineId, sign_in: &str) -> Value {
+        let path = format!("/api/machines/{machine}/accounts/sign-in/{sign_in}");
+        let started = tokio::time::Instant::now();
+        loop {
+            let (status, text) = self.post(&path, "").await;
+            assert_eq!(status, 200, "{text}");
+            let answer: Value = serde_json::from_str(&text).unwrap();
+            if answer["state"] != "pending" {
+                return answer;
+            }
+            assert!(started.elapsed() < WAIT, "the sign-in is still pending");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+fn accounts_held(daemon: &Daemon) -> Vec<AccountRecord> {
+    lock(&daemon.store).accounts().unwrap()
+}
+
+fn order(daemon: &Daemon) -> Vec<IdentityKey> {
+    daemon
+        .settings()
+        .accounts
+        .providers
+        .get(&Provider::Claude)
+        .map(|held| held.order.clone())
+        .unwrap_or_default()
+}
+
+fn signed_in(email: &str) -> Value {
+    serde_json::json!({
+        "state": "signed_in",
+        "email": email,
+        "plan": { "subscription": "max", "tier": "default_claude_max_5x" },
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_on_the_machine_serving_the_call_ends_in_its_own_record() {
+    let logged = Logged::everywhere();
+    let fleet = Fleet::start_coordinated(2);
+    let a = &fleet.daemons[0];
+    let served = Served::of(a, "here@example.com").await;
+
+    let (sign_in, _terminal) = served.sign_in(a.id).await;
+    assert_eq!(
+        served.ended(a.id, &sign_in).await,
+        signed_in("here@example.com")
+    );
+
+    let held = accounts_held(a);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].owner, a.id);
+    assert_eq!(held[0].email, "here@example.com");
+    assert_eq!(held[0].id.to_string(), sign_in);
+    assert!(served.accounts().join(&sign_in).is_dir());
+    until(WAIT, "the identity is in the shared order", || {
+        order(a) == [IdentityKey::new("ORG", "here@example.com")]
+    })
+    .await;
+    for record in a.dump() {
+        assert!(!record.contains(TOKEN), "{record}");
+    }
+    assert!(!logged.text().contains(TOKEN), "the log holds the token");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_naming_another_machine_runs_there_and_its_record_reaches_every_machine() {
+    let logged = Logged::everywhere();
+    let fleet = Fleet::start_coordinated(3);
+    let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+    let on_a = Served::of(a, "a@example.com").await;
+    let on_b = Served::of(b, "b@example.com").await;
+    until(WAIT, "A links to B", || {
+        a.peers.linked().contains(&b.id) && a.peers.online().contains(&b.id)
+    })
+    .await;
+
+    let (sign_in, _terminal) = on_a.sign_in(b.id).await;
+    assert_eq!(on_a.ended(b.id, &sign_in).await, signed_in("b@example.com"));
+
+    assert!(on_b.accounts().join(&sign_in).is_dir());
+    assert!(!on_a.accounts().join(&sign_in).exists());
+    for (i, daemon) in fleet.daemons.iter().enumerate() {
+        until(WAIT, &format!("machine {i} holds B's account"), || {
+            accounts_held(daemon)
+                .iter()
+                .any(|r| r.owner == b.id && r.email == "b@example.com")
+        })
+        .await;
+    }
+    let (status, text) = on_a
+        .post(
+            &format!(
+                "/api/machines/{}/accounts/sign-in/{}",
+                b.id,
+                uuid::Uuid::new_v4()
+            ),
+            "",
+        )
+        .await;
+    assert_eq!(status, 404, "{text}");
+    for (i, daemon) in fleet.daemons.iter().enumerate() {
+        for record in daemon.dump() {
+            assert!(!record.contains(TOKEN), "machine {i}: {record}");
+        }
+    }
+    assert!(!logged.text().contains(TOKEN), "the log holds the token");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_naming_a_machine_that_is_cut_off_is_503_with_the_cause() {
+    let fleet = Fleet::start_coordinated(2);
+    let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+    let on_a = Served::of(a, "a@example.com").await;
+    until(WAIT, "A links to B", || a.peers.online().contains(&b.id)).await;
+    fleet.cut(1);
+    until(WAIT, "A sees B's link down", || {
+        !a.peers.linked().contains(&b.id)
+    })
+    .await;
+
+    for (path, body) in [
+        (
+            format!("/api/machines/{}/accounts/sign-in", b.id),
+            r#"{"provider":"claude"}"#,
+        ),
+        (
+            format!(
+                "/api/machines/{}/accounts/sign-in/{}",
+                b.id,
+                uuid::Uuid::new_v4()
+            ),
+            "",
+        ),
+    ] {
+        let (status, text) = on_a.post(&path, body).await;
+        assert_eq!(status, 503, "{path}: {text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert!(answer["error"].is_string(), "{text}");
+    }
+}
+
+struct Counted(Arc<AtomicUsize>);
+
+impl Dialer for Counted {
+    fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(io::Error::other("no links in this test")) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_naming_a_peer_older_than_accounts_is_503_and_never_dialled() {
+    let (me, old) = (MachineId::random(), MachineId::random());
+    let dir = tempfile::tempdir().unwrap();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+    assert!(store.apply_settings(settings_for(&[me, old])).unwrap());
+    let store = Arc::new(Mutex::new(store));
+    let peers = Peers::new(me, store.clone(), Arc::new(Counted(dials.clone())));
+    let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+    peers.coordinate(coordinator.clone());
+    let served = Served::over(me, store, peers.clone(), coordinator, "a@example.com").await;
+    let (near, far) = Conn::pair();
+    let accepting = peers.clone();
+    tokio::spawn(async move { accepting.accept(far).await });
+    for message in [
+        PeerMessage::Hello {
+            protocol: ACCOUNTS_SINCE - 1,
+            machine: old,
+            versions: Default::default(),
+            factory_versions: Default::default(),
+        },
+        PeerMessage::Records {
+            protocol: ACCOUNTS_SINCE - 1,
+            records: Vec::new(),
+        },
+    ] {
+        near.send
+            .send(serde_json::to_string(&message).unwrap())
+            .await
+            .unwrap();
+    }
+    until(WAIT, "the old peer is heard from", || {
+        peers.online().contains(&old)
+    })
+    .await;
+
+    for (path, body) in [
+        (
+            format!("/api/machines/{old}/accounts/sign-in"),
+            r#"{"provider":"claude"}"#,
+        ),
+        (
+            format!(
+                "/api/machines/{old}/accounts/sign-in/{}",
+                uuid::Uuid::new_v4()
+            ),
+            "",
+        ),
+    ] {
+        let (status, text) = served.post(&path, body).await;
+        assert_eq!(status, 503, "{path}: {text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert!(answer["error"].is_string(), "{text}");
+    }
+    assert_eq!(dials.load(Ordering::SeqCst), 0, "a link was dialled");
+    assert!(!served.accounts().exists());
+}

@@ -94,12 +94,15 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         use std::io::Write as _;
-        let Ok(entries) = std::fs::read_dir(self.data.path().join("terminals")) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
+        let terminals = self.data.path().join("terminals");
+        for dir in [terminals.clone(), terminals.join("held")] {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
+                    let _ = stream.write_all(&foundry_holder::protocol::Request::Close.encode());
+                }
             }
         }
     }
@@ -1392,5 +1395,57 @@ mod a_viewer_that_says_its_size {
             Err(other) => panic!("refused another way: {other}"),
             Ok(_) => panic!("a broken snapshot was read"),
         }
+    }
+}
+
+mod account_sign_in {
+    use super::*;
+
+    async fn attach_url(url: String) -> Socket {
+        let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let first = timeout(WAIT, socket.next())
+            .await
+            .expect("the snapshot within the wait")
+            .expect("the socket is open")
+            .unwrap();
+        assert!(matches!(first, Message::Binary(_)), "{first:?}");
+        socket
+    }
+
+    async fn refused_url(url: String) -> (u16, String) {
+        match tokio_tungstenite::connect_async(url).await {
+            Err(tungstenite::Error::Http(response)) => (
+                response.status().as_u16(),
+                String::from_utf8_lossy(response.body().as_deref().unwrap_or_default())
+                    .into_owned(),
+            ),
+            Ok(_) => panic!("the attach was upgraded"),
+            Err(other) => panic!("the attach failed another way: {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_terminal_on_b_with_no_record_opens_from_a_when_the_socket_names_b() {
+        let fleet = Fleet::start(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_b = Held::new(b.id, b.store.clone());
+        b.peers.serve_terminals(on_b.terminals.clone());
+        let id = on_b.terminals.hold(&["cat".to_owned()], &[]).await.unwrap();
+        until(WAIT, "A links to B", || a.peers.online().contains(&b.id)).await;
+        let api = Served::start(a).await;
+
+        let mut socket = attach_url(format!("{}?machine={}", api.url(id), b.id)).await;
+        socket
+            .send(Message::binary(&b"held on b\n"[..]))
+            .await
+            .unwrap();
+        read_until(&mut socket, "held on b", 2).await;
+
+        let (status, body) = refused_url(api.url(id)).await;
+        assert_eq!(status, 404, "{body}");
+        let (status, body) = refused_url(format!("{}?machine={}", api.url(id), a.id)).await;
+        assert_eq!(status, 404, "{body}");
+        let (status, body) = refused_url(format!("{}?machine=not-a-machine", api.url(id))).await;
+        assert_eq!(status, 404, "{body}");
     }
 }

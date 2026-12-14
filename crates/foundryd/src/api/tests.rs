@@ -3271,6 +3271,14 @@ async fn ui_router(
     app(
         api.clone(),
         AppParts {
+            sign_ins: accounts::sign_in_bare(crate::accounts::SignIns::new(
+                me,
+                &data,
+                vec!["false".into()],
+                store.clone(),
+                api.terminals.clone(),
+                coordinator.clone(),
+            )),
             attention: super::attention::router(attention, peers.clone()),
             projects: projects::router(coordinator.clone(), store.clone()),
             schedules: schedules::router(coordinator.clone(), store.clone()),
@@ -6291,6 +6299,102 @@ async fn the_body_of_a_create_left_waiting_has_exactly_a_request_and_its_reasons
         "{}",
         reply.body
     );
+}
+
+mod account_sign_in_routes {
+    use super::*;
+
+    fn sign_in_path(daemon: &Daemon) -> String {
+        daemon.store_path("accounts/sign-in")
+    }
+
+    #[tokio::test]
+    async fn a_carried_sign_in_naming_another_machine_is_421_and_makes_no_folder() {
+        let daemon = Daemon::new(TURN).await;
+        let other = MachineId::random();
+        for path in [
+            format!("/api/machines/{other}/accounts/sign-in"),
+            format!(
+                "/api/machines/{other}/accounts/sign-in/{}",
+                MachineId::random()
+            ),
+        ] {
+            let reply = daemon
+                .settings(&path, r#"{"provider":"claude"}"#, true)
+                .await;
+            assert_eq!(reply.status, 421, "{path}: {}", reply.body);
+        }
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_body_that_is_not_the_claude_provider_is_400_with_one_fixed_text() {
+        let daemon = Daemon::new(TURN).await;
+        let mut texts = Vec::new();
+        for body in [
+            "",
+            "not json",
+            "{}",
+            r#"{"provider":"codex"}"#,
+            r#"{"provider":"claude","extra":1}"#,
+            r#"{"provider":3}"#,
+        ] {
+            let reply = daemon.settings(&sign_in_path(&daemon), body, false).await;
+            assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+            texts.push(reply.json()["error"].as_str().unwrap().to_owned());
+        }
+        assert!(texts.iter().all(|t| t == &texts[0]), "{texts:?}");
+        assert!(!texts[0].contains("codex"), "{}", texts[0]);
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn the_outcome_of_a_sign_in_this_machine_never_started_is_404() {
+        let daemon = Daemon::new(TURN).await;
+        for sign_in in [MachineId::random().to_string(), "not-an-id".to_owned()] {
+            let path = format!("{}/{sign_in}", sign_in_path(&daemon));
+            let reply = daemon.settings(&path, "", false).await;
+            assert_eq!(reply.status, 404, "{sign_in}: {}", reply.body);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_whose_login_cannot_be_read_ends_failed_with_the_unchecked_sentence() {
+        let daemon = Daemon::new(TURN).await;
+        let reply = daemon
+            .settings(&sign_in_path(&daemon), r#"{"provider":"claude"}"#, false)
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let started = reply.json();
+        let mut keys: Vec<_> = started.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["sign_in", "terminal"]);
+        let path = format!(
+            "{}/{}",
+            sign_in_path(&daemon),
+            started["sign_in"].as_str().unwrap()
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let reply = daemon.settings(&path, "", false).await;
+                assert_eq!(reply.status, 200, "{}", reply.body);
+                let outcome = reply.json();
+                if outcome["state"] != "pending" {
+                    return outcome;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the sign-in ends within the wait");
+        assert_eq!(
+            ended,
+            serde_json::json!({
+                "state": "failed",
+                "reason": crate::sessions::claude::LoggedOut::Unchecked.said(),
+            })
+        );
+    }
 }
 
 mod review_session {

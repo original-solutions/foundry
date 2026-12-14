@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
-use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE};
+use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE, RE_ADDS_SINCE};
 use foundry_proto::settings::{
-    Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Schedule, SettingKey,
+    Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned, Schedule, SettingKey,
     SettingValue, SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
@@ -75,8 +75,56 @@ pub(super) fn with_copy(
     if speak < POOL_SINCE {
         keep_pool(held, &mut copy);
     }
+    if speak < RE_ADDS_SINCE {
+        keep_returned(held, &mut copy);
+    }
     keep_keys(held, &mut copy);
     merge(held, &copy)
+}
+
+fn keep_returned(held: &SharedSettings, copy: &mut SharedSettings) {
+    for (provider, accounts) in &held.accounts.providers {
+        if accounts.returned.is_empty() {
+            continue;
+        }
+        put_accounts(copy, *provider, |copied| {
+            copied.returned = accounts.returned.clone();
+        });
+    }
+}
+
+pub(super) fn vouch(held: &SharedSettings, next: &mut SharedSettings, at: Stamp) {
+    let providers: Vec<Provider> = next
+        .stamps
+        .iter()
+        .filter_map(|(key, stamp)| match key {
+            StampKey::Setting(SettingKey::AccountRemoved(provider)) if *stamp == at => {
+                Some(*provider)
+            }
+            _ => None,
+        })
+        .collect();
+    for provider in providers {
+        let removed_at = stamp(
+            held,
+            &StampKey::Setting(SettingKey::AccountRemoved(provider)),
+        );
+        put_accounts(next, provider, |accounts| {
+            for entry in accounts.returned.values_mut() {
+                if removed_at <= entry.vouched {
+                    entry.vouched = at;
+                }
+            }
+        });
+    }
+}
+
+pub(super) fn known(settings: &SharedSettings, provider: Provider, entry: &Returned) -> bool {
+    entry.re_add.is_some()
+        && stamp(
+            settings,
+            &StampKey::Setting(SettingKey::AccountRemoved(provider)),
+        ) <= entry.vouched
 }
 
 fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
@@ -277,6 +325,18 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         };
         if replaces {
             put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
+        }
+    }
+    for side in [a, b] {
+        for (provider, accounts) in &side.accounts.providers {
+            put_accounts(&mut out, *provider, |held| {
+                for (identity, returned) in &accounts.returned {
+                    let kept = held.returned.entry(identity.clone()).or_insert(*returned);
+                    if (returned.stamp, returned.vouched) > (kept.stamp, kept.vouched) {
+                        *kept = *returned;
+                    }
+                }
+            });
         }
     }
     out.numbered = a.numbered.clone();

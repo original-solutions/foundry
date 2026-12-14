@@ -15,6 +15,14 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 
 Both are 1440 × 1420. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
+Three more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
+
+| View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
+|------|-------------------|----------------------------|---------------|
+| Phone, nothing needs you | `Flow · Mobile, nothing needs you (dark)` | `flow-board/mobile-quiet-v1.png` | `flow-board/mobile-quiet-v1.html` |
+| Phone, needs you | `Flow · Mobile, needs you (dark)` | `flow-board/mobile-needs-you-v1.png` | `flow-board/mobile-needs-you-v1.html` |
+| Phone, blocked issues | `Flow · Mobile, blocked issues (dark)` | `flow-board/mobile-blocked-v1.png` | `flow-board/mobile-blocked-v1.html` |
+
 Strokes and sizes in the .pen. A stroke on some sides of a box only (the `Top Bar`'s and `Fleet Strip`'s bottom lines, the column headers' rules, the cards' session rules) is set to inside. pen.dev exports a centred one as `box-sizing: content-box` without taking off the box's padding, which made the `Top Bar` 1488 px wide and the `Fleet Strip` 76 px tall. An inside one exports as a `border-box` border, which still adds its width to a box whose height fits its content. So the `Fleet Strip` has a fixed height of 48 px, and the HTML's column headers and card session blocks are 1 px taller than the PNG draws them. A stroke on every side stays centred, since the export draws it as an outline that takes no room. The `Needs you Column` has a fixed width of 267.2 px: the export gives each column `flex: 1 1 0`, and Chrome adds that column's padding on top of its share. Keep these settings when a frame changes, so a re-export keeps the sizes the frames show.
 
 Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it.
@@ -54,7 +62,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
   | `flow-term-dim` | `#6B717B` | `flow-term-ok` | `#6FD39B` |
 
 - A project's chip shows its two-letter face (today's project face). Its colour is one of five pairs, picked by the project's position in Settings · Projects and cycling in this order: `#E8618C`/`#E8618C26`, `#3CC6B4`/`#3CC6B426`, `#9BD35A`/`#9BD35A26`, `#B49CFF`/`#B49CFF26`, `#5B8DEF`/`#5B8DEF26`. A position never changes on its own, so a project keeps its colour. Adding a setting for this is out of scope.
-- Below the `md` breakpoint the columns stack in the same order, one per row, and the phone bottom bar reads `Flow`, `Machines`, `Settings`. Only 1440 wide is pixel-checked.
+- Below the `md` breakpoint the board takes its phone layout, which `## Phone` states.
 - AGENTS.md's invariants hold:
   - wire fields are `#[serde(default)]`, skipped when empty, and optional in TypeScript;
   - nothing orders records by wall-clock time;
@@ -235,7 +243,7 @@ Unlike today's lanes, a held run always shows, whether or not one of its session
 
 ## Selecting a card and the peek
 
-- Clicking a card selects it and opens its peek. While focus is on the board (not in the New task box, the palette or a dialog) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order.
+- Clicking a card selects it and opens its peek. While focus is on the board (not in the New task box, the palette, a dialog or the phone's Blocked view, `## Phone` rule 11) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order.
 - ⌘-click opens the lead terminal directly. Esc or the close button closes the peek, and the selection stays.
 - The selected card takes a 1.5 px `flow-accent` stroke.
 - A ready-entry card and an alert card have no peek. Clicking a ready entry opens its issue in a new tab, and clicking an alert does what its primary action does.
@@ -260,6 +268,26 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows. A workspace with no terminal shows `No terminals in this workspace` and no rows.
 4. **Changes**. `+{added} −{removed} · {files} files`, from today's changes read.
 5. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+
+## Filter
+
+The board can be narrowed to one project, one machine, or both. The filter adds nothing to the page while it is off: the things already on screen that name a project or a machine are the way in.
+
+1. **State**. The filter is at most one project id and at most one machine id. It is kept in `localStorage` under the key `foundry.flow.filter`, through the helpers in `web/src/storage.ts`, and survives a reload and a visit to another page. It is not in the URL, because the `Flow` link is a plain link to `/`. Every part of the page that shows or sets the filter (the board, the Slots strip, the chips, the row and the palette) changes at once when it changes, with no reload.
+2. **Unknown ids**. Once the fleet state is synced, a stored project id that is not in `settings.projects`, or a stored machine id that is not among the fleet's machines, is removed from storage and that half of the filter is off. The board never shows an empty filtered view for an id that no longer exists.
+3. **Matching**. With both halves off, every card shows. A card shows only when it passes each half that is on.
+   - Project half: a card whose `project` is another project is hidden. A card with no `project` (a machine or fleet alert) stays, so a filter does not hide a machine or fleet alert.
+   - Machine half: a card shows only when the chosen machine is the machine of one of its workspaces, of one of its terminals, or the `machine` of one of its attention items, or, for a factory run not on a Vims host, the `machine` its run is claimed or held on, as the Slots strip counts it. A card with no machine is hidden, so every ready issue in `Up next` is hidden while a machine is chosen.
+4. **What reads the filtered cards**. The five columns, their header counts and qualifiers (`headers()` is given the filtered columns), the `more` rows, the J and K order, and on a phone everything the phone layout derives from the columns (stage counts, the blocked row and the blocked view). A selected card the filter hides is no longer selected and its peek closes.
+5. **What does not read it**. The `Flow, <n> need you` name and badge of the `Flow` link, region `Slots` (its count, bars and qualifier), the New task box, the choice between the launchpad and the columns, the jump palette's session and card rows, and toasts.
+6. **Project chip**. On a card in a column, the project chip is a button named `Filter by <project name>` with `aria-pressed`. Pressing it sets the project half to that project, and pressing it while that project is chosen turns the project half off. Pressing it does not select the card, open its peek or open its issue. In the peek the chip is not a button.
+7. **Machine in the Slots strip**. Each machine's listitem in list `Machines` holds a button named `Filter by <machine name>` (the machine's full name) with `aria-pressed`, wrapping what the item shows. Pressing it sets the machine half to that machine, and pressing it while that machine is chosen turns the machine half off. The `vims` item is not a button. A paused or offline machine is a button like any other. On a phone the strip's machine list is hidden, so the palette is the phone's way to choose a machine.
+8. **Looks**. With the filter off, the chip button and the machine button render exactly as the plain chip and listitem would: same size, font, colour, padding and position, with no border, underline or background change. A pressed machine button shows its name in `flow-text` instead of `flow-dim`. A pressed chip looks as it does unpressed. Both show `cursor: pointer` on hover and the board's usual focus ring on keyboard focus only.
+9. **The row**. While either half is on, region `Filter` sits directly above the columns grid at every width, inside the same side padding. It reads `Showing <project name>`, `Showing <machine name>`, or `Showing <project name> · <machine name>` (project first), in Inter 12 `flow-muted` with the names in `flow-text`, followed by button `Clear`, which turns both halves off. `Clear` is 12 px `flow-muted` text with an underline on hover. The region is not rendered while both halves are off, and it stays when the filter hides every card. It is not rendered on the launchpad.
+10. **Palette**. `useCommands` adds, in group `Do`, one command `Filter Flow: <project name>` per project in Settings order and one `Filter Flow: <machine name>` per machine in the Slots strip's order. Running one sets that half and navigates to `/`. Running the one that is already chosen turns that half off. While either half is on there is also `Clear Flow filter`, which turns both off. The command for the chosen project or machine shows the hint `On`.
+11. **A card opened from the palette**. A `card` search param naming a card the filter hides turns both halves off and then selects that card.
+
+There is no always-visible filter control. With the filter off, the desktop board looks as it did before the filter, so `## Pixel test` is unchanged.
 
 ## Daemon changes
 
@@ -321,7 +349,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 | Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, model pool line, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue); a spent or no-accounts model pool also in the Slots strip |
 | (new) workspaces the widened auto-archive refuses | the same `Status` section: each with its machine and the refusal |
 | Factory: `Could not read the factory` | Up next error state |
-| Board: Shipping, Timeline, Cards/List, Sessions dock, phone Sessions page, Quiet lane and tidy buttons, `?machine=` filter | dropped. The Machines page's workspace link opens `/` instead of the filtered board. |
+| Board: Shipping, Timeline, Cards/List, Sessions dock, phone Sessions page, Quiet lane and tidy buttons | dropped. The Machines page's workspace link opens `/` instead of the filtered board. |
 | Top bar: `Factory` badge, `Board` alert dot | the `Flow` badge |
 
 ## Rollout
@@ -338,6 +366,22 @@ A workspace with a finished or idle session is never archived by this rule. It s
    8. the fixture and the pixel test;
    9. Settings · Factory `Status` section.
 3. The page now lives at `/`, and the `Board` link is renamed `Flow` (#1268). #1269 and #1270 finish the step. #1269 renames `docs/feature-map/board.md` to `flow.md` and rewrites it from its own drive, removes `factory.md`'s page sections and moves the `Status` lines to `settings-factory.md`. #1270 deletes everything the table above drops, with its tests.
+
+## Phone
+
+A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md` and wider nothing here applies: the layout, the copy and the pixel test stay as the sections above state them. The looks are in `mobile-quiet-v1.png`, `mobile-needs-you-v1.png` and `mobile-blocked-v1.png` in `docs/specs/flow-board/`, each with an `.html` export beside it that holds every size, colour, gap and radius. Where this section and a reference disagree on looks, the reference wins; on behaviour, this section wins. The references' status bar, bottom bar icons, simplified card insides, `Merge` and `Open PR` buttons, action names and sample content are not built: the bottom bar stays as `PhoneNav` draws it and reads `Flow`, `Machines`, `Settings`, cards keep the anatomy `## Cards` states apart from the Need you actions below, and the top bar stays above the blocked view. Only 1440 wide is pixel-checked; no test compares the app with the phone references.
+
+1. **Top bar.** The top bar shows link `Foundry`, button `Jump to` and button `New task`; links `Flow`, `Machines` and `Settings` are not visible, since the bottom bar holds them. A terminal page draws no bottom bar, so there the top bar keeps those three links. `Jump to` and `New task` are 38 × 38 px. `New task` shows only its plus icon and keeps the accessible name `New task`.
+2. **Slots.** Region `Slots` shows `SLOTS`, then `{taken}/{max}`, then one bar per slot up to `max`: the first `taken` bars in `flow-accent`, the rest in `flow-raised`. The `Machines` list and the qualifier text are not visible. When `max` is not known it shows the number alone and no bars. The value keeps `flow-warn` when `taken` equals `max`.
+3. **Stage strip.** Navigation `Stages` sits directly under region `Slots`. It holds five buttons in this order: `Need you`, `Merge`, `Up next`, `Building`, `Gate`. Each shows its column's header count above its label in capitals (`NEED YOU`, `MERGE`, `UP NEXT`, `BUILDING`, `GATE`), and its accessible name is `{label in sentence case}, {count}`, for example `Merge, 3`. The count is `flow-accent` for Need you, `flow-ok` for Merge and `flow-text` for the others. A button whose count is 0 is disabled and its count and label are `flow-dim`. Pressing a button scrolls its column's region into view. The strip is not rendered at `md` and wider.
+4. **New task box.** The New task box (textbox `New task`) above the columns is not visible. The launchpad and its own task box are unchanged.
+5. **Column order.** The columns read top to bottom: `Need you`, `Ready for merge`, `Up next`, `Building`, `Gate`. The order of `COLUMNS` in `web/src/flow/place.ts`, and so of the J and K keys, does not change.
+6. **Empty columns.** A column with no card to show and no notice is not visible. A column that shows a notice (`Could not read the factory`, `Could not read what needs you`) stays visible.
+7. **Up next.** `Up next` lists only cards that are not blocked. Its limit stays 5, and its More row reads `{n} more ready` with no blocked part. An `Up next` whose cards are all blocked counts as empty for rule 6.
+8. **Blocked row.** When at least one Up next card is blocked, a dashed button follows the last column. It reads `{n} blocked` then `waiting on other issues`, and its accessible name is `{n} blocked, waiting on other issues`. It is not rendered at `md` and wider.
+9. **Blocked view.** Pressing the blocked row replaces region `Slots`, navigation `Stages` and the columns with a view that has button `Back`, heading `Blocked` and the count. `Back` returns to the board. The view lists every blocked Up next card, grouped by the card's first blocker (`ready.blocked_by[0]`). Groups keep the order their first card has in the column. A group's heading reads `AFTER` then the blocker as the card meta writes it (`#73`, or `owner/repo#73` for another repo). When the blocker has no `repo` and a run card for that issue number in the same project is on the board, the heading also shows that card's column name in lower case (`need you`, `up next`, `building`, `gate`, `ready for merge`) in `flow-accent`. Cards with no listed blocker go in a last group headed `OTHER`. Each row shows the project chip, `#{issue}` and the title, and opens the issue the way clicking the card does.
+10. **Need you actions.** Each action button in a Need you card is 40 px tall, and the primary one (`data-primary`) grows to fill the row.
+11. **Selection.** The J and K keys skip blocked Up next cards, which the phone board does not draw; their order is otherwise unchanged (rule 5). When the `card` search param asks for a blocked Up next card, the Blocked view opens and no card is selected; when it asks for any other card, the Blocked view closes if it is open and that card is selected. While the Blocked view is open, J, K, Space and Enter do nothing. At `md` and wider both behave as `## Selecting a card and the peek` states.
 
 ## Pixel test
 
@@ -400,6 +444,5 @@ A builder iterates until the test passes, and changes app code only, apart from 
 - New Need you actions: Answer, Send to builder, Pause, Fix repo access.
 - Per-reviewer rows, checks and acceptance in the peek.
 - The `no output` warning.
-- The `?machine=` filter.
 - A shell's command state or age.
 - A project colour setting.

@@ -1,14 +1,17 @@
 import "./flow.css";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { type MouseEvent, useCallback, useEffect, useEffectEvent, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { Composer, showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
+import { MD, useMediaQuery } from "../media";
 import { useShell } from "../pages";
 import { FlowCard, leadOf } from "./FlowCard";
+import { FlowBody } from "./FlowBody";
+import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, useFlowFilter } from "./filter";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
 import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place";
@@ -41,6 +44,35 @@ function boardKey(event: KeyboardEvent): boolean {
   if (target?.closest("[role=dialog]")) return false;
   if ((event.key === " " || event.key === "Enter") && target?.closest("a, button, summary, [role=button], [role=menuitem], [role=link]")) return false;
   return true;
+}
+
+function FilterRow({ filter, projects, machines }: { filter: FlowFilter; projects: SharedSettings["projects"]; machines: MachineView[] }) {
+  const names = [
+    filter.project !== undefined && (projects.find((p) => p.id === filter.project)?.name ?? filter.project),
+    filter.machine !== undefined && (machines.find((m) => m.id === filter.machine)?.name ?? filter.machine),
+  ].filter((name): name is string => typeof name === "string");
+  return (
+    <section aria-label="Filter" className="px-6 pt-4.5 max-md:px-4 max-md:pt-4">
+      <p className="flex flex-wrap items-center gap-x-3 font-flow text-xs leading-[normal] text-(--flow-muted)">
+        <span>
+          Showing{" "}
+          {names.map((name, i) => (
+            <span key={i}>
+              {i > 0 && " · "}
+              <span className="text-(--flow-text)">{name}</span>
+            </span>
+          ))}
+        </span>
+        <button
+          type="button"
+          onClick={clearFlowFilter}
+          className="cursor-pointer text-xs text-(--flow-muted) hover:underline"
+        >
+          Clear
+        </button>
+      </p>
+    </section>
+  );
 }
 
 function moreText(column: Column, hidden: Placed[]): string | undefined {
@@ -76,7 +108,14 @@ export function FlowPage({
   const workspaces = machines.flatMap((m) => m.workspaces);
   const launchpad = showsLaunchpad({ workspaces, hostWorkspaces, factory }, firstLaunch, (s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
   const mine = here ? held[here] : undefined;
-  const board = useFlowBoard();
+  const all = useFlowBoard();
+  const filter = useFlowFilter();
+  const [lift, setLift] = useState(false);
+  const board = useMemo(() => (lift ? all : filterBoard(all, filter)), [all, filter, lift]);
+  if (lift && !filterOn(filter)) setLift(false);
+  useEffect(() => {
+    if (lift) clearFlowFilter();
+  }, [lift]);
   const attentionError = useFlowAttention().error;
   const now = useNow(30_000);
   const header = headers(board, now, overview.data?.settings.max_gates);
@@ -84,8 +123,12 @@ export function FlowPage({
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
   const [peekOpen, setPeekOpen] = useState(false);
+  const [blockedOpen, setBlockedOpen] = useState(false);
+  const phone = !useMediaQuery(MD, true);
+  if (blockedOpen && (!phone || !board.columns.next.some((c) => c.blocked))) setBlockedOpen(false);
+  const drawn = (id: Column) => (phone && id === "next" ? board.columns.next.filter((c) => !c.blocked) : board.columns[id]);
   const cut = (id: Column) => {
-    const cards = board.columns[id];
+    const cards = drawn(id);
     const shown = LOOK[id].shown;
     return shown === undefined || opened.has(id) ? cards : cards.slice(0, shown);
   };
@@ -94,8 +137,14 @@ export function FlowPage({
   const [took, setTook] = useState<string>();
   if (asked !== took) {
     setTook(asked);
-    const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === asked);
-    if (card) {
+    const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => all.columns[id]).find((c) => c.key === asked);
+    if (card && !lift && !matches(card, filter)) setLift(true);
+    if (card && phone && card.column === "next" && card.blocked) {
+      setChosen(undefined);
+      setPeekOpen(false);
+      setBlockedOpen(true);
+    } else if (card) {
+      setBlockedOpen(false);
       setChosen(card.key);
       setPeekOpen(hasPeek(card));
       setOpened((was) => new Set(was).add(card.column));
@@ -130,7 +179,7 @@ export function FlowPage({
     setPeekOpen(true);
   };
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!boardKey(event)) return;
+    if (!boardKey(event) || blockedOpen) return;
     if (event.key === " ") {
       if (selected === undefined) return;
       event.preventDefault();
@@ -156,9 +205,8 @@ export function FlowPage({
     return () => window.removeEventListener("keydown", listen);
   }, []);
   const closePeek = useCallback(() => setPeekOpen(false), []);
-  const column = (id: Column) => {
+  const column = (id: Column, cards = board.columns[id]) => {
     const look = LOOK[id];
-    const cards = board.columns[id];
     return (
       <FlowColumn
         key={id}
@@ -193,30 +241,49 @@ export function FlowPage({
     <div className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
       <div className="absolute inset-0 overflow-y-auto">
         <div className="flex min-h-full flex-col">
-          <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />
-          <div className="px-6 pt-4.5">
-            <Composer
-              mode="bar"
-              look="flow"
-              id="flow-task"
-              projects={settings.projects}
-              workspaces={workspaces}
-              settings={settings}
-              held={mine}
-              launch={launch}
-              onCreated={onCreated}
-              doneLabel="Clear"
-            />
-          </div>
-          {launchpad ? (
-            <div className="relative min-h-80 flex-1">
-              <Launchpad projects={settings.projects} workspaces={workspaces} launch={firstLaunch} onCreated={onCreated} onMenu={onMenu} settings={settings} held={mine} />
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">
-              {COLUMNS.map(column)}
-            </div>
-          )}
+          <FlowBody
+            board={board}
+            phone={phone}
+            blockedOpen={blockedOpen}
+            onBlocked={setBlockedOpen}
+            slots={<SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />}
+            composer={
+              <>
+                <div className="px-6 pt-4.5 max-md:hidden">
+                  <Composer
+                    mode="bar"
+                    look="flow"
+                    id="flow-task"
+                    projects={settings.projects}
+                    workspaces={workspaces}
+                    settings={settings}
+                    held={mine}
+                    launch={launch}
+                    onCreated={onCreated}
+                    doneLabel="Clear"
+                  />
+                </div>
+                {filterOn(filter) && !lift && !launchpad && !blockedOpen && <FilterRow filter={filter} projects={settings.projects} machines={machines} />}
+              </>
+            }
+            launchpad={
+              launchpad ? (
+                <div className="relative min-h-80 flex-1">
+                  <Launchpad projects={settings.projects} workspaces={workspaces} launch={firstLaunch} onCreated={onCreated} onMenu={onMenu} settings={settings} held={mine} />
+                </div>
+              ) : undefined
+            }
+            desktop={<div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">{COLUMNS.map((id) => column(id))}</div>}
+            column={column}
+            drawn={drawn}
+            notices={{ need: attentionError !== null, next: overview.isError }}
+            counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
+            names={COLUMN_NAMES}
+            projects={settings.projects}
+            onOpen={(card) => {
+              if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
+            }}
+          />
         </div>
       </div>
       {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}
