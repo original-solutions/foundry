@@ -390,9 +390,19 @@ impl Rulings {
             stopped: stopped.clone(),
         };
         let finished = done.clone();
+        let (all, mine) = (self.entries.clone(), stopped.clone());
         let task = tokio::spawn(async move {
-            job.run().await;
+            let recorded = job.run().await;
             finished.store(true, Ordering::SeqCst);
+            if !recorded {
+                let mut entries = lock(&all);
+                if entries
+                    .get(&workspace)
+                    .is_some_and(|entry| Arc::ptr_eq(&entry.stopped, &mine))
+                {
+                    entries.remove(&workspace);
+                }
+            }
         });
         entries.insert(
             workspace,
@@ -436,29 +446,28 @@ impl Job {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    async fn run(self) {
+    async fn run(self) -> bool {
         let workspace = self.workspace;
         let Some((run, k)) = run_name(&self.start.repo, &self.start.run) else {
             tracing::warn!(%workspace, "a ruling's run name is not a ruling's name");
-            return;
+            return false;
         };
         let Some(ids) = disputed_ids(&self.start.findings) else {
             tracing::warn!(%workspace, "a ruling came with no finding it can read");
-            return;
+            return false;
         };
         let worktree = match self.host.prepare(workspace, self.files(run.issue())).await {
             Ok(worktree) => worktree,
             Err(unprepared) => {
                 tracing::warn!(%workspace, why = %self.hide(&unprepared.why), "a ruling's files could not be written");
-                if let Some(worktree) = unprepared.worktree
-                    && !self.stopped()
-                {
-                    let result = format!("head {}\nfailed files-not-written\n", self.start.head);
-                    if let Err(error) = write_result(&worktree, &result).await {
-                        tracing::warn!(%workspace, error = %self.hide(&error), "a ruling's result could not be written");
-                    }
+                let Some(worktree) = unprepared.worktree else {
+                    return false;
+                };
+                if self.stopped() {
+                    return false;
                 }
-                return;
+                let result = format!("head {}\nfailed files-not-written\n", self.start.head);
+                return self.record(&worktree, &result).await;
             }
         };
         let mut result = format!("head {}\n", self.start.head);
@@ -466,13 +475,22 @@ impl Job {
             .rule(workspace, &worktree, &run, k, &ids, &mut result)
             .await;
         if self.stopped() {
-            return;
+            return false;
         }
         if let Some(failure) = ended {
             result.push_str(&format!("failed {failure}\n"));
         }
-        if let Err(error) = write_result(&worktree, &result).await {
-            tracing::warn!(%workspace, error = %self.hide(&error), "a ruling's result could not be written");
+        self.record(&worktree, &result).await
+    }
+
+    async fn record(&self, worktree: &Path, result: &str) -> bool {
+        match write_result(worktree, result).await {
+            Ok(()) => true,
+            Err(error) => {
+                let workspace = self.workspace;
+                tracing::warn!(%workspace, error = %self.hide(&error), "a ruling's result could not be written");
+                false
+            }
         }
     }
 
@@ -1424,6 +1442,33 @@ mod tests {
             );
             assert_eq!(rig.host.starts(), 0);
             assert_eq!(rig.gh_log(), "");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_that_leaves_no_result_is_forgotten_so_the_same_start_runs_again() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            std::fs::write(rig.repo.path.join(".factory"), "not a folder").unwrap();
+            let start = rig.start();
+
+            let result = rig.run(start.clone()).await;
+
+            assert_eq!(result, "");
+            assert!(!rig.rulings.has(WS, &start.run, &start.head));
+            assert!(!rig.rulings.busy(WS));
+            rig.run(start).await;
+            assert_eq!(rig.host.prepared.load(Ordering::SeqCst), 2);
+        }
+
+        #[tokio::test]
+        async fn a_ruling_that_leaves_its_result_is_kept_so_the_same_start_runs_once() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            let start = rig.start();
+
+            rig.run(start.clone()).await;
+
+            assert!(rig.rulings.has(WS, &start.run, &start.head));
+            rig.run(start).await;
+            assert_eq!(rig.host.prepared.load(Ordering::SeqCst), 1);
         }
 
         #[tokio::test]
