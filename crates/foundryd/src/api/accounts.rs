@@ -55,7 +55,8 @@ fn still_disabled(identity: &IdentityKey, e: CoordinatorError) -> ApiError {
     ApiError::MayHaveRun(
         edit_status(&e),
         format!(
-            "{} is removed but still disabled: {e}; send remove again",
+            "{} is removed, but taking it out of the disabled accounts may not have happened: \
+             {e}; send remove again",
             identity.as_str()
         ),
     )
