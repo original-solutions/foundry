@@ -604,9 +604,7 @@ impl Inner {
             Ok(store
                 .accounts()?
                 .into_iter()
-                .filter(|record| {
-                    record.owner == me && record.provider == Provider::Claude && !record.removed
-                })
+                .filter(claude::live_here(me))
                 .filter_map(|record| {
                     let home = accounts.join(folder_name(&record));
                     home.join(ADDING)

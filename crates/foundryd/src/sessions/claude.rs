@@ -628,7 +628,7 @@ fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
         .unwrap_or_default()
 }
 
-fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
     move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
 }
 
