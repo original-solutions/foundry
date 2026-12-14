@@ -3200,4 +3200,57 @@ mod tests {
         );
         assert_eq!(Budget::Rest.to_string(), "REST");
     }
+
+    mod issue_search {
+        use super::*;
+
+        fn search(rig: &PauseRig) -> Result<String, TrackerError> {
+            rig.gh.gh(&args(&[
+                "api",
+                "-X",
+                "GET",
+                "search/issues",
+                "-f",
+                "per_page=30",
+                "-f",
+                "q=palette repo:rawphp/softfac",
+            ]))
+        }
+
+        fn blockers(rig: &PauseRig) -> Result<String, TrackerError> {
+            rig.gh.gh(&args(&[
+                "api",
+                "repos/rawphp/softfac/issues/7/dependencies/blocked_by",
+            ]))
+        }
+
+        #[test]
+        fn a_rate_limited_search_does_not_pause_the_labels_rest_reads() {
+            let rig = PauseRig::new();
+            rig.limit("rest", true);
+            rate_limited_error(search(&rig));
+            rig.limit("rest", false);
+            assert_eq!(blockers(&rig).unwrap(), "ok");
+            assert_eq!(rig.calls(), 2);
+            assert!(rig.budget.lock().unwrap().spent_until.is_empty());
+        }
+
+        #[test]
+        fn a_search_is_refused_without_a_call_while_the_labels_rest_budget_is_paused() {
+            let rig = PauseRig::new();
+            rig.limit("rest", true);
+            rate_limited_error(blockers(&rig));
+            rig.limit("rest", false);
+            paused_until(search(&rig), Budget::Rest);
+            assert_eq!(rig.calls(), 1);
+        }
+
+        #[test]
+        fn a_search_is_a_rest_call() {
+            assert_eq!(
+                budget_of(&args(&["api", "-X", "GET", "search/issues", "-f", "q=x"])),
+                Budget::Rest
+            );
+        }
+    }
 }

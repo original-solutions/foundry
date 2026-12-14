@@ -633,7 +633,17 @@ mod tests {
         #[test]
         fn an_arbiter_session_needs_the_protocol_after_accounts_and_this_build_speaks_it() {
             assert_eq!(ARBITER_SINCE, ACCOUNTS_SINCE + 1);
-            assert_eq!(PROTOCOL, ARBITER_SINCE);
+            const { assert!(PROTOCOL >= ARBITER_SINCE) };
+        }
+    }
+
+    mod issue_search {
+        use super::super::*;
+
+        #[test]
+        fn an_issue_search_needs_the_protocol_after_the_arbiter_and_this_build_speaks_it() {
+            assert_eq!(ISSUE_SEARCH_SINCE, ARBITER_SINCE + 1);
+            assert_eq!(PROTOCOL, ISSUE_SEARCH_SINCE);
         }
     }
 
