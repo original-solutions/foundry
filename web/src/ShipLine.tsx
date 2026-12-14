@@ -5,14 +5,14 @@ import { buttonShape } from "./Modal";
 import { pollEvery } from "./poll";
 import { checksPending, CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
 
-export type Tone = "quiet" | "warn" | "bad" | "good" | "merged";
+type Tone = "quiet" | "warn" | "bad" | "good" | "merged";
 
 interface Note {
   text: string;
   tone: Tone;
 }
 
-export interface Line {
+interface Line {
   lead: string;
   tone: Tone;
   notes: Note[];
@@ -52,33 +52,7 @@ export function shipLine(s: Shipping): Line | undefined {
   return { lead: "Pushed", tone: "quiet", notes: [{ text: "No PR yet", tone: "quiet" }, ...unpushed], done: false };
 }
 
-export interface Standing {
-  text: string;
-  tone: Tone;
-  pr?: PullRequest;
-}
-
-export function standing(s: Shipping, working: boolean): Standing | undefined {
-  const { pr } = s;
-  if (pr?.state === "merged") return { text: `PR #${pr.number} merged`, tone: "merged", pr };
-  if (pr?.state === "closed") return { text: `PR #${pr.number} closed`, tone: "quiet", pr };
-  if (pr) {
-    const lead = `${pr.draft ? "Draft PR" : "PR"} #${pr.number}`;
-    if (pr.checks === "failing") return { text: `${lead} · Checks failing`, tone: "bad", pr };
-    if (pr.review === "changes_requested") return { text: `${lead} · Changes requested`, tone: "warn", pr };
-    if (pr.checks === "pending") return { text: `${lead} · Checks running`, tone: "warn", pr };
-    if (pr.draft) return { text: lead, tone: "quiet", pr };
-    if (pr.review === "required") return { text: `${lead} · Review required`, tone: "quiet", pr };
-    return { text: `${lead} · Ready to merge`, tone: "good", pr };
-  }
-  if (working) return { text: "Building", tone: "quiet" };
-  if (s.pushed && s.unreachable) return { text: "Pushed", tone: "quiet" };
-  if (s.pushed) return { text: "Pushed · No PR yet", tone: "quiet" };
-  if (s.unpushed > 0) return { text: "Not pushed", tone: "warn" };
-  return undefined;
-}
-
-export const toneText: Record<Tone, string> = {
+const toneText: Record<Tone, string> = {
   quiet: "text-neutral-400",
   warn: "text-amber-300",
   bad: "text-red-400",

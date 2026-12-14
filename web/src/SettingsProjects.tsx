@@ -6,10 +6,9 @@ import { ApiError, get, post, refused as refusedBy, type FactoryStatus, type Pri
 import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
 import { PrLink } from "./FactoryMark";
-import { Issue, RunPlace } from "./FactoryRun";
+import { Issue, RunPlace, RunWorkspace, WorkspaceLink } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
-import { RunWorkspace, WorkspaceLink } from "./FactoryView";
 import type { ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";

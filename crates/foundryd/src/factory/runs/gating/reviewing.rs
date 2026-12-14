@@ -37,6 +37,25 @@ fn words(stuck: Stuck) -> &'static str {
     }
 }
 
+fn exit_reason(code: i32) -> String {
+    let step = u8::try_from(code).ok().and_then(|code| match code {
+        review_result::NOT_STARTED => Some("the review round did not start"),
+        review_result::DIFF_FAILED => Some("the review round could not build the diff to review"),
+        review_result::STATE_FAILED => Some("the review round could not read the review state"),
+        review_result::BRANCH_FAILED => Some("the review round could not set up its branch"),
+        review_result::REVIEW_FAILED => Some("the review did not run to its end"),
+        review_result::POST_FAILED => Some("the review round could not post its result"),
+        review_result::TIMED_OUT => Some("the review round ran out of time"),
+        review_result::WRITE_FAILED => Some("the review round could not write its result"),
+        review_result::INCOMPLETE => Some("the review ended incomplete"),
+        _ => None,
+    });
+    match step {
+        Some(step) => format!("{step} (exit {code})"),
+        None => format!("the review round exited {code}"),
+    }
+}
+
 fn left_on_gone_machine(req: &Req) -> bool {
     req.session
         && !req.archived
@@ -714,11 +733,11 @@ impl Gate<'_, '_> {
                 {
                     self.save_round(&log, &req, &saved)?;
                 }
-                let reason = format!("the review round exited {code}");
+                let reason = exit_reason(code);
                 self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, &reason, None)
             }
             Some(Outcome::HeadMoved { .. }) | None => {
-                let reason = format!("the review round exited {code}");
+                let reason = exit_reason(code);
                 self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, &reason, None)
             }
             Some(outcome) => {
@@ -862,5 +881,62 @@ impl Gate<'_, '_> {
             BODY_PATH,
             room,
         ))
+    }
+}
+
+#[cfg(test)]
+mod review_exit_reasons {
+    use super::exit_reason;
+    use crate::workspaces::review_result;
+
+    #[test]
+    fn each_review_result_names_its_step_with_the_code_after_it() {
+        let rows = [
+            (
+                review_result::NOT_STARTED,
+                "the review round did not start (exit 2)",
+            ),
+            (
+                review_result::DIFF_FAILED,
+                "the review round could not build the diff to review (exit 3)",
+            ),
+            (
+                review_result::STATE_FAILED,
+                "the review round could not read the review state (exit 4)",
+            ),
+            (
+                review_result::BRANCH_FAILED,
+                "the review round could not set up its branch (exit 5)",
+            ),
+            (
+                review_result::REVIEW_FAILED,
+                "the review did not run to its end (exit 6)",
+            ),
+            (
+                review_result::POST_FAILED,
+                "the review round could not post its result (exit 7)",
+            ),
+            (
+                review_result::TIMED_OUT,
+                "the review round ran out of time (exit 8)",
+            ),
+            (
+                review_result::WRITE_FAILED,
+                "the review round could not write its result (exit 9)",
+            ),
+            (
+                review_result::INCOMPLETE,
+                "the review ended incomplete (exit 11)",
+            ),
+        ];
+        for (code, reason) in rows {
+            assert_eq!(exit_reason(i32::from(code)), reason);
+        }
+    }
+
+    #[test]
+    fn an_unlisted_code_reads_as_the_exit_code() {
+        assert_eq!(exit_reason(1), "the review round exited 1");
+        assert_eq!(exit_reason(137), "the review round exited 137");
     }
 }

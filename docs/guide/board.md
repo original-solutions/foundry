@@ -38,17 +38,17 @@ The colours keep clear of the state colours, so a face never reads as a state. E
 
 Each column has a header with its name, a large count and one more fact about it.
 
-- **Need you.** What waits for a person: a session that asked something, is stuck or failed; a factory run that is held up, stuck or needing answers on its issue; a workspace you started whose sessions have all finished their turn and that has no open pull request, unless its pull request merged with nothing left unpushed; and every fleet alert. The header says how long the oldest has waited, such as `oldest 2 h`. See [When something needs you](#when-something-needs-you).
+- **Need you.** What waits for a person: a session that asked something, is stuck or failed; a factory run that is held up, stuck or needing answers on its issue; a workspace you started whose sessions have all finished their turn and that has no open pull request or only a draft one, unless its pull request merged with nothing left unpushed; and every fleet alert. The header says how long the oldest has waited, such as `oldest 2 h`. See [When something needs you](#when-something-needs-you).
 - **Up next.** The issues the factory will build, in the order it will claim them: the first card is the next to start. Issues that wait on other issues come after the rest. The count is the issues that can start, and the header adds `+{n} blocked` for the others.
 - **Building.** A factory run being set up or built, or fixing what the gate or a review sent back, and any workspace you started where an agent is working. The header gives the runs' average time, such as `avg 52 min`.
 - **Gate.** A factory run whose pull request is open and that the factory is gating, or waiting on its required checks. The header reads `gates {held} of {max}`, the gates running against the fleet's limit.
-- **Ready for merge.** A factory run whose gate and required checks passed, and any workspace you started whose branch has an open pull request. Merging or closing the pull request ends the run, and its card leaves. The header says how long the oldest has waited.
+- **Ready for merge.** A factory run whose gate and required checks passed, and any workspace you started whose branch has an open pull request that is not a draft. Merging or closing the pull request ends the run, and its card leaves. The header says how long the oldest has waited.
 
 Up next shows five cards and Building six. After them a dashed row, such as `3 more ready · 34 blocked` or `10 more building`, shows the rest in place. The other columns show every card.
 
 A factory run is one card, wherever its workspaces are: its build workspace and its gate workspace, named `fac/<issue>-<attempt>-g<k>`, share it. While the factory tends a run, its card stays in its step's column even when one of its sessions waits or fails; a run whose sessions have all ended while it holds a slot reads `dead`. An instructor's comment on the pull request or the issue starts a feedback round, which puts the run back in **Building**, then **Gate**.
 
-A workspace you started with no session showing on it, and no open pull request, leaves the board, and so does one whose sessions have all finished their turn and whose pull request merged with nothing left unpushed. See [Workspaces off the board](#workspaces-off-the-board).
+A workspace you started with no session showing on it, and no open pull request or only a draft one, leaves the board, and so does one whose sessions have all finished their turn and whose pull request merged with nothing left unpushed. See [Workspaces off the board](#workspaces-off-the-board).
 
 With no workspace, no run and no issue ready anywhere, the board shows the first-run page in place of the columns. See [Getting started](getting-started.md).
 
@@ -159,7 +159,8 @@ A card in **Need you** shows why under its title, and the buttons that answer it
 
 Everything else that needs a person is a fleet alert. An alert about a terminal or a run joins that card. Any other alert is a card of its own, headed by the project's face, or the machine's name, then `project`, `machine` or `fleet`, with a title, what happened and its buttons:
 
-- **Factory idle**, **Gate could not run** and **Foreign claim** have **Open Settings**, which opens Settings → Factory.
+- **Factory idle** and **Foreign claim** have **Open Settings**, which opens Settings → Factory.
+- **Gate could not run** names the step that failed and when the factory tries again. It has **Open** when the item or its run's card has a terminal.
 - **Machine offline**, **Disk low**, **Update refused**, **Gateway unhealthy**, **Claude Code logged out** and **Skill missing** have **Open Settings**, which opens the machine's page or category in Settings.
 - **Placement waiting**, raised by a task that has waited more than five minutes for a machine, has **Open Machines**.
 - **Setting overwritten** has **Open Settings**.
@@ -170,9 +171,9 @@ On the Flow page, a card "N waiting for a machine" at the bottom right lists the
 
 ## Workspaces off the board
 
-A workspace you started leaves the board when no session shows on it, and it has no open pull request: it has no terminals, only shells, or only sessions whose ended terminals you cleared. With an open pull request it stays in **Ready for merge**. A workspace whose sessions have all ended or are idle is not off the board: it waits in **Need you**, or in **Ready for merge** once its branch has an open pull request. The exception is one whose pull request merged with nothing left unpushed: nothing is asked of you, so it leaves the board. One whose pull request merged but which still has commits not on GitHub waits in **Need you**. Foundry does not count uncommitted changes here, nor commits you pushed to the branch after the merge without opening a new pull request, so a workspace with either also leaves the board, and Foundry keeps it rather than archive it. Find a workspace off the board with the jump palette, where its terminal's actions include **Archive**.
+A workspace you started leaves the board when no session shows on it, and it has no open pull request or only a draft one: it has no terminals, only shells, or only sessions whose ended terminals you cleared. With an open pull request that is not a draft it stays in **Ready for merge**. A workspace whose sessions have all ended or are idle is not off the board: it waits in **Need you**, or in **Ready for merge** once its branch has an open pull request that is not a draft. Marking a draft pull request ready for review brings the card into **Ready for merge**. The exception is one whose pull request merged with nothing left unpushed: nothing is asked of you, so it leaves the board. One whose pull request merged but which still has commits not on GitHub waits in **Need you**. Foundry does not count uncommitted changes here, nor commits you pushed to the branch after the merge without opening a new pull request, so a workspace with either also leaves the board, and Foundry keeps it rather than archive it. Find a workspace off the board with the jump palette, where its terminal's actions include **Archive**.
 
-Foundry archives a workspace with no session in it by itself once it has been quiet for 24 hours with no running terminal and no open pull request, and only when its branch holds no uncommitted change and no commit that is not on GitHub. A session you cleared still counts until its record expires, a week after it ended, so such a workspace waits at least that long, and one whose session ended before it was sent a prompt waits for you. A workspace whose pull request merged is archived after an hour. [What Foundry tidies by itself](sessions.md#what-foundry-tidies-by-itself) says more.
+Foundry archives a workspace with no session in it by itself once it has been quiet for 24 hours with no running terminal and no open pull request, and only when its branch holds no uncommitted change and no commit that is not on GitHub. A draft pull request is still an open pull request for this archive, so Foundry keeps a workspace that is off the board with a draft pull request. A session you cleared still counts until its record expires, a week after it ended, so such a workspace waits at least that long, and one whose session ended before it was sent a prompt waits for you. A workspace whose pull request merged is archived after an hour. [What Foundry tidies by itself](sessions.md#what-foundry-tidies-by-itself) says more.
 
 ## Theme
 

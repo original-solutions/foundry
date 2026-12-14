@@ -8,11 +8,9 @@ The daemon accepts a stop, and the run goes stuck on the holder's next pass. A r
 
 ## Decision
 
-`Stop` shows "Stop pending" on success. `StopDead` sends one stop at a time and re-checks each run against the latest rows just before sending. A stop with no answer in `STOP_WAIT_MS` is reported, and the next is sent. `slotRows` never marks as dead a gate-only row, a relaunching run, or a host run whose session record is missing.
+`Stop` shows "Stop pending" on success. `runDead` never marks as dead a run that holds only a gate, a relaunching run, or a host run whose session record is missing.
 
 ## Code
 
 - `web/src/FactoryStop.tsx`: `Stop`
-- `web/src/FactorySlots.tsx`: `StopDead`
-- `web/src/FactorySlots.tsx`: `STOP_WAIT_MS`
-- `web/src/slots.ts`: `slotRows`
+- `web/src/slots.ts`: `runDead`
