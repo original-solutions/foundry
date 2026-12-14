@@ -142,7 +142,7 @@ impl Drop for ReAdding<'_> {
 enum Held {
     Here(String),
     Removed(AccountRecord),
-    New,
+    New { removed: bool },
 }
 
 impl SignIns {
@@ -334,31 +334,50 @@ impl Inner {
                 }
                 removed.get_or_insert(record);
             }
-            Ok(removed.map_or(Held::New, Held::Removed))
+            let listed = claude::removed_claude(&store.settings()?).contains(&identity);
+            Ok(removed.map_or(Held::New { removed: listed }, Held::Removed))
         })
         .await;
         let held = match held {
             Ok(held) => held,
             Err(error) => return self.unwritten(id, dir, &error).await,
         };
-        let kept = match held {
+        let (kept, aside) = match held {
             Held::Here(email) => {
                 remove(dir).await;
                 return Outcome::Duplicate { email };
             }
-            Held::Removed(kept) => {
-                if !lock(&self.re_adding).insert(sign_in.identity.clone()) {
-                    remove(dir).await;
-                    return Outcome::Duplicate { email: kept.email };
-                }
-                Some(kept)
-            }
-            Held::New => None,
+            Held::Removed(kept) => (Some(kept), false),
+            Held::New { removed: true } => (
+                Some(AccountRecord {
+                    removed: true,
+                    ..self.fresh(id, &dir, &sign_in)
+                }),
+                true,
+            ),
+            Held::New { removed: false } => (None, false),
         };
+        if let Some(kept) = &kept
+            && !lock(&self.re_adding).insert(sign_in.identity.clone())
+        {
+            remove(dir).await;
+            return Outcome::Duplicate {
+                email: kept.email.clone(),
+            };
+        }
         let re_adding = kept.as_ref().map(|_| ReAdding {
             held: &self.re_adding,
             identity: sign_in.identity.clone(),
         });
+        if aside && let Some(kept) = kept.clone() {
+            let written = on_store(&self.store, move |store| {
+                store.write_own_factory(me, FactoryBody::Account(kept))
+            })
+            .await;
+            if let Err(error) = written {
+                return self.unwritten(id, dir, &error).await;
+            }
+        }
         let (marker, owing) = (dir.join(SIGNING_IN), dir.join(ADDING));
         let unmarked =
             tokio::task::spawn_blocking(move || match std::fs::rename(&marker, &owing) {
@@ -418,9 +437,12 @@ impl Inner {
                     removed: false,
                 };
                 let mut unanswered = false;
-                let un_removed =
-                    tokio::time::timeout(self.timing.settle, self.tried(id, back, &mut unanswered))
-                        .await;
+                let un_removed = tokio::time::timeout(self.timing.settle, async {
+                    self.tried(id, back, &mut unanswered).await?;
+                    self.left_removed(&sign_in.identity).await;
+                    Ok::<(), CoordinatorError>(())
+                })
+                .await;
                 match un_removed {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
@@ -446,6 +468,7 @@ impl Inner {
                     email: sign_in.email.clone(),
                     plan: sign_in.plan.clone(),
                     directory,
+                    default_login: false,
                     status: match kept.status {
                         AccountStatus::AtLimit => AccountStatus::AtLimit,
                         _ => AccountStatus::Ready,
@@ -454,30 +477,18 @@ impl Inner {
                     ..kept
                 }
             }
-            None => AccountRecord {
-                id,
-                owner: self.me,
-                provider: Provider::Claude,
-                identity: sign_in.identity.clone(),
-                email: sign_in.email.clone(),
-                plan: sign_in.plan.clone(),
-                directory: dir.display().to_string(),
-                default_login: false,
-                status: AccountStatus::Ready,
-                at_limit: None,
-                removed: false,
-            },
+            None => self.fresh(id, &dir, &sign_in),
         };
         let written = on_store(&self.store, move |store| {
             store.write_own_factory(me, FactoryBody::Account(record))
         })
         .await;
         if let Err(error) = written {
-            let failed = self.unwritten(id, dir, &error).await;
             if re_adding.is_some() {
+                tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
                 return self.put_back(id, &sign_in.identity, home).await;
             }
-            return failed;
+            return self.unwritten(id, dir, &error).await;
         }
         if re_adding.is_some() {
             clear(home.join(REMOVING)).await;
@@ -500,6 +511,45 @@ impl Inner {
         Outcome::SignedIn {
             email: sign_in.email,
             plan: sign_in.plan,
+        }
+    }
+
+    fn fresh(&self, id: AccountId, dir: &Path, sign_in: &SignIn) -> AccountRecord {
+        AccountRecord {
+            id,
+            owner: self.me,
+            provider: Provider::Claude,
+            identity: sign_in.identity.clone(),
+            email: sign_in.email.clone(),
+            plan: sign_in.plan.clone(),
+            directory: dir.display().to_string(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    async fn left_removed(&self, identity: &IdentityKey) {
+        let mut changes = self
+            .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .changes();
+        loop {
+            let held = identity.clone();
+            let still = on_store(&self.store, move |store| {
+                store
+                    .settings()
+                    .map(|settings| claude::removed_claude(&settings).contains(&held))
+            })
+            .await;
+            if let Ok(false) = still {
+                return;
+            }
+            if changes.changed().await.is_err() {
+                tokio::time::sleep(self.timing.again).await;
+            }
         }
     }
 
@@ -573,9 +623,7 @@ impl Inner {
             Ok(store
                 .accounts()?
                 .into_iter()
-                .filter(|record| {
-                    record.owner == me && record.provider == Provider::Claude && !record.removed
-                })
+                .filter(claude::live_here(me))
                 .filter_map(|record| {
                     let home = accounts.join(folder_name(&record));
                     home.join(ADDING)
@@ -725,6 +773,9 @@ fn passing(error: &CoordinatorError) -> bool {
 }
 
 fn adopt(from: &Path, into: &Path) -> io::Result<()> {
+    if from == into {
+        return Ok(());
+    }
     if std::fs::symlink_metadata(into).is_err() {
         return std::fs::rename(from, into);
     }
@@ -2303,11 +2354,11 @@ mod tests {
             identity
         }
 
-        struct Stalls {
+        pub(super) struct Stalls {
             coordinator: Arc<Coordinator>,
             stalled: IdentityKey,
-            open: AtomicBool,
-            tries: AtomicUsize,
+            pub(super) open: AtomicBool,
+            pub(super) tries: AtomicUsize,
         }
 
         impl Orders for Stalls {
@@ -2322,7 +2373,7 @@ mod tests {
             }
         }
 
-        fn stalls(rig: &Rig, email: &str) -> Arc<Stalls> {
+        pub(super) fn stalls(rig: &Rig, email: &str) -> Arc<Stalls> {
             Arc::new(Stalls {
                 coordinator: rig.coordinator.clone(),
                 stalled: identity(email),
@@ -3052,6 +3103,481 @@ mod tests {
             assert_eq!(outcome, unchecked());
             assert_eq!(counted.removals.load(Ordering::SeqCst), 0);
             still_removed(&rig, old);
+        }
+    }
+
+    mod re_add_after_the_local_copy {
+        use super::re_add_off_the_lock::{removed_here, still_removed, unchecked};
+        use super::sign_in_hardening::quick;
+        use super::sign_in_round_two::listed_then_removed;
+        use super::*;
+        use crate::coordinator::CoordinatorError;
+
+        pub(super) struct HeldBack {
+            coordinator: Arc<Coordinator>,
+            pub(super) held: Mutex<Option<Edit>>,
+        }
+
+        impl Orders for HeldBack {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
+                        *lock(&self.held) = Some(edit);
+                        return Ok(());
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        pub(super) fn held_back(rig: &mut Rig, timing: Timing) -> Arc<HeldBack> {
+            let held = Arc::new(HeldBack {
+                coordinator: rig.coordinator.clone(),
+                held: Mutex::new(None),
+            });
+            let orders: Arc<dyn Orders> = held.clone();
+            rig.rebuilt(orders, timing);
+            held
+        }
+
+        #[tokio::test]
+        async fn a_re_add_writes_its_live_record_only_once_the_local_copy_has_left_the_removed_set()
+        {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let held = held_back(&mut rig, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (new, _) = rig.sign_ins.start().await.unwrap();
+            until("the un-remove is answered", || lock(&held.held).is_some()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            assert_eq!(rig.sign_ins.outcome(new), Some(Outcome::Pending));
+            assert!(rig.records().iter().all(|record| record.removed));
+
+            let edit = lock(&held.held).take().unwrap();
+            rig.coordinator.edit(edit).await.unwrap();
+
+            assert!(matches!(rig.ended(new).await, Outcome::SignedIn { .. }));
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(records[0].id, old);
+            assert!(!records[0].removed);
+        }
+
+        #[tokio::test]
+        async fn a_re_add_whose_local_copy_never_leaves_the_removed_set_puts_it_back() {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let timing = Timing {
+                settle: Duration::from_millis(300),
+                ..quick()
+            };
+            held_back(&mut rig, timing);
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            still_removed(&rig, old);
+        }
+
+        #[tokio::test]
+        async fn a_re_added_default_login_is_an_account_folder_and_no_longer_the_default_login() {
+            let rig = Rig::new();
+            let old = AccountId::random();
+            let kept = AccountRecord {
+                directory: rig.data.path().join("dot-claude").display().to_string(),
+                default_login: true,
+                ..rig.kept(old, "a@example.com", true)
+            };
+            rig.write(kept);
+            listed_then_removed(&rig, "a@example.com").await;
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+            assert!(!records[0].default_login);
+            assert_eq!(
+                records[0].directory,
+                rig.accounts().join("dot-claude").display().to_string()
+            );
+        }
+    }
+
+    mod fresh_sign_in_of_a_removed_identity {
+        use super::re_add_after_the_local_copy::held_back;
+        use super::re_add_off_the_lock::unchecked;
+        use super::sign_in_hardening::quick;
+        use super::sign_in_round_two::listed_then_removed;
+        use super::*;
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_of_an_identity_removed_elsewhere_takes_it_out_of_the_removed_set()
+        {
+            let rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert!(rig.removed().is_empty());
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_of_a_removed_identity_writes_its_record_only_once_the_local_copy_has_left_the_removed_set()
+         {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let held = held_back(&mut rig, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (new, _) = rig.sign_ins.start().await.unwrap();
+            until("the un-remove is answered", || lock(&held.held).is_some()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            assert_eq!(rig.sign_ins.outcome(new), Some(Outcome::Pending));
+            assert!(rig.records().iter().all(|record| record.removed));
+
+            let edit = lock(&held.held).take().unwrap();
+            rig.coordinator.edit(edit).await.unwrap();
+
+            assert!(matches!(rig.ended(new).await, Outcome::SignedIn { .. }));
+            assert!(rig.removed().is_empty());
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_of_a_removed_identity_whose_local_copy_never_leaves_the_set_fails_and_keeps_it_removed()
+         {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let timing = Timing {
+                settle: Duration::from_millis(300),
+                ..quick()
+            };
+            held_back(&mut rig, timing);
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+            kept_removed(&rig, new);
+        }
+
+        pub(super) fn kept_removed(rig: &Rig, new: AccountId) {
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(records[0].removed);
+            assert_eq!(records[0].id, new);
+            let folder = rig.accounts().join(new.to_string());
+            assert_eq!(records[0].directory, folder.display().to_string());
+            assert!(folder.join("status.json").is_file());
+            assert!(!folder.join(ADDING).exists());
+            assert!(!folder.join(REMOVING).exists());
+        }
+    }
+
+    mod fresh_sign_in_round_three {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::fresh_sign_in_of_a_removed_identity::kept_removed;
+        use super::re_add_off_the_lock::{stalls, unchecked};
+        use super::sign_in_hardening::quick;
+        use super::sign_in_round_two::listed_then_removed;
+        use super::*;
+        use crate::coordinator::CoordinatorError;
+        use crate::store::Op;
+
+        enum After {
+            Hangs,
+            FailsTheWrite(Arc<Mutex<Store>>),
+            Unanswered,
+        }
+
+        struct UnRemoved {
+            coordinator: Arc<Coordinator>,
+            after: After,
+            sent: Mutex<usize>,
+        }
+
+        impl Orders for UnRemoved {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if !matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
+                        return self.coordinator.edit(edit).await.map(|_| ());
+                    }
+                    let first = {
+                        let mut sent = lock(&self.sent);
+                        *sent += 1;
+                        *sent == 1
+                    };
+                    if !first {
+                        return Err(CoordinatorError::Refused {
+                            reason: "refused in this test".into(),
+                            field: None,
+                        });
+                    }
+                    self.coordinator.edit(edit).await.unwrap();
+                    match &self.after {
+                        After::Hangs => std::future::pending().await,
+                        After::FailsTheWrite(store) => {
+                            lock(store).fail(Op::ApplyFactory, 1);
+                            Ok(())
+                        }
+                        After::Unanswered => Err(CoordinatorError::NoAnswer {
+                            acting: MachineId::random(),
+                        }),
+                    }
+                })
+            }
+        }
+
+        fn un_removed(rig: &mut Rig, after: After, timing: Timing) -> Arc<UnRemoved> {
+            let orders = Arc::new(UnRemoved {
+                coordinator: rig.coordinator.clone(),
+                after,
+                sent: Mutex::new(0),
+            });
+            let dyn_orders: Arc<dyn Orders> = orders.clone();
+            rig.rebuilt(dyn_orders, timing);
+            orders
+        }
+
+        fn short() -> Timing {
+            Timing {
+                settle: Duration::from_millis(300),
+                ..quick()
+            }
+        }
+
+        fn none_live(rig: &Rig) {
+            let records = rig.records();
+            assert!(records.iter().all(|record| record.removed), "{records:?}");
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_whose_un_remove_landed_but_never_finished_puts_the_identity_back_and_fails()
+         {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            un_removed(&mut rig, After::Hangs, short());
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+            none_live(&rig);
+            kept_removed(&rig, new);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_whose_record_cannot_be_written_after_its_un_remove_puts_the_identity_back()
+         {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let store = rig.store.clone();
+            un_removed(&mut rig, After::FailsTheWrite(store), quick());
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+            none_live(&rig);
+            kept_removed(&rig, new);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_whose_un_remove_is_refused_fails_and_the_identity_stays_removed() {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let orders = un_removed(&mut rig, After::Hangs, quick());
+            *lock(&orders.sent) = 1;
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+            none_live(&rig);
+            kept_removed(&rig, new);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_refused_after_an_unanswered_un_remove_leaves_a_return_the_keeper_sends()
+         {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            un_removed(&mut rig, After::Unanswered, quick());
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            none_live(&rig);
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until(
+                "the keeper puts the identity back in the removed set",
+                || rig.removed() == vec![identity("a@example.com")],
+            )
+            .await;
+            until("the keeper clears what it sent", || {
+                !rig.accounts().join(new.to_string()).join(REMOVING).exists()
+            })
+            .await;
+            keeper.abort();
+            kept_removed(&rig, new);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_cut_off_after_its_un_remove_landed_leaves_a_return_the_keeper_sends()
+         {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            un_removed(&mut rig, After::Hangs, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (new, _) = rig.sign_ins.start().await.unwrap();
+            until("the un-remove lands", || rig.removed().is_empty()).await;
+
+            let orders: Arc<dyn Orders> = rig.coordinator.clone();
+            rig.rebuilt(orders, quick());
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until(
+                "the keeper puts the identity back in the removed set",
+                || rig.removed() == vec![identity("a@example.com")],
+            )
+            .await;
+            keeper.abort();
+            none_live(&rig);
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(records[0].id, new);
+        }
+
+        #[tokio::test]
+        async fn another_sign_in_ends_while_a_fresh_sign_in_of_a_removed_identity_waits_on_its_un_remove()
+         {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let stalls = stalls(&rig, "a@example.com");
+            let orders: Arc<dyn Orders> = stalls.clone();
+            rig.rebuilt(orders, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (fresh, _) = rig.sign_ins.start().await.unwrap();
+            until("the fresh sign-in sends its un-remove", || {
+                stalls.tries.load(Ordering::SeqCst) >= 1
+            })
+            .await;
+
+            let (other, outcome) = rig.signed_in_as("b@example.com").await;
+
+            assert!(
+                matches!(&outcome, Outcome::SignedIn { email, .. } if email == "b@example.com"),
+                "{outcome:?}"
+            );
+            assert!(rig.accounts().join(other.to_string()).is_dir());
+            assert_eq!(rig.sign_ins.outcome(fresh), Some(Outcome::Pending));
+            stalls.open.store(true, Ordering::SeqCst);
+            let outcome = rig.ended(fresh).await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert!(rig.removed().is_empty());
+            let live: Vec<_> = rig.records().into_iter().filter(|r| !r.removed).collect();
+            assert_eq!(live.len(), 2, "{live:?}");
+        }
+
+        #[tokio::test]
+        async fn a_second_fresh_sign_in_of_a_removed_identity_being_brought_back_is_a_duplicate() {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let stalls = stalls(&rig, "a@example.com");
+            let orders: Arc<dyn Orders> = stalls.clone();
+            rig.rebuilt(orders, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (first, _) = rig.sign_ins.start().await.unwrap();
+            until("the fresh sign-in sends its un-remove", || {
+                stalls.tries.load(Ordering::SeqCst) >= 1
+            })
+            .await;
+
+            let (second, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(
+                matches!(&outcome, Outcome::Duplicate { email } if email == "a@example.com"),
+                "{outcome:?}"
+            );
+            assert!(!rig.accounts().join(second.to_string()).exists());
+            stalls.open.store(true, Ordering::SeqCst);
+            assert!(matches!(rig.ended(first).await, Outcome::SignedIn { .. }));
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+            assert_eq!(records[0].id, first);
+        }
+
+        struct Counted {
+            coordinator: Arc<Coordinator>,
+            un_removes: AtomicUsize,
+        }
+
+        impl Orders for Counted {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
+                        self.un_removes.fetch_add(1, Ordering::SeqCst);
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_whose_removed_record_cannot_be_written_stops_before_its_un_remove()
+        {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let counted = Arc::new(Counted {
+                coordinator: rig.coordinator.clone(),
+                un_removes: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = counted.clone();
+            rig.rebuilt(orders, quick());
+            rig.store.lock().unwrap().fail(Op::ApplyFactory, 1);
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+            assert!(rig.records().is_empty());
+            assert!(!rig.accounts().join(new.to_string()).exists());
+            assert_eq!(counted.un_removes.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_sign_in_that_failed_is_re_added_by_the_next_sign_in() {
+            let mut rig = Rig::new();
+            listed_then_removed(&rig, "a@example.com").await;
+            let orders = un_removed(&mut rig, After::Hangs, quick());
+            *lock(&orders.sent) = 1;
+            let (failed, _) = rig.signed_in_as("a@example.com").await;
+            let orders: Arc<dyn Orders> = rig.coordinator.clone();
+            rig.rebuilt(orders, quick());
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert!(rig.removed().is_empty());
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+            assert_eq!(records[0].id, failed);
         }
     }
 }
