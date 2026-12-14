@@ -58,7 +58,7 @@ export function CardMenuButton({ acts }: { acts: Act[] }) {
       <DropdownMenu.Trigger
         aria-label="Card actions"
         title="Card actions"
-        className="-my-1 shrink-0 rounded p-1 text-(--flow-muted) hover:bg-(--flow-raised) hover:text-(--flow-text) pointer-coarse:p-2 data-[state=open]:bg-(--flow-raised) data-[state=open]:text-(--flow-text)"
+        className="-my-1 shrink-0 rounded p-1 text-(--flow-muted) opacity-0 group-hover/card:opacity-100 hover:bg-(--flow-raised) hover:text-(--flow-text) focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 data-[state=open]:bg-(--flow-raised) data-[state=open]:text-(--flow-text) data-[state=open]:opacity-100"
       >
         <svg viewBox="0 0 16 16" className="size-3.5" fill="currentColor" aria-hidden="true">
           <circle cx="3.5" cy="8" r="1.25" />
