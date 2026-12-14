@@ -1766,5 +1766,41 @@ describe("flow board on a phone", () => {
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
       expect(picked()).toEqual(["issue 11"]);
     });
+
+    it("ignores J, K and Space while the Blocked view is open on a phone", async () => {
+      phone();
+      await showFlow(fleet({ factory: board }));
+      for (let i = 0; i < 3; i++) press("j");
+      expect(picked()).toEqual(["one"]);
+      fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      press("k");
+      press("j");
+      press(" ");
+      expect(peeked()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(picked()).toEqual(["one"]);
+      expect(peeked()).toBeNull();
+    });
+
+    it("shuts the Blocked view when card= names an unblocked card while it is open on a phone", async () => {
+      phone();
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+      const shown = await renderApp(
+        withFleet(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+          fleet({ factory: board }),
+        ),
+        "/",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      await act(() => shown.router.navigate({ to: "/", search: { card: "p1#12" } }));
+      await waitFor(() => expect(shown.router.state.location.search).toEqual({}));
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(picked()).toEqual(["issue 12"]);
+    });
   });
 });
