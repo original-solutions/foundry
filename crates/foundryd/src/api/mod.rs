@@ -153,7 +153,7 @@ use crate::workspaces::Workspaces;
 
 pub mod accounts;
 mod actions;
-pub(crate) mod arbiter;
+mod arbiter;
 pub mod assets;
 pub mod attention;
 mod briefs;

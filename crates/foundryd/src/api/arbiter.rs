@@ -19,7 +19,7 @@ use crate::sessions::{SessionError, Sessions};
 use crate::sync::lock;
 use crate::workspaces::{WorkspaceError, Workspaces};
 
-pub(crate) const RESULT_PATH: &str = ".factory/arbiter-result.txt";
+pub(super) const RESULT_PATH: &str = crate::factory::worker::FactoryFile::ArbiterResult.path();
 const RESULT_WRITING: &str = ".factory/arbiter-result.txt.part";
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 const GIT_LIMIT: Duration = Duration::from_secs(120);

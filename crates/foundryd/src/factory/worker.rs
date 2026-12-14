@@ -80,11 +80,11 @@ pub enum FactoryFile {
 }
 
 impl FactoryFile {
-    pub fn path(self) -> &'static str {
+    pub const fn path(self) -> &'static str {
         match self {
             Self::AcReceipt => ".factory/ac-receipt.txt",
             Self::ReviewResult => crate::workspaces::REVIEW_RESULT,
-            Self::ArbiterResult => crate::api::arbiter::RESULT_PATH,
+            Self::ArbiterResult => ".factory/arbiter-result.txt",
         }
     }
 }
