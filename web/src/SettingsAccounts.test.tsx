@@ -711,7 +711,7 @@ describe("SettingsAccounts add account", () => {
   const started = { sign_in: "s1", terminal: "t1" };
   const signedIn = { state: "signed_in", email: "new@x.dev", plan: { subscription: "max" } };
 
-  function daemon(outcome: () => Response = () => json(200, signedIn), start: () => Response = () => json(200, started)) {
+  function daemon(outcome: () => Response | Promise<Response> = () => json(200, signedIn), start: () => Response = () => json(200, started)) {
     const routes: Routes = {
       "POST /api/machines/:id/accounts/sign-in": () => start(),
       "POST /api/machines/:id/accounts/sign-in/:id": () => outcome(),
@@ -971,6 +971,21 @@ describe("SettingsAccounts add account", () => {
       const fake = daemon(() => answer());
       await shown();
       answer = () => json(504, { error: "the peer did not answer" });
+      await signIn();
+      const before = asks(fake);
+      await settle(6000);
+      expect(asks(fake)).toBeGreaterThan(before + 3);
+      expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
+      expect(screen.getByTestId("sign-in-terminal-modal").textContent).toContain("Checking the sign-in on name-w5.");
+      answer = () => json(200, signedIn);
+      expect(await screen.findByTestId("signed-in-modal", {}, { timeout: 3000 })).toBeTruthy();
+    }, 20000);
+
+    it("keeps checking when the browser cannot reach the daemon after the terminal ends", async () => {
+      let answer: () => Response | Promise<Response> = () => json(200, { state: "pending" });
+      const fake = daemon(() => answer());
+      await shown();
+      answer = () => Promise.reject(new TypeError("Failed to fetch"));
       await signIn();
       const before = asks(fake);
       await settle(6000);
