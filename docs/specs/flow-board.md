@@ -424,7 +424,7 @@ A builder iterates until the test passes, and changes app code only, apart from 
 - Light theme and motion.
 - The Settings and Fleet frames, apart from the `Status` section above.
 - New Need you actions: Answer, Send to builder, Pause, Fix repo access.
-- The factory merging a pull request on its own, at any size or confidence. A merge is only a person's confirmed press of `Merge` on a run card.
+- The factory merging a pull request on its own, at any size or confidence. The board sends a merge only on a person's confirmed press of `Merge` on a run card. The merge route itself checks the run, not who calls it: any caller that reaches the daemon's API can send it, and the confirm dialog guards only the board.
 - `Merge` on a manual card, and a merge queue.
 - Per-reviewer rows, checks and acceptance in the peek.
 - The `no output` warning.
