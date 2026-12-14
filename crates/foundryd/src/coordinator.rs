@@ -11593,6 +11593,88 @@ mod tests {
                 assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[2]));
             }
 
+            async fn take_from(coordinator: &Coordinator, peer: &Coordinator) {
+                coordinator
+                    .take_settings(peer.me, RE_ADDS_SINCE, peer.held().await.unwrap())
+                    .await
+                    .unwrap();
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_after_a_peer_that_never_held_the_re_add_numbers_a_removal_over_an_older_coordinator_s_un_remove()
+             {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                let held = coordinator.held().await.unwrap();
+                let mut removed = removed_of(&held);
+                removed.remove(&who(1));
+                let older = numbered(
+                    &held,
+                    &Edit::SetRemovedAccounts {
+                        provider: CLAUDE,
+                        removed,
+                    },
+                    id(B),
+                )
+                .for_protocol(RE_ADDS_SINCE - 1);
+                let (_peer_dir, peer) = alone();
+                peer.take_settings(id(B), RE_ADDS_SINCE - 1, older)
+                    .await
+                    .unwrap();
+                peer.edit(remove(2, true)).await.unwrap();
+
+                take_from(&coordinator, &peer).await;
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[2]));
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(
+                    removed_of(&coordinator.held().await.unwrap()),
+                    set_of(&[1, 2])
+                );
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_leaves_an_identity_a_peer_re_added_since() {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                let (_peer_dir, peer) = alone();
+                take_from(&peer, &coordinator).await;
+                peer.edit(un_remove(1, c)).await.unwrap();
+
+                take_from(&coordinator, &peer).await;
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert!(removed_of(&coordinator.held().await.unwrap()).is_empty());
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_leaves_an_identity_re_added_before_a_removal_a_peer_numbered()
+             {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+                let (_peer_dir, peer) = alone();
+                take_from(&peer, &coordinator).await;
+                peer.edit(remove(2, true)).await.unwrap();
+
+                take_from(&coordinator, &peer).await;
+                coordinator.edit(re_remove(1, b)).await.unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[2]));
+            }
+
             #[tokio::test]
             async fn a_removed_set_an_older_coordinator_numbered_makes_the_re_adds_held_unknown() {
                 let (_dir, coordinator) = alone();
