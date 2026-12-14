@@ -12,9 +12,9 @@ export interface AddAccountOpen {
 }
 
 const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
-const scrim = "fixed inset-0 z-50 bg-[#00000070] [:root[data-theme=light]_&]:bg-[#0E0F1129]";
+const scrim = "absolute inset-0 z-50 bg-[#00000070] [:root[data-theme=light]_&]:bg-[#0E0F1129]";
 const shadow = "shadow-[0_16px_48px_#00000099] [:root[data-theme=light]_&]:shadow-[0_16px_48px_#0E0F1126]";
-const card = `fixed top-[max(16px,calc(50vh-220px))] left-1/2 z-50 flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
+const card = `absolute top-[max(16px,calc(50vh-220px))] left-1/2 z-50 flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 const buttonText = "text-[12px] font-semibold whitespace-nowrap";
 const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
 const plainButton = `flex h-[30px] shrink-0 items-center rounded-md px-3 text-(--set-text) ${outlined} ${buttonText}`;
