@@ -207,20 +207,20 @@ body {
 }
 
 :root {
-  --set-bg: #0E0F11;
-  --set-card: #15171A;
-  --set-raised: #1C1F23;
-  --set-border: #26292E;
-  --set-text: #ECEDEE;
-  --set-muted: #8B9099;
-  --set-dim: #5D626B;
-  --set-ok: #6FD39B;
-  --set-warn: #F2B44B;
-  --set-err: #F0605A;
-  --set-accent: #C8F060;
-  --set-accent-text: #C8F060;
-  --set-accent-wash: #C8F06008;
-  --set-on-accent: #0E0F11;
+  --set-bg: var(--flow-bg);
+  --set-card: var(--flow-card);
+  --set-raised: var(--flow-raised);
+  --set-border: var(--flow-border);
+  --set-text: var(--flow-text);
+  --set-muted: var(--flow-muted);
+  --set-dim: var(--flow-dim);
+  --set-ok: var(--flow-ok);
+  --set-warn: var(--flow-warn);
+  --set-err: var(--flow-err);
+  --set-accent: var(--flow-accent);
+  --set-accent-text: var(--flow-accent);
+  --set-accent-wash: var(--flow-accent-wash);
+  --set-on-accent: var(--flow-on-accent);
 }
 
 :root[data-theme="light"] {

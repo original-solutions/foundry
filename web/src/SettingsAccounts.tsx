@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import type { CSSProperties, ReactNode } from "react";
+import { useId, type CSSProperties, type ReactNode } from "react";
 import { ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { groupAccounts, providerLabel, sessionDefaults, type Identity, type SignIn } from "./accounts";
 import type { AnyRecord } from "./api";
@@ -60,15 +60,20 @@ function SectionHead({ title, sub, children }: { title: string; sub?: string; ch
 }
 
 function DefaultRow({ label, sub, value }: { label: string; sub: string; value: string }) {
+  const id = useId();
   return (
     <div className="mb-[-0.5px] box-content flex h-[59.5px] w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3">
       <div className="flex flex-1 flex-col items-start gap-[3px]">
-        <p className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{label}</p>
+        <p id={`${id}-label`} className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">
+          {label}
+        </p>
         <p className="w-full text-[12px] leading-[17px] text-(--set-dim)">{sub}</p>
       </div>
       <div className="flex w-[340px] flex-col items-end">
-        <button type="button" aria-label={label} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left ${outlined}`}>
-          <span className="flex-1 text-[12px] text-(--set-text)">{value}</span>
+        <button type="button" aria-disabled="true" aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left ${outlined}`}>
+          <span id={`${id}-value`} className="flex-1 text-[12px] text-(--set-text)">
+            {value}
+          </span>
           <ChevronIcon className="text-(--set-muted)" />
         </button>
       </div>
@@ -78,7 +83,7 @@ function DefaultRow({ label, sub, value }: { label: string; sub: string; value: 
 
 function RowButton({ children, danger }: { children: string; danger?: boolean }) {
   return (
-    <button type="button" className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
+    <button type="button" aria-disabled="true" className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
       {children}
     </button>
   );
@@ -128,7 +133,7 @@ function StatusLine({ identity, records }: { identity: Identity; records: AnyRec
     return (
       <div data-testid="status-line" className="flex items-center gap-1 text-(--set-err)">
         <span className="text-[11px] whitespace-nowrap">{`Signed out on ${signedOut.name}.`}</span>
-        <button type="button" className={link}>
+        <button type="button" aria-disabled="true" className={link}>
           Sign in again
         </button>
       </div>
@@ -169,7 +174,7 @@ function AccountRow({ identity, position, machines, records }: { identity: Ident
             <Chip key={s.record.id} signin={s} />
           ))}
           {another && (
-            <button type="button" className="text-[11px] font-medium whitespace-nowrap text-(--set-accent-text)">
+            <button type="button" aria-disabled="true" className="text-[11px] font-medium whitespace-nowrap text-(--set-accent-text)">
               Sign in on another machine
             </button>
           )}
@@ -236,7 +241,7 @@ export function SettingsAccounts(props: PageProps) {
               <p className="w-[420px] text-right text-[11px] leading-[15px] text-(--set-dim)">
                 Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.
               </p>
-              <button type="button" className="flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-(--set-on-accent)">
+              <button type="button" aria-disabled="true" className="flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-(--set-on-accent)">
                 <PlusIcon />
                 <span className="text-[12px] font-semibold whitespace-nowrap">Add Claude account</span>
               </button>

@@ -47,7 +47,7 @@ function Entry({ entry, active, machine, integration }: { entry: NavEntry; activ
                 to="/settings/machines/$machine"
                 params={{ machine: m.id }}
                 aria-current={machine === m.id ? "page" : undefined}
-                className={`flex items-baseline justify-between gap-2 rounded-md px-2.5 py-1 text-xs ${machine === m.id ? "bg-neutral-800 text-neutral-50" : "text-neutral-400 hover:bg-neutral-900"}`}
+                className={`flex items-baseline justify-between gap-2 rounded-md px-2.5 py-1 text-xs ${machine === m.id ? "bg-(--set-raised) text-(--set-text)" : "text-(--set-muted) hover:bg-(--set-raised)"}`}
               >
                 <span className="min-w-0 truncate">{m.name}</span>
                 {m.chip && <span className={`shrink-0 rounded-full border px-1.5 text-[10px] leading-[14px] ${chipTone[m.chip]}`}>{m.chip}</span>}
@@ -64,10 +64,10 @@ function Entry({ entry, active, machine, integration }: { entry: NavEntry; activ
                 to="/settings/integrations/$integration"
                 params={{ integration: i.id }}
                 aria-current={integration === i.id ? "page" : undefined}
-                className={`block rounded-md px-2.5 py-1 text-xs ${integration === i.id ? "bg-neutral-800 text-neutral-50" : "text-neutral-400 hover:bg-neutral-900"}`}
+                className={`block rounded-md px-2.5 py-1 text-xs ${integration === i.id ? "bg-(--set-raised) text-(--set-text)" : "text-(--set-muted) hover:bg-(--set-raised)"}`}
               >
                 <span className="block truncate">{i.name}</span>
-                <span title={i.summary} className="block truncate text-[11px] text-neutral-500">
+                <span title={i.summary} className="block truncate text-[11px] text-(--set-dim)">
                   {i.summary}
                 </span>
               </Link>
@@ -149,7 +149,7 @@ function PageFor({ category, machine, integration, props }: { category: Category
     case "machines":
       return machine !== undefined ? <SettingsMachine {...props} machineId={machine} /> : <SettingsMachines {...props} />;
     case "accounts":
-      return <SettingsAccounts {...props} />;
+      return null;
     case "integrations":
       return <SettingsIntegrations {...props} integration={integration} />;
     case "notifications":
