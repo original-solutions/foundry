@@ -131,6 +131,7 @@ Blocker rechecks are REST: about 530 an hour for 44 ready issues, against a sepa
 - Changing which machine acts as coordinator, or the lease.
 - Worker sessions' own `gh` use. If they share the `tomkaczocha` login, they spend from the same hour. Checking that is a follow-up, and it does not change this design.
 - Auto-merging, review loops, or anything in P2b.
+- The palette's issue search. It spends REST only, never GraphQL, and is limited by its own rules, not by this budget ([ADR 0111](../adr/0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)).
 
 ## Rollout
 
