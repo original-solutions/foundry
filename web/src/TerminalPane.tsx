@@ -13,9 +13,10 @@ import { DropOverlay, SendingChip } from "./Handoff";
 import { KeyBar } from "./KeyBar";
 import { NextSteps } from "./NextSteps";
 import { useFleetView } from "./FleetView";
-import { rows, SETTLED_FOR, settledSessions, settledUntil, type SettledRecord } from "./fleet";
+import { rows, settledSessions, settledUntil, type SettledRecord } from "./fleet";
 import { couldNot, sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
+import { button } from "./Modal";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
 import { useTerminalActions } from "./TerminalMenu";
@@ -59,7 +60,9 @@ function workspaceOf(records: AnyRecord[], session: string): string | undefined 
   return undefined;
 }
 
-function useResume(session: string) {
+const gone = (error: unknown) => error instanceof ApiError && error.status === 404;
+
+function useResume(session: string, leaveWhenGone: boolean) {
   const navigate = useNavigate();
   const { state, machines } = useFleetView();
   const workspace = workspaceOf(state.records, session);
@@ -67,13 +70,13 @@ function useResume(session: string) {
     mutationFn: () => unsettleSession(session),
     onSuccess: (terminalId) => void navigate({ to: "/terminals/$terminalId", params: { terminalId } }),
     onError: (error) => {
-      if (!(error instanceof ApiError) || error.status !== 404) return;
+      if (!leaveWhenGone || !gone(error)) return;
       const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
       const next = found ? rows(found)[0]?.terminal : undefined;
       void navigate(next ? { to: "/terminals/$terminalId", params: { terminalId: next } } : { to: "/" });
     },
   });
-  const failed = resume.isError && !(resume.error instanceof ApiError && resume.error.status === 404) ? resume.error : undefined;
+  const failed = resume.isError && !(leaveWhenGone && gone(resume.error)) ? resume.error : undefined;
   return { resume, failed };
 }
 
@@ -83,7 +86,7 @@ function reasonOf(error: unknown): string {
 
 function SettledPane({ session, flow }: { session: SettledRecord; flow: boolean }) {
   const { machines } = useFleetView();
-  const { resume, failed } = useResume(session.id);
+  const { resume, failed } = useResume(session.id, true);
   const ended = sessionEnded(session.state);
   const until = settledUntil(session);
   const unreachable = machines.find((m) => m.id === session.owner)?.status === "offline";
@@ -98,7 +101,7 @@ function SettledPane({ session, flow }: { session: SettledRecord; flow: boolean 
           onClick={() => resume.mutate()}
           disabled={!ended || unreachable || resume.isPending}
           title={unreachable ? "Its machine is unreachable" : undefined}
-          className="mt-3 rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-100 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+          className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed`}
         >
           {resume.isPending ? "Resuming…" : "Resume"}
         </button>
@@ -113,7 +116,7 @@ function SettledPane({ session, flow }: { session: SettledRecord; flow: boolean 
 }
 
 function ResumeBeside({ session }: { session: string }) {
-  const { resume, failed } = useResume(session);
+  const { resume, failed } = useResume(session, false);
   return (
     <>
       {failed !== undefined && (
@@ -137,7 +140,8 @@ function ResumeBeside({ session }: { session: string }) {
 function resumableOn(records: AnyRecord[], terminal: string, now: number): string | undefined {
   for (const r of records) {
     if (r.kind !== "session" || r.deleted || r.body.terminal !== terminal || !r.body.conversation) continue;
-    if (!sessionEnded(r.body.state) || r.body.since == null || r.body.since + SETTLED_FOR <= now) continue;
+    const until = settledUntil({ state: r.body.state, since: r.body.since ?? undefined });
+    if (until === undefined || until <= now) continue;
     return r.body.id;
   }
   return undefined;
