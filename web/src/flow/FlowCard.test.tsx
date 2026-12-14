@@ -938,12 +938,13 @@ describe("flow filter chip", () => {
     expect(JSON.parse(localStorage.getItem("foundry.flow.filter") ?? "null")).toEqual({ project: "p1", machine: ME });
   });
 
-  it("looks the same pressed and unpressed, with a pointer and a keyboard-only focus ring", () => {
+  it("looks the same pressed and unpressed, with a pointer and the board's own focus outline", () => {
     show(placed({ project: "p0" }));
     const chip = screen.getByRole("button", { name: "Filter by alpha" });
     const before = chip.className;
-    for (const c of ["cursor-pointer", "focus-visible:ring-2", "focus-visible:ring-(--flow-muted)", "focus-visible:outline-none", "text-(--flow-chip-1)", "bg-(--flow-chip-1-fill)", "px-[5px]", "py-0.5", "text-[10px]"]) expect(before).toContain(c);
+    for (const c of ["cursor-pointer", "text-(--flow-chip-1)", "bg-(--flow-chip-1-fill)", "px-[5px]", "py-0.5", "text-[10px]"]) expect(before).toContain(c);
     expect(before).not.toMatch(/(^| )(ring|outline|border|underline)( |$)/);
+    expect(before).not.toMatch(/focus|ring-|outline-/);
     fireEvent.click(chip);
     expect(chip.className).toBe(before);
   });

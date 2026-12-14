@@ -1892,12 +1892,15 @@ describe("flow filter", () => {
     expect(row()).toBeNull();
   });
 
-  it("shows a pressed machine's name in flow-text and an unpressed one in flow-dim, with a pointer and a keyboard-only ring", async () => {
+  it("shows a pressed machine's name in flow-text and an unpressed one in flow-dim, with a pointer and the board's own focus outline", async () => {
     await showFlow(view());
     const mini = within(list()).getByRole("button", { name: "Filter by foundry-mini" });
     const label = within(mini).getByText("mini");
     expect(label.className).toContain("text-(--flow-dim)");
-    for (const c of ["cursor-pointer", "focus-visible:ring-2", "focus-visible:ring-(--flow-muted)", "focus-visible:outline-none", "flex", "items-center", "gap-1.25"]) expect(mini.className).toContain(c);
+    for (const c of ["cursor-pointer", "flex", "items-center", "gap-1.25"]) expect(mini.className).toContain(c);
+    expect(mini.className).not.toMatch(/focus|ring-|outline-/);
+    fireEvent.click(chip("first", "demo"));
+    expect(within(row() as HTMLElement).getByRole("button", { name: "Clear" }).className).not.toMatch(/focus|ring-|outline-/);
     fireEvent.click(mini);
     expect(label.className).toContain("text-(--flow-text)");
     expect(label.className).not.toContain("text-(--flow-dim)");
@@ -2032,6 +2035,20 @@ describe("flow filter", () => {
     const stages = screen.getByRole("navigation", { name: "Stages" });
     expect(within(stages).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Need you, 0", "Merge, 0", "Up next, 0", "Building, 1", "Gate, 0"]);
     expect(screen.queryByRole("button", { name: /blocked, waiting/ })).toBeNull();
+  });
+
+  it("shows only the filtered cards in the phone's blocked view, which has no row, and brings the row back on Back", async () => {
+    phone();
+    localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+    const waiting = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10, [3]), ready(11, [3])] }), p2: status("p2", { ready: [ready(20, [4])] }) };
+    await showFlow(view({ factory: waiting }));
+    expect(row()?.textContent).toBe("Showing demoClear");
+    fireEvent.click(screen.getByRole("button", { name: "2 blocked, waiting on other issues" }));
+    expect(row()).toBeNull();
+    const shown = screen.getAllByRole("group").flatMap((g) => within(g).getAllByRole("button").map((b) => b.textContent ?? ""));
+    expect(shown).toEqual([expect.stringContaining("#10"), expect.stringContaining("#11")]);
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(row()?.textContent).toBe("Showing demoClear");
   });
 
   it("turns the filter off to select a card it hides, named by card=", async () => {

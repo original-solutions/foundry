@@ -1,10 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttentionItem } from "../attention/attention";
 import { emptyState, type MachineView, type WorkspaceView } from "../fleet";
 import { FleetViewContext, type FleetViewValue } from "../FleetView";
-import { ME, OTHER, settings } from "../test-fixtures";
+import { heldUp, liveRun, ME, OTHER, settings } from "../test-fixtures";
 import { clearFlowFilter, FILTER_KEY, filterBoard, matches, setFlowFilter, toggleMachine, toggleProject, useFlowFilter } from "./filter";
 import { COLUMNS, type FlowBoard, type FlowCard } from "./place";
 
@@ -58,6 +58,21 @@ describe("flow filter matching", () => {
     ["ready issue, which has no machine", ready, ME, false],
   ])("machine half alone: %s", (_, each, chosen, shown) => {
     expect(matches(each, { machine: chosen })).toBe(shown);
+  });
+
+  it("counts the machine a run is claimed on before its workspace shows up, as the Slots strip does", () => {
+    const claimed = card("run", { project: "p1", run: { item: liveRun({ machine: OTHER, holds_slot: true }) } });
+    expect(matches(claimed, { machine: OTHER })).toBe(true);
+    expect(matches(claimed, { machine: ME })).toBe(false);
+  });
+
+  it("counts a held run's machine, and not the machine of a run on a Vims host", () => {
+    const held = card("run", { project: "p1", run: { item: heldUp({ machine: OTHER }), held: "stuck" } });
+    const unplaced = card("run", { project: "p1", run: { item: heldUp({ machine: null }), held: "stuck" } });
+    const hosted = card("run", { project: "p1", run: { item: liveRun({ machine: OTHER, host: { kind: "vims", workspace: "vm-1", unreachable: false } }) } });
+    expect(matches(held, { machine: OTHER })).toBe(true);
+    expect(matches(unplaced, { machine: OTHER })).toBe(false);
+    expect(matches(hosted, { machine: OTHER })).toBe(false);
   });
 
   it("shows a card with no machine only while the machine half is off", () => {
@@ -144,6 +159,24 @@ describe("flow filter state", () => {
     localStorage.setItem(FILTER_KEY, JSON.stringify({ project: "later", machine: "later" }));
     hook(fleet(false, []));
     expect(JSON.parse(localStorage.getItem(FILTER_KEY) ?? "null")).toEqual({ project: "later", machine: "later" });
+  });
+
+  describe("when storage refuses the write", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("keeps the filter in memory for every reader, and clears it", () => {
+      const one = hook(fleet(true));
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("full");
+      });
+      act(() => setFlowFilter({ project: "p1", machine: ME }));
+      expect(localStorage.getItem(FILTER_KEY)).toBeNull();
+      expect(one.result.current).toEqual({ project: "p1", machine: ME });
+      act(() => toggleMachine(ME));
+      expect(one.result.current).toEqual({ project: "p1" });
+      act(() => clearFlowFilter());
+      expect(one.result.current).toEqual({});
+    });
   });
 
   it("ignores a stored value that is not a filter", () => {
