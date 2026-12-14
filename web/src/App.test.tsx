@@ -8,7 +8,7 @@ import { router, routeTree } from "./App";
 import { button, dangerButton, pressed, viewLook } from "./Modal";
 import { keep, KEEP_AFTER, recall } from "./memory";
 import { nextSteps } from "./next";
-import { ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { liveRun, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { AttentionItem } from "./attention/attention";
 import type { FactoryOverview, MachineList, Placement, PlacementPreview } from "./generated/rest";
 import { fakeDaemon, FakeSocket, json, mockFetch, type Call, type FakeDaemon, type Routes } from "./test-utils";
@@ -2442,6 +2442,24 @@ describe("App", () => {
       expect(screen.queryByRole("navigation", { name: "View" })).toBeNull();
       expect(screen.queryByText(/\d+ sessions? ·/)).toBeNull();
       expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
+    });
+  });
+
+  describe("issues and pull requests in the palette", () => {
+    it("lists a run from the Flow board under Issues and pull requests", async () => {
+      mockActions();
+      await open("/", { ...live, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }] }) });
+      const run = { ...liveRun({ run: "o__r__1285__1", title: "find cards" }), pr_url: "https://github.com/o/r/pull/1300" };
+      act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [run] } })));
+      await screen.findByRole("article", { name: "find cards" });
+
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      const palette = await screen.findByRole("dialog", { name: "Jump to" });
+      fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "#1285" } });
+      const [first] = within(palette).getAllByRole("option");
+      expect(first.textContent).toMatch(/^#1285 find cards/);
+      expect(first.textContent).toContain("demo · Building · PR #1300");
+      expect(within(palette).getByText("Issues and pull requests")).toBeDefined();
     });
   });
 });

@@ -1345,14 +1345,14 @@ describe("opening a card from the jump palette", () => {
   const selected = () => screen.getAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
   const peeked = () => screen.queryByRole("complementary", { name: "Peek" })?.querySelector("span")?.textContent ?? null;
 
-  async function showAt(path: string, routes: Parameters<typeof fakeDaemon>[0] = {}) {
+  async function showAt(path: string, routes: Parameters<typeof fakeDaemon>[0] = {}, statuses = factory) {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()), ...routes });
     return renderApp(
       withFleet(
         <Shell.Provider value={noShell}>
           <FlowRoute />
         </Shell.Provider>,
-        fleet({ factory, records }, { machines: [studio()] }),
+        fleet({ factory: statuses, records }, { machines: [studio()] }),
       ),
       path,
     );
@@ -1382,6 +1382,15 @@ describe("opening a card from the jump palette", () => {
     expect(selected()).toEqual(["Machine offline"]);
     expect(peeked()).toBeNull();
     expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("opens the column when the card sits past its cutoff", async () => {
+    const many = { p1: status("p1", { runs: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => holding(n, ME, { title: `run ${n}` })) }) };
+    await showAt("/?card=o__r__8__1", {}, many);
+    const building = screen.getByRole("region", { name: "Building" });
+    expect(within(building).getByRole("article", { name: "run 8" })).toBeDefined();
+    expect(selected()).toEqual(["run 8"]);
+    expect(peeked()).toBe("o__r__8__1");
   });
 
   it("selects nothing for a key that is not on the board, and still takes card out of the address", async () => {

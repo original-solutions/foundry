@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type Briefs, type Changes, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
+import type { FlowBoard, FlowCard } from "./flow/place";
 import { useState } from "react";
 import { JumpPalette } from "./JumpPalette";
 import { PEEK_REST } from "./Peek";
@@ -276,6 +277,36 @@ describe("the jump palette's preview", () => {
     fireEvent.change(input, { target: { value: "new shell fac" } });
     const shell = within(dialog).getByRole("region", { name: "Preview of fac/1027-2" });
     expect(within(shell).getByText("Stuck · gate red: make check…").getAttribute("title")).toBe(`Stuck · ${reason}`);
+  });
+
+  describe("of an issue or pull request", () => {
+    const card = (extra: Partial<FlowCard>): FlowCard => ({ key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, ...extra });
+    const run = card({ issue: 1285, prUrl: "https://github.com/o/r/pull/1300" });
+    const ready = card({ key: "p1#1290", kind: "ready", column: "next", issue: 1290, issueUrl: "https://github.com/o/r/issues/1290", title: "a ready issue" });
+    const board: FlowBoard = { columns: { need: [], next: [ready], building: [run], gate: [], merge: [] }, offBoard: [] };
+    const headings = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
+
+    async function showCards() {
+      const view = await renderApp(<JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={() => {}} board={board} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />);
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      return { dialog, input: within(dialog).getByRole("combobox") };
+    }
+
+    it("says a run card opens the Flow board with it selected", async () => {
+      const { dialog, input } = await showCards();
+      fireEvent.change(input, { target: { value: "#1285" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of #1285 jump to an issue" });
+      expect(within(peek).getByText("demo · Building · PR #1300")).toBeDefined();
+      expect(within(peek).getByText("Opens the Flow board with this card selected.")).toBeDefined();
+    });
+
+    it("says a ready issue opens on GitHub in a new tab", async () => {
+      const { dialog, input } = await showCards();
+      fireEvent.change(input, { target: { value: "#1290" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of #1290 a ready issue" });
+      expect(within(peek).getByText("Opens the issue on GitHub in a new tab.")).toBeDefined();
+    });
   });
 
   it("has no preview on a narrow screen, and reads nothing for one", async () => {
