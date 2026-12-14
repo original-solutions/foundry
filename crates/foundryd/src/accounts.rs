@@ -392,9 +392,21 @@ impl Inner {
                     };
                 }
                 drop(one.take());
+                let owing = home.join(REMOVING);
                 let waited = self.re_removing.lock().await;
-                clear(home.join(REMOVING)).await;
+                let owed_before = owing.exists();
+                let marker = owing.clone();
+                let marked = tokio::task::spawn_blocking(move || std::fs::write(marker, ""))
+                    .await
+                    .unwrap_or_else(|_| Err(io::Error::other("the marker was not written")));
                 drop(waited);
+                if let Err(error) = marked {
+                    tracing::warn!(sign_in = %id, %error, "the account folder could not record that a return to the removed accounts may be owed, so the account stays removed; sign in again");
+                    sent(home).await;
+                    return Outcome::Failed {
+                        reason: LoggedOut::Unchecked.said().to_owned(),
+                    };
+                }
                 let back = Edit::RemoveAccount {
                     provider: Provider::Claude,
                     identity: sign_in.identity.clone(),
@@ -403,7 +415,12 @@ impl Inner {
                 match tokio::time::timeout(self.timing.settle, self.ordered(id, back)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
-                        tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the account out of the removed accounts, so it stays removed; sign in again");
+                        if owed_before {
+                            tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the account out of the removed accounts; a return to the removed accounts is still owed and the order keeper keeps trying; sign in again");
+                        } else {
+                            tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the account out of the removed accounts, so it stays removed; sign in again");
+                            clear(owing).await;
+                        }
                         sent(home).await;
                         return Outcome::Failed {
                             reason: LoggedOut::Unchecked.said().to_owned(),
@@ -451,6 +468,9 @@ impl Inner {
             }
             return failed;
         }
+        if re_adding.is_some() {
+            clear(home.join(REMOVING)).await;
+        }
         drop(one);
         let append = self.ordered(id, appended(&sign_in.identity));
         match tokio::time::timeout(self.timing.settle, append).await {
@@ -496,14 +516,8 @@ impl Inner {
                 true
             }
         };
-        if owed {
-            let marker = home.join(REMOVING);
-            let marked = tokio::task::spawn_blocking(move || std::fs::write(marker, ""))
-                .await
-                .unwrap_or_else(|_| Err(io::Error::other("the marker was not written")));
-            if let Err(error) = marked {
-                tracing::warn!(sign_in = %id, %error, "the account may have left the removed accounts and the order keeper was not told; remove it again or sign in again");
-            }
+        if !owed {
+            clear(home.join(REMOVING)).await;
         }
         sent(home).await;
         Outcome::Failed {
