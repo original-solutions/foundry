@@ -269,6 +269,26 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
 4. **Changes**. `+{added} −{removed} · {files} files`, from today's changes read.
 5. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
 
+## Filter
+
+The board can be narrowed to one project, one machine, or both. The filter adds nothing to the page while it is off: the things already on screen that name a project or a machine are the way in.
+
+1. **State**. The filter is at most one project id and at most one machine id. It is kept in `localStorage` under the key `foundry.flow.filter`, through the helpers in `web/src/storage.ts`, and survives a reload and a visit to another page. It is not in the URL, because the `Flow` link is a plain link to `/`. Every part of the page that shows or sets the filter (the board, the Slots strip, the chips, the row and the palette) changes at once when it changes, with no reload.
+2. **Unknown ids**. Once the fleet state is synced, a stored project id that is not in `settings.projects`, or a stored machine id that is not among the fleet's machines, is removed from storage and that half of the filter is off. The board never shows an empty filtered view for an id that no longer exists.
+3. **Matching**. With both halves off, every card shows. A card shows only when it passes each half that is on.
+   - Project half: a card whose `project` is another project is hidden. A card with no `project` (a machine or fleet alert) stays, so a filter does not hide a machine or fleet alert.
+   - Machine half: a card shows only when the chosen machine is the machine of one of its workspaces, of one of its terminals, or the `machine` of one of its attention items. A card with no machine is hidden, so every ready issue in `Up next` is hidden while a machine is chosen.
+4. **What reads the filtered cards**. The five columns, their header counts and qualifiers (`headers()` is given the filtered columns), the `more` rows, the J and K order, and on a phone everything the phone layout derives from the columns (stage counts, the blocked row and the blocked view). A selected card the filter hides is no longer selected and its peek closes.
+5. **What does not read it**. The `Flow, <n> need you` name and badge of the `Flow` link, region `Slots` (its count, bars and qualifier), the New task box, the choice between the launchpad and the columns, the jump palette's session and card rows, and toasts.
+6. **Project chip**. On a card in a column, the project chip is a button named `Filter by <project name>` with `aria-pressed`. Pressing it sets the project half to that project, and pressing it while that project is chosen turns the project half off. Pressing it does not select the card, open its peek or open its issue. In the peek the chip is not a button.
+7. **Machine in the Slots strip**. Each machine's listitem in list `Machines` holds a button named `Filter by <machine name>` (the machine's full name) with `aria-pressed`, wrapping what the item shows. Pressing it sets the machine half to that machine, and pressing it while that machine is chosen turns the machine half off. The `vims` item is not a button. A paused or offline machine is a button like any other. On a phone the strip's machine list is hidden, so the palette is the phone's way to choose a machine.
+8. **Looks**. With the filter off, the chip button and the machine button render exactly as the plain chip and listitem would: same size, font, colour, padding and position, with no border, underline or background change. A pressed machine button shows its name in `flow-text` instead of `flow-dim`. A pressed chip looks as it does unpressed. Both show `cursor: pointer` on hover and the board's usual focus ring on keyboard focus only.
+9. **The row**. While either half is on, region `Filter` sits directly above the columns grid at every width, inside the same side padding. It reads `Showing <project name>`, `Showing <machine name>`, or `Showing <project name> · <machine name>` (project first), in Inter 12 `flow-muted` with the names in `flow-text`, followed by button `Clear`, which turns both halves off. `Clear` is 12 px `flow-muted` text with an underline on hover. The region is not rendered while both halves are off, and it stays when the filter hides every card. It is not rendered on the launchpad.
+10. **Palette**. `useCommands` adds, in group `Do`, one command `Filter Flow: <project name>` per project in Settings order and one `Filter Flow: <machine name>` per machine in the Slots strip's order. Running one sets that half and navigates to `/`. Running the one that is already chosen turns that half off. While either half is on there is also `Clear Flow filter`, which turns both off. The command for the chosen project or machine shows the hint `On`.
+11. **A card opened from the palette**. A `card` search param naming a card the filter hides turns both halves off and then selects that card.
+
+There is no always-visible filter control. With the filter off, the desktop board looks as it did before the filter, so `## Pixel test` is unchanged.
+
 ## Daemon changes
 
 Every field is additive: `#[serde(default)]` on the Rust side, skipped when empty, optional in `web/src/generated/wire.ts` (regenerated). No protocol constant changes. An older peer omits the fields and the web treats them as absent.
@@ -329,7 +349,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 | Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, model pool line, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue); a spent or no-accounts model pool also in the Slots strip |
 | (new) workspaces the widened auto-archive refuses | the same `Status` section: each with its machine and the refusal |
 | Factory: `Could not read the factory` | Up next error state |
-| Board: Shipping, Timeline, Cards/List, Sessions dock, phone Sessions page, Quiet lane and tidy buttons, `?machine=` filter | dropped. The Machines page's workspace link opens `/` instead of the filtered board. |
+| Board: Shipping, Timeline, Cards/List, Sessions dock, phone Sessions page, Quiet lane and tidy buttons | dropped. The Machines page's workspace link opens `/` instead of the filtered board. |
 | Top bar: `Factory` badge, `Board` alert dot | the `Flow` badge |
 
 ## Rollout
@@ -424,6 +444,5 @@ A builder iterates until the test passes, and changes app code only, apart from 
 - New Need you actions: Answer, Send to builder, Pause, Fix repo access.
 - Per-reviewer rows, checks and acceptance in the peek.
 - The `no output` warning.
-- The `?machine=` filter.
 - A shell's command state or age.
 - A project colour setting.
