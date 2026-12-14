@@ -459,7 +459,7 @@ async fn create(api: &Api, body: &Bytes) -> Result<Response, ApiError> {
 
 /// A word Claude Code takes as an option's value: not blank, no white space or control
 /// character, and not starting with `-`, so it is never read as an option of its own.
-fn one_word(what: &str, text: &str) -> Result<(), ApiError> {
+pub(super) fn one_word(what: &str, text: &str) -> Result<(), ApiError> {
     if text.is_empty()
         || text.starts_with('-')
         || text.chars().any(|c| c.is_whitespace() || c.is_control())
