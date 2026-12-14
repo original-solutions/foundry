@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use foundry_proto::factory::{AuthStatusError, SignIn};
 use serde_json::{Map, Value, json};
 
 use crate::file_stamp::FileStamp;
@@ -532,7 +533,10 @@ impl LoggedOut {
     }
 }
 
-pub(super) async fn logged_in(claude: &[String]) -> Result<(), LoggedOut> {
+pub(crate) async fn logged_in(
+    claude: &[String],
+    _dir: Option<&Path>,
+) -> Result<Result<SignIn, AuthStatusError>, LoggedOut> {
     let unchecked = |case: &str| {
         tracing::warn!("Claude Code's login could not be checked: {case}");
         LoggedOut::Unchecked
@@ -561,7 +565,7 @@ pub(super) async fn logged_in(claude: &[String]) -> Result<(), LoggedOut> {
     };
     match (answer.get("loggedIn"), output.status.success()) {
         (Some(Value::Bool(false)), _) => Err(LoggedOut::NotLoggedIn),
-        (Some(Value::Bool(true)), true) => Ok(()),
+        (Some(Value::Bool(true)), true) => Ok(Err(AuthStatusError::Unreadable)),
         (Some(Value::Bool(true)), false) => Err(unchecked("exit code with loggedIn true")),
         _ => Err(unchecked("no loggedIn")),
     }
@@ -592,7 +596,7 @@ impl Login {
 
     pub async fn check(&self) -> Result<(), SessionError> {
         let began = self.began.fetch_add(1, Ordering::SeqCst) + 1;
-        let answer = logged_in(&self.claude).await;
+        let answer = logged_in(&self.claude, None).await.map(|_| ());
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if began > last.0 {
             *last = (began, answer.err());
@@ -2264,6 +2268,88 @@ mod claude_logged_out {
             after["projects"][&third_key]["hasTrustDialogAccepted"],
             Value::Bool(true)
         );
+    }
+}
+
+#[cfg(test)]
+mod account_sign_in {
+    use foundry_proto::factory::{AuthStatusError, IdentityKey, Plan};
+
+    use super::*;
+
+    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000001";
+
+    fn fake(dir: &Path) -> Vec<String> {
+        let script = dir.join("claude");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 7\nprintf '%s' \"$CLAUDE_CONFIG_DIR\" > \"$(dirname \"$0\")/seen\"\ncat \"$CLAUDE_CONFIG_DIR/status.json\" 2>/dev/null || printf '%s' '{\"loggedIn\": false}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        vec![script.to_string_lossy().into_owned()]
+    }
+
+    fn signed_in(email: &str) -> String {
+        format!(
+            r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","orgName":"Org","subscriptionType":"max","planTier":"default_claude_max_5x"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn the_check_runs_under_the_directory_it_is_given_and_reads_the_sign_in() {
+        let bin = tempfile::tempdir().unwrap();
+        let claude = fake(bin.path());
+        let config = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config.path().join("status.json"),
+            signed_in("tom@example.com"),
+        )
+        .unwrap();
+
+        let read = logged_in(&claude, Some(config.path())).await;
+
+        let sign_in = read.unwrap().unwrap();
+        assert_eq!(sign_in.email, "tom@example.com");
+        assert_eq!(sign_in.identity, IdentityKey::new(ORG, "tom@example.com"));
+        assert_eq!(
+            sign_in.plan,
+            Plan {
+                subscription: Some("max".into()),
+                tier: Some("default_claude_max_5x".into()),
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(bin.path().join("seen")).unwrap(),
+            config.path().to_string_lossy()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_with_no_login_is_not_logged_in() {
+        let bin = tempfile::tempdir().unwrap();
+        let claude = fake(bin.path());
+        let config = tempfile::tempdir().unwrap();
+
+        let read = logged_in(&claude, Some(config.path())).await;
+
+        assert_eq!(read.unwrap_err(), LoggedOut::NotLoggedIn);
+    }
+
+    #[tokio::test]
+    async fn a_login_with_no_email_is_logged_in_but_names_the_missing_field() {
+        let bin = tempfile::tempdir().unwrap();
+        let claude = fake(bin.path());
+        let config = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config.path().join("status.json"),
+            r#"{"loggedIn":true,"authMethod":"oauth_token"}"#,
+        )
+        .unwrap();
+
+        let read = logged_in(&claude, Some(config.path())).await;
+
+        assert_eq!(read, Ok(Err(AuthStatusError::Missing("email"))));
     }
 }
 

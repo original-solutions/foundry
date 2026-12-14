@@ -3271,6 +3271,17 @@ async fn ui_router(
     app(
         api.clone(),
         AppParts {
+            accounts: accounts::bare(
+                &api,
+                crate::accounts::SignIns::new(
+                    me,
+                    &data,
+                    vec!["false".into()],
+                    store.clone(),
+                    api.terminals.clone(),
+                    coordinator.clone(),
+                ),
+            ),
             attention: super::attention::router(attention, peers.clone()),
             projects: projects::router(coordinator.clone(), store.clone()),
             schedules: schedules::router(coordinator.clone(), store.clone()),

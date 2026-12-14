@@ -428,6 +428,18 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     peers.coordinate(coordinator.clone());
     tokio::spawn(lessons.run(coordinator.clone()));
+    {
+        let (accounts, store) = (home.join("accounts"), store.clone());
+        tokio::task::spawn_blocking(move || crate::accounts::sweep(&accounts, me, &store)).await?;
+    }
+    let sign_ins = crate::accounts::SignIns::new(
+        me,
+        &home,
+        vec!["claude".into()],
+        store.clone(),
+        terminals.clone(),
+        coordinator.clone(),
+    );
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
     let freshness = Arc::new(Freshness::new(clock.clone()));
@@ -526,6 +538,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         leases: leases.clone(),
         relay: Some(relay.clone()),
     });
+    let account_routes = api::accounts::bare(&api, sign_ins);
     let app = api::app(
         api,
         api::AppParts {
@@ -543,6 +556,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             machine_settings: machine_settings_routes,
             machine_priority: machine_priority_routes,
             factory: factory_routes,
+            accounts: account_routes,
             shares: share_routes,
         },
     )

@@ -906,6 +906,33 @@ mod tests {
         }
     }
 
+    mod account_sign_in {
+        use super::*;
+
+        #[test]
+        fn a_machines_sign_in_and_its_outcome_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            let sign_in = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/accounts/sign-in"),
+                format!("/api/machines/{id}/accounts/sign-in/{sign_in}"),
+            ] {
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+            }
+            for other in [
+                "/api/machines/not-an-id/accounts/sign-in".to_owned(),
+                format!("/api/machines/{id}/accounts"),
+                format!("/api/machines/{id}/accounts/sign-in/{sign_in}/more"),
+                "/api/machines/accounts/sign-in".to_owned(),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
     mod relay {
         use std::collections::BTreeMap;
         use std::net::SocketAddr;

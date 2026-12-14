@@ -151,6 +151,7 @@ use crate::terminals::Terminals;
 use crate::workspaces::WorkspaceError;
 use crate::workspaces::Workspaces;
 
+pub mod accounts;
 mod actions;
 pub mod assets;
 pub mod attention;
@@ -287,6 +288,7 @@ pub fn router(api: Api) -> Router {
 }
 
 pub(crate) struct AppParts {
+    pub accounts: Router,
     pub attention: Router,
     pub projects: Router,
     pub schedules: Router,
@@ -320,6 +322,7 @@ pub(crate) fn app(api: Api, parts: AppParts) -> Router {
         .merge(parts.machine_settings)
         .merge(parts.machine_priority)
         .merge(parts.factory)
+        .merge(parts.accounts)
         .layer(middleware::from_fn_with_state(api.clone(), carry::carry))
         .merge(parts.shares)
         .layer(middleware::from_fn_with_state(api, shares::same_site))

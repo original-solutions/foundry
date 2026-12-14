@@ -1343,6 +1343,32 @@ mod tests {
         );
     }
 
+    mod account_sign_in {
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_machines_sign_in_and_its_outcome_need_accounts_since() {
+            let id = uuid::Uuid::new_v4();
+            let sign_in = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/accounts/sign-in"),
+                format!("/api/machines/{id}/accounts/sign-in/{sign_in}"),
+            ] {
+                assert_eq!(
+                    needs(&path, br#"{"provider":"claude"}"#),
+                    ACCOUNTS_SINCE,
+                    "{path}"
+                );
+            }
+            assert_eq!(
+                needs(&format!("/api/machines/{id}/accounts"), b""),
+                CALLS_SINCE
+            );
+        }
+    }
+
     mod unsettle {
         use foundry_proto::messages::SETTLE_SINCE;
 
