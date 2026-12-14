@@ -1898,10 +1898,15 @@ mod optional_gateway {
         let seen = fixture.user.path().join("claude.env");
         let checked = fixture.user.path().join("auth.env");
         let script = bin.join("claude");
+        let answer = if logged_in {
+            r#"{"loggedIn":true,"authMethod":"claude.ai","email":"own@example.test","orgId":"org-own-login","subscriptionType":"max"}"#
+        } else {
+            r#"{"loggedIn":false}"#
+        };
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nif [ \"$*\" = 'auth status --json' ]; then echo \"${{ANTHROPIC_BASE_URL-unset}}\" > {}; echo {SAID_ON_STDERR} >&2; printf '{{\"loggedIn\": {logged_in}}}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+                "#!/bin/sh\nif [ \"$*\" = 'auth status --json' ]; then echo \"${{ANTHROPIC_BASE_URL-unset}}\" > {}; echo {SAID_ON_STDERR} >&2; printf '%s' '{answer}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
                 checked.display(),
                 seen.display()
             ),
