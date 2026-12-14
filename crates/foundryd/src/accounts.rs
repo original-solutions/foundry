@@ -418,9 +418,12 @@ impl Inner {
                     removed: false,
                 };
                 let mut unanswered = false;
-                let un_removed =
-                    tokio::time::timeout(self.timing.settle, self.tried(id, back, &mut unanswered))
-                        .await;
+                let un_removed = tokio::time::timeout(self.timing.settle, async {
+                    self.tried(id, back, &mut unanswered).await?;
+                    self.left_removed(&sign_in.identity).await;
+                    Ok::<(), CoordinatorError>(())
+                })
+                .await;
                 match un_removed {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
@@ -446,6 +449,7 @@ impl Inner {
                     email: sign_in.email.clone(),
                     plan: sign_in.plan.clone(),
                     directory,
+                    default_login: false,
                     status: match kept.status {
                         AccountStatus::AtLimit => AccountStatus::AtLimit,
                         _ => AccountStatus::Ready,
@@ -500,6 +504,33 @@ impl Inner {
         Outcome::SignedIn {
             email: sign_in.email,
             plan: sign_in.plan,
+        }
+    }
+
+    async fn left_removed(&self, identity: &IdentityKey) {
+        let mut changes = self
+            .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .changes();
+        loop {
+            let held = identity.clone();
+            let still = on_store(&self.store, move |store| {
+                store.settings().map(|settings| {
+                    settings
+                        .accounts
+                        .providers
+                        .get(&Provider::Claude)
+                        .is_some_and(|claude| claude.removed.contains(&held))
+                })
+            })
+            .await;
+            if let Ok(false) = still {
+                return;
+            }
+            if changes.changed().await.is_err() {
+                tokio::time::sleep(self.timing.again).await;
+            }
         }
     }
 

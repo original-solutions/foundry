@@ -636,18 +636,25 @@ struct Held {
     me: MachineId,
     store: Arc<Mutex<Store>>,
     default_dir: Option<PathBuf>,
-    seen: Mutex<Option<(u64, BTreeSet<IdentityKey>)>>,
 }
 
 impl Held {
+    fn at_default(&self) -> impl Fn(&AccountRecord) -> bool + use<> {
+        let dir = self
+            .default_dir
+            .as_ref()
+            .map(|dir| dir.display().to_string());
+        move |record| record.default_login && dir.as_deref() == Some(record.directory.as_str())
+    }
+
     async fn directories(&self) -> Vec<(AccountId, PathBuf)> {
-        let me = self.me;
+        let (me, at_default) = (self.me, self.at_default());
         let read = on_store(&self.store, move |store| store.accounts()).await;
         match read {
             Ok(records) => records
                 .into_iter()
                 .filter(live_here(me))
-                .filter(|record| !record.default_login)
+                .filter(|record| !at_default(record))
                 .map(|record| (record.id, PathBuf::from(record.directory)))
                 .collect(),
             Err(error) => {
@@ -682,48 +689,64 @@ impl Held {
     }
 
     async fn default_answer(&self, answer: Answer) {
-        let (me, dir) = (self.me, self.default_dir.clone());
+        let (me, dir, at_default) = (self.me, self.default_dir.clone(), self.at_default());
         let written = on_store(&self.store, move |store| -> Result<(), StoreError> {
             let removed = removed_claude(&store.settings()?);
-            let mine: Vec<AccountRecord> = store
+            let (defaults, others): (Vec<AccountRecord>, Vec<AccountRecord>) = store
                 .accounts()?
                 .into_iter()
                 .filter(live_here(me))
-                .collect();
-            for record in mine.iter().filter(|record| record.default_login) {
-                if let Some(status) = status_after(record, &answer) {
-                    let record = AccountRecord {
-                        status,
-                        ..record.clone()
-                    };
-                    store.write_own_factory(me, FactoryBody::Account(record))?;
+                .partition(|record| at_default(record));
+            let signed_out = |store: &mut Store, defaults: Vec<AccountRecord>| {
+                for record in defaults {
+                    if let Some(status) = status_after(&record, &answer) {
+                        store.write_own_factory(
+                            me,
+                            FactoryBody::Account(AccountRecord { status, ..record }),
+                        )?;
+                    }
                 }
-            }
-            let (Ok(Ok(sign_in)), Some(dir)) = (answer, dir) else {
-                return Ok(());
+                Ok::<(), StoreError>(())
             };
-            if removed.contains(&sign_in.identity)
-                || mine
+            let (Ok(Ok(sign_in)), Some(dir)) = (&answer, dir) else {
+                return signed_out(store, defaults);
+            };
+            if defaults
+                .iter()
+                .any(|record| record.identity == sign_in.identity)
+                || removed.contains(&sign_in.identity)
+                || others
                     .iter()
                     .any(|record| record.identity == sign_in.identity)
             {
-                return Ok(());
+                return signed_out(store, defaults);
             }
-            let record = AccountRecord {
-                id: AccountId::random(),
-                owner: me,
-                provider: Provider::Claude,
-                identity: sign_in.identity,
-                email: sign_in.email,
-                plan: sign_in.plan,
-                directory: dir.display().to_string(),
-                default_login: true,
-                status: AccountStatus::Ready,
-                at_limit: None,
-                removed: false,
+            let mut defaults = defaults.into_iter();
+            let record = match defaults.next() {
+                Some(kept) => AccountRecord {
+                    identity: sign_in.identity.clone(),
+                    email: sign_in.email.clone(),
+                    plan: sign_in.plan.clone(),
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    ..kept
+                },
+                None => AccountRecord {
+                    id: AccountId::random(),
+                    owner: me,
+                    provider: Provider::Claude,
+                    identity: sign_in.identity.clone(),
+                    email: sign_in.email.clone(),
+                    plan: sign_in.plan.clone(),
+                    directory: dir.display().to_string(),
+                    default_login: true,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                },
             };
             store.write_own_factory(me, FactoryBody::Account(record))?;
-            Ok(())
+            signed_out(store, defaults.collect())
         })
         .await;
         if let Err(error) = written {
@@ -733,25 +756,13 @@ impl Held {
 
     async fn removals(&self) {
         let me = self.me;
-        let seen = self
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let marked = on_store(&self.store, move |store| -> Result<_, StoreError> {
-            let seq = store.settings_seq()?;
-            if seen.as_ref().is_some_and(|(at, _)| *at == seq) {
-                return Ok(None);
-            }
+        let marked = on_store(&self.store, move |store| -> Result<(), StoreError> {
             let removed = removed_claude(&store.settings()?);
-            let before = seen.map(|(_, before)| before).unwrap_or_default();
             let owed: Vec<AccountRecord> = store
                 .accounts()?
                 .into_iter()
                 .filter(live_here(me))
-                .filter(|record| {
-                    removed.contains(&record.identity) && !before.contains(&record.identity)
-                })
+                .filter(|record| removed.contains(&record.identity))
                 .collect();
             for record in owed {
                 let record = AccountRecord {
@@ -760,15 +771,11 @@ impl Held {
                 };
                 store.write_own_factory(me, FactoryBody::Account(record))?;
             }
-            Ok(Some((seq, removed)))
+            Ok(())
         })
         .await;
-        match marked {
-            Ok(Some(now)) => *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(now),
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%error, "the removed accounts could not be marked; trying again at the next change");
-            }
+        if let Err(error) = marked {
+            tracing::warn!(%error, "the removed accounts could not be marked; trying again at the next change");
         }
     }
 }
@@ -799,7 +806,6 @@ impl Login {
             me,
             store,
             default_dir,
-            seen: Mutex::new(None),
         });
     }
 
