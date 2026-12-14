@@ -617,6 +617,33 @@ mod tests {
         }
     }
 
+    mod half_removed {
+        use axum::body::to_bytes;
+
+        use super::*;
+        use crate::coordinator::CoordinatorError;
+
+        #[tokio::test]
+        async fn a_failed_disabled_edit_after_remove_says_the_identity_is_removed_and_may_have_run()
+        {
+            let acting = MachineId::random();
+
+            let response =
+                still_disabled(&who(1), CoordinatorError::NotLinked(acting)).into_response();
+
+            assert_eq!(response.status(), 503);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let json: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["reason"], "may_have_run", "{json}");
+            let error = json["error"].as_str().unwrap();
+            assert!(error.contains(who(1).as_str()), "{error}");
+            assert!(error.contains("is removed"), "{error}");
+            assert!(error.contains("still disabled"), "{error}");
+            assert!(error.contains("send remove again"), "{error}");
+            assert!(error.contains(&acting.to_string()), "{error}");
+        }
+    }
+
     mod coordinator {
         use super::*;
 
