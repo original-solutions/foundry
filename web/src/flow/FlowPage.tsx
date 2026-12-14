@@ -66,7 +66,7 @@ function FilterRow({ filter, projects, machines }: { filter: FlowFilter; project
         <button
           type="button"
           onClick={clearFlowFilter}
-          className="cursor-pointer text-xs text-(--flow-muted) hover:underline focus-visible:ring-2 focus-visible:ring-(--flow-muted) focus-visible:outline-none"
+          className="cursor-pointer text-xs text-(--flow-muted) hover:underline"
         >
           Clear
         </button>

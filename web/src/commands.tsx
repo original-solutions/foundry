@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useContext } from "react";
-import { clearFlowFilter, filterOn, setFlowFilter, useFlowFilter } from "./flow/filter";
+import { clearFlowFilter, filterOn, toggleMachine, toggleProject, useFlowFilter } from "./flow/filter";
 import { FleetViewContext } from "./FleetView";
 import { BoardIcon, MachinesIcon } from "./icons";
 import { SparkIcon } from "./FirstPrompt";
@@ -72,7 +72,8 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
     hint: filter[half] === id ? "On" : undefined,
     icon: <BoardIcon />,
     run: () => {
-      setFlowFilter({ ...filter, [half]: filter[half] === id ? undefined : id });
+      if (half === "project") toggleProject(id);
+      else toggleMachine(id);
       void navigate({ to: "/" });
     },
   });

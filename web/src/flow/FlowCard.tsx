@@ -219,7 +219,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
         aria-label={`Filter by ${project.name}`}
         aria-pressed={chosen === project.id}
         onClick={() => toggleProject(project.id)}
-        className={`${chipLook} cursor-pointer focus-visible:ring-2 focus-visible:ring-(--flow-muted) focus-visible:outline-none`}
+        className={`${chipLook} cursor-pointer`}
       >
         {letters(project.name)}
       </button>

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useSyncExternalStore } from "react";
 import { FleetViewContext } from "../FleetView";
-import { readStored, store, unstore } from "../storage";
+import { readStored, readStoredJson, store, unstore } from "../storage";
 import { COLUMNS, type Column, type FlowBoard, type FlowCard } from "./place";
 
 export interface FlowFilter {
@@ -14,8 +14,16 @@ const NONE: FlowFilter = {};
 
 export const filterOn = (filter: FlowFilter): boolean => filter.project !== undefined || filter.machine !== undefined;
 
+function runMachine(card: FlowCard): string[] {
+  const run = card.run;
+  if (run === undefined) return [];
+  if (run.held === undefined) return run.item.host ? [] : [run.item.machine];
+  return run.item.machine ? [run.item.machine] : [];
+}
+
 function machinesOf(card: FlowCard): string[] {
   return [
+    ...runMachine(card),
     ...card.workspaces.flatMap((entry) => (entry.machine ? [entry.machine.id] : [])),
     ...card.terminals.flatMap((entry) => (entry.machine ? [entry.machine.id] : [])),
     ...card.items.map((item) => item.machine),
@@ -41,14 +49,7 @@ function only(filter: FlowFilter): FlowFilter {
   return filterOn(kept) ? kept : NONE;
 }
 
-function parse(text: string | null): FlowFilter {
-  if (text === null) return NONE;
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return NONE;
-  }
+function parse(value: unknown): FlowFilter {
   if (typeof value !== "object" || value === null) return NONE;
   const { project, machine } = value as Record<string, unknown>;
   return only({ project: typeof project === "string" ? project : undefined, machine: typeof machine === "string" ? machine : undefined });
@@ -61,7 +62,7 @@ const listeners = new Set<() => void>();
 function current(): FlowFilter {
   if (unkept) return unkept;
   const text = readStored(FILTER_KEY);
-  if (cached?.text !== text) cached = { text, filter: parse(text) };
+  if (cached?.text !== text) cached = { text, filter: parse(readStoredJson(FILTER_KEY)) };
   return cached.filter;
 }
 

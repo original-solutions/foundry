@@ -97,7 +97,7 @@ export function SlotsStrip({
                 aria-label={`Filter by ${m.name}`}
                 aria-pressed={chosen === m.id}
                 onClick={() => toggleMachine(m.id)}
-                className="flex cursor-pointer items-center gap-1.25 focus-visible:ring-2 focus-visible:ring-(--flow-muted) focus-visible:outline-none"
+                className="flex cursor-pointer items-center gap-1.25"
               >
                 <span className={`font-flow-mono text-[10px] ${chosen === m.id ? "text-(--flow-text)" : "text-(--flow-dim)"}`}>{stripLabel(m.name)}</span>
                 {bars(holding.filter((run) => run.machine === m.id && !run.host).length)}
