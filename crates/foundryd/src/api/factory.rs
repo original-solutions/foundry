@@ -3712,12 +3712,15 @@ mod view_tests {
         leases: Arc<Leases>,
         hub: Arc<FakeGitHub>,
         asked: Asked,
+        tracker: Lent,
         addr: SocketAddr,
         tasks: Vec<JoinHandle<()>>,
         _dir: TempDir,
     }
 
     type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
+    type Lent = Arc<Mutex<Option<Arc<dyn Tracker>>>>;
 
     impl Drop for Served {
         fn drop(&mut self) {
@@ -3808,15 +3811,16 @@ mod view_tests {
             ));
             hub.add_repo(REPO, "main");
             let asked: Asked = Arc::default();
+            let lent: Arc<dyn Tracker> = hub.clone();
+            let tracker: Lent = Arc::new(Mutex::new(Some(lent)));
             let github: Github = {
-                let (hub, asked) = (hub.clone(), asked.clone());
+                let (tracker, asked) = (tracker.clone(), asked.clone());
                 Arc::new(move |repo: &str, logins: &[String]| {
                     asked
                         .lock()
                         .unwrap()
                         .push((repo.to_owned(), logins.to_vec()));
-                    let tracker: Arc<dyn Tracker> = hub.clone();
-                    Some(tracker)
+                    tracker.lock().unwrap().clone()
                 })
             };
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3852,6 +3856,7 @@ mod view_tests {
                 leases,
                 hub,
                 asked,
+                tracker,
                 addr,
                 tasks,
                 _dir: dir,
@@ -6562,8 +6567,8 @@ mod view_tests {
 
     mod merge_from_the_board {
         use super::*;
-        use crate::factory::github::FakePull;
         use crate::factory::github::fake::Op;
+        use crate::factory::github::{FakePull, Retried, TrackerError};
 
         const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
         const MOVED: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -6659,6 +6664,58 @@ mod view_tests {
             answer["error"].as_str().unwrap_or_default().to_owned()
         }
 
+        struct Refusing {
+            hub: Arc<FakeGitHub>,
+            error: fn() -> TrackerError,
+        }
+
+        impl Refusing {
+            fn hub(&self) -> &FakeGitHub {
+                &self.hub
+            }
+        }
+
+        impl Tracker for Refusing {
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+
+            fn retry_stuck(
+                &self,
+                repo: &str,
+                issue: u64,
+                approved_at: &str,
+            ) -> Result<Retried, TrackerError> {
+                Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+            }
+
+            fn merge_pull_request(&self, _: &str, _: u64, _: &str) -> Result<(), TrackerError> {
+                Err((self.error)())
+            }
+        }
+
+        fn refusing(machine: &Served, error: fn() -> TrackerError) {
+            let tracker: Arc<dyn Tracker> = Arc::new(Refusing {
+                hub: machine.hub.clone(),
+                error,
+            });
+            *machine.tracker.lock().unwrap() = Some(tracker);
+        }
+
+        fn finished(machine: &Served, generation: u64) {
+            write(
+                machine,
+                generation,
+                Event::Finished {
+                    outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+                Cause::new(CauseStep::Pass, "stopped"),
+            );
+        }
+
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_merge_on_the_holder_squash_merges_at_the_passed_commit_and_writes_no_record() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
@@ -6701,6 +6758,83 @@ mod view_tests {
             assert_eq!(error_of(&answer), "this run is not ready for merge");
             assert_eq!(holder.hub.calls(), [], "GitHub is not called");
             assert!(holder.asked.lock().unwrap().is_empty());
+            assert!(!merged(holder));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_of_a_finished_run_left_at_pr_open_is_refused_without_calling_github() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready_run(holder, 3, Some(HEAD));
+            finished(holder, 3);
+            pull_at(holder, HEAD);
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(error_of(&answer), "this run is not ready for merge");
+            assert_eq!(holder.hub.calls(), [], "GitHub is not called");
+            assert!(holder.asked.lock().unwrap().is_empty());
+            assert!(!merged(holder));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_whose_github_error_holds_the_token_answers_with_it_hidden() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready_run(holder, 3, Some(HEAD));
+            refusing(holder, || TrackerError::Other {
+                kind: crate::factory::github::OtherKind::Failed,
+                message: format!("gh pr merge refused for credential {TOKEN}"),
+            });
+            let (status, body) = holder.send("POST", &merge_path(), None, &[]).await;
+            assert_eq!(status, 502, "{body}");
+            assert!(!body.contains(TOKEN), "{body}");
+            assert!(
+                body.contains("gh pr merge refused for credential ***"),
+                "{body}"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_refused_for_its_credential_is_409_and_one_with_no_answer_is_504() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready_run(holder, 3, Some(HEAD));
+            refusing(holder, || TrackerError::Auth {
+                command: "gh pr merge".into(),
+                stderr: "HTTP 401: Bad credentials".into(),
+            });
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(error_of(&answer).contains("Bad credentials"), "{answer}");
+            refusing(holder, || TrackerError::Other {
+                kind: crate::factory::github::OtherKind::NoAnswer,
+                message: "gh got no answer".into(),
+            });
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 504, "{answer}");
+            assert_eq!(error_of(&answer), "gh got no answer");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_merge_on_a_holder_with_no_github_credential_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            ready_run(holder, 3, Some(HEAD));
+            pull_at(holder, HEAD);
+            *holder.tracker.lock().unwrap() = None;
+            let (status, answer) = holder.post(&merge_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                format!(
+                    "this machine holds no GitHub credential for {REPO}, so the merge was not made"
+                )
+            );
+            assert_eq!(holder.hub.calls(), [], "GitHub is not called");
             assert!(!merged(holder));
         }
 
