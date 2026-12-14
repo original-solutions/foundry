@@ -1485,14 +1485,17 @@ describe("flow board on a phone", () => {
     expect(label(buttons[3])).not.toContain("text-(--flow-dim)");
   });
 
-  it("scrolls a stage's column into view when its button is pressed", async () => {
+  it("scrolls each stage's column into view when its button is pressed", async () => {
     phone();
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     await showFlow(fleet({ factory: filled }));
-    fireEvent.click(within(stages()).getByRole("button", { name: "Up next, 1" }));
-    expect(scrolled).toHaveBeenCalledTimes(1);
-    expect(scrolled.mock.contexts[0]).toBe(column("Up next"));
+    const enabled = within(stages())
+      .getAllByRole("button")
+      .filter((b) => !(b as HTMLButtonElement).disabled);
+    expect(enabled.map((b) => b.getAttribute("aria-label")?.split(",")[0])).toEqual(["Need you", "Merge", "Up next", "Building"]);
+    for (const b of enabled) fireEvent.click(b);
+    expect(scrolled.mock.contexts).toEqual(["Need you", "Ready for merge", "Up next", "Building"].map(column));
   });
 
   it("renders no Stages strip and no blocked row at md and wider", async () => {
@@ -1656,7 +1659,7 @@ describe("flow board on a phone", () => {
   });
 
   describe("the top bar", () => {
-    async function showBar() {
+    async function showBar(path = "/") {
       phone();
       await renderApp(
         withFleet(
@@ -1665,9 +1668,14 @@ describe("flow board on a phone", () => {
           </Shell.Provider>,
           { machines: [machine(ME, "studio")] },
         ),
-        "/",
+        path,
       );
     }
+
+    it("keeps Flow, Machines and Settings on a terminal page, where no bottom bar is drawn", async () => {
+      await showBar("/terminals/t1");
+      for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).not.toContain("max-md:hidden");
+    });
 
     it("hides Flow, Machines and Settings below md, and keeps Foundry", async () => {
       await showBar();
