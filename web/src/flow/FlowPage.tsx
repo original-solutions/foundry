@@ -8,15 +8,13 @@ import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
 import { useShell } from "../pages";
-import { BlockedRow, BlockedView } from "./BlockedView";
 import { FlowCard, leadOf } from "./FlowCard";
+import { FlowBody } from "./FlowBody";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
 import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place";
 import { useNow } from "../StepsPanel";
-import { MD, useMediaQuery } from "../media";
 import { SlotsStrip } from "./SlotsStrip";
-import { StageStrip } from "./StageStrip";
 import { useFlowAttention } from "./attention";
 import { useFlowBoard } from "./useFlowBoard";
 import { typing } from "../shortcut";
@@ -28,8 +26,6 @@ const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: st
   gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
   merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
 };
-
-const PHONE_ORDER: Column[] = ["need", "merge", "next", "building", "gate"];
 
 export const COLUMN_NAMES = { need: LOOK.need.name, next: LOOK.next.name, building: LOOK.building.name, gate: LOOK.gate.name, merge: LOOK.merge.name } satisfies Record<Column, string>;
 
@@ -89,10 +85,6 @@ export function FlowPage({
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
   const [peekOpen, setPeekOpen] = useState(false);
-  const phone = !useMediaQuery(MD, true);
-  const [blockedOpen, setBlockedOpen] = useState(false);
-  const blocked = board.columns.next.filter((c) => c.blocked);
-  if (blockedOpen && (!phone || blocked.length === 0)) setBlockedOpen(false);
   const cut = (id: Column) => {
     const cards = board.columns[id];
     const shown = LOOK[id].shown;
@@ -165,10 +157,9 @@ export function FlowPage({
     return () => window.removeEventListener("keydown", listen);
   }, []);
   const closePeek = useCallback(() => setPeekOpen(false), []);
-  const noticeText = (id: Column) => (id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined;
-  const phoneCards = (id: Column) => (id === "next" ? board.columns.next.filter((c) => !c.blocked) : board.columns[id]);
-  const column = (id: Column, cards: Placed[] = board.columns[id]) => {
+  const column = (id: Column) => {
     const look = LOOK[id];
+    const cards = board.columns[id];
     return (
       <FlowColumn
         key={id}
@@ -182,7 +173,7 @@ export function FlowPage({
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
         open={opened.has(id)}
         onOpen={() => setOpened((was) => new Set(was).add(id))}
-        notice={<Notice text={noticeText(id)} />}
+        notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
         {cards.map((card) => (
           <FlowCard
@@ -203,51 +194,71 @@ export function FlowPage({
     <div className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
       <div className="absolute inset-0 overflow-y-auto">
         <div className="flex min-h-full flex-col">
-          {blockedOpen ? (
-            <BlockedView
-              blocked={blocked}
-              board={board}
-              projects={settings.projects}
-              names={COLUMN_NAMES}
-              onBack={() => setBlockedOpen(false)}
-              onOpen={(card) => {
-                if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
-              }}
-            />
-          ) : (
-            <>
-              <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />
-              {phone && !launchpad && <StageStrip counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }} names={COLUMN_NAMES} />}
-            </>
-          )}
-          <div className="px-6 pt-4.5 max-md:hidden">
-            <Composer
-              mode="bar"
-              look="flow"
-              id="flow-task"
-              projects={settings.projects}
-              workspaces={workspaces}
-              settings={settings}
-              held={mine}
-              launch={launch}
-              onCreated={onCreated}
-              doneLabel="Clear"
-            />
-          </div>
-          {launchpad ? (
-            <div className="relative min-h-80 flex-1">
-              <Launchpad projects={settings.projects} workspaces={workspaces} launch={firstLaunch} onCreated={onCreated} onMenu={onMenu} settings={settings} held={mine} />
-            </div>
-          ) : blockedOpen ? null : phone ? (
-            <div className="grid grid-cols-1 gap-[22px] px-4 pt-4 pb-7">
-              {PHONE_ORDER.filter((id) => phoneCards(id).length > 0 || noticeText(id) !== undefined).map((id) => column(id, phoneCards(id)))}
-              {blocked.length > 0 && <BlockedRow count={blocked.length} onOpen={() => setBlockedOpen(true)} />}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">
-              {COLUMNS.map((id) => column(id))}
-            </div>
-          )}
+          <FlowBody
+            board={board}
+            slots={<SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />}
+            composer={
+              <div className="px-6 pt-4.5 max-md:hidden">
+                <Composer
+                  mode="bar"
+                  look="flow"
+                  id="flow-task"
+                  projects={settings.projects}
+                  workspaces={workspaces}
+                  settings={settings}
+                  held={mine}
+                  launch={launch}
+                  onCreated={onCreated}
+                  doneLabel="Clear"
+                />
+              </div>
+            }
+            launchpad={
+              launchpad ? (
+                <div className="relative min-h-80 flex-1">
+                  <Launchpad projects={settings.projects} workspaces={workspaces} launch={firstLaunch} onCreated={onCreated} onMenu={onMenu} settings={settings} held={mine} />
+                </div>
+              ) : undefined
+            }
+            desktop={<div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">{COLUMNS.map(column)}</div>}
+            column={column}
+            upNext={(cards) => (
+              <FlowColumn
+                key="next"
+                name={LOOK.next.name}
+                label={LOOK.next.label}
+                dot={LOOK.next.dot}
+                need={false}
+                tone={LOOK.next.tone}
+                header={header.next}
+                shown={LOOK.next.shown}
+                more={moreText("next", cards.slice(LOOK.next.shown))}
+                open={opened.has("next")}
+                onOpen={() => setOpened((was) => new Set(was).add("next"))}
+                notice={<Notice text={(overview.isError && "Could not read the factory") || undefined} />}
+              >
+                {cards.map((card) => (
+                  <FlowCard
+                    key={card.key}
+                    card={card}
+                    now={now}
+                    projects={settings.projects}
+                    machines={machines}
+                    typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
+                    selected={card.key === selected?.key}
+                    onPick={(event) => pick(card, event)}
+                  />
+                ))}
+              </FlowColumn>
+            )}
+            notices={{ need: attentionError !== null, next: overview.isError }}
+            counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
+            names={COLUMN_NAMES}
+            projects={settings.projects}
+            onOpen={(card) => {
+              if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
+            }}
+          />
         </div>
       </div>
       {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}
