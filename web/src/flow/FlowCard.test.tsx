@@ -701,6 +701,7 @@ describe("flow card shared menu, long-press and keyboard", () => {
 
     it("opens the card's menu, not the browser's, on a right-click of the Card actions button", () => {
       const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.pointerDown(button(card), { pointerType: "mouse", button: 2, clientX: 10, clientY: 10 });
       expect(fireEvent.contextMenu(button(card))).toBe(false);
       expect(entries()).toEqual(all);
     });
@@ -714,6 +715,13 @@ describe("flow card shared menu, long-press and keyboard", () => {
       const card = show(live(), { machines: [onFleet], wrap: actions });
       fireEvent.pointerDown(button(card), { pointerType: "touch", button: 0, ctrlKey: false, clientX: 10, clientY: 10 });
       await hold();
+      expect(fromButton(card)).toEqual([true]);
+    });
+
+    it("opens only the button's menu, and not the browser's, when a touch hold on the Card actions button ends in a contextmenu", () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.pointerDown(button(card), { pointerType: "touch", button: 0, ctrlKey: false, clientX: 10, clientY: 10 });
+      expect(fireEvent.contextMenu(button(card), { clientX: 10, clientY: 10 })).toBe(false);
       expect(fromButton(card)).toEqual([true]);
     });
 
