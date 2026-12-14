@@ -15,6 +15,14 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 
 Both are 1440 × 1420. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
+Three more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
+
+| View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
+|------|-------------------|----------------------------|---------------|
+| Phone, nothing needs you | `Flow · Mobile, nothing needs you (dark)` | `flow-board/mobile-quiet-v1.png` | `flow-board/mobile-quiet-v1.html` |
+| Phone, needs you | `Flow · Mobile, needs you (dark)` | `flow-board/mobile-needs-you-v1.png` | `flow-board/mobile-needs-you-v1.html` |
+| Phone, blocked issues | `Flow · Mobile, blocked issues (dark)` | `flow-board/mobile-blocked-v1.png` | `flow-board/mobile-blocked-v1.html` |
+
 Strokes and sizes in the .pen. A stroke on some sides of a box only (the `Top Bar`'s and `Fleet Strip`'s bottom lines, the column headers' rules, the cards' session rules) is set to inside. pen.dev exports a centred one as `box-sizing: content-box` without taking off the box's padding, which made the `Top Bar` 1488 px wide and the `Fleet Strip` 76 px tall. An inside one exports as a `border-box` border, which still adds its width to a box whose height fits its content. So the `Fleet Strip` has a fixed height of 48 px, and the HTML's column headers and card session blocks are 1 px taller than the PNG draws them. A stroke on every side stays centred, since the export draws it as an outline that takes no room. The `Needs you Column` has a fixed width of 267.2 px: the export gives each column `flex: 1 1 0`, and Chrome adds that column's padding on top of its share. Keep these settings when a frame changes, so a re-export keeps the sizes the frames show.
 
 Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it.
