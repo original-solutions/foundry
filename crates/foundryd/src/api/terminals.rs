@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use bytes::Bytes;
-use foundry_proto::ids::TerminalId;
+use foundry_proto::ids::{MachineId, TerminalId};
 use foundry_proto::messages::TerminalSize;
 use futures::StreamExt as _;
 use serde::Deserialize;
@@ -23,6 +23,8 @@ const REASON_AT_MOST: usize = 123;
 pub(super) struct Viewer {
     cols: Option<u16>,
     rows: Option<u16>,
+    #[serde(default)]
+    machine: Option<String>,
 }
 
 impl Viewer {
@@ -59,7 +61,13 @@ pub(super) async fn socket(
             (open.snapshot, End::Here(open.output, open.typed))
         }
         Err(TerminalError::Unknown(_)) => {
-            let Some(owner) = api.peers.owner_of(id).await? else {
+            let named = viewer
+                .machine
+                .as_deref()
+                .and_then(|machine| machine.parse().ok())
+                .map(MachineId)
+                .filter(|machine| *machine != api.peers.me());
+            let Some(owner) = api.peers.owner_of(id).await?.or(named) else {
                 return Err(TerminalError::Unknown(id).into());
             };
             match api.peers.open_terminal(owner, id, size).await {

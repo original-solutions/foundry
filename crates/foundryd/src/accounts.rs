@@ -1,17 +1,26 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use foundry_proto::factory::Plan;
+use foundry_proto::factory::{AccountRecord, AccountStatus, FactoryBody, Plan, Provider, SignIn};
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
+use foundry_proto::settings::Edit;
+use futures::StreamExt as _;
 use serde::Serialize;
 
 use crate::coordinator::Coordinator;
-use crate::store::Store;
+use crate::sessions::claude::{self, LoggedOut};
+use crate::store::{Store, StoreError};
+use crate::sync::on_store;
 use crate::terminals::{TerminalError, Terminals};
 
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
+
+const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
+
+const REATTACH_AFTER: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -43,6 +52,13 @@ struct Inner {
     terminals: Arc<Terminals>,
     coordinator: Arc<Coordinator>,
     outcomes: Mutex<HashMap<AccountId, Outcome>>,
+    finishing: tokio::sync::Mutex<()>,
+}
+
+enum Held {
+    Here(String),
+    Removed(AccountRecord),
+    New,
 }
 
 impl SignIns {
@@ -63,6 +79,7 @@ impl SignIns {
                 terminals,
                 coordinator,
                 outcomes: Mutex::new(HashMap::new()),
+                finishing: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -72,23 +89,239 @@ impl SignIns {
     }
 
     pub async fn start(&self) -> Result<(AccountId, TerminalId), SignInError> {
-        let _ = (
-            &self.inner.dir,
-            &self.inner.claude,
-            &self.inner.store,
-            &self.inner.terminals,
-            &self.inner.coordinator,
-            &self.inner.outcomes,
-        );
-        Err(SignInError::Folder(io::ErrorKind::Unsupported))
+        let id = AccountId::random();
+        let dir = self.inner.dir.join(id.to_string());
+        let made = dir.clone();
+        tokio::task::spawn_blocking(move || private_folder(&made))
+            .await
+            .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+            .map_err(|error| SignInError::Folder(error.kind()))?;
+        let mut argv = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            SAY_FIRST.to_owned(),
+            WHICH_ACCOUNT.to_owned(),
+        ];
+        argv.extend(self.inner.claude.iter().cloned());
+        argv.extend(["auth".to_owned(), "login".to_owned()]);
+        let env = [("CLAUDE_CONFIG_DIR".to_owned(), dir.display().to_string())];
+        let terminal = match self.inner.terminals.hold(&argv, &env).await {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                remove(dir).await;
+                return Err(error.into());
+            }
+        };
+        self.inner.say(id, Outcome::Pending);
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            inner.watch(terminal).await;
+            inner.finish(id, dir).await;
+        });
+        Ok((id, terminal))
     }
 
-    pub fn outcome(&self, _id: AccountId) -> Option<Outcome> {
-        None
+    pub fn outcome(&self, id: AccountId) -> Option<Outcome> {
+        lock(&self.inner.outcomes).get(&id).cloned()
     }
 }
 
-pub fn sweep(_accounts: &Path, _me: MachineId, _store: &Arc<Mutex<Store>>) {}
+impl Inner {
+    fn say(&self, id: AccountId, outcome: Outcome) {
+        lock(&self.outcomes).insert(id, outcome);
+    }
+
+    async fn watch(&self, terminal: TerminalId) {
+        loop {
+            let Ok((_, mut output)) = self.terminals.attach(terminal).await else {
+                break;
+            };
+            let mut detached = false;
+            while let Some(read) = output.next().await {
+                if let Err(error) = read {
+                    detached = matches!(error, TerminalError::Detached(_));
+                    break;
+                }
+            }
+            drop(output);
+            if !detached {
+                break;
+            }
+            tokio::time::sleep(REATTACH_AFTER).await;
+        }
+        match self.terminals.close(terminal).await {
+            Ok(()) | Err(TerminalError::Unknown(_)) => {}
+            Err(error) => {
+                tracing::warn!(%terminal, %error, "the sign-in terminal could not be closed");
+            }
+        }
+    }
+
+    async fn finish(&self, id: AccountId, dir: PathBuf) {
+        let outcome = match claude::logged_in(&self.claude, Some(&dir)).await {
+            Err(logged_out) => {
+                remove(dir).await;
+                Outcome::Failed {
+                    reason: logged_out.said().to_owned(),
+                }
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(sign_in = %id, %error, "the sign-in's login could not be read");
+                remove(dir).await;
+                Outcome::Failed {
+                    reason: LoggedOut::Unchecked.said().to_owned(),
+                }
+            }
+            Ok(Ok(sign_in)) => self.signed_in(id, dir, sign_in).await,
+        };
+        self.say(id, outcome);
+    }
+
+    async fn signed_in(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
+        let _one = self.finishing.lock().await;
+        let (me, identity) = (self.me, sign_in.identity.clone());
+        let held = on_store(&self.store, move |store| -> Result<Held, StoreError> {
+            let mine = store.accounts()?.into_iter().filter(|record| {
+                record.owner == me
+                    && record.provider == Provider::Claude
+                    && record.identity == identity
+            });
+            let mut removed = None;
+            for record in mine {
+                if !record.removed {
+                    return Ok(Held::Here(record.email));
+                }
+                removed.get_or_insert(record);
+            }
+            Ok(removed.map_or(Held::New, Held::Removed))
+        })
+        .await;
+        let held = match held {
+            Ok(held) => held,
+            Err(error) => return self.unwritten(id, dir, &error).await,
+        };
+        let record = match held {
+            Held::Here(email) => {
+                remove(dir).await;
+                return Outcome::Duplicate { email };
+            }
+            Held::Removed(kept) => AccountRecord {
+                email: sign_in.email.clone(),
+                plan: sign_in.plan.clone(),
+                removed: false,
+                ..kept
+            },
+            Held::New => AccountRecord {
+                id,
+                owner: self.me,
+                provider: Provider::Claude,
+                identity: sign_in.identity.clone(),
+                email: sign_in.email.clone(),
+                plan: sign_in.plan.clone(),
+                directory: dir.display().to_string(),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            },
+        };
+        let re_added = record.id != id;
+        let written = on_store(&self.store, move |store| {
+            store.write_own_factory(me, FactoryBody::Account(record))
+        })
+        .await;
+        if let Err(error) = written {
+            return self.unwritten(id, dir, &error).await;
+        }
+        if re_added {
+            remove(dir).await;
+        }
+        let mut edits = Vec::new();
+        if re_added {
+            edits.push(Edit::RemoveAccount {
+                provider: Provider::Claude,
+                identity: sign_in.identity.clone(),
+                removed: false,
+            });
+        }
+        edits.push(Edit::AppendAccount {
+            provider: Provider::Claude,
+            identity: sign_in.identity.clone(),
+        });
+        for edit in edits {
+            if let Err(error) = self.coordinator.edit(edit).await {
+                tracing::warn!(sign_in = %id, %error, "the shared account order was not changed");
+            }
+        }
+        Outcome::SignedIn {
+            email: sign_in.email,
+            plan: sign_in.plan,
+        }
+    }
+
+    async fn unwritten(&self, id: AccountId, dir: PathBuf, error: &StoreError) -> Outcome {
+        tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
+        remove(dir).await;
+        Outcome::Failed {
+            reason: LoggedOut::Unchecked.said().to_owned(),
+        }
+    }
+}
+
+pub fn sweep(accounts: &Path, me: MachineId, store: &Arc<Mutex<Store>>) {
+    let Ok(entries) = std::fs::read_dir(accounts) else {
+        return;
+    };
+    let named: BTreeSet<PathBuf> = match lock(store).accounts() {
+        Ok(records) => records
+            .into_iter()
+            .filter(|record| record.owner == me)
+            .map(|record| PathBuf::from(record.directory))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "the account folders were not swept");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if named.contains(&path) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_dir_all(&path) {
+            tracing::warn!(folder = %path.display(), %error, "an unnamed account folder was not swept");
+        }
+    }
+}
+
+fn private_folder(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    if let Some(parent) = dir.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+async fn remove(dir: PathBuf) {
+    let gone = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err((dir, error)),
+        _ => Ok(()),
+    })
+    .await;
+    if let Ok(Err((dir, error))) = gone {
+        tracing::warn!(folder = %dir.display(), %error, "a sign-in folder was not deleted");
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[cfg(test)]
 mod tests {

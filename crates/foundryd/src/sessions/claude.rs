@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{AuthStatusError, SignIn};
+use foundry_proto::factory::{AuthStatus, AuthStatusError, SignIn, read_auth_status};
 use serde_json::{Map, Value, json};
 
 use crate::file_stamp::FileStamp;
@@ -535,7 +535,7 @@ impl LoggedOut {
 
 pub(crate) async fn logged_in(
     claude: &[String],
-    _dir: Option<&Path>,
+    dir: Option<&Path>,
 ) -> Result<Result<SignIn, AuthStatusError>, LoggedOut> {
     let unchecked = |case: &str| {
         tracing::warn!("Claude Code's login could not be checked: {case}");
@@ -544,9 +544,12 @@ pub(crate) async fn logged_in(
     let Some((program, args)) = claude.split_first() else {
         return Err(unchecked("spawn failed"));
     };
-    let child = tokio::process::Command::new(program)
-        .args(args)
-        .args(["auth", "status", "--json"])
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).args(["auth", "status", "--json"]);
+    if let Some(dir) = dir {
+        command.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    let child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -565,7 +568,13 @@ pub(crate) async fn logged_in(
     };
     match (answer.get("loggedIn"), output.status.success()) {
         (Some(Value::Bool(false)), _) => Err(LoggedOut::NotLoggedIn),
-        (Some(Value::Bool(true)), true) => Ok(Err(AuthStatusError::Unreadable)),
+        (Some(Value::Bool(true)), true) => Ok(
+            match read_auth_status(&String::from_utf8_lossy(&output.stdout)) {
+                Ok(AuthStatus::SignedIn(sign_in)) => Ok(sign_in),
+                Ok(AuthStatus::SignedOut) => Err(AuthStatusError::NoLoggedIn),
+                Err(error) => Err(error),
+            },
+        ),
         (Some(Value::Bool(true)), false) => Err(unchecked("exit code with loggedIn true")),
         _ => Err(unchecked("no loggedIn")),
     }
