@@ -6,7 +6,7 @@ Foundry runs Claude Code on tasks for you, each in a workspace of its own, and s
 
 Open Foundry's address in a browser. [Open the UI](../install.md#open-the-ui) in the install guide gives the address, and says how to reach it from another device.
 
-A fleet with no workspaces and no live factory runs opens on the first-run screen. Once any workspace exists, or the factory has a live run, such as one waiting for its pull request to merge, the page opens on [the board](board.md) instead. A held-up run (stuck, or waiting for information) does not count: it is on the Factory view.
+A fleet with no workspaces opens on the first-run screen, unless a project's factory has a run, an issue held up (stuck, or waiting for information) or an issue ready to build. Once any of those exists, the page opens on [the Flow board](board.md) instead.
 
 ## The first-run screen
 
@@ -24,13 +24,13 @@ Under the box, from left to right:
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
 - **Start.** Makes the workspace and starts Claude. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
 
-**Vims** is offered when this machine holds the Vims token (see [What a machine keeps](settings.md#what-a-machine-keeps)), the project has a Vims template under [Settings → Projects](settings.md#projects), and the project's repo is on GitHub. Choose it and Foundry makes the workspace on Vims with the model and the task, and starts no session from the browser. The session shows on the board as a card with its attach command. Files can't be sent with a task on Vims, so with files attached **Start** stays off until you pick a machine.
+**Vims** is offered when this machine holds the Vims token (see [What a machine keeps](settings.md#what-a-machine-keeps)), the project has a Vims template under [Settings → Projects](settings.md#projects), and the project's repo is on GitHub. Choose it and Foundry makes the workspace on Vims with the model and the task, and starts no session from the browser. The session shows as a card on the Flow board. Files can't be sent with a task on Vims, so with files attached **Start** stays off until you pick a machine.
 
 The **Workspace** field under the box holds the name. Leave it empty to use the one made from the task, or type your own. Foundry numbers a name made from a task when the project already has its branch, so a second "fix the login redirect" becomes `fix the login redirect 2`. It never changes a name you typed. If the project already has a workspace on that name's branch, the branch turns amber, a line asks for another name, and **Start** stays off.
 
 The task is optional. With a name and no task, Foundry makes the workspace and starts Claude with nothing to do yet.
 
-Below the box, the screen explains the three states every session shows: **Working**, **Needs you** and **Ready**. The board, the Sessions list, the tab icon and every notification use them. [Session states](sessions.md#session-states) says what each one means and what to do.
+Below the box, the screen explains the three states every session shows: **Working**, **Needs you** and **Ready**. The Flow board, the jump palette, the tab icon and every notification use them. [Session states](sessions.md#session-states) says what each one means and what to do.
 
 ### With no project yet
 
@@ -62,7 +62,7 @@ If you chose **let Foundry choose** and no machine can take the task yet, nothin
 Once the first workspace exists, there are three ways to start a task. All three use the same box, with the same project, base, model and name fields.
 
 - **New task** in the top bar, on every page, opens the New task dialog.
-- The line at the top of the board, **Give Claude a new task…**, is the same box in one line. Click it and it opens to show the project, base, model and **Start**. `Esc` in the empty line leaves it.
+- The line at the top of the Flow board, **Give Claude a new task…**, is the same box in one line. Click it and it opens to show the project, base, model and **Start**. `Esc` in the empty line leaves it.
 - The jump palette. Type a few words and pick the last row, **New task "your words"**. It opens the dialog with those words as the task. See [Jump to anything](board.md#jump-to-anything).
 
 ![The New task dialog filled in: the task, the storefront project, the base branch, the model and the branch it will use](images/getting-started-new-task.png)
@@ -146,7 +146,7 @@ Write the tasks as a list of two or more items, one per line, each starting with
 ![The New task dialog with a list of three tasks, split: Split into 3 tasks pressed, Start 3, and the branch each item makes](images/getting-started-split.png)
 
 - Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with Claude at work on its item, in the project, base, model and machine you picked.
-- You stay where you are. The new workspaces show up on the board and in the Sessions list as they start.
+- You stay where you are. The new workspaces show up on the Flow board and in the jump palette as they start.
 - An item's name is numbered as a single task's is, so a branch the repo already has does not stop it.
 - If one cannot be made, the others start all the same. The box keeps that item and says why.
 - If you close the box or leave the page before the last one starts and one of them did not start cleanly, the amber card at the top right says which and why, until you press **Dismiss**. When all of them started, no card shows.
@@ -170,5 +170,5 @@ Each project row also has the factory controls: a switch, the GitHub logins it a
 
 ## Where next
 
-- [The board and the Sessions list](board.md): every workspace at a glance, the Sessions list, notifications and the jump palette.
+- [The Flow board](board.md): every workspace and factory run at a glance, notifications and the jump palette.
 - [Working in a terminal](sessions.md): working inside one session or shell.
