@@ -543,17 +543,17 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     const dialog = await screen.findByRole("dialog", { name: "Jump to" });
     const input = within(dialog).getByRole("combobox");
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(
+    expect(within(within(dialog).getByRole("listbox")).getAllByRole("option").map((o) => o.textContent)).toEqual(
       expect.arrayContaining([expect.stringContaining("fix login / sonnet"), expect.stringContaining("fix login / shell"), expect.stringContaining("New shell in fix login")]),
     );
 
     fireEvent.change(input, { target: { value: "login shell" } });
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([
+    expect(within(within(dialog).getByRole("listbox")).getAllByRole("option").map((o) => o.textContent)).toEqual([
       expect.stringContaining("fix login / shell"),
       expect.stringContaining("New shell in fix login"),
       expect.stringContaining("New task “login shell”"),
     ]);
-    expect(within(dialog).getAllByRole("option")[0].getAttribute("aria-selected")).toBe("true");
+    expect(within(within(dialog).getByRole("listbox")).getAllByRole("option")[0].getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
@@ -567,19 +567,19 @@ describe("App", () => {
     const dialog = await screen.findByRole("dialog", { name: "Jump to" });
     const input = within(dialog).getByRole("combobox");
 
-    const options = within(dialog).getAllByRole("option");
+    const options = within(within(dialog).getByRole("listbox")).getAllByRole("option");
     fireEvent.keyDown(input, { key: "ArrowUp" });
     expect(input.getAttribute("aria-activedescendant")).toBe(options.at(-1)!.id);
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(input.getAttribute("aria-activedescendant")).toBe(within(dialog).getAllByRole("option")[1].id);
+    expect(input.getAttribute("aria-activedescendant")).toBe(within(within(dialog).getByRole("listbox")).getAllByRole("option")[1].id);
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const again = await screen.findByRole("dialog", { name: "Jump to" });
     fireEvent.change(within(again).getByRole("combobox"), { target: { value: "zzz" } });
-    expect(within(again).getByText(/nothing matches/i)).toBeDefined();
+    expect(await within(again).findByText(/nothing matches/i)).toBeDefined();
   });
 
   it("leaves Ctrl+K to the shell when the terminal has focus", async () => {
@@ -1003,7 +1003,7 @@ describe("App", () => {
       fireEvent.keyDown(window, { key: "k", metaKey: true });
       const dialog = await screen.findByRole("dialog", { name: "Jump to" });
       fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "login shell" } });
-      fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Enter" });
+      fireEvent.keyDown(within(dialog).getByRole("combobox", { name: "Jump to" }), { key: "Enter" });
       await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
       await settled();
       expect(before.isConnected).toBe(true);
@@ -1222,8 +1222,8 @@ describe("App", () => {
     expect(lacks(within(views).getByRole("button", { name: "Machines" }), viewLook.off)).toEqual([]);
 
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "memory disk" } });
-    expect(within(palette).getAllByRole("option")[0].textContent).toMatch(/^Machines/);
-    fireEvent.keyDown(within(palette).getByRole("combobox"), { key: "Enter" });
+    expect(within(within(palette).getByRole("listbox")).getAllByRole("option")[0].textContent).toMatch(/^Machines/);
+    fireEvent.keyDown(within(palette).getByRole("combobox", { name: "Jump to" }), { key: "Enter" });
     await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
     expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
 
@@ -1238,7 +1238,7 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     palette = await screen.findByRole("dialog", { name: "Jump to" });
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "board" } });
-    fireEvent.keyDown(within(palette).getByRole("combobox"), { key: "Enter" });
+    fireEvent.keyDown(within(palette).getByRole("combobox", { name: "Jump to" }), { key: "Enter" });
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(await screen.findByRole("region", { name: "Need you" })).toBeDefined();
   });
@@ -1338,8 +1338,8 @@ describe("App", () => {
         fireEvent.keyDown(window, { key: "k", metaKey: true });
         const palette = await screen.findByRole("dialog", { name: "Jump to" });
         fireEvent.change(within(palette).getByRole("combobox"), { target: { value: query } });
-        expect(within(palette).getAllByRole("option")[0].textContent).toMatch(expected);
-        fireEvent.keyDown(within(palette).getByRole("combobox"), { key: "Enter" });
+        expect(within(within(palette).getByRole("listbox")).getAllByRole("option")[0].textContent).toMatch(expected);
+        fireEvent.keyDown(within(palette).getByRole("combobox", { name: "Jump to" }), { key: "Enter" });
       };
       await pick("settings", /^Settings/);
       await waitFor(() => expect(pathname(r)).toBe("/settings"));
@@ -1458,8 +1458,8 @@ describe("App", () => {
       fireEvent.keyDown(window, { key: "k", metaKey: true });
       const palette = await screen.findByRole("dialog", { name: "Jump to" });
       fireEvent.change(within(palette).getByRole("combobox"), { target: { value: query } });
-      expect(within(palette).getAllByRole("option")[0].textContent).toMatch(expected);
-      fireEvent.keyDown(within(palette).getByRole("combobox"), { key: "Enter" });
+      expect(within(within(palette).getByRole("listbox")).getAllByRole("option")[0].textContent).toMatch(expected);
+      fireEvent.keyDown(within(palette).getByRole("combobox", { name: "Jump to" }), { key: "Enter" });
     };
 
     await pick("needs you next", /^Next that needs you.*1 needs you/);
@@ -2263,7 +2263,7 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     const palette = await screen.findByRole("dialog", { name: "Jump to" });
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "shell" } });
-    fireEvent.keyDown(within(palette).getByRole("combobox"), { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(within(palette).getByRole("combobox", { name: "Jump to" }), { key: "Enter", shiftKey: true });
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     expect(screen.getByLabelText("Terminal beside")).toBeDefined();
 
@@ -2456,7 +2456,7 @@ describe("App", () => {
       fireEvent.keyDown(window, { key: "k", metaKey: true });
       const palette = await screen.findByRole("dialog", { name: "Jump to" });
       fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "#1285" } });
-      const [first] = within(palette).getAllByRole("option");
+      const [first] = within(within(palette).getByRole("listbox")).getAllByRole("option");
       expect(first.textContent).toMatch(/^#1285 find cards/);
       expect(first.textContent).toContain("demo · Building · PR #1300");
       expect(within(palette).getByText("Issues and pull requests")).toBeDefined();

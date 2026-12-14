@@ -24,6 +24,8 @@ vi.mock("./api", async (importOriginal) => ({
 
 const searched = vi.mocked(searchIssues);
 
+const listed = (dialog: HTMLElement) => within(within(dialog).getByRole("listbox"));
+
 const daemon = () => fakeDaemon({ "/api/machine": () => json(200, { id: ME }) });
 
 beforeEach(() => {
@@ -69,7 +71,7 @@ describe("JumpPalette", () => {
     expect(within(dialog).getByRole("listbox", { name: "Actions for fix login / shell" })).toBeDefined();
     expect(input.getAttribute("aria-label")).toBe("Actions for fix login / shell");
     expect((input as HTMLInputElement).value).toBe("");
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "Open",
       "Open beside",
       "Changes in fix login",
@@ -80,7 +82,7 @@ describe("JumpPalette", () => {
     ]);
 
     fireEvent.change(input, { target: { value: "chan" } });
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["Changes in fix login"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["Changes in fix login"]);
     fireEvent.keyDown(input, { key: "Enter" });
 
     expect(onChanges).toHaveBeenCalledWith("w1");
@@ -114,7 +116,7 @@ describe("JumpPalette", () => {
     const { dialog, input, onCreate } = await show();
     fireEvent.change(input, { target: { value: "zzz nothing" } });
 
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("New task “zzz nothing”")]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("New task “zzz nothing”")]);
     fireEvent.keyDown(input, { key: "Enter" });
 
     expect(onCreate).toHaveBeenCalledWith("zzz nothing");
@@ -126,7 +128,7 @@ describe("JumpPalette", () => {
     const { dialog } = await show();
     fireEvent.click(within(dialog).getByRole("button", { name: "Actions for fix login / sonnet" }));
 
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "Open",
       "Steps",
       "Rename",
@@ -136,7 +138,7 @@ describe("JumpPalette", () => {
       "End sonnet…",
       "Archive fix login…",
     ]);
-    fireEvent.click(within(dialog).getByRole("option", { name: "End sonnet…" }));
+    fireEvent.click(listed(dialog).getByRole("option", { name: "End sonnet…" }));
 
     const ask = await screen.findByRole("dialog", { name: "End sonnet?" });
     expect(ask.textContent).toMatch(/middle of a turn/);
@@ -167,11 +169,11 @@ describe("issues and pull requests in the palette", () => {
     daemon();
     const { dialog, input } = await showCards();
     expect(within(dialog).queryByText("Issues and pull requests")).toBeNull();
-    expect(within(dialog).queryByRole("option", { name: /#1285/ })).toBeNull();
+    expect(listed(dialog).queryByRole("option", { name: /#1285/ })).toBeNull();
 
     fireEvent.change(input, { target: { value: "#1285" } });
     expect(within(dialog).getByText("Issues and pull requests")).toBeDefined();
-    const option = within(dialog).getAllByRole("option")[0];
+    const option = listed(dialog).getAllByRole("option")[0];
     expect(option.textContent).toContain("#1285 jump to an issue");
     expect(option.textContent).toContain("demo · Building · PR #1300");
   });
@@ -205,7 +207,7 @@ describe("issues and pull requests in the palette", () => {
     const { dialog, input } = await showCards();
     fireEvent.change(input, { target: { value: "4242 things" } });
 
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("New task “4242 things”")]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("New task “4242 things”")]);
     expect(await within(dialog).findByText(/Nothing matches “4242 things”/)).toBeDefined();
   });
 });
@@ -253,9 +255,13 @@ describe("GitHub search in the palette", () => {
     }
     const { router } = await renderApp(<Shown />, extra.current ? `/terminals/${extra.current}` : "/machines");
     const dialog = await screen.findByRole("dialog");
+    await act(() => new Promise((done) => setTimeout(done, 50)));
     vi.useFakeTimers();
-    const type = (value: string) => fireEvent.change(within(screen.getByRole("dialog")).getByRole("combobox"), { target: { value } });
-    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const type = (value: string) => fireEvent.change(screen.getByRole("dialog").querySelector("input")!, { target: { value } });
+    const wait = async (ms: number) => {
+      await act(() => vi.advanceTimersByTimeAsync(ms));
+      for (let tick = 0; tick < 3; tick++) await act(() => vi.advanceTimersByTimeAsync(0));
+    };
     const reopen = async () => {
       act(() => setOpen.to?.(false));
       await wait(0);
@@ -265,7 +271,7 @@ describe("GitHub search in the palette", () => {
     return { dialog, input: within(dialog).getByRole("combobox"), onCreate, router, type, wait, reopen };
   }
 
-  const options = (dialog: HTMLElement) => within(dialog).queryAllByRole("option").map((o) => o.textContent ?? "");
+  const options = (dialog: HTMLElement) => listed(dialog).queryAllByRole("option").map((o) => o.textContent ?? "");
 
   it("calls nothing for an empty query or one character", async () => {
     daemon();
@@ -403,7 +409,7 @@ describe("GitHub search in the palette", () => {
     const { dialog, type, wait } = await palette();
     type("1285");
     await wait(300);
-    expect(options(dialog)).toEqual(["#1285 jump to an issuedemo · Building", "#1285 the palette finds merged workother · Issue · Open"]);
+    expect(options(dialog)).toEqual(["#1285 jump to an issuedemo · Building", "#1285 the palette finds merged workother · Issue · Open", expect.stringContaining("New task “1285”")]);
   });
 
   it("says it is searching while the call is out, and says why it could not", async () => {
@@ -543,14 +549,14 @@ describe("settled sessions in the palette", () => {
   it("lists an ended session after the live ones with an empty query and on a search, by its name, model and age, never as Failed", async () => {
     daemon();
     const { dialog, input } = await palette(view(records()));
-    const options = within(dialog).getAllByRole("option").map((o) => o.textContent ?? "");
+    const options = listed(dialog).getAllByRole("option").map((o) => o.textContent ?? "");
     expect(options[0]).toMatch(/^fix login \/ sonnet/);
     expect(options[1]).toBe("auth spike · opus · ended 2d ago");
     expect(options[2]).toBe("New shell in fix login");
     expect(within(dialog).queryByText(/Failed/)).toBeNull();
 
     fireEvent.change(input, { target: { value: "auth" } });
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spike · opus · ended 2d ago", "New task “auth”"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spike · opus · ended 2d ago", "New task “auth”"]);
   });
 
   it("opens an ended session's page on Enter, and on Shift Enter too, without resuming it or opening it beside", async () => {
@@ -567,13 +573,13 @@ describe("settled sessions in the palette", () => {
   it("offers no ended session for Open beside", async () => {
     daemon();
     const { dialog } = await palette(view(records()), { besideOnly: true, current: "t1" });
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).not.toContainEqual(expect.stringMatching(/auth spike/));
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).not.toContainEqual(expect.stringMatching(/auth spike/));
   });
 
   it("says an ended session's owner is unreachable", async () => {
     daemon();
     const { dialog } = await palette(view(records(), []));
-    expect(within(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spike · opus · ended 2d agoUnreachable");
+    expect(listed(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spike · opus · ended 2d agoUnreachable");
   });
 
   it("drops an ended session from a palette left open across its 7-day deadline, with no other event", async () => {
@@ -585,7 +591,7 @@ describe("settled sessions in the palette", () => {
     }
     await renderApp(<Open />);
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("option", { name: /auth spike/ })).toBeDefined();
-    await waitFor(() => expect(within(dialog).queryByRole("option", { name: /auth spike/ })).toBeNull(), { timeout: 2000 });
+    expect(listed(dialog).getByRole("option", { name: /auth spike/ })).toBeDefined();
+    await waitFor(() => expect(listed(dialog).queryByRole("option", { name: /auth spike/ })).toBeNull(), { timeout: 2000 });
   });
 });

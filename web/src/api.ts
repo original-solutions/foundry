@@ -54,6 +54,9 @@ import type {
   Commit,
   FactoryOverview,
   FileChange,
+  FoundIssue,
+  FoundState,
+  IssueSearch,
   MachineChoice,
   MachineList,
   Made,
@@ -65,6 +68,7 @@ import type {
   PullRequest,
   Room,
   Shipping,
+  SkippedProject,
   Step,
   Written,
 } from "./generated/rest";
@@ -116,6 +120,9 @@ export type {
   Commit,
   FactoryOverview,
   FileChange,
+  FoundIssue,
+  FoundState,
+  IssueSearch,
   MachineChoice,
   Made,
   Mark,
@@ -125,6 +132,7 @@ export type {
   PullRequest,
   Room,
   Shipping,
+  SkippedProject,
   Step,
 };
 export type Waiting = PlacementWaiting;
@@ -202,6 +210,15 @@ const unendedRuns = (value: unknown): UnendedRun[] | undefined =>
 
 export function refused(status: number, json: Record<string, unknown>): ApiError {
   return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined, typeof json.field === "string" ? json.field : undefined, unendedRuns(json.runs));
+}
+
+export async function searchIssues(query: { q: string; project?: string; state?: FoundState }): Promise<IssueSearch> {
+  const { status, json } = await post("/api/issues/search", query);
+  if (status !== 200) throw refused(status, json);
+  return {
+    items: Array.isArray(json.items) ? (json.items as FoundIssue[]) : [],
+    skipped: Array.isArray(json.skipped) ? (json.skipped as SkippedProject[]) : [],
+  };
 }
 
 export async function get(path: string): Promise<Record<string, unknown>> {
