@@ -103,8 +103,8 @@ use foundry_proto::messages::{
 use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Returned, Schedule,
-    SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
+    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, ReAddId, Returned,
+    Schedule, SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
@@ -1102,31 +1102,33 @@ impl Coordinator {
                 if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
                     return Ok(Numbering::Numbered(*stamp));
                 }
-                let returned = match &edit {
-                    Edit::RemoveAccount {
-                        provider,
-                        identity,
-                        removed: false,
-                        re_add,
-                    } => Some((*provider, identity.clone(), *re_add)),
-                    _ => None,
-                };
-                let (edit, enabled) = if id.is_some() {
+                let (edit, enabled, returned) = if id.is_some() {
                     match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
-                        Verdict::Holds(edit) => (edit, None),
+                        Verdict::Holds(edit) => (edit, None, None),
                         Verdict::Removes {
                             provider,
                             removed,
                             disabled,
+                            returned,
                         } => (
                             Edit::SetRemovedAccounts { provider, removed },
-                            Some((provider, disabled)),
+                            disabled.map(|disabled| (provider, disabled)),
+                            returned.map(|(identity, re_add)| (provider, identity, re_add)),
                         ),
                         Verdict::Breaks(refusal) => return Err(Unnumbered::Breaks(refusal)),
                         Verdict::Ask(turn_on) => return Ok(Numbering::Ask(turn_on)),
                     }
                 } else {
-                    (edit, None)
+                    let returned = match &edit {
+                        Edit::RemoveAccount {
+                            provider,
+                            identity,
+                            removed: false,
+                            re_add,
+                        } => Some((*provider, identity.clone(), *re_add)),
+                        _ => None,
+                    };
+                    (edit, None, returned)
                 };
                 let mut next = numbered(&held, &edit, me);
                 let stamp = Stamp {
@@ -1512,7 +1514,8 @@ enum Verdict {
     Removes {
         provider: Provider,
         removed: BTreeSet<IdentityKey>,
-        disabled: BTreeSet<IdentityKey>,
+        disabled: Option<BTreeSet<IdentityKey>>,
+        returned: Option<(IdentityKey, Option<ReAddId>)>,
     },
     /// A rule is broken, for this fixed phrase and the field it names.
     Breaks(Refusal),
@@ -1937,17 +1940,22 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
             let in_removed = held_removed.is_some_and(|set| set.contains(identity));
             let removed_after = changed(held_removed, identity, *removed);
             let held_disabled = accounts.map(|held| &held.disabled);
-            if held_disabled.is_some_and(|set| set.contains(identity)) && (*removed || in_removed) {
-                return Some(Verdict::Removes {
+            let disabled = (held_disabled.is_some_and(|set| set.contains(identity))
+                && (*removed || in_removed))
+                .then(|| changed(held_disabled, identity, false));
+            let returned = (!*removed).then(|| (identity.clone(), *re_add));
+            if disabled.is_none() && returned.is_none() {
+                return Some(Verdict::Holds(Edit::SetRemovedAccounts {
                     provider,
                     removed: removed_after,
-                    disabled: changed(held_disabled, identity, false),
-                });
+                }));
             }
-            Some(Verdict::Holds(Edit::SetRemovedAccounts {
+            Some(Verdict::Removes {
                 provider,
                 removed: removed_after,
-            }))
+                disabled,
+                returned,
+            })
         }
         Edit::SetAccountDefaults { defaults } => {
             if defaults.model.trim().is_empty() || defaults.effort.trim().is_empty() {
@@ -10681,6 +10689,12 @@ mod tests {
                 Verdict::Holds(edit) => Ok(edit),
                 Verdict::Breaks(refusal) => Err(refusal),
                 Verdict::Ask(_) => panic!("asked Vims about an account setting"),
+                Verdict::Removes {
+                    provider,
+                    removed,
+                    disabled: None,
+                    ..
+                } => Ok(Edit::SetRemovedAccounts { provider, removed }),
                 Verdict::Removes { .. } => {
                     panic!("took an account out of disabled for an account setting")
                 }
@@ -11373,7 +11387,6 @@ mod tests {
 
         mod re_added_since {
             use foundry_proto::messages::RE_ADDS_SINCE;
-            use foundry_proto::settings::ReAddId;
 
             use super::*;
 
@@ -11426,6 +11439,49 @@ mod tests {
                 coordinator.edit(re_remove(1, b)).await.unwrap();
 
                 assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[test]
+            fn an_un_remove_s_verdict_names_the_re_add_it_records_and_a_held_re_removal_none() {
+                let (_dir, coordinator) = alone();
+                let (b, c) = (ReAddId::random(), ReAddId::random());
+                let mut held =
+                    numbered(&base(), &judged(&base(), &remove(1, true)).unwrap(), id(A));
+                assert_eq!(removed_of(&held), set_of(&[1]));
+                let store = lock(&coordinator.store);
+                match breaks(&store, &held, &un_remove(1, b), &facts()).unwrap() {
+                    Verdict::Removes {
+                        removed,
+                        disabled: None,
+                        returned,
+                        ..
+                    } => {
+                        assert!(removed.is_empty());
+                        assert_eq!(returned, Some((who(1), Some(b))));
+                    }
+                    _ => panic!("an un-remove names no re-add to record"),
+                }
+                let stamp = Stamp {
+                    seq: held.seq,
+                    by: id(A),
+                };
+                held.accounts
+                    .providers
+                    .get_mut(&CLAUDE)
+                    .unwrap()
+                    .returned
+                    .insert(
+                        who(1),
+                        Returned {
+                            re_add: Some(c),
+                            stamp,
+                            vouched: stamp,
+                        },
+                    );
+                assert!(matches!(
+                    breaks(&store, &held, &re_remove(1, b), &facts()).unwrap(),
+                    Verdict::Holds(_)
+                ));
             }
 
             fn returned_of(held: &SharedSettings, n: u8) -> Option<Option<ReAddId>> {
