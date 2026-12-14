@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineSample, SharedSettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
@@ -465,6 +465,103 @@ describe("SettingsAccounts one edit at a time", () => {
     fireEvent.keyDown(grip, { key: "ArrowUp" });
     await waitFor(() => expect(daemon.calls).toHaveLength(2));
     expect(daemon.calls[1]).toEqual({ url: "/api/accounts/order", method: "POST", body: { provider: "claude", order: ["org/c@x.dev", "org/a@x.dev", "org/b@x.dev"] } });
+  });
+
+  function blurOnMove() {
+    const blurred: Element[] = [];
+    const moved = (node: Node) => {
+      const active = document.activeElement;
+      if (!(node.isConnected && active instanceof HTMLElement && node.contains(active))) return undefined;
+      blurred.push(active);
+      return active;
+    };
+    const insertBefore = Node.prototype.insertBefore;
+    const appendChild = Node.prototype.appendChild;
+    vi.spyOn(Node.prototype, "insertBefore").mockImplementation(function <T extends Node>(this: Node, node: T, child: Node | null): T {
+      const active = moved(node);
+      insertBefore.call(this, node, child);
+      active?.blur();
+      return node;
+    });
+    vi.spyOn(Node.prototype, "appendChild").mockImplementation(function <T extends Node>(this: Node, node: T): T {
+      const active = moved(node);
+      appendChild.call(this, node);
+      active?.blur();
+      return node;
+    });
+    return blurred;
+  }
+
+  describe("in a browser that drops focus from a moved element", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("drops focus when the focused grip's row is moved", async () => {
+      await page(three);
+      const blurred = blurOnMove();
+      const grip = within(rows()[0]).getByLabelText("Drag to reorder");
+      grip.focus();
+      const list = screen.getByRole("list", { name: "Claude accounts" });
+      list.insertBefore(rows()[0], rows()[2]);
+      expect(document.activeElement).not.toBe(grip);
+      grip.focus();
+      list.appendChild(rows()[1]);
+      expect(document.activeElement).not.toBe(grip);
+      expect(blurred).toEqual([grip, grip]);
+    });
+
+    it("keeps focus on the grip of a row moved down with the keyboard, through its answer and a second step", async () => {
+      const blurred = blurOnMove();
+      const daemon = fakeDaemon({}, done(), done());
+      await page(three);
+      const grip = within(rows()[0]).getByLabelText("Drag to reorder");
+      grip.focus();
+      fireEvent.keyDown(grip, { key: "ArrowDown" });
+      await waitFor(() => expect(listed("Claude accounts")).toEqual(["b@x.dev", "a@x.dev", "c@x.dev"]));
+      expect(blurred).toEqual([grip]);
+      expect(document.activeElement).toBe(grip);
+      await waitFor(() => expect(grip.getAttribute("aria-disabled")).toBeNull());
+      expect(document.activeElement).toBe(grip);
+      fireEvent.keyDown(grip, { key: "ArrowDown" });
+      await waitFor(() => expect(listed("Claude accounts")).toEqual(["b@x.dev", "c@x.dev", "a@x.dev"]));
+      expect(blurred).toEqual([grip, grip]);
+      expect(document.activeElement).toBe(grip);
+      expect(daemon.calls.map((c) => c.body)).toEqual([
+        { provider: "claude", order: ["org/b@x.dev", "org/a@x.dev", "org/c@x.dev"] },
+        { provider: "claude", order: ["org/b@x.dev", "org/c@x.dev", "org/a@x.dev"] },
+      ]);
+    });
+
+    it("puts focus back on the grip when a refused step moves its row back", async () => {
+      const blurred = blurOnMove();
+      mockFetch(json(409, { error: "the coordinator is busy" }));
+      await page(three);
+      const grip = within(rows()[1]).getByLabelText("Drag to reorder");
+      grip.focus();
+      fireEvent.keyDown(grip, { key: "ArrowUp" });
+      expect((await screen.findByRole("alert")).textContent).toBe("the coordinator is busy");
+      expect(listed("Claude accounts")).toEqual(["a@x.dev", "b@x.dev", "c@x.dev"]);
+      expect(blurred).toEqual([grip]);
+      expect(document.activeElement).toBe(grip);
+    });
+  });
+
+
+  it("lets Tab and Shift+Tab leave a defaults menu button while an edit is unanswered, and opens no menu from it", async () => {
+    const first = later();
+    fakeDaemon({}, first.response);
+    await page([]);
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Model / }), { key: "Enter" });
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "sonnet" }));
+    const effort = screen.getByRole("button", { name: /^Effort / });
+    await waitFor(() => expect(effort.getAttribute("aria-disabled")).toBe("true"));
+    for (const key of ["Tab", "Escape"]) expect(fireEvent.keyDown(effort, { key })).toBe(true);
+    expect(fireEvent.keyDown(effort, { key: "Tab", shiftKey: true })).toBe(true);
+    for (const key of ["Enter", " ", "ArrowDown", "ArrowUp"]) expect(fireEvent.keyDown(effort, { key })).toBe(false);
+    expect(screen.queryByRole("menu")).toBeNull();
+    first.answer(done());
+    await waitFor(() => expect(effort.getAttribute("aria-disabled")).toBeNull());
   });
 });
 
