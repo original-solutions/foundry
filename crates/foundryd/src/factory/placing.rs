@@ -336,35 +336,6 @@ pub fn place_gate(
     place_check(view, settings, login, need, &|_| 0, &ForGates::default()).map(Target::Machine)
 }
 
-pub fn place_arbiter(
-    view: &dyn FleetView,
-    settings: &SharedSettings,
-    login: &str,
-    on: &Count<'_>,
-    slots: &mut Slots,
-) -> Result<Target, Refused> {
-    if slots.gates_free == 0 {
-        return Err(Refused {
-            reasons: vec!["no gate slot is free".to_owned()],
-            kept_for: Vec::new(),
-            all_kept: false,
-            busy: false,
-            gates: 0,
-            all_gates: false,
-        });
-    }
-    let machine = place_check(
-        view,
-        settings,
-        login,
-        Need::Arbiter,
-        on,
-        &ForGates::default(),
-    )?;
-    slots.gates_free -= 1;
-    Ok(Target::Machine(machine))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Need {
     Run,
