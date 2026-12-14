@@ -1528,6 +1528,13 @@ describe("flow board on a phone", () => {
     expect(after(column("Building"), row)).toBe(true);
   });
 
+  it("renders no Stages strip above the launchpad", async () => {
+    phone();
+    await showFlow(fleet({}));
+    expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+    expect(screen.queryByRole("navigation", { name: "Stages" })).toBeNull();
+  });
+
   it("renders no blocked row when nothing in Up next is blocked", async () => {
     phone();
     await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10)] }) } }));
@@ -1588,6 +1595,63 @@ describe("flow board on a phone", () => {
       expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
       expect(stages()).toBeDefined();
       expect(columns()).toEqual(["Up next", "Building"]);
+    });
+
+    it("goes back to the board when the window widens to md, and stays there when it narrows again", async () => {
+      let wideNow = false;
+      const listeners = new Set<() => void>();
+      vi.stubGlobal("matchMedia", (q: string) => ({
+        get matches() {
+          return wideNow && q === "(min-width: 768px)";
+        },
+        addEventListener: (_: string, listen: () => void) => listeners.add(listen),
+        removeEventListener: (_: string, listen: () => void) => listeners.delete(listen),
+      }));
+      const resize = (to: boolean) => {
+        wideNow = to;
+        act(() => listeners.forEach((listen) => listen()));
+      };
+      await showFlow(fleet({ factory, settings: shared }));
+      fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      resize(true);
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+      expect(columns()).toEqual(NAMES);
+      resize(false);
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(columns()).toEqual(["Up next", "Building"]);
+    });
+
+    it("goes back to the board when no Up next card is blocked any more", async () => {
+      phone();
+      const freed = { p1: status("p1", { runs: [holding(3, ME, { title: "three" })], ready: [9, 10, 11, 12, 13].map((issue) => ready(issue)) }) };
+      function Freeing() {
+        const [done, setDone] = useState(false);
+        return (
+          <>
+            <button type="button" onClick={() => setDone(true)}>
+              Blockers merge
+            </button>
+            {withFleet(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+              fleet({ factory: done ? freed : factory, settings: shared }),
+            )}
+          </>
+        );
+      }
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+      await renderApp(<Freeing />, "/");
+      fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
+      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Blockers merge" }));
+      expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+      expect(stages()).toBeDefined();
+      expect(columns()).toEqual(["Up next", "Building"]);
+      expect(cards("Up next")).toHaveLength(5);
     });
   });
 
