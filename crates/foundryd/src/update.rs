@@ -4151,13 +4151,108 @@ mod tests {
             assert!(steps > 10, "{steps} steps read");
         }
 
+        fn job_steps(job: &str) -> Vec<(String, String)> {
+            let tree: Value = serde_yaml_ng::from_str(RELEASE).unwrap();
+            tree["jobs"][job]["steps"]
+                .as_sequence()
+                .unwrap_or_else(|| panic!("{job} has steps"))
+                .iter()
+                .map(|step| {
+                    (
+                        step["name"].as_str().unwrap_or_default().to_string(),
+                        step["run"].as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        }
+
+        fn step_named(steps: &[(String, String)], name: &str) -> (usize, String) {
+            let at = steps
+                .iter()
+                .position(|(n, _)| n == name)
+                .unwrap_or_else(|| panic!("a step named {name}"));
+            (at, steps[at].1.clone())
+        }
+
         #[test]
         fn release_build_checks_both_binaries_their_arch_and_the_embedded_web_ui() {
-            assert!(RELEASE.contains("foundry-holder ${TAG#v}"));
-            assert!(RELEASE.contains("lipo -archs"));
-            assert!(RELEASE.contains("file -b"));
-            assert!(RELEASE.contains("sha256"));
-            assert!(RELEASE.contains("web/dist/index.html"));
+            let build = job_steps("build");
+            let (web_at, web) = step_named(
+                &build,
+                "Build web UI and install Rust toolchain in parallel",
+            );
+            let (pack_at, pack) = step_named(&build, "Build, verify binaries, and pack");
+
+            assert!(web_at < pack_at);
+            assert!(web.contains(r#"[ -z "$script" ] || [ ! -s "web/dist/$script" ]"#));
+            assert!(web.contains(r#"echo "WEB_SCRIPT=$script" >> "$GITHUB_ENV""#));
+
+            let after_build = pack
+                .split_once("cargo build --release --locked -p foundryd -p foundry-holder")
+                .expect("the pack step builds both binaries")
+                .1;
+            let (checks, packed) = after_build
+                .split_once("tar -czf")
+                .expect("the pack step packs the archive");
+            for check in [
+                r#"[ ! -f "$bin" ] || [ ! -x "$bin" ]"#,
+                r#"[ "$printed" != "foundryd ${TAG#v}" ]"#,
+                r#"[ "$holder_printed" != "foundry-holder ${TAG#v}" ]"#,
+                r#"actual_arch=$(lipo -archs "$bin")"#,
+                r#"[ "$actual_arch" != "$ARCH" ]"#,
+                r#"desc=$(file -b "$bin")"#,
+                r#"grep -Fq "$ARCH""#,
+                r#"[ -z "$WEB_SCRIPT" ] || ! grep -aFq "$WEB_SCRIPT" "$daemon""#,
+            ] {
+                assert!(
+                    checks.contains(check),
+                    "before it packs, build runs {check}"
+                );
+            }
+            assert_eq!(checks.matches("exit 1").count(), 6);
+            assert!(
+                packed.contains(
+                    r#"sha256sum "foundryd-$NAME.tar.gz" > "foundryd-$NAME.tar.gz.sha256""#
+                )
+            );
+            assert!(packed.contains(
+                r#"shasum -a 256 "foundryd-$NAME.tar.gz" > "foundryd-$NAME.tar.gz.sha256""#
+            ));
+        }
+
+        #[test]
+        fn publish_checks_digests_before_it_signs_and_entry_modes_before_it_publishes() {
+            let publish = job_steps("publish");
+            let (digests_at, digests) =
+                step_named(&publish, "Verify archive digests from build jobs");
+            let (sign_at, _) = step_named(&publish, "Sign every archive");
+            let (check_at, check) = step_named(&publish, "Check every archive and signature");
+            let (attest_at, _) = step_named(&publish, "Attest build provenance");
+            let (publish_at, publish_run) = step_named(&publish, "Publish");
+
+            assert!(digests_at < sign_at);
+            assert!(sign_at < check_at);
+            assert!(check_at < attest_at);
+            assert!(attest_at < publish_at);
+            assert!(publish_run.contains("gh release create"));
+
+            assert!(
+                digests.contains(
+                    "for name in aarch64-macos x86_64-macos aarch64-linux x86_64-linux; do"
+                )
+            );
+            assert!(digests.contains(r#"[ ! -f "$sum_file" ]"#));
+            assert!(
+                digests.contains(r#"(cd dist && sha256sum -c "foundryd-$name.tar.gz.sha256")"#)
+            );
+            assert_eq!(digests.matches("exit 1").count(), 1);
+
+            assert!(
+                check.contains(r#"bad_modes=$(tar -tzvf "$archive" | grep -Ev '^-rwx' || true)"#)
+            );
+            let after_modes = check.split_once("bad_modes=").unwrap().1;
+            assert!(after_modes.contains(r#"[ -n "$bad_modes" ]"#));
+            assert!(after_modes.contains("exit 1"));
         }
 
         const KEY_LINE: &str = "const RELEASE_KEY_HEX: &str = \"1111111111111111111111111111111111111111111111111111111111111111\";\n";

@@ -74,16 +74,6 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: The tag is v followed by foundryd's version
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::tag $TAG is not v$version, the version in Cargo.toml"
-            exit 1
-          fi
-
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
@@ -117,6 +107,7 @@ jobs:
             echo "::error::web/dist/index.html does not reference a built assets/*.js bundle"
             exit 1
           fi
+          echo "WEB_SCRIPT=$script" >> "$GITHUB_ENV"
 
       - name: Build, verify binaries, and pack
         env:
@@ -166,9 +157,8 @@ jobs:
             fi
           done
 
-          script=$(sed -n 's/.*src="\/\(assets\/[^"]*\)".*/\1/p' web/dist/index.html | head -n 1)
-          if ! grep -aFq "$script" "$daemon"; then
-            echo "::error::embedded web UI bundle '$script' not found inside $daemon"
+          if [ -z "$WEB_SCRIPT" ] || ! grep -aFq "$WEB_SCRIPT" "$daemon"; then
+            echo "::error::embedded web UI bundle '$WEB_SCRIPT' not found inside $daemon"
             exit 1
           fi
 
