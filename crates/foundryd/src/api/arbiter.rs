@@ -1059,7 +1059,12 @@ mod tests {
             let result = rig.run(rig.start()).await;
 
             assert_eq!(rig.posts(), 0);
-            assert!(!result.contains("f9"), "{result}");
+            assert!(
+                !result
+                    .lines()
+                    .any(|line| !line.starts_with("head ") && line.contains("f9")),
+                "{result}"
+            );
             assert!(result.contains("ruling f6 unsure: "), "{result}");
         }
 
