@@ -4,10 +4,13 @@ import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import { diff, FACES, FONT_FACES, missingFonts, SHOT, size, TEST_CSS, THRESHOLD } from "./visual";
 
+type Api = Record<string, unknown>;
+
 interface Fixture {
   now: number;
+  signIn: { machine: string; sign_in: string; terminal: string; bytes: string; duplicate: unknown };
   snapshot: { protocol: number };
-  api: Record<string, unknown>;
+  api: Api;
 }
 
 interface Guard {
@@ -15,6 +18,8 @@ interface Guard {
 }
 
 type Theme = "dark" | "light";
+
+type Board = "accounts" | "add-account";
 
 interface Target {
   layer: string;
@@ -42,28 +47,35 @@ const TARGETS: Target[] = [
 
 const MAIN = TARGETS[0];
 
+const PICK: Target = { layer: "Add Claude account Modal", testId: "add-claude-account-modal" };
+const SIGNED_IN: Target = { layer: "Signed in Modal", testId: "signed-in-modal" };
+const ALREADY: Target = { layer: "Already signed in Modal", testId: "already-signed-in-modal" };
+
+const OUTCOME = `POST /api/machines/${fixture.signIn.machine}/accounts/sign-in/${fixture.signIn.sign_in}`;
+const DUPLICATE: Api = { ...fixture.api, [OUTCOME]: fixture.signIn.duplicate };
+
 function appUrl(): string {
   const url = process.env.FOUNDRY_E2E_URL;
   if (!url) throw new Error("FOUNDRY_E2E_URL is not set: the e2e global setup serves the app");
   return url;
 }
 
-function referenceHtml(theme: Theme): string {
-  const html = readFileSync(path.join(references, `accounts-${theme}.html`), "utf8");
+function referenceHtml(board: Board, theme: Theme): string {
+  const html = readFileSync(path.join(references, `${board}-${theme}.html`), "utf8");
   const stripped = html.replace(/<link\s+rel="preconnect"[^>]*>\s*/g, "").replace(/<link\s+href="https:\/\/fonts\.googleapis\.com\/[^>]*>\s*/g, "");
-  if (/fonts\.(googleapis|gstatic)\.com/.test(stripped)) throw new Error(`the ${theme} accounts reference still names Google Fonts after stripping its links`);
+  if (/fonts\.(googleapis|gstatic)\.com/.test(stripped)) throw new Error(`the ${theme} ${board} reference still names Google Fonts after stripping its links`);
   return stripped.replace("</head>", `<style>${FONT_FACES}</style></head>`);
 }
 
 function referenceAnswer(pathname: string): { body: string | Buffer; contentType: string } | undefined {
-  const page = /^\/accounts-(dark|light)\.html$/.exec(pathname);
-  if (page) return { body: referenceHtml(page[1] as Theme), contentType: "text/html; charset=utf-8" };
+  const page = /^\/(accounts|add-account)-(dark|light)\.html$/.exec(pathname);
+  if (page) return { body: referenceHtml(page[1] as Board, page[2] as Theme), contentType: "text/html; charset=utf-8" };
   const face = FACES.find(([, , file]) => pathname === `/fonts/${file}`);
   if (face) return { body: readFileSync(path.join(fonts, face[2])), contentType: "font/woff2" };
   return undefined;
 }
 
-async function own(page: Page): Promise<Guard> {
+async function own(page: Page, api: Api = fixture.api): Promise<Guard> {
   const app = new URL(appUrl());
   const unanswered: string[] = [];
   await page.route(
@@ -83,7 +95,7 @@ async function own(page: Page): Promise<Guard> {
     const request = route.request();
     const url = new URL(request.url());
     const key = `${request.method()} ${url.pathname}`;
-    if (url.origin === app.origin && url.search === "" && key in fixture.api) return route.fulfill({ status: 200, json: fixture.api[key] });
+    if (url.origin === app.origin && url.search === "" && key in api) return route.fulfill({ status: 200, json: api[key] });
     unanswered.push(url.href);
     return route.abort("blockedbyclient");
   });
@@ -94,6 +106,16 @@ async function own(page: Page): Promise<Guard> {
       if (url.host === app.host && url.pathname === "/api/events") {
         ws.onMessage(() => {});
         ws.send(JSON.stringify(fixture.snapshot));
+        return;
+      }
+      if (url.host === app.host && url.pathname === `/api/terminals/${encodeURIComponent(fixture.signIn.terminal)}` && url.searchParams.get("machine") === fixture.signIn.machine) {
+        let ended = false;
+        ws.onMessage(() => {
+          if (ended) return;
+          ended = true;
+          ws.send(Buffer.from(fixture.signIn.bytes, "utf8"));
+          void ws.close({ code: 1000, reason: "exited" });
+        });
         return;
       }
       unanswered.push(url.href);
@@ -107,9 +129,10 @@ async function own(page: Page): Promise<Guard> {
   };
 }
 
-const test = base.extend<{ guard: Guard }>({
-  guard: async ({ page }, provide) => {
-    const guard = await own(page);
+const test = base.extend<{ api: Api; guard: Guard }>({
+  api: [fixture.api, { option: true }],
+  guard: async ({ page, api }, provide) => {
+    const guard = await own(page, api);
     await provide(guard);
     guard.check();
   },
@@ -137,12 +160,12 @@ function lines(locator: Locator): Promise<string[]> {
   );
 }
 
-async function referenceShots(page: Page, guard: Guard, theme: Theme): Promise<Map<Target, Shot>> {
-  await page.goto(`${REFERENCE}/accounts-${theme}.html`);
+async function referenceShots(page: Page, guard: Guard, theme: Theme, board: Board = "accounts", targets: Target[] = TARGETS): Promise<Map<Target, Shot>> {
+  await page.goto(`${REFERENCE}/${board}-${theme}.html`);
   await page.addStyleTag({ content: TEST_CSS });
   await settle(page, guard);
   const shots = new Map<Target, Shot>();
-  for (const target of TARGETS) {
+  for (const target of targets) {
     const element = page.locator(`[data-pencil-name="${target.layer}"]`);
     await expect(element, `the ${theme} reference's ${target.layer} layer`).toHaveCount(1);
     shots.set(target, { png: await element.screenshot(SHOT), text: await lines(element) });
@@ -158,6 +181,34 @@ async function openAccounts(page: Page, guard: Guard, theme: Theme) {
   await expect(page.getByTestId(MAIN.testId)).toContainText("old@example.com");
   await page.addStyleTag({ content: TEST_CSS });
   await settle(page, guard);
+}
+
+async function openPick(page: Page, guard: Guard, theme: Theme) {
+  await openAccounts(page, guard, theme);
+  await page.getByRole("button", { name: "Add Claude account", exact: true }).click();
+  const modal = page.getByTestId(PICK.testId);
+  await modal.getByRole("radio", { name: "foundry-w5", exact: true }).click();
+  await expect(modal.getByRole("radio", { name: "foundry-w5", exact: true })).toHaveAttribute("aria-checked", "true");
+  await settle(page, guard);
+  return modal;
+}
+
+async function signIn(page: Page, guard: Guard, theme: Theme, result: Target) {
+  const modal = await openPick(page, guard, theme);
+  await modal.getByRole("button", { name: "Open sign-in terminal", exact: true }).click();
+  await expect(page.getByTestId(result.testId)).toBeVisible();
+  await settle(page, guard);
+}
+
+async function compare(page: Page, theme: Theme, target: Target, reference: Shot) {
+  const name = snapshotOf(theme, target, reference.png);
+  const element = page.getByTestId(target.testId);
+  await expect(element, `the app's ${target.testId}`).toHaveCount(1);
+  const app = await element.screenshot(SHOT);
+  await test.step(`write ${target.testId} renders`, () => writeRenders(page, `accounts-${theme}-${target.testId}`, app, reference.png));
+  expect(size(app), `the ${theme} ${target.testId} size against its reference`).toBe(size(reference.png));
+  await expect.soft(element, `the app's ${theme} ${target.testId} against its reference`).toHaveScreenshot(name, MATCH);
+  expect(await lines(element), `the ${theme} ${target.testId} text, line by line`).toEqual(reference.text);
 }
 
 function snapshotOf(theme: Theme, target: Target, reference: Buffer): string {
@@ -211,19 +262,33 @@ for (const theme of ["dark", "light"] as const) {
   test(`${theme}: the AI accounts page and its nav item match the reference`, async ({ page, guard }) => {
     const shots = await referenceShots(page, guard, theme);
     await openAccounts(page, guard, theme);
-    for (const target of TARGETS) {
-      const reference = shots.get(target)!;
-      const name = snapshotOf(theme, target, reference.png);
-      const element = page.getByTestId(target.testId);
-      await expect(element, `the app's ${target.testId}`).toHaveCount(1);
-      const app = await element.screenshot(SHOT);
-      await test.step(`write ${target.testId} renders`, () => writeRenders(page, `accounts-${theme}-${target.testId}`, app, reference.png));
-      expect(size(app), `the ${theme} ${target.testId} size against its reference`).toBe(size(reference.png));
-      await expect.soft(element, `the app's ${theme} ${target.testId} against its reference`).toHaveScreenshot(name, MATCH);
-      expect(await lines(element), `the ${theme} ${target.testId} text, line by line`).toEqual(reference.text);
-    }
+    for (const target of TARGETS) await compare(page, theme, target, shots.get(target)!);
+  });
+
+  test(`${theme}: the Add Claude account modal with foundry-w5 picked matches the reference`, async ({ page, guard }) => {
+    const shots = await referenceShots(page, guard, theme, "add-account", [PICK]);
+    await openPick(page, guard, theme);
+    await compare(page, theme, PICK, shots.get(PICK)!);
+  });
+
+  test(`${theme}: the Signed in modal matches the reference`, async ({ page, guard }) => {
+    const shots = await referenceShots(page, guard, theme, "add-account", [SIGNED_IN]);
+    await signIn(page, guard, theme, SIGNED_IN);
+    await compare(page, theme, SIGNED_IN, shots.get(SIGNED_IN)!);
   });
 }
+
+test.describe("a sign-in the machine already holds", () => {
+  test.use({ api: DUPLICATE });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`${theme}: the Already signed in modal matches the reference`, async ({ page, guard }) => {
+      const shots = await referenceShots(page, guard, theme, "add-account", [ALREADY]);
+      await signIn(page, guard, theme, ALREADY);
+      await compare(page, theme, ALREADY, shots.get(ALREADY)!);
+    });
+  }
+});
 
 const CONTROLS: [string, (page: Page) => Promise<void>][] = [
   [
@@ -256,6 +321,22 @@ const CONTROLS: [string, (page: Page) => Promise<void>][] = [
     },
   ],
 ];
+
+test("negative control: the modal comparison fails with the modal text set to the accent colour", async ({ page, guard }) => {
+  const reference = (await referenceShots(page, guard, "dark", "add-account", [PICK])).get(PICK)!;
+  const name = snapshotOf("dark", PICK, reference.png);
+  const element = await openPick(page, guard, "dark");
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--set-muted", getComputedStyle(root).getPropertyValue("--set-accent"));
+  });
+  await settle(page, guard);
+  const shot = await element.screenshot(SHOT);
+  const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
+  test.info().annotations.push({ type: "diff pixels", description: `modal text in the accent colour: ${count}` });
+  console.log(`negative control, modal text in the accent colour: ${count} diff pixels`);
+  await expect(element, "the modal with its text in the accent colour").not.toHaveScreenshot(name, MATCH);
+});
 
 for (const [change, apply] of CONTROLS) {
   test(`negative control: the comparison fails with ${change}`, async ({ page, guard }) => {
