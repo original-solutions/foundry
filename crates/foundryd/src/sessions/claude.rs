@@ -948,13 +948,19 @@ impl Login {
         let me = held.me;
         let (records, settings) = held.read().await?;
         let mut candidate = chosen(&records, &settings, me, pick).cloned();
+        let mut no_identity = false;
         if candidate.is_none() && pick.is_none() {
-            held.default_answer(self.ask().await).await;
+            let answer = self.ask().await;
+            no_identity = matches!(answer, Ok(Err(_)));
+            held.default_answer(answer).await;
             let (records, settings) = held.read().await?;
             candidate = chosen(&records, &settings, me, None).cloned();
         }
         let machine = machine_name(&settings, me);
         let Some(candidate) = candidate else {
+            if no_identity {
+                return Ok(None);
+            }
             return Err(Refusal::NoAccount.refused("", &machine));
         };
         let refused = |refusal: Refusal| refusal.refused(&candidate.email, &machine);
@@ -3594,6 +3600,38 @@ mod account_checks {
         }
 
         #[tokio::test]
+        async fn a_default_login_by_token_with_no_identity_starts_there_with_no_directory() {
+            let rig = Rig::new(None);
+            rig.answer(
+                &rig.default_location(),
+                Some(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#),
+            );
+
+            let got = rig.login.choose(None, false).await.unwrap();
+
+            assert_eq!(got, None);
+            assert!(rig.records().is_empty(), "{:?}", rig.records());
+        }
+
+        #[tokio::test]
+        async fn a_pick_on_a_machine_signed_in_by_token_alone_is_refused_as_no_account() {
+            let rig = Rig::new(None);
+            rig.answer(
+                &rig.default_location(),
+                Some(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#),
+            );
+
+            let (reason, _) = refusal(
+                rig.login
+                    .choose(Some(&identity("a@example.com")), false)
+                    .await
+                    .unwrap_err(),
+            );
+
+            assert_eq!(reason, "no_account");
+        }
+
+        #[tokio::test]
         async fn no_account_and_no_default_login_is_refused_as_no_account() {
             let rig = Rig::new(None);
 
@@ -3826,14 +3864,25 @@ mod account_at_start {
             .or_default()
     }
 
+    const JUDGED: [(AccountStatus, bool, Result<(), Refusal>); 10] = [
+        (AccountStatus::Ready, false, Ok(())),
+        (AccountStatus::Ready, true, Ok(())),
+        (AccountStatus::AtLimit, false, Err(Refusal::AtLimit)),
+        (AccountStatus::AtLimit, true, Ok(())),
+        (AccountStatus::SignedOut, false, Err(Refusal::SignedOut)),
+        (AccountStatus::SignedOut, true, Err(Refusal::SignedOut)),
+        (AccountStatus::Failed, false, Err(Refusal::Failed)),
+        (AccountStatus::Failed, true, Err(Refusal::Failed)),
+        (AccountStatus::Unknown, false, Err(Refusal::Failed)),
+        (AccountStatus::Unknown, true, Err(Refusal::Failed)),
+    ];
+
     fn judged_as(status: AccountStatus, try_again: bool) -> Result<(), Refusal> {
-        match status {
-            AccountStatus::Ready => Ok(()),
-            AccountStatus::AtLimit if try_again => Ok(()),
-            AccountStatus::AtLimit => Err(Refusal::AtLimit),
-            AccountStatus::SignedOut => Err(Refusal::SignedOut),
-            AccountStatus::Failed | AccountStatus::Unknown => Err(Refusal::Failed),
-        }
+        JUDGED
+            .iter()
+            .find(|(listed, again, _)| *listed == status && *again == try_again)
+            .map(|(_, _, judged)| *judged)
+            .unwrap_or_else(|| panic!("{status:?} try {try_again} is not in the table"))
     }
 
     #[derive(Clone, Copy, Debug)]
