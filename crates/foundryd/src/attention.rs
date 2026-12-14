@@ -916,11 +916,18 @@ fn factory_items(
                 .iter()
                 .find(|detail| &detail.run == run)
                 .map(|detail| {
+                    let failed = match detail.failures {
+                        1 => "once".to_owned(),
+                        n => format!("{n} times"),
+                    };
+                    let again = match detail.passes_left {
+                        0 => "on the next pass".to_owned(),
+                        1 => "in 1 pass".to_owned(),
+                        n => format!("in {n} passes"),
+                    };
                     format!(
-                        ": {}; it failed {} times and tries again in {} passes",
-                        redact(&detail.reason),
-                        detail.failures,
-                        detail.passes_left
+                        ": {}; it failed {failed} and tries again {again}",
+                        redact(&detail.reason)
                     )
                 })
                 .unwrap_or_default();

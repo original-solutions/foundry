@@ -34,7 +34,7 @@ const NEED: Record<AttentionKind, Row> = {
   setup_failed: { tone: "err", opens: "lead" },
   keyboard_held: { tone: "warn", opens: "lead" },
   factory_idle: { tone: "err", word: "project", goes: "factory" },
-  gate_infra: { tone: "err", word: "project", goes: "factory" },
+  gate_infra: { tone: "err", word: "project", opens: "lead" },
   foreign_claim: { tone: "err", word: "project", goes: "factory" },
   machine_offline: { tone: "err", word: "machine", goes: "machine" },
   disk_low: { tone: "warn", word: "machine", goes: "machine" },

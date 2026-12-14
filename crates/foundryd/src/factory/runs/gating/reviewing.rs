@@ -37,6 +37,25 @@ fn words(stuck: Stuck) -> &'static str {
     }
 }
 
+fn exit_reason(code: i32) -> String {
+    let step = u8::try_from(code).ok().and_then(|code| match code {
+        review_result::NOT_STARTED => Some("the review round did not start"),
+        review_result::DIFF_FAILED => Some("the review round could not build the diff to review"),
+        review_result::STATE_FAILED => Some("the review round could not read the review state"),
+        review_result::BRANCH_FAILED => Some("the review round could not set up its branch"),
+        review_result::REVIEW_FAILED => Some("the review did not run to its end"),
+        review_result::POST_FAILED => Some("the review round could not post its result"),
+        review_result::TIMED_OUT => Some("the review round ran out of time"),
+        review_result::WRITE_FAILED => Some("the review round could not write its result"),
+        review_result::INCOMPLETE => Some("the review ended incomplete"),
+        _ => None,
+    });
+    match step {
+        Some(step) => format!("{step} (exit {code})"),
+        None => format!("the review round exited {code}"),
+    }
+}
+
 fn left_on_gone_machine(req: &Req) -> bool {
     req.session
         && !req.archived
@@ -714,11 +733,11 @@ impl Gate<'_, '_> {
                 {
                     self.save_round(&log, &req, &saved)?;
                 }
-                let reason = format!("the review round exited {code}");
+                let reason = exit_reason(code);
                 self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, &reason, None)
             }
             Some(Outcome::HeadMoved { .. }) | None => {
-                let reason = format!("the review round exited {code}");
+                let reason = exit_reason(code);
                 self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, &reason, None)
             }
             Some(outcome) => {
