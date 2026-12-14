@@ -169,6 +169,17 @@ describe("SettingsAccounts unwired actions", () => {
     expect(buttons.filter((b) => b.getAttribute("aria-disabled") !== "true").map((b) => b.textContent)).toEqual([]);
     expect(within(rows()[1]).getByRole("link", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
   });
+
+  it("shows a not-allowed cursor on every unwired button and on the drag handle, and not on Try again", async () => {
+    await page([account("w4", "a@x.dev"), account("w4", "b@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "ci@x.dev", "signed_out"), account("w4", "old@x.dev")], {
+      shared: { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } },
+      records: [session("w4", "s9", "ws1", "t9")],
+    });
+    const notAllowed = (el: Element) => el.classList.contains("aria-disabled:cursor-not-allowed") || el.classList.contains("cursor-not-allowed");
+    expect(screen.getAllByRole("button").filter((b) => !b.classList.contains("aria-disabled:cursor-not-allowed")).map((b) => b.textContent)).toEqual([]);
+    expect(screen.getAllByLabelText("Drag to reorder").filter((h) => !notAllowed(h))).toEqual([]);
+    expect(notAllowed(within(rows()[1]).getByRole("link", { name: "Try again" }))).toBe(false);
+  });
 });
 
 describe("SettingsAccounts defaults and notes", () => {
