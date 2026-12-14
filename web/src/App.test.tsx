@@ -1798,11 +1798,11 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "fix login" })).toBeDefined();
     expect(router.state.location.pathname).toBe("/terminals/t1");
     expect(sockets("/api/terminals/t1").some((s) => s.live)).toBe(false);
-    expect(screen.queryByText("Ended.")).toBeNull();
+    expect(screen.queryByText(/^Ended\./)).toBeNull();
 
     const ended: UiMessage = { type: "record", protocol: 1, record: talked("failed", 3) };
     act(() => events.deliver(JSON.stringify(ended)));
-    expect(await screen.findByText("Ended.")).toBeDefined();
+    expect(await screen.findByText(/^Ended\./)).toBeDefined();
     expect(router.state.location.pathname).toBe("/terminals/t1");
   });
 

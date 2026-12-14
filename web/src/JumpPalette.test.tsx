@@ -256,7 +256,7 @@ describe("settled sessions in the palette", () => {
     expect(within(dialog).queryByText(/Failed/)).toBeNull();
 
     fireEvent.change(input, { target: { value: "auth" } });
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spike · opus · ended 2d ago"]);
+    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spike · opus · ended 2d ago", "New task “auth”"]);
   });
 
   it("opens an ended session's page on Enter, and on Shift Enter too, without resuming it or opening it beside", async () => {

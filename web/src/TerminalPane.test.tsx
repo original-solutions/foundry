@@ -12,7 +12,7 @@ import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
 import { TerminalActions } from "./TerminalMenu";
-import { settings, terminal, workspace } from "./test-fixtures";
+import { ME, settings, terminal, workspace } from "./test-fixtures";
 import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
@@ -1244,15 +1244,15 @@ describe("Resume on a settled session's page", () => {
     new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(since + 7 * DAY);
   const talked = (state: "idle" | "failed", since: number): AnyRecord => ({
     kind: "session",
-    owner: "me",
+    owner: ME,
     version: state === "idle" ? 1 : 3,
     deleted: false,
     body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: null, since, conversation: "c1" },
   });
-  const closed = terminal("me", "t1", "w1", "running", { deleted: true, version: 2 });
-  const live = terminal("me", "t2", "w1", "running");
-  const records = (state: "idle" | "failed" = "failed", since = Date.now() - DAY, extra: AnyRecord[] = []) => [workspace("me", "w1", "auth-fix"), closed, talked(state, since), ...extra];
-  const page = (all: AnyRecord[], online = ["me"]) => {
+  const closed = terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 });
+  const live = terminal(ME, "t2", "w1", "running");
+  const records = (state: "idle" | "failed" = "failed", since = Date.now() - DAY, extra: AnyRecord[] = []) => [workspace(ME, "w1", "auth-fix"), closed, talked(state, since), ...extra];
+  const page = (all: AnyRecord[], online = [ME]) => {
     const state = { ...emptyState, synced: true, records: all };
     return renderApp(withFleet(<TerminalPane id="t1" running={false} name="opus" here />, { state, sent: state, machines: fleet(all, settings(), {}, online) }), "/terminals/t1");
   };
@@ -1319,23 +1319,23 @@ describe("Resume on a settled session's page", () => {
 describe("Resume beside Clear", () => {
   const talked = (state: "working" | "finished", extra: { conversation?: string; since?: number } = {}): AnyRecord => ({
     kind: "session",
-    owner: "me",
+    owner: ME,
     version: 3,
     deleted: false,
     body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: null, since: extra.since ?? Date.now(), conversation: extra.conversation ?? "c1" },
   });
   const ended = (session: AnyRecord) => {
-    const records = [workspace("me", "w1", "auth-fix"), terminal("me", "t1", "w1", "exited"), session];
+    const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "exited"), session];
     const state = { ...emptyState, synced: true, records };
     const client = new QueryClient();
     render(
       withFleet(
         <QueryClientProvider client={client}>
-          <TerminalActions machines={fleet(records, settings(), {}, ["me"])} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalActions machines={fleet(records, settings(), {}, [ME])} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
             <TerminalPane id="t1" running={false} name="opus" here />
           </TerminalActions>
         </QueryClientProvider>,
-        { state, sent: state, machines: fleet(records, settings(), {}, ["me"]) },
+        { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
       ),
     );
     const socket = FakeSocket.last();

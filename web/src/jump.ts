@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import { prNumber } from "./factory";
-import { branchOf, rows, type MachineView, type WorkspaceView } from "./fleet";
+import { branchOf, rows, settledUntil, type MachineView, type WorkspaceView } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
 import type { Glyph } from "./labels";
 import type { Project } from "./api";
+import { agoText } from "./trail";
 
 export interface Command {
   key: string;
@@ -19,6 +20,7 @@ export interface Command {
 
 export type Destination =
   | { kind: "terminal"; key: string; terminal: string; title: string; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; machine: string; words: string }
+  | { kind: "settled"; key: string; terminal: string; title: string; unreachable: boolean; machine: string; words: string }
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
@@ -58,9 +60,29 @@ function numbersOf(w: WorkspaceView): string {
   return [run.issue === undefined ? "" : `#${run.issue}`, pr === undefined ? "" : `#${pr} ${pr}`].join(" ");
 }
 
-export function destinations(machines: MachineView[], commands: Command[] = [], flow?: FlowCards): Destination[] {
+function settledOf(machine: MachineView, now: number): Destination[] {
+  const unreachable = machine.status === "offline";
+  const found: Destination[] = [];
+  for (const s of machine.settled ?? []) {
+    const until = settledUntil(s);
+    if (until === undefined || s.since === undefined || until <= now) continue;
+    found.push({
+      kind: "settled",
+      key: `settled:${s.id}`,
+      terminal: s.terminal,
+      title: `${s.name} · ${s.model} · ended ${agoText(s.since, now)}`,
+      unreachable,
+      machine: machine.name,
+      words: `${s.name} ${s.workspace} ${s.model} ${machine.name}${unreachable ? " unreachable" : ""}`,
+    });
+  }
+  return found;
+}
+
+export function destinations(machines: MachineView[], commands: Command[] = [], flow?: FlowCards, now = Date.now()): Destination[] {
   const open: Destination[] = [];
   const shells: Destination[] = [];
+  const settled = machines.flatMap((machine) => settledOf(machine, now));
   for (const machine of machines) {
     for (const w of machine.workspaces) {
       const where = `${w.name} ${w.project} ${branchOf(w)} ${machine.name}`;
@@ -72,7 +94,7 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
     }
   }
   const done: Destination[] = commands.map((c) => ({ kind: "command", key: `command:${c.key}`, command: c, title: c.title, machine: "", words: `${c.title} ${c.also ?? ""}` }));
-  return [...open, ...done, ...shells, ...(flow ? cardsOf(flow) : [])];
+  return [...open, ...settled, ...done, ...shells, ...(flow ? cardsOf(flow) : [])];
 }
 
 function matches(d: Destination, word: string): boolean {

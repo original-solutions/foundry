@@ -3,6 +3,7 @@ import { Dialog, DropdownMenu } from "radix-ui";
 import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { closeTerminal, machineQuery, startShell, type Blockers } from "./api";
 import { couldNot } from "./labels";
+import { FleetViewContext } from "./FleetView";
 import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
 import { archivesAtOnce, ended, endOf } from "./ends";
 import { matches, MD } from "./media";
@@ -551,6 +552,8 @@ export function useCardCommands(): CardCommands | undefined {
 
 function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: () => void }) {
   const end = useMutation({ mutationFn: () => closeTerminal(id), onSuccess: onDone });
+  const records = useContext(FleetViewContext)?.state.records ?? [];
+  const resumable = !!found.session && records.some((r) => r.kind === "session" && !r.deleted && r.body.id === found.session && !!r.body.conversation);
   const what = !found.session
     ? "Whatever runs in it stops and the terminal closes."
     : found.glyph === "working"
@@ -559,7 +562,7 @@ function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: 
         ? "It is waiting for your answer: Claude Code closes without one."
         : "Claude Code closes, and so does its terminal.";
   return (
-    <Modal open onOpenChange={(open) => !open && onDone()} title={`End ${found.title ?? found.name}?`} description={`${what} The workspace, its worktree and its branch stay.`}>
+    <Modal open onOpenChange={(open) => !open && onDone()} title={`End ${found.title ?? found.name}?`} description={`${resumable ? "You can resume it for 7 days. " : ""}${what} The workspace, its worktree and its branch stay.`}>
       <p className="mt-3 flex min-w-0 items-center gap-2 rounded border border-neutral-800 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-300">
         <StateGlyph glyph={found.glyph} />
         <span className="truncate">

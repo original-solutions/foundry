@@ -295,6 +295,12 @@ export async function resumeSession(session: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
+export async function unsettleSession(session: string): Promise<string> {
+  const { status, json } = await post(`/api/sessions/${encodeURIComponent(session)}/unsettle`);
+  if (status !== 200) throw refused(status, json);
+  return String(json.terminal);
+}
+
 export async function startShell(workspace: string): Promise<string> {
   const { status, json } = await post(`/api/workspaces/${workspace}/shells`);
   if (status !== 201) throw refused(status, json);

@@ -1,19 +1,20 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ILink } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { SCROLLBACK_LINES } from "./generated/limits";
-import { MAX_FILE, sendFile, type FileChange } from "./api";
+import { ApiError, MAX_FILE, sendFile, unsettleSession, type AnyRecord, type FileChange } from "./api";
 import { changesQuery } from "./changesRead";
 import { FindBar } from "./FindBar";
 import { DropOverlay, SendingChip } from "./Handoff";
 import { KeyBar } from "./KeyBar";
 import { NextSteps } from "./NextSteps";
 import { useFleetView } from "./FleetView";
-import { settledTerminal, type SettledSession } from "./fleet";
-import { sessionEnded, type Glyph } from "./labels";
+import { rows, SETTLED_FOR, settledSessions, settledUntil, type SettledRecord } from "./fleet";
+import { couldNot, sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
@@ -46,21 +47,100 @@ type PaneProps = {
 
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
   const { state, now } = useFleetView();
-  const settled = settledTerminal(state.records, props.id, now);
+  const settled = settledSessions(state.records, now).find((s) => s.terminal === props.id);
   if (settled) return <SettledPane session={settled} flow={props.look === "flow"} />;
   return <LivePane {...props} />;
 });
 
-function SettledPane({ session, flow }: { session: SettledSession; flow: boolean }) {
+const resumeDate = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+function workspaceOf(records: AnyRecord[], session: string): string | undefined {
+  for (const r of records) if (r.kind === "session" && r.body.id === session) return r.body.workspace;
+  return undefined;
+}
+
+function useResume(session: string) {
+  const navigate = useNavigate();
+  const { state, machines } = useFleetView();
+  const workspace = workspaceOf(state.records, session);
+  const resume = useMutation({
+    mutationFn: () => unsettleSession(session),
+    onSuccess: (terminalId) => void navigate({ to: "/terminals/$terminalId", params: { terminalId } }),
+    onError: (error) => {
+      if (!(error instanceof ApiError) || error.status !== 404) return;
+      const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
+      const next = found ? rows(found)[0]?.terminal : undefined;
+      void navigate(next ? { to: "/terminals/$terminalId", params: { terminalId: next } } : { to: "/" });
+    },
+  });
+  const failed = resume.isError && !(resume.error instanceof ApiError && resume.error.status === 404) ? resume.error : undefined;
+  return { resume, failed };
+}
+
+function reasonOf(error: unknown): string {
+  return error instanceof ApiError ? error.message : couldNot("resume", error);
+}
+
+function SettledPane({ session, flow }: { session: SettledRecord; flow: boolean }) {
+  const { machines } = useFleetView();
+  const { resume, failed } = useResume(session.id);
+  const ended = sessionEnded(session.state);
+  const until = settledUntil(session);
+  const unreachable = machines.find((m) => m.id === session.owner)?.status === "offline";
   return (
     <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-black"}>
-      <div className="m-auto flex max-w-md flex-col gap-1 p-6 text-center">
+      <div className="m-auto flex max-w-md flex-col items-center gap-1 p-6 text-center">
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
-        {sessionEnded(session.state) && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>Ended.</p>}
+        {ended && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{until === undefined ? "Ended." : `Ended. You can resume it until ${resumeDate.format(until)}.`}</p>}
+        <button
+          type="button"
+          onClick={() => resume.mutate()}
+          disabled={!ended || unreachable || resume.isPending}
+          title={unreachable ? "Its machine is unreachable" : undefined}
+          className="mt-3 rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-100 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {resume.isPending ? "Resuming…" : "Resume"}
+        </button>
+        {failed !== undefined && (
+          <p role="alert" className="mt-2 text-xs text-red-400">
+            {reasonOf(failed)}
+          </p>
+        )}
       </div>
     </div>
   );
+}
+
+function ResumeBeside({ session }: { session: string }) {
+  const { resume, failed } = useResume(session);
+  return (
+    <>
+      {failed !== undefined && (
+        <span role="alert" className="min-w-0 truncate text-red-400">
+          {reasonOf(failed)}
+        </span>
+      )}
+      <button
+        type="button"
+        title="Open its last conversation in a new terminal"
+        onClick={() => resume.mutate()}
+        disabled={resume.isPending}
+        className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100 disabled:opacity-50"
+      >
+        {resume.isPending ? "Resuming…" : "Resume"}
+      </button>
+    </>
+  );
+}
+
+function resumableOn(records: AnyRecord[], terminal: string, now: number): string | undefined {
+  for (const r of records) {
+    if (r.kind !== "session" || r.deleted || r.body.terminal !== terminal || !r.body.conversation) continue;
+    if (!sessionEnded(r.body.state) || r.body.since == null || r.body.since + SETTLED_FOR <= now) continue;
+    return r.body.id;
+  }
+  return undefined;
 }
 
 const LivePane = memo(function LivePane({
@@ -91,6 +171,8 @@ const LivePane = memo(function LivePane({
   const termNow = useCallback(() => shown.current?.term, []);
   const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
   const actions = useTerminalActions();
+  const fleetView = useFleetView();
+  const resumable = resumableOn(fleetView.state.records, id, fleetView.now);
   const runningNow = useRef(running);
   useEffect(() => {
     runningNow.current = running;
@@ -365,6 +447,7 @@ const LivePane = memo(function LivePane({
               Clear
             </button>
           )}
+          {status.ended && resumable !== undefined && <ResumeBeside session={resumable} />}
         </div>
       )}
     </div>

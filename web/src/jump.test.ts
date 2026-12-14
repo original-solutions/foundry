@@ -170,7 +170,7 @@ describe("issue and pull request numbers", () => {
 describe("settled sessions in the palette", () => {
   const NOW = 1_800_000_000_000;
   const DAY = 24 * 60 * 60 * 1000;
-  const talked = (owner: string, id: string, w: string, t: string, state: "idle" | "failed" | "finished", since: number, extra: { name?: string; version?: number; model?: string } = {}): AnyRecord => {
+  const talked = (owner: string, id: string, w: string, t: string, state: "failed" | "finished", since: number, extra: { name?: string; version?: number; model?: string } = {}): AnyRecord => {
     const r = session(owner, id, w, t, state, { since, name: extra.name, version: extra.version, model: extra.model });
     return { ...r, body: { ...r.body, conversation: `c-${id}` } } as AnyRecord;
   };
@@ -183,7 +183,7 @@ describe("settled sessions in the palette", () => {
     terminal(ME, "t5", "w1", "exited", { deleted: true }),
     talked(ME, "s5", "w1", "t5", "failed", NOW - 2 * DAY, { version: 3 }),
     terminal(ME, "t6", "w1", "exited", { deleted: true }),
-    talked(ME, "s6", "w1", "t6", "idle", NOW - 3 * 60 * 60 * 1000, { version: 7, name: "auth spike", model: "sonnet" }),
+    talked(ME, "s6", "w1", "t6", "finished", NOW - 3 * 60 * 60 * 1000, { version: 7, name: "auth spike", model: "sonnet" }),
     workspace(OTHER, "w2", "tidy readme", { deleted: true }),
     terminal(OTHER, "t7", "w2", "exited", { deleted: true }),
     talked(OTHER, "s7", "w2", "t7", "finished", NOW - 5 * 60 * 1000),
