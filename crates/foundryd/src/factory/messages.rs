@@ -22,6 +22,7 @@
 //! `The factory gate failed. Read <path>`. The reminder for a missing result line is a line
 //! alone. The rest of this module is the comment texts and the fixed reasons a run records.
 
+use super::arbiter::{Finding, REASON_LIMIT, Ruling, Verdict};
 use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::receipt::{Reason, Rejection};
@@ -1296,6 +1297,63 @@ pub fn review_found_within(
             on_the_line(body_path)
         ),
         body(shown),
+    )
+}
+
+pub fn arbiter_ruled(
+    head: &str,
+    comment_url: &str,
+    findings: &[String],
+    rulings: &[Ruling],
+    body_path: &str,
+) -> Message {
+    let mut body = format!(
+        "{END_WITH_DONE}\n\nThe factory arbiter ruled on the findings you disputed, on commit {}. These findings stand: fix each one, commit and push. A finding that stands which your pushed head already fixes needs no new commit. A finding the arbiter has ruled on cannot be disputed again: a `FACTORY-STOP: stuck` that names one sticks the run. Do not settle a finding, and do not edit `.review.md`. The arbiter's ruling is at {}.",
+        short_sha(head),
+        check_field(comment_url)
+    );
+    let stands: Vec<String> = rulings
+        .iter()
+        .filter(|ruling| ruling.verdict == Verdict::Stands)
+        .map(|ruling| {
+            let reason = one_line(&ruling.reason, REASON_LIMIT);
+            match findings
+                .iter()
+                .filter_map(|line| Finding::parse(line))
+                .find(|finding| finding.id == ruling.id)
+            {
+                Some(finding) => format!(
+                    "- {} ({}, {}): {}. The arbiter: {reason}",
+                    check_field(&finding.id),
+                    check_field(&finding.severity),
+                    check_field(&finding.site),
+                    check_field(&finding.title)
+                ),
+                None => format!("- {}. The arbiter: {reason}", check_field(&ruling.id)),
+            }
+        })
+        .collect();
+    if !stands.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(&stands.join("\n"));
+    }
+    let waived: Vec<String> = rulings
+        .iter()
+        .filter(|ruling| ruling.verdict == Verdict::Wrong)
+        .map(|ruling| check_field(&ruling.id))
+        .collect();
+    if !waived.is_empty() {
+        body.push_str(&format!(
+            "\n\nThe arbiter waived these findings, and they are settled on the pull request: {}.",
+            waived.join(", ")
+        ));
+    }
+    Message::new(
+        format!(
+            "The factory arbiter ruled on the findings you disputed. Read {}",
+            on_the_line(body_path)
+        ),
+        body,
     )
 }
 
