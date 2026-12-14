@@ -91,8 +91,8 @@ function manual(ws: string, extra: Partial<ManualWorkspace> = {}): ManualWorkspa
   return { workspace: ws, owner: OTHER, name: `task ${ws}`, project: "p1", branch: "b", source: "main", power: "running", ...extra };
 }
 
-function shipping(state: "open" | "merged" | "closed"): Shipping {
-  return { branch: "b", pushed: true, unpushed: 0, pr: { number: 5, title: "x", url: "https://github.com/o/r/pull/5", state, draft: false, checks: "passing", review: "none" }, unreachable: false };
+function shipping(state: "open" | "merged" | "closed", draft = false): Shipping {
+  return { branch: "b", pushed: true, unpushed: 0, pr: { number: 5, title: "x", url: "https://github.com/o/r/pull/5", state, draft, checks: "passing", review: "none" }, unreachable: false };
 }
 
 function manualWith(state: SessionState, extra: { version?: number; since?: number; ws?: string; owner?: string } = {}): AnyRecord[] {
@@ -386,6 +386,36 @@ describe("placement", () => {
 
     it.each(["idle", "finished", "unreachable"] as SessionState[])("puts a quiet %s manual card with an open pull request in Ready for merge", (state) => {
       expect(card(build({ records: manualWith(state), prs: { w1: shipping("open") } }), "w1").column).toBe("merge");
+    });
+
+    describe("draft pull request", () => {
+      it.each(["idle", "finished", "unreachable"] as SessionState[])("keeps a quiet %s manual card with an open draft pull request in Need you", (state) => {
+        expect(card(build({ records: manualWith(state), prs: { w1: shipping("open", true) } }), "w1").column).toBe("need");
+      });
+
+      it.each(["starting", "working"] as SessionState[])("puts a %s manual card with an open draft pull request in Building", (state) => {
+        expect(card(build({ records: manualWith(state), prs: { w1: shipping("open", true) } }), "w1").column).toBe("building");
+      });
+
+      it.each(["waiting_for_you", "stuck", "failed"] as SessionState[])("keeps a needing %s manual card with an open draft pull request in Need you", (state) => {
+        expect(card(build({ records: manualWith(state), prs: { w1: shipping("open", true) } }), "w1").column).toBe("need");
+      });
+
+      it("puts a manual card with no session, no shell and an open draft pull request off the board", () => {
+        const board = build({ records: [workspace(ME, "w1", "empty")], prs: { w1: shipping("open", true) } });
+        expect(all(board)).toEqual([]);
+        expect(board.offBoard).toEqual(["w1"]);
+      });
+
+      it("puts a manual card with only a shell and an open draft pull request off the board", () => {
+        const board = build({ records: [workspace(ME, "w1", "shells"), terminal(ME, "sh1", "w1", "running")], prs: { w1: shipping("open", true) } });
+        expect(all(board)).toEqual([]);
+        expect(board.offBoard).toEqual(["w1"]);
+      });
+
+      it("keeps the pull request link on a manual card whose pull request is a draft", () => {
+        expect(card(build({ records: manualWith("idle"), prs: { w1: shipping("open", true) } }), "w1").prUrl).toBe("https://github.com/o/r/pull/5");
+      });
     });
 
     it.each(["waiting_for_you", "stuck", "failed"] as SessionState[])("keeps a needing %s manual card in Need you with an open pull request", (state) => {
