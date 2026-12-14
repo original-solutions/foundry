@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = ACCOUNTS_SINCE;
+pub const PROTOCOL: u16 = ARBITER_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -59,6 +59,8 @@ pub const REVIEW_SESSION_SINCE: u16 = 22;
 pub const SETTLE_SINCE: u16 = 23;
 
 pub const ACCOUNTS_SINCE: u16 = 24;
+
+pub const ARBITER_SINCE: u16 = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -581,7 +583,7 @@ mod tests {
         #[test]
         fn an_account_record_needs_the_protocol_after_settle_and_this_build_speaks_it() {
             assert_eq!(ACCOUNTS_SINCE, SETTLE_SINCE + 1);
-            assert_eq!(PROTOCOL, ACCOUNTS_SINCE);
+            const { assert!(PROTOCOL >= ACCOUNTS_SINCE) };
         }
 
         fn state(accounts: Vec<AccountRecord>) -> UiMessage {
@@ -622,6 +624,16 @@ mod tests {
                 panic!("not a state");
             };
             assert!(accounts.is_empty());
+        }
+    }
+
+    mod arbiter {
+        use super::super::*;
+
+        #[test]
+        fn an_arbiter_session_needs_the_protocol_after_accounts_and_this_build_speaks_it() {
+            assert_eq!(ARBITER_SINCE, ACCOUNTS_SINCE + 1);
+            assert_eq!(PROTOCOL, ARBITER_SINCE);
         }
     }
 
