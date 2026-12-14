@@ -256,11 +256,12 @@ function placeOf(card: Draft, prs: FlowInput["prs"]): Column | undefined {
   const states = sessionsOf(card).map((t) => t.state);
   const read = card.kind === "manual" ? prs[card.key] : undefined;
   const open = typeof read === "object" && read.pr?.state === "open" && read.pr.draft === false;
+  const shipped = typeof read === "object" && read.pr?.state === "merged" && read.pushed === true && read.unpushed === 0;
   if (card.kind === "alert" || card.kind === "ready") return card.kind === "alert" ? "need" : "next";
   if (card.items.length > 0) return "need";
   if (card.kind === "manual") {
     if (states.some((s) => NEEDING.includes(s))) return "need";
-    if (states.length > 0 && states.every((s) => QUIET.includes(s)) && !open) return "need";
+    if (states.length > 0 && states.every((s) => QUIET.includes(s)) && !open && !shipped) return "need";
     if (states.some((s) => ACTIVE.includes(s))) return "building";
     return open ? "merge" : undefined;
   }
