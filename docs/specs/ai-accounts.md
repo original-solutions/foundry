@@ -189,6 +189,8 @@ Claude Code's status line input has `rate_limits.five_hour` and `rate_limits.sev
 - `At limit` changed to `Ready` on the second identity's foundry-w4 chip;
 - the gateway warning's text one word longer.
 
+**Unwired controls.** The reference draws every button enabled, and the pixel test compares them in that look. Until #1423 and #1424 wire them, the page's buttons (the default pickers, Disable, Enable, Remove, the sign-in links and Add Claude account) are `aria-disabled` and keep the reference's look. On hover they show a not-allowed cursor, which no screenshot captures, and so does the drag handle until #1423 wires reordering. "Try again" works and is not disabled.
+
 **Platform.** CI's Linux Chrome is the judge. Both sides render in the same browser. The spec sets `updateSnapshots: "none"` for itself.
 
 A builder iterates until the test passes. It does not loosen the thresholds, edit the HTML references, change `updateSnapshots` or skip the negative controls.
