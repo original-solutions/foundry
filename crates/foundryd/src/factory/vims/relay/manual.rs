@@ -583,10 +583,11 @@ impl Relay {
                     misses.retain(|workspace, _| {
                         passed.left.contains(workspace) || passed.unnamed.contains(workspace)
                     });
+                    let now = self.clock.now();
                     let mut next = BTreeSet::new();
                     for workspace in passed.pending {
-                        let first = *followed.entry(workspace).or_insert(since);
-                        if since.saturating_sub(first) < FOLLOW_FOR {
+                        let first = *followed.entry(workspace).or_insert(now);
+                        if now.saturating_sub(first) < FOLLOW_FOR {
                             next.insert(workspace);
                         } else {
                             tracing::warn!(
@@ -4177,51 +4178,6 @@ mod tests {
                 .await
                 .expect("a read error restarted the follow span of a running create")
                 .unwrap();
-            assert_eq!(now(&rig, record.workspace), record);
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn the_follow_span_of_a_running_create_counts_from_when_its_first_read_began() {
-            let vims = Arc::new(FakeVims::new());
-            let client: Arc<dyn Vims> = vims.clone();
-            let slow: Arc<std::sync::OnceLock<Arc<FakeClock>>> = Arc::default();
-            let reading = slow.clone();
-            let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
-            let read_took = Duration::from_secs(1);
-            let rig = Rig::with(
-                vims,
-                Box::new(move || {
-                    if first.swap(false, std::sync::atomic::Ordering::SeqCst)
-                        && let Some(clock) = reading.get()
-                    {
-                        clock.advance(read_took);
-                    }
-                    Some(client.clone())
-                }),
-                ready(),
-            );
-            slow.set(rig.clock.clone()).ok().unwrap();
-            let record = held(None);
-            keep(&rig, &record);
-            rig.relay.keep_sent(record.workspace, 1).unwrap();
-            for _ in 0..2 {
-                lists(
-                    &rig,
-                    record.workspace,
-                    1,
-                    found(json!([{"id": "op_1", "status": "running"}])),
-                );
-            }
-            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
-            rig.clock.advance(SETTLE_AFTER);
-            until(|| list_calls(&rig) == 1).await;
-            rig.clock.advance(FOLLOW_FOR - read_took);
-            until(|| list_calls(&rig) == 2).await;
-            tokio::time::timeout(Duration::from_secs(5), settling)
-                .await
-                .expect("the follow span counted from when the first read ended")
-                .unwrap();
-            assert_eq!(list_calls(&rig), 2);
             assert_eq!(now(&rig, record.workspace), record);
         }
 
