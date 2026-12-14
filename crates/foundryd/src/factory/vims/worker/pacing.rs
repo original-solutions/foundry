@@ -151,7 +151,7 @@ impl VimsWorker<'_> {
                         !reached(&Step::Pause(rounds.pauses), &shown.state),
                         reached(&Step::Stop, &shown.state),
                     ),
-                    Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                    Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => {
                         (false, true)
                     }
                     Err(_) => (true, false),
