@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::factory::IdentityKey;
 use foundry_proto::factory::{AccountRecord, AccountStatus, FactoryBody, Plan, Provider, SignIn};
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
 use foundry_proto::settings::Edit;
@@ -23,6 +24,8 @@ pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is 
 pub const TOO_LATE: &str =
     "the sign-in was not finished within 15 minutes, so it was ended; start it again";
 
+const SIGNING_IN: &str = ".signing-in";
+
 const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
 
 const REATTACH_AFTER: Duration = Duration::from_millis(200);
@@ -36,6 +39,8 @@ struct Timing {
     deadline: Duration,
     kept: Duration,
     again: Duration,
+    settle: Duration,
+    recheck: Duration,
 }
 
 impl Timing {
@@ -43,6 +48,8 @@ impl Timing {
         deadline: Duration::from_secs(15 * 60),
         kept: Duration::from_secs(60 * 60),
         again: Duration::from_secs(1),
+        settle: Duration::from_secs(2 * 60),
+        recheck: Duration::from_secs(60),
     };
 }
 
@@ -173,7 +180,7 @@ impl SignIns {
         let id = AccountId::random();
         let dir = self.inner.dir.join(id.to_string());
         let made = dir.clone();
-        tokio::task::spawn_blocking(move || private_folder(&made))
+        tokio::task::spawn_blocking(move || marked_folder(&made))
             .await
             .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
             .map_err(|error| SignInError::Folder(error.kind()))?;
@@ -215,6 +222,13 @@ impl SignIns {
 
     pub fn outcome(&self, id: AccountId) -> Option<Outcome> {
         lock(&self.inner.outcomes).get(&id).cloned()
+    }
+
+    pub async fn keep_order(self) {
+        loop {
+            self.inner.reconcile().await;
+            tokio::time::sleep(self.inner.timing.recheck).await;
+        }
     }
 }
 
@@ -308,13 +322,36 @@ impl Inner {
             Ok(held) => held,
             Err(error) => return self.unwritten(id, dir, &error).await,
         };
-        let record = match held {
+        let kept = match held {
             Held::Here(email) => {
                 remove(dir).await;
                 return Outcome::Duplicate { email };
             }
-            Held::Removed(kept) => {
-                let (from, into) = (dir.clone(), PathBuf::from(&kept.directory));
+            Held::Removed(kept) => Some(kept),
+            Held::New => None,
+        };
+        let marker = dir.join(SIGNING_IN);
+        let unmarked = tokio::task::spawn_blocking(move || match std::fs::remove_file(&marker) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::Error::other("the marker was not removed")));
+        if let Err(error) = unmarked {
+            tracing::warn!(sign_in = %id, %error, "the sign-in's folder could not be unmarked");
+            remove(dir).await;
+            return Outcome::Failed {
+                reason: LoggedOut::Unchecked.said().to_owned(),
+            };
+        }
+        let record = match kept {
+            Some(kept) => {
+                let name = Path::new(&kept.directory)
+                    .file_name()
+                    .map_or_else(|| OsString::from(kept.id.to_string()), OsString::from);
+                let into = self.dir.join(name);
+                let directory = into.display().to_string();
+                let from = dir.clone();
                 let adopted = tokio::task::spawn_blocking(move || adopt(&from, &into))
                     .await
                     .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
@@ -328,6 +365,7 @@ impl Inner {
                 AccountRecord {
                     email: sign_in.email.clone(),
                     plan: sign_in.plan.clone(),
+                    directory,
                     status: match kept.status {
                         AccountStatus::AtLimit => AccountStatus::AtLimit,
                         _ => AccountStatus::Ready,
@@ -336,7 +374,7 @@ impl Inner {
                     ..kept
                 }
             }
-            Held::New => AccountRecord {
+            None => AccountRecord {
                 id,
                 owner: self.me,
                 provider: Provider::Claude,
@@ -359,25 +397,33 @@ impl Inner {
             return self.unwritten(id, dir, &error).await;
         }
         drop(one);
-        if re_added {
+        let edits = async {
+            if re_added {
+                self.ordered(
+                    id,
+                    Edit::RemoveAccount {
+                        provider: Provider::Claude,
+                        identity: sign_in.identity.clone(),
+                        removed: false,
+                    },
+                )
+                .await;
+            }
             self.ordered(
                 id,
-                Edit::RemoveAccount {
+                Edit::AppendAccount {
                     provider: Provider::Claude,
                     identity: sign_in.identity.clone(),
-                    removed: false,
                 },
             )
             .await;
+        };
+        if tokio::time::timeout(self.timing.settle, edits)
+            .await
+            .is_err()
+        {
+            tracing::warn!(sign_in = %id, "the shared account order was not changed in time; the order keeper keeps trying");
         }
-        self.ordered(
-            id,
-            Edit::AppendAccount {
-                provider: Provider::Claude,
-                identity: sign_in.identity.clone(),
-            },
-        )
-        .await;
         Outcome::SignedIn {
             email: sign_in.email,
             plan: sign_in.plan,
@@ -390,6 +436,10 @@ impl Inner {
         loop {
             match self.orders.edit(edit.clone()).await {
                 Ok(()) => return,
+                Err(error) if !passing(&error) => {
+                    tracing::warn!(sign_in = %id, %error, "the shared account order refused the edit; the order keeper tries it again later");
+                    return;
+                }
                 Err(error) => {
                     let text = error.to_string();
                     if said.as_deref() != Some(text.as_str()) {
@@ -403,6 +453,53 @@ impl Inner {
         }
     }
 
+    async fn reconcile(&self) {
+        let me = self.me;
+        let read = on_store(&self.store, move |store| -> Result<_, StoreError> {
+            let settings = store.settings()?;
+            let live: Vec<IdentityKey> = store
+                .accounts()?
+                .into_iter()
+                .filter(|record| {
+                    record.owner == me && record.provider == Provider::Claude && !record.removed
+                })
+                .map(|record| record.identity)
+                .collect();
+            Ok((settings, live))
+        })
+        .await;
+        let (settings, live) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::debug!(%error, "the accounts were not read to keep the shared order");
+                return;
+            }
+        };
+        let held = settings.accounts.providers.get(&Provider::Claude);
+        for identity in live {
+            let mut edits = Vec::new();
+            if held.is_some_and(|held| held.removed.contains(&identity)) {
+                edits.push(Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity.clone(),
+                    removed: false,
+                });
+            }
+            if !held.is_some_and(|held| held.order.contains(&identity)) {
+                edits.push(Edit::AppendAccount {
+                    provider: Provider::Claude,
+                    identity,
+                });
+            }
+            for edit in edits {
+                if let Err(error) = self.orders.edit(edit).await {
+                    tracing::debug!(%error, "the shared account order was not kept; trying again later");
+                    return;
+                }
+            }
+        }
+    }
+
     async fn unwritten(&self, id: AccountId, dir: PathBuf, error: &StoreError) -> Outcome {
         tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
         remove(dir).await;
@@ -412,11 +509,18 @@ impl Inner {
     }
 }
 
+fn passing(error: &CoordinatorError) -> bool {
+    matches!(
+        error,
+        CoordinatorError::NotLinked(_)
+            | CoordinatorError::NoAnswer { .. }
+            | CoordinatorError::Unsettled { .. }
+            | CoordinatorError::Store(_)
+    )
+}
+
 fn adopt(from: &Path, into: &Path) -> io::Result<()> {
     if std::fs::symlink_metadata(into).is_err() {
-        if let Some(parent) = into.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         return std::fs::rename(from, into);
     }
     for entry in std::fs::read_dir(from)? {
@@ -437,14 +541,13 @@ fn adopt(from: &Path, into: &Path) -> io::Result<()> {
     std::fs::remove_dir(from)
 }
 
-pub fn sweep(accounts: &Path, me: MachineId, store: &Arc<Mutex<Store>>) {
+pub fn sweep(accounts: &Path, store: &Arc<Mutex<Store>>) {
     let Ok(entries) = std::fs::read_dir(accounts) else {
         return;
     };
     let named: BTreeSet<OsString> = match lock(store).accounts() {
         Ok(records) => records
             .into_iter()
-            .filter(|record| record.owner == me)
             .flat_map(|record| {
                 let folder = Path::new(&record.directory).file_name().map(OsString::from);
                 [Some(OsString::from(record.id.to_string())), folder]
@@ -458,7 +561,11 @@ pub fn sweep(accounts: &Path, me: MachineId, store: &Arc<Mutex<Store>>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if named.contains(&entry.file_name()) || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        let marked =
+            std::fs::symlink_metadata(path.join(SIGNING_IN)).is_ok_and(|kind| kind.is_file());
+        if named.contains(&entry.file_name())
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || !marked
         {
             continue;
         }
@@ -466,6 +573,13 @@ pub fn sweep(accounts: &Path, me: MachineId, store: &Arc<Mutex<Store>>) {
             tracing::warn!(folder = %path.display(), %error, "an unnamed account folder was not swept");
         }
     }
+}
+
+fn marked_folder(dir: &Path) -> io::Result<()> {
+    private_folder(dir)?;
+    std::fs::write(dir.join(SIGNING_IN), "").inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(dir);
+    })
 }
 
 fn private_folder(dir: &Path) -> io::Result<()> {
