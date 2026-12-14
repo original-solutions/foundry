@@ -102,7 +102,7 @@ The rule is that a read about one issue repeats only when that issue's `updatedA
 
 The `gh` seam of each login knows each budget's state. A GraphQL command is `gh issue …`, `gh pr …`, `gh release …` or `gh api graphql`. A REST command is any other `gh api <path>`.
 
-- The snapshot query's `rateLimit` gives remaining points and `resetAt`. A rate-limit error on a GraphQL command means GraphQL has nothing left. A rate-limit error on a REST command means REST has nothing left.
+- The snapshot query's `rateLimit` gives remaining points and `resetAt`. A rate-limit error on a GraphQL command means GraphQL has nothing left. A rate-limit error on a REST command means REST has nothing left. The one exception is GitHub's primary rate limit on a `search/` path: that is GitHub's separate search limit, so it ends the call and does not pause REST. A secondary limit or HTTP 429 on a `search/` path still pauses REST ([ADR 0111](../adr/0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)).
 - While a budget is spent, the seam refuses that budget's commands for that login without calling GitHub, and returns the existing rate-limit error. The pass ends at the refusal, as it does today on a rate-limit error. Only the wasted calls and the repeated warnings stop.
 - When `resetAt` is known, the pause lasts until then. When it is not known, for example after a restart or an error with no reset time, the pause lasts five minutes, and one call then probes. Either way, a read of REST `/rate_limit` that finds GraphQL points left ends a GraphQL pause sooner (#481).
 - The log gets one line when a pause starts, naming the login, the budget and the reset time, and one line when it ends. Ten passes inside a pause write no more lines.
@@ -131,7 +131,7 @@ Blocker rechecks are REST: about 530 an hour for 44 ready issues, against a sepa
 - Changing which machine acts as coordinator, or the lease.
 - Worker sessions' own `gh` use. If they share the `tomkaczocha` login, they spend from the same hour. Checking that is a follow-up, and it does not change this design.
 - Auto-merging, review loops, or anything in P2b.
-- The palette's issue search. It spends REST only, never GraphQL, and is limited by its own rules, not by this budget ([ADR 0111](../adr/0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)).
+- Limiting the palette's issue search by this budget alone. The search spends REST only, never GraphQL, and has search limits of its own on top. A REST pause of its label still refuses it, and only a secondary limit or HTTP 429 on it starts one ([ADR 0111](../adr/0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)).
 
 ## Rollout
 

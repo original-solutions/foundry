@@ -18,7 +18,7 @@ Every call goes through that credential's `GhCli` and is REST: `search/issues` f
 
 The search has two limits of its own, kept per credential label on the injected clock: at most 20 searches in any 60 seconds, which stays under GitHub's 30 so a login used elsewhere at the same time keeps room, and a 60-second hold after GitHub answers a search with its rate limit. While either holds, the label's projects are skipped with the reason that GitHub's search limit is spent. A number read is not a search and is never held.
 
-A rate limit GitHub gives a `search/` call ends that call as failed and does not pause the label's REST budget. GitHub keeps the search limit apart from the REST limit and resets it each minute, so pausing REST on it would stop the factory for nothing. A REST pause that is already in force still refuses a search, since the search is a REST call.
+GitHub's primary rate limit on a `search/` call ends that call as failed and does not pause the label's REST budget. GitHub keeps the search limit apart from the REST limit and resets it each minute, so pausing REST on it would stop the factory for nothing. A secondary limit or HTTP 429 on a `search/` call is GitHub throttling the login as a whole, so it still pauses the label's REST budget, as it does for any other REST call. A REST pause that is already in force still refuses a search, since the search is a REST call.
 
 ## Code
 
