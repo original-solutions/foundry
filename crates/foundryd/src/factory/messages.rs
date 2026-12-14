@@ -1196,7 +1196,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\
-             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A failure uses `result: fail` and a `reason:` line."
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
         ),
     )
 }
