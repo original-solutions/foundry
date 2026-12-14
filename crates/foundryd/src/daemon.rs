@@ -405,6 +405,14 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .with_folders(crate::workspaces::folder_in),
     );
     sessions.adopt().await;
+    sessions.login().hold(
+        me,
+        store.clone(),
+        sessions::claude::default_location(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        ),
+    );
 
     let dialer = KeyedDialer::new(Arc::new(WsDialer { port }), keys.clone());
     let peers = peers(me, store.clone(), Arc::new(dialer), port);
