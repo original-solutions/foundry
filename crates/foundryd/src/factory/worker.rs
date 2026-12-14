@@ -84,7 +84,7 @@ impl FactoryFile {
         match self {
             Self::AcReceipt => ".factory/ac-receipt.txt",
             Self::ReviewResult => crate::workspaces::REVIEW_RESULT,
-            Self::ArbiterResult => ".factory/arbiter-result.txt",
+            Self::ArbiterResult => crate::api::arbiter::RESULT_PATH,
         }
     }
 }

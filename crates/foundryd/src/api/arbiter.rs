@@ -1529,6 +1529,14 @@ mod tests {
         }
 
         #[test]
+        fn the_state_route_reads_the_result_where_the_ruling_writes_it() {
+            assert_eq!(
+                crate::factory::worker::FactoryFile::ArbiterResult.path(),
+                RESULT_PATH
+            );
+        }
+
+        #[test]
         fn a_result_names_a_head_only_on_its_first_line() {
             let head = "0123456789abcdef0123456789abcdef01234567";
             assert!(names_head(
