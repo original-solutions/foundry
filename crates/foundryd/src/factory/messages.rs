@@ -1191,7 +1191,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
     Message::new(
         format!("Read {}", on_the_line(body_path)),
         format!(
-            "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write {RECEIPT_PATH} before you end this turn.\n\n\
+            "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write {RECEIPT_PATH} before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run.\n\n\
              The acceptance criteria of the issue, each as the line its block starts with:\n\n{listed}\nWrite the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
