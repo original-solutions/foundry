@@ -159,7 +159,7 @@ The factory archives the workspace on send-back and on ready. A stuck run keeps 
 
 Before placement, the factory reads the issue body. The criteria are the lines under a heading `## Acceptance criteria` that match `- [ ]` or `- [x]` at the start of the line. The heading match is case sensitive. A nested line is not a criterion. No such heading, or no such lines, stops the run `needs-info` before a gate workspace is placed. The comment is `The issue has no acceptance criteria.` The draft pull request stays open.
 
-The session writes `.factory/ac-receipt.txt`. One block per criterion, blocks separated by a blank line:
+The session writes `.factory/ac-receipt.txt`, a path from the top of the gate worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder the session's shell is in. A receipt in a `.factory` folder anywhere else is a write outside `.factory/` and sticks the run with `gate-session-wrote`. One block per criterion, blocks separated by a blank line:
 
 ```text
 criterion: <the checkbox text, trimmed>
