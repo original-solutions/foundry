@@ -31,6 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::routing::post;
 use bytes::Bytes;
+use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -138,6 +139,8 @@ pub enum SessionError {
     /// secret.
     #[error("{0}")]
     Refused(String),
+    #[error("{said}")]
+    Account { reason: &'static str, said: String },
     #[error("sessions: the workspace's factory sessions were ended while this one was starting")]
     Ended,
     #[error(
@@ -444,6 +447,32 @@ impl Sessions {
         self.start_with(workspace, worktree, model, None).await
     }
 
+    pub async fn start_chosen(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        choice: &StartChoice,
+    ) -> Result<SessionId, SessionError> {
+        let inner = self.inner.clone();
+        let (worktree, model) = (worktree.to_path_buf(), model.to_string());
+        let prompt = prompt.and_then(first_prompt);
+        let choice = choice.clone();
+        tokio::spawn(async move {
+            inner
+                .start_kind(
+                    workspace,
+                    &worktree,
+                    &model,
+                    prompt.as_deref(),
+                    Kind::Plain(&choice),
+                )
+                .await
+        })
+        .await?
+    }
+
     /// [`Sessions::start`], with `prompt` as Claude Code's first prompt, never on a command line.
     /// It is typed as a paste and Enter once `SessionStart` has come and the output shows Claude
     /// Code takes input ([`claude::TAKES_INPUT`]); a long one that starts with a slash command is
@@ -609,7 +638,7 @@ impl Inner {
         prompt: Option<&str>,
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
-        let kind = factory.map_or(Kind::Plain, Kind::Factory);
+        let kind = factory.map_or(Kind::Plain(&PLAIN), Kind::Factory);
         self.start_kind(workspace, worktree, model, prompt, kind)
             .await
     }
@@ -635,18 +664,27 @@ impl Inner {
         prompt: Option<&str>,
         kind: Kind<'_>,
     ) -> Result<(SessionId, TerminalId), SessionError> {
-        let (factory, gate, resume) = match kind {
-            Kind::Plain => (None, false, None),
-            Kind::Factory(launch) => (Some(launch), false, None),
-            Kind::Gate(launch) => (Some(launch), true, None),
-            Kind::Resume(resume) => (None, false, Some(resume)),
+        let (factory, gate, resume, choice) = match kind {
+            Kind::Plain(choice) => (None, false, None, choice),
+            Kind::Factory(launch) => (Some(launch), false, None, &PLAIN),
+            Kind::Gate(launch) => (Some(launch), true, None, &PLAIN),
+            Kind::Resume(resume) => (None, false, Some(resume), &PLAIN),
         };
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
-        if gateway.is_none() {
-            self.login.check().await?;
-        }
+        let account = match (&gateway, resume) {
+            (Some(_), _) => None,
+            (None, Some(_)) => {
+                self.login.check().await?;
+                None
+            }
+            (None, None) => {
+                self.login
+                    .choose(choice.account.as_ref(), choice.try_again)
+                    .await?
+            }
+        };
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {
             Some(text) if factory.is_none() => {
@@ -758,12 +796,11 @@ impl Inner {
             (line, _) => line,
         };
         let trusted = {
-            let (me, json, worktree, stage) = (
-                self.clone(),
-                self.config.claude_json.clone(),
-                worktree.to_path_buf(),
-                skill_stage.clone(),
+            let json = account.as_ref().map_or_else(
+                || self.config.claude_json.clone(),
+                |dir| dir.join(".claude.json"),
             );
+            let (me, worktree, stage) = (self.clone(), worktree.to_path_buf(), skill_stage.clone());
             blocking(move || {
                 claude::mark_trusted_locked(&me.trust, &json, &worktree)?;
                 if let Some(stage) = &stage {
@@ -855,6 +892,8 @@ impl Inner {
                 lessons_prompt,
                 skill_stage.as_deref(),
                 resume.map(|resume| resume.conversation.as_str()),
+                account.as_deref(),
+                choice.effort.as_deref(),
             )
             .await;
         let (terminal, floor) = match started {
@@ -1328,6 +1367,8 @@ impl Inner {
         lessons_prompt: Option<String>,
         skill_stage: Option<&Path>,
         resume: Option<&str>,
+        account: Option<&Path>,
+        effort: Option<&str>,
     ) -> Result<(TerminalId, u64), SessionError> {
         #[cfg(test)]
         drop(self.launch_gate.lock().await);
@@ -1351,7 +1392,16 @@ impl Inner {
         if let Some(conversation) = resume {
             argv.extend(claude::resume_args(conversation));
         }
+        if let Some(effort) = effort {
+            argv.extend(["--effort".into(), effort.to_owned()]);
+        }
         let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
+        if let Some(dir) = account {
+            env.push((
+                "CLAUDE_CONFIG_DIR".into(),
+                dir.to_string_lossy().into_owned(),
+            ));
+        }
         if let Some(factory) = factory {
             argv.extend(match factory.args {
                 factory::FactoryArgs::Local => {
@@ -1769,9 +1819,22 @@ struct FirstPrompt {
     pending: Option<Arc<AtomicBool>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartChoice {
+    pub account: Option<IdentityKey>,
+    pub try_again: bool,
+    pub effort: Option<String>,
+}
+
+static PLAIN: StartChoice = StartChoice {
+    account: None,
+    try_again: false,
+    effort: None,
+};
+
 #[derive(Clone, Copy)]
 enum Kind<'a> {
-    Plain,
+    Plain(&'a StartChoice),
     Factory(&'a FactoryLaunch),
     Gate(&'a FactoryLaunch),
     Resume(&'a Resume),
