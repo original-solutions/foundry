@@ -52,6 +52,7 @@
 //! [`Host`] is what the service needs of the daemon, so it is tested with fakes; [`Daemon`] is
 //! the real one.
 
+pub mod arbiter;
 pub mod config;
 pub mod receipt;
 
