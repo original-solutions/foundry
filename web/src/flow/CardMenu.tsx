@@ -1,15 +1,11 @@
+import { type PointerEvent, type MouseEvent, useRef } from "react";
 import { DropdownMenu } from "radix-ui";
-import { Fragment, type PointerEvent, useRef } from "react";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
-import { type Act, Icon, useTerminalActions, workspaceActs } from "../TerminalMenu";
+import { type Act, ActItems, claimPress, menu, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
 import { type FlowCard, stoppable } from "./place";
 
-const menu =
-  "z-50 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 p-1 text-sm text-neutral-200 shadow-xl shadow-black/40";
-const item = "flex cursor-default select-none items-center gap-2.5 rounded-md px-2 py-1.5 outline-none data-highlighted:bg-neutral-800 data-highlighted:text-neutral-50";
 const STOP_ICON = "M4 4h8v8H4z";
-const deliberate = { onPointerUp: (event: PointerEvent) => event.preventDefault() };
 
 export function useCardActs(card: FlowCard, onStop: () => void): Act[] {
   const at = useTerminalActions();
@@ -20,7 +16,7 @@ export function useCardActs(card: FlowCard, onStop: () => void): Act[] {
 }
 
 export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x: number; y: number } | undefined; onClose: () => void; onEscape: () => void }) {
-  const escaped = useRef(false);
+  const focus = useReturnFocus(onEscape);
   if (!at || acts.length === 0) return null;
   return (
     <DropdownMenu.Root
@@ -39,24 +35,45 @@ export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x
           sideOffset={0}
           collisionPadding={8}
           className={menu}
-          onEscapeKeyDown={() => {
-            escaped.current = true;
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (escaped.current) onEscape();
-            escaped.current = false;
-          }}
+          {...focus}
         >
-          {acts.map((act, i) => (
-            <Fragment key={act.key}>
-              {i > 0 && act.group !== acts[i - 1].group && <DropdownMenu.Separator className="my-1 h-px bg-neutral-800" />}
-              <DropdownMenu.Item onSelect={act.run} {...(act.group === "end" ? deliberate : {})} className={act.danger ? `${item} text-red-400 data-highlighted:bg-red-400/10 data-highlighted:text-red-300` : item}>
-                <Icon d={act.icon} />
-                {act.label}
-              </DropdownMenu.Item>
-            </Fragment>
-          ))}
+          <ActItems acts={acts} />
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+export function CardMenuButton({ acts }: { acts: Act[] }) {
+  const focus = useReturnFocus();
+  const touched = useRef(false);
+  const press = (event: PointerEvent) => {
+    touched.current = event.pointerType !== "mouse";
+    claimPress(event);
+  };
+  const hold = (event: MouseEvent) => {
+    if (!touched.current) return;
+    claimPress(event);
+    event.preventDefault();
+  };
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger
+        aria-label="Card actions"
+        title="Card actions"
+        onPointerDown={press}
+        onContextMenu={hold}
+        className="-my-1 shrink-0 rounded p-1 text-(--flow-muted) opacity-0 group-hover/card:opacity-100 hover:bg-(--flow-raised) hover:text-(--flow-text) focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 data-[state=open]:bg-(--flow-raised) data-[state=open]:text-(--flow-text) data-[state=open]:opacity-100"
+      >
+        <svg viewBox="0 0 16 16" className="size-3.5" fill="currentColor" aria-hidden="true">
+          <circle cx="3.5" cy="8" r="1.25" />
+          <circle cx="8" cy="8" r="1.25" />
+          <circle cx="12.5" cy="8" r="1.25" />
+        </svg>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className={menu} {...focus}>
+          <ActItems acts={acts} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
