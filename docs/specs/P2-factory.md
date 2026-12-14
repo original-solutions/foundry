@@ -225,7 +225,7 @@ The newest build, resume or feedback workspace is the run's active one. A run ne
 - A person who edits the title, removes the label or assigns someone stops the run at the next reconcile, as with the runner.
 - Stop, in the Factory view of any machine, is carried to the lease holder (G2) and makes the run stuck on its next pass, as the runner's `runs stop` does.
 - A stuck run's session is ended and its workspace kept, so it can be looked at: the worktree, each turn's final message and the run's events stay. The terminal's scrollback does not. It is archived by force when the issue leaves `stuck`. Work a person left there uncommitted is lost then, and the Factory view says so beside the run.
-- Paused claims stop new claims for a project or the fleet. Runs already going carry on.
+- Paused claims stop new claims for a project or the fleet. Runs already going carry on. [P2f](P2f-overflow.md) keeps this rule and changes how the web shows it: a project's pause is what its Factory switch writes when it is turned off. The fleet's pause stays.
 - A gate whose machine is unreachable for 5 minutes on the coordinator's sleep-counting clock could not run: its slot is freed and the gate is tried on another machine. When the machine is heard from again, it archives the orphaned gate workspace by force.
 - A gate that cannot run at all (fetch, disk, no machine holding the login, its machine gone) is not a gate failure. It is tried again after 1 pass, then 2, 4 and 8. The fifth failure makes the run stuck. A `provision` that fails in the gate checkout is a gate failure, as with the runner. The build ran its worktree's own `provision` and the gate runs the default branch's. The two differ when the issue's `## Base` holds another `.dw/config.yml` or the pull request changes it. A pull request that needs its own change to `provision` or `gate` cannot pass its gate until that change is on the default branch, and its session cannot put it there. So when the `.dw/config.yml` at the pull request's head differs from the default branch's, the failure sent back and the stuck comment say so.
 - A gate in flight when its run's build session is interrupted (the session may be at work on a machine unreachable for 15 minutes, or a resumed session ends) could not run either, since nothing reads a gate while the session may be at work. On a machine that is not gone, its workspace is archived by force first, and the gate holds its slot until it is archived or recorded left. The failure counts toward the five above, and when it is the fifth the run is stuck and no resume is spent.
@@ -270,7 +270,7 @@ An issue the runner left in `pr-open` is not read for feedback. Setting it `fact
 
 Runs are already workspaces on the board, so the UI adds little. Everything here is drawn from `factory_status`, so it is the same on every machine.
 
-- The Projects dialog gains the factory switch, the GitHub login and pause for each project.
+- The Projects dialog gains the factory switch, the GitHub login and pause for each project. Replaced by [P2f](P2f-overflow.md): the pause control goes, and the factory switch writes the pause when it is turned off.
 - The Factory view's header holds the fleet's settings: pause, model, effort, `max_runs`, `max_gates`, `poll_seconds` and `feedback_seconds`.
 - A Factory view lists each project with:
   - its lease holder and generation, or why its factory is idle
