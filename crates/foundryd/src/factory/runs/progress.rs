@@ -1089,12 +1089,21 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     let attempt = from_cause.or_else(|| command_run.last().map(|c| c.attempt));
                     if let Some(attempt) = attempt {
                         seen.passed_attempts.insert(attempt);
-                        let (base_sha, lines) = match opened_by.get(&attempt) {
-                            Some(from) => passes
-                                .get(from)
+                        let mut gated = attempt;
+                        let mut seen_attempts = BTreeSet::from([attempt]);
+                        while let Some(from) = opened_by.get(&gated)
+                            && seen_attempts.insert(*from)
+                        {
+                            gated = *from;
+                        }
+                        let reopened = gated != attempt;
+                        let (base_sha, lines) = if reopened {
+                            passes
+                                .get(&gated)
                                 .map(|pass| (pass.base_sha.clone(), pass.lines.clone()))
-                                .unwrap_or_default(),
-                            None => (
+                                .unwrap_or_default()
+                        } else {
+                            (
                                 match &last_checkout {
                                     Some((checked, base)) if *checked == attempt => base.clone(),
                                     _ => String::new(),
@@ -1104,11 +1113,11 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                                     .filter(|line| line.attempt == attempt)
                                     .cloned()
                                     .collect(),
-                            ),
+                            )
                         };
-                        if let Some(from) = opened_by.get(&attempt)
-                            && ci_attempts.contains(from)
-                            && let Some((Some(green), read)) = reads.get(from)
+                        if reopened
+                            && ci_attempts.contains(&gated)
+                            && let Some((Some(green), read)) = reads.get(&gated)
                         {
                             seen.checks_passed = Some(green.clone());
                             seen.checks_passed_read = read.clone();
