@@ -38,6 +38,7 @@ pub mod gating;
 pub mod progress;
 pub mod resume;
 mod round;
+pub mod ruling;
 pub mod start;
 pub mod stop;
 

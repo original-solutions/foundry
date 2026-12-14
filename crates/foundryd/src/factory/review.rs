@@ -258,7 +258,7 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
     let decided_by_code = matches!(code, Some(HANDED_OFF | FILE_CHANGED));
     if !decided_by_code
         && let (Some(state), Some(saved)) = (&file.state, round.state_must_name)
-        && !names(state, saved, 0)
+        && !names(state, saved, round.arbiter_settled)
     {
         return Some(Outcome::StateChanged);
     }
