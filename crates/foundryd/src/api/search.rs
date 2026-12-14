@@ -1,3 +1,533 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::Json;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use foundry_proto::ids::ProjectId;
+use foundry_proto::settings::SharedSettings;
+use serde::{Deserialize, Serialize};
+
+use super::{ApiError, answered, not_carried, on_store, parse_id, unprocessable};
+use crate::attention::{Acting, acting_for};
+use crate::clock::Clock;
+use crate::coordinator::Coordinator;
+use crate::factory::github::{Gh, TrackerError};
+use crate::factory::github_repo;
+use crate::secrets::redact;
+use crate::store::Store;
+use crate::sync::Peers;
+use crate::sync::call::CARRIED;
+
+const PATH: &str = "/api/issues/search";
+const Q_AT_MOST: usize = 200;
+const PER_PAGE: u32 = 30;
+const SEARCHES_PER_WINDOW: usize = 20;
+const WINDOW: Duration = Duration::from_secs(60);
+const HOLD: Duration = Duration::from_secs(60);
+
+pub trait Searcher: Send + Sync {
+    fn gh(&self, repo: &str, logins: &[String]) -> Option<(String, Arc<dyn Gh>)>;
+
+    fn hide(&self, text: &str) -> String;
+}
+
+#[derive(Default)]
+struct Limit {
+    sent: VecDeque<Duration>,
+    held_until: Option<Duration>,
+}
+
+#[derive(Clone)]
+struct Search {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    searcher: Arc<dyn Searcher>,
+    clock: Arc<dyn Clock>,
+    limits: Arc<Mutex<HashMap<String, Limit>>>,
+}
+
+pub fn router(
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    searcher: Arc<dyn Searcher>,
+    clock: Arc<dyn Clock>,
+) -> Router {
+    Router::new().route(PATH, post(search)).with_state(Search {
+        coordinator,
+        store,
+        peers,
+        searcher,
+        clock,
+        limits: Arc::new(Mutex::new(HashMap::new())),
+    })
+}
+
+#[derive(Deserialize)]
+struct Query {
+    q: String,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    state: Option<Wanted>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Wanted {
+    Open,
+    Closed,
+    Merged,
+}
+
+impl Wanted {
+    fn qualifier(self) -> &'static str {
+        match self {
+            Wanted::Open => "is:open",
+            Wanted::Closed => "is:closed",
+            Wanted::Merged => "is:merged",
+        }
+    }
+
+    fn keeps(self, state: FoundState) -> bool {
+        matches!(
+            (self, state),
+            (Wanted::Open, FoundState::Open)
+                | (Wanted::Closed, FoundState::Closed)
+                | (Wanted::Merged, FoundState::Merged)
+        )
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct IssueSearch {
+    items: Vec<FoundIssue>,
+    skipped: Vec<SkippedProject>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FoundIssue {
+    project: String,
+    number: u64,
+    title: String,
+    url: String,
+    kind: FoundKind,
+    state: FoundState,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    draft: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SkippedProject {
+    project: String,
+    reason: String,
+}
+
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FoundKind {
+    Issue,
+    PullRequest,
+}
+
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FoundState {
+    Open,
+    Closed,
+    Merged,
+}
+
+struct Searched {
+    order: usize,
+    id: ProjectId,
+    name: String,
+    repo: String,
+}
+
+struct Group {
+    label: String,
+    gh: Arc<dyn Gh>,
+    projects: Vec<Searched>,
+}
+
+enum Asked {
+    Number(Option<u64>),
+    Text(String),
+}
+
+#[derive(Deserialize)]
+struct Item {
+    number: u64,
+    title: String,
+    html_url: String,
+    state: String,
+    repository_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    pull_request: Option<PullPart>,
+}
+
+#[derive(Deserialize)]
+struct PullPart {
+    #[serde(default)]
+    merged_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Found {
+    items: Vec<Item>,
+}
+
+async fn search(
+    State(search): State<Search>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let Json(query) = Json::<Query>::from_bytes(&body)?;
+    let text = query.q.trim().to_owned();
+    if text.is_empty() {
+        return Err(unprocessable("say what to search for".to_owned()));
+    }
+    let length = text.chars().count();
+    if length > Q_AT_MOST {
+        return Err(unprocessable(format!(
+            "a search is at most {Q_AT_MOST} characters, and this one is {length}"
+        )));
+    }
+    let only = query
+        .project
+        .as_deref()
+        .map(|text| parse_id(text, "project", ProjectId))
+        .transpose()?;
+    let settings = on_store(&search.store, |store| store.settings()).await?;
+    if let Some(id) = only
+        && !settings.projects.iter().any(|p| p.id == id)
+    {
+        return Err(ApiError::NotFound(format!("no project {id} here")));
+    }
+    match acting_for(
+        search.coordinator.acting().await?,
+        search.peers.me(),
+        headers.contains_key(CARRIED),
+    ) {
+        Acting::Here => {}
+        Acting::NoLonger => {
+            return Err(ApiError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this machine no longer acts as coordinator, so nothing was searched; send it \
+                 again"
+                    .to_owned(),
+            ));
+        }
+        Acting::Carry(acting) => {
+            let carried = search
+                .peers
+                .call(acting, PATH, Some("application/json"), &body)
+                .await;
+            return Ok(match carried {
+                Ok(answer) => answered(answer),
+                Err(refused) => not_carried(&refused),
+            });
+        }
+    }
+    let asked = if is_number(&text) {
+        Asked::Number(text.trim_start_matches('#').parse().ok())
+    } else {
+        Asked::Text(text)
+    };
+    let (groups, mut skipped) = groups(&settings, only, search.searcher.as_ref());
+    let mut items = Vec::new();
+    for group in groups {
+        match &asked {
+            Asked::Number(None) => {}
+            Asked::Number(Some(number)) => {
+                let (found, refused) = read_number(&search, group, *number, query.state).await?;
+                items.extend(found);
+                skipped.extend(refused);
+            }
+            Asked::Text(text) => match search_text(&search, &group, text, query.state).await? {
+                Ok(found) => items.extend(found),
+                Err(reason) => skipped.extend(group.projects.iter().map(|p| skip(p, &reason))),
+            },
+        }
+    }
+    skipped.sort_by_key(|(order, _)| *order);
+    Ok(Json(IssueSearch {
+        items,
+        skipped: skipped.into_iter().map(|(_, skip)| skip).collect(),
+    })
+    .into_response())
+}
+
+impl Search {
+    fn admit(&self, label: &str) -> Result<(), String> {
+        let now = self.clock.now();
+        let mut limits = self.limits.lock().unwrap_or_else(PoisonError::into_inner);
+        let limit = limits.entry(label.to_owned()).or_default();
+        while limit
+            .sent
+            .front()
+            .is_some_and(|sent| now.saturating_sub(*sent) >= WINDOW)
+        {
+            limit.sent.pop_front();
+        }
+        let held = limit.held_until.is_some_and(|until| now < until);
+        if held || limit.sent.len() >= SEARCHES_PER_WINDOW {
+            return Err(format!(
+                "GitHub's search limit is spent for {label}; try again in a minute"
+            ));
+        }
+        limit.sent.push_back(now);
+        Ok(())
+    }
+
+    fn hold(&self, label: &str) {
+        let until = self.clock.now() + HOLD;
+        self.limits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(label.to_owned())
+            .or_default()
+            .held_until = Some(until);
+    }
+}
+
+fn is_number(text: &str) -> bool {
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+fn skip(project: &Searched, reason: &str) -> (usize, SkippedProject) {
+    (
+        project.order,
+        SkippedProject {
+            project: project.id.to_string(),
+            reason: reason.to_owned(),
+        },
+    )
+}
+
+fn logins_of(settings: &SharedSettings, id: ProjectId) -> Vec<String> {
+    let mut logins: Vec<String> = settings
+        .project_factory
+        .get(&id)
+        .map(|factory| factory.logins.clone())
+        .unwrap_or_default();
+    if let Some(host) = settings.project_host.get(&id)
+        && !host.login.is_empty()
+        && !logins.contains(&host.login)
+    {
+        logins.push(host.login.clone());
+    }
+    logins
+}
+
+fn groups(
+    settings: &SharedSettings,
+    only: Option<ProjectId>,
+    searcher: &dyn Searcher,
+) -> (Vec<Group>, Vec<(usize, SkippedProject)>) {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (order, project) in settings.projects.iter().enumerate() {
+        if only.is_some_and(|id| id != project.id) {
+            continue;
+        }
+        let Some(repo) = github_repo(&project.repo) else {
+            skipped.push((
+                order,
+                SkippedProject {
+                    project: project.id.to_string(),
+                    reason: format!("{} is not a GitHub repo", project.name),
+                },
+            ));
+            continue;
+        };
+        let key = repo.to_ascii_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let searched = Searched {
+            order,
+            id: project.id,
+            name: project.name.clone(),
+            repo,
+        };
+        let Some((label, gh)) = searcher.gh(&searched.repo, &logins_of(settings, project.id))
+        else {
+            let reason = format!(
+                "{} has no GitHub login this machine holds a token for",
+                searched.name
+            );
+            skipped.push(skip(&searched, &reason));
+            continue;
+        };
+        match groups.iter_mut().find(|group| group.label == label) {
+            Some(group) => group.projects.push(searched),
+            None => groups.push(Group {
+                label,
+                gh,
+                projects: vec![searched],
+            }),
+        }
+    }
+    (groups, skipped)
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+fn args(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+async fn read_number(
+    search: &Search,
+    group: Group,
+    number: u64,
+    wanted: Option<Wanted>,
+) -> Result<(Vec<FoundIssue>, Vec<(usize, SkippedProject)>), ApiError> {
+    let gh = group.gh.clone();
+    let paths: Vec<String> = group
+        .projects
+        .iter()
+        .map(|project| format!("repos/{}/issues/{number}", project.repo))
+        .collect();
+    let answers = blocking(move || {
+        paths
+            .iter()
+            .map(|path| gh.gh(&args(&["api", path])))
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    let mut items = Vec::new();
+    let mut skipped = Vec::new();
+    for (project, answer) in group.projects.iter().zip(answers) {
+        match answer {
+            Ok(text) => match serde_json::from_str::<Item>(&text) {
+                Ok(item) => items.extend(found(item, &[project], wanted)),
+                Err(e) => skipped.push(skip(project, &unreadable(&e))),
+            },
+            Err(TrackerError::NotFound { .. }) => {}
+            Err(e) => skipped.push(skip(project, &search.searcher.hide(&e.to_string()))),
+        }
+    }
+    Ok((items, skipped))
+}
+
+async fn search_text(
+    search: &Search,
+    group: &Group,
+    text: &str,
+    wanted: Option<Wanted>,
+) -> Result<Result<Vec<FoundIssue>, String>, ApiError> {
+    if let Err(held) = search.admit(&group.label) {
+        return Ok(Err(held));
+    }
+    let mut q = text.to_owned();
+    for project in &group.projects {
+        q.push_str(" repo:");
+        q.push_str(&project.repo);
+    }
+    if let Some(wanted) = wanted {
+        q.push(' ');
+        q.push_str(wanted.qualifier());
+    }
+    let per_page = format!("per_page={PER_PAGE}");
+    let q = format!("q={q}");
+    let call = args(&[
+        "api",
+        "-X",
+        "GET",
+        "search/issues",
+        "-f",
+        &per_page,
+        "-f",
+        &q,
+    ]);
+    let gh = group.gh.clone();
+    let answer = blocking(move || gh.gh(&call)).await?;
+    let text = match answer {
+        Ok(text) => text,
+        Err(e) => {
+            if matches!(e, TrackerError::RateLimited { .. }) {
+                search.hold(&group.label);
+            }
+            return Ok(Err(search.searcher.hide(&e.to_string())));
+        }
+    };
+    let answer: Found = match serde_json::from_str(&text) {
+        Ok(answer) => answer,
+        Err(e) => return Ok(Err(unreadable(&e))),
+    };
+    let projects: Vec<&Searched> = group.projects.iter().collect();
+    Ok(Ok(answer
+        .items
+        .into_iter()
+        .filter_map(|item| found(item, &projects, wanted))
+        .collect()))
+}
+
+fn unreadable(e: &serde_json::Error) -> String {
+    format!("GitHub's answer could not be read: {e}")
+}
+
+fn found(item: Item, projects: &[&Searched], wanted: Option<Wanted>) -> Option<FoundIssue> {
+    let repo = item
+        .repository_url
+        .strip_prefix("https://api.github.com/repos/")?;
+    let project = projects
+        .iter()
+        .find(|project| project.repo.eq_ignore_ascii_case(repo))?;
+    let kind = match item.pull_request {
+        Some(_) => FoundKind::PullRequest,
+        None => FoundKind::Issue,
+    };
+    let merged = item
+        .pull_request
+        .as_ref()
+        .is_some_and(|pull| pull.merged_at.is_some());
+    let state = match (merged, item.state.as_str()) {
+        (true, _) => FoundState::Merged,
+        (false, "open") => FoundState::Open,
+        (false, _) => FoundState::Closed,
+    };
+    if wanted.is_some_and(|wanted| !wanted.keeps(state)) {
+        return None;
+    }
+    Some(FoundIssue {
+        project: project.id.to_string(),
+        number: item.number,
+        title: redact(&item.title),
+        url: redact(&item.html_url),
+        kind,
+        state,
+        draft: kind == FoundKind::PullRequest && state == FoundState::Open && item.draft,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1179,18 +1709,20 @@ mod tests {
             let alice = searching(vec![]);
             let bob = searching(vec![]);
             let (served, a, _) = two_labels(&alice, &bob).await;
+            let only_alice = json!({ "q": "palette", "project": a.to_string() });
             for _ in 0..10 {
-                served.search(json!({ "q": "palette" })).await;
+                served.search(only_alice.clone()).await;
             }
             served.clock.advance(Duration::from_secs(30));
             for _ in 0..10 {
-                served.search(json!({ "q": "palette" })).await;
+                served.search(only_alice.clone()).await;
             }
             assert_eq!(alice.searches().len(), 20);
+            assert!(bob.searches().is_empty());
             let answer = served.search(json!({ "q": "palette" })).await;
             assert_eq!(skipped_of(&answer), [(a.to_string(), HELD.to_owned())]);
             assert_eq!(alice.searches().len(), 20);
-            assert_eq!(bob.searches().len(), 21);
+            assert_eq!(bob.searches().len(), 1);
             served.clock.advance(Duration::from_secs(29));
             let answer = served.search(json!({ "q": "palette" })).await;
             assert_eq!(skipped_of(&answer), [(a.to_string(), HELD.to_owned())]);

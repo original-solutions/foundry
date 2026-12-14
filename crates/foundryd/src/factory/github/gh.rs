@@ -972,6 +972,11 @@ impl Gh for GhCli {
         }
         let result = finish(args, answer);
         let ended = match &result {
+            Err(TrackerError::RateLimited { .. })
+                if api_path(args).is_some_and(|path| path.starts_with("search/")) =>
+            {
+                CallEnd::Failed
+            }
             Err(TrackerError::RateLimited { stderr, .. }) if secondary_limit(stderr) => {
                 CallEnd::Throttled
             }
@@ -3230,7 +3235,7 @@ mod tests {
             rig.limit("rest", true);
             rate_limited_error(search(&rig));
             rig.limit("rest", false);
-            assert_eq!(blockers(&rig).unwrap(), "ok");
+            assert_eq!(blockers(&rig).unwrap().trim(), "ok");
             assert_eq!(rig.calls(), 2);
             assert!(rig.budget.lock().unwrap().spent_until.is_empty());
         }

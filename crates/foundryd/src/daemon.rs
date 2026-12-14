@@ -509,6 +509,16 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             }),
         ),
     );
+    let project_routes = project_routes.merge(api::search::router(
+        coordinator.clone(),
+        store.clone(),
+        peers.clone(),
+        Arc::new(FactoryRetrier {
+            trackers: trackers.clone(),
+            secrets: secrets.clone(),
+        }),
+        clock.clone(),
+    ));
     let schedule_routes = api::schedules::router(coordinator.clone(), store.clone());
     let skill_routes = api::skills::router(home.clone(), coordinator.clone(), store.clone());
     let lesson_routes = api::lessons::router(coordinator.clone(), store.clone());
@@ -726,6 +736,21 @@ impl Retrier for FactoryRetrier {
     fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
         let gh = self.trackers.gh(login)?;
         Some(Arc::new(gh))
+    }
+
+    fn hide(&self, text: &str) -> String {
+        secrets::hide_known(text, &*self.secrets)
+    }
+}
+
+impl api::search::Searcher for FactoryRetrier {
+    fn gh(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> Option<(String, Arc<dyn crate::factory::github::Gh>)> {
+        let (gh, _) = self.trackers.tracker(repo, logins)?;
+        Some((gh.login().to_owned(), Arc::new(gh)))
     }
 
     fn hide(&self, text: &str) -> String {
