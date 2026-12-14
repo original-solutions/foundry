@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::State;
@@ -9,25 +9,23 @@ use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::settings::{Edit, SessionDefaults};
 use serde::Deserialize;
 
-use super::{ApiError, Body, edit_status, on_store};
+use super::{ApiError, Body, edit_status};
 use crate::coordinator::Coordinator;
-use crate::store::Store;
 
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 struct Accounts {
     coordinator: Arc<Coordinator>,
-    store: Arc<Mutex<Store>>,
 }
 
-pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+pub fn router(coordinator: Arc<Coordinator>) -> Router {
     Router::new()
         .route("/api/accounts/order", post(order))
         .route("/api/accounts/disable", post(disable))
         .route("/api/accounts/enable", post(enable))
         .route("/api/accounts/remove", post(remove))
         .route("/api/accounts/defaults", post(defaults))
-        .with_state(Arc::new(Accounts { coordinator, store }))
+        .with_state(Arc::new(Accounts { coordinator }))
 }
 
 #[derive(Deserialize)]
@@ -64,19 +62,6 @@ impl Accounts {
             .await
             .map(|_| ())
             .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))
-    }
-
-    async fn disabled(&self, provider: Provider, identity: &IdentityKey) -> Result<bool, ApiError> {
-        let identity = identity.clone();
-        Ok(on_store(&self.store, move |store| {
-            Ok(store
-                .settings()?
-                .accounts
-                .providers
-                .get(&provider)
-                .is_some_and(|held| held.disabled.contains(&identity)))
-        })
-        .await?)
     }
 }
 
@@ -117,16 +102,13 @@ async fn enable(
     State(accounts): State<Arc<Accounts>>,
     Body(wanted): Body<One>,
 ) -> Result<Response, ApiError> {
-    let provider = known(wanted.provider)?;
-    if accounts.disabled(provider, &wanted.identity).await? {
-        accounts
-            .send(Edit::DisableAccount {
-                provider,
-                identity: wanted.identity,
-                disabled: false,
-            })
-            .await?;
-    }
+    accounts
+        .send(Edit::DisableAccount {
+            provider: known(wanted.provider)?,
+            identity: wanted.identity,
+            disabled: false,
+        })
+        .await?;
     Ok(done())
 }
 
@@ -142,15 +124,13 @@ async fn remove(
             removed: true,
         })
         .await?;
-    if accounts.disabled(provider, &wanted.identity).await? {
-        accounts
-            .send(Edit::DisableAccount {
-                provider,
-                identity: wanted.identity,
-                disabled: false,
-            })
-            .await?;
-    }
+    accounts
+        .send(Edit::DisableAccount {
+            provider,
+            identity: wanted.identity,
+            disabled: false,
+        })
+        .await?;
     Ok(done())
 }
 
@@ -188,7 +168,10 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
 
     struct NoDial;
@@ -222,7 +205,7 @@ mod tests {
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
             peers.coordinate(coordinator.clone());
-            let app = router(coordinator.clone(), store.clone());
+            let app = router(coordinator.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
@@ -461,6 +444,23 @@ mod tests {
             let after = served.settings();
             assert_eq!(after.accounts, before.accounts);
             assert_eq!(after.machines, before.machines);
+        }
+
+        #[tokio::test]
+        async fn remove_sent_again_after_a_half_applied_one_takes_the_identity_out_of_disabled() {
+            let served = Served::new(holding(ProviderAccounts {
+                order: vec![who(1), who(2)],
+                disabled: set_of(&[1, 2]),
+                removed: set_of(&[1]),
+            }))
+            .await;
+
+            let (status, body) = served.post("/api/accounts/remove", &one(1)).await;
+
+            assert_eq!(status, 200, "{body}");
+            let held = served.claude();
+            assert_eq!(held.removed, set_of(&[1]));
+            assert_eq!(held.disabled, set_of(&[2]));
         }
 
         #[tokio::test]

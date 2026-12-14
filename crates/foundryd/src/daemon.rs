@@ -511,7 +511,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
-    let account_routes = api::accounts::router(coordinator.clone(), store.clone());
+    let account_routes = api::accounts::router(coordinator.clone());
     let shares = api.shares();
     tokio::task::spawn_blocking({
         let shares = shares.clone();
