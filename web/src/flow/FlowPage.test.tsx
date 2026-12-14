@@ -19,7 +19,7 @@ import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { useFlowBoard } from "./useFlowBoard";
 
 function Bar() {
-  return <FlowTopBar needs={useFlowNeeds()} />;
+  return <FlowTopBar needs={useFlowNeeds(useFlowBoard())} />;
 }
 
 const launchpads = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));

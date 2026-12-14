@@ -6,8 +6,7 @@ import { startShell, type Project } from "./api";
 import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
-import { COLUMN_NAMES } from "./flow/FlowPage";
-import { COLUMNS, type FlowBoard } from "./flow/place";
+import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
 import { destinations, newWorkspace, numberQuery, search, type Command, type Destination } from "./jump";
 import { Peek, useWide } from "./Peek";
 import { StateGlyph, StateLabel } from "./StateGlyph";
@@ -25,10 +24,11 @@ interface Props {
   onBeside?: (terminal: string) => void;
   commands?: Command[];
   board?: FlowBoard;
+  headings?: Record<Column, string>;
   projects?: Project[];
 }
 
-export function JumpPalette({ machines, open, onOpenChange, onCreate, current, besideOnly = false, onBeside, commands = [], board, projects = [] }: Props) {
+export function JumpPalette({ machines, open, onOpenChange, onCreate, current, besideOnly = false, onBeside, commands = [], board, headings, projects = [] }: Props) {
   const picked = useRef(false);
   const wide = useWide();
   const back = useRef<() => boolean>(() => false);
@@ -63,6 +63,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
             wide={wide}
             commands={besideOnly && current ? [] : commands}
             board={besideOnly && current ? undefined : board}
+            headings={headings}
             projects={projects}
           />
         </Dialog.Content>
@@ -83,6 +84,7 @@ function Panel({
   wide,
   commands,
   board,
+  headings,
   projects,
 }: {
   machines: MachineView[];
@@ -96,6 +98,7 @@ function Panel({
   wide: boolean;
   commands: Command[];
   board?: FlowBoard;
+  headings?: Record<Column, string>;
   projects: Project[];
 }) {
   const navigate = useNavigate();
@@ -107,10 +110,10 @@ function Panel({
   const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
   const all = useMemo(
     () =>
-      destinations(machines, commands, board && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings: COLUMN_NAMES }).filter(
+      destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
         (d) => !(besideOnly && d.kind === "terminal" && d.terminal === current),
       ),
-    [machines, commands, board, projects, besideOnly, current],
+    [machines, commands, board, headings, projects, besideOnly, current],
   );
   const found = useMemo(() => search(all, query), [all, query]);
   const views = commands.filter((c) => c.group === "Go to");

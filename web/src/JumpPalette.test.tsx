@@ -136,12 +136,13 @@ describe("issues and pull requests in the palette", () => {
   const run = card({ issue: 1285, prUrl: "https://github.com/o/r/pull/1300" });
   const ready = card({ key: "p1#1290", kind: "ready", column: "next", issue: 1290, issueUrl: "https://github.com/o/r/issues/1290", title: "a ready issue" });
   const board: FlowBoard = { columns: { need: [], next: [ready], building: [run], gate: [], merge: [] }, offBoard: [] };
+  const headings = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
 
   async function showCards(path = "/machines") {
     const onCreate = vi.fn();
     function Shown() {
       const [open, setOpen] = useState(true);
-      return <JumpPalette machines={machines} open={open} onOpenChange={setOpen} onCreate={onCreate} board={board} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />;
+      return <JumpPalette machines={machines} open={open} onOpenChange={setOpen} onCreate={onCreate} board={board} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />;
     }
     const { router } = await renderApp(<Shown />, path);
     const dialog = await screen.findByRole("dialog", { name: "Jump to" });
