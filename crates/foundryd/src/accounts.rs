@@ -342,28 +342,51 @@ impl Inner {
             Ok(held) => held,
             Err(error) => return self.unwritten(id, dir, &error).await,
         };
-        let mut un_remove = false;
-        let kept = match held {
+        let (kept, aside) = match held {
             Held::Here(email) => {
                 remove(dir).await;
                 return Outcome::Duplicate { email };
             }
-            Held::Removed(kept) => {
-                if !lock(&self.re_adding).insert(sign_in.identity.clone()) {
-                    remove(dir).await;
-                    return Outcome::Duplicate { email: kept.email };
-                }
-                Some(kept)
-            }
-            Held::New { removed } => {
-                un_remove = removed;
-                None
-            }
+            Held::Removed(kept) => (Some(kept), false),
+            Held::New { removed: true } => (
+                Some(AccountRecord {
+                    id,
+                    owner: self.me,
+                    provider: Provider::Claude,
+                    identity: sign_in.identity.clone(),
+                    email: sign_in.email.clone(),
+                    plan: sign_in.plan.clone(),
+                    directory: dir.display().to_string(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: true,
+                }),
+                true,
+            ),
+            Held::New { removed: false } => (None, false),
         };
+        if let Some(kept) = &kept
+            && !lock(&self.re_adding).insert(sign_in.identity.clone())
+        {
+            remove(dir).await;
+            return Outcome::Duplicate {
+                email: kept.email.clone(),
+            };
+        }
         let re_adding = kept.as_ref().map(|_| ReAdding {
             held: &self.re_adding,
             identity: sign_in.identity.clone(),
         });
+        if aside && let Some(kept) = kept.clone() {
+            let written = on_store(&self.store, move |store| {
+                store.write_own_factory(me, FactoryBody::Account(kept))
+            })
+            .await;
+            if let Err(error) = written {
+                return self.unwritten(id, dir, &error).await;
+            }
+        }
         let (marker, owing) = (dir.join(SIGNING_IN), dir.join(ADDING));
         let unmarked =
             tokio::task::spawn_blocking(move || match std::fs::rename(&marker, &owing) {
@@ -463,39 +486,30 @@ impl Inner {
                     ..kept
                 }
             }
-            None => {
-                if un_remove && let Err(failed) = self.came_back(id, &sign_in.identity).await {
-                    remove(dir).await;
-                    return failed;
-                }
-                AccountRecord {
-                    id,
-                    owner: self.me,
-                    provider: Provider::Claude,
-                    identity: sign_in.identity.clone(),
-                    email: sign_in.email.clone(),
-                    plan: sign_in.plan.clone(),
-                    directory: dir.display().to_string(),
-                    default_login: false,
-                    status: AccountStatus::Ready,
-                    at_limit: None,
-                    removed: false,
-                }
-            }
+            None => AccountRecord {
+                id,
+                owner: self.me,
+                provider: Provider::Claude,
+                identity: sign_in.identity.clone(),
+                email: sign_in.email.clone(),
+                plan: sign_in.plan.clone(),
+                directory: dir.display().to_string(),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            },
         };
         let written = on_store(&self.store, move |store| {
             store.write_own_factory(me, FactoryBody::Account(record))
         })
         .await;
         if let Err(error) = written {
-            let failed = self.unwritten(id, dir, &error).await;
             if re_adding.is_some() {
+                tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
                 return self.put_back(id, &sign_in.identity, home).await;
             }
-            if un_remove {
-                self.removed_again(id, &sign_in.identity).await;
-            }
-            return failed;
+            return self.unwritten(id, dir, &error).await;
         }
         if re_adding.is_some() {
             clear(home.join(REMOVING)).await;
@@ -518,52 +532,6 @@ impl Inner {
         Outcome::SignedIn {
             email: sign_in.email,
             plan: sign_in.plan,
-        }
-    }
-
-    async fn came_back(&self, id: AccountId, identity: &IdentityKey) -> Result<(), Outcome> {
-        let back = Edit::RemoveAccount {
-            provider: Provider::Claude,
-            identity: identity.clone(),
-            removed: false,
-        };
-        let un_removed = tokio::time::timeout(self.timing.settle, async {
-            self.ordered(id, back).await?;
-            self.left_removed(identity).await;
-            Ok::<(), CoordinatorError>(())
-        })
-        .await;
-        let failed = Outcome::Failed {
-            reason: LoggedOut::Unchecked.said().to_owned(),
-        };
-        match un_removed {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => {
-                tracing::warn!(sign_in = %id, %error, "the shared settings refused to take the signed-in account out of the removed accounts, so it was not added; sign in again");
-                Err(failed)
-            }
-            Err(_) => {
-                tracing::warn!(sign_in = %id, "the signed-in account was not taken out of the removed accounts in time, so it was not added");
-                self.removed_again(id, identity).await;
-                Err(failed)
-            }
-        }
-    }
-
-    async fn removed_again(&self, id: AccountId, identity: &IdentityKey) {
-        let again = Edit::RemoveAccount {
-            provider: Provider::Claude,
-            identity: identity.clone(),
-            removed: true,
-        };
-        match tokio::time::timeout(self.timing.settle, self.ordered(id, again)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(sign_in = %id, %error, "the account was not added and may have left the removed accounts; remove it again or sign in again");
-            }
-            Err(_) => {
-                tracing::warn!(sign_in = %id, "the account was not added and was not put back in the removed accounts in time; remove it again or sign in again");
-            }
         }
     }
 
@@ -810,6 +778,9 @@ fn passing(error: &CoordinatorError) -> bool {
 }
 
 fn adopt(from: &Path, into: &Path) -> io::Result<()> {
+    if from == into {
+        return Ok(());
+    }
     if std::fs::symlink_metadata(into).is_err() {
         return std::fs::rename(from, into);
     }
