@@ -588,6 +588,30 @@ pub fn mark_pr_draft<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), 
     }
 }
 
+pub fn merge_pull_request<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+    sha: &str,
+) -> Result<(), TrackerError> {
+    if !text::is_commit_id(sha) {
+        return Err(invalid_argument(sha, "a full commit id"));
+    }
+    let mut args = repo_args(&["pr", "merge", &pr.to_string()], repo);
+    args.extend([
+        "--squash".to_owned(),
+        "--match-head-commit".to_owned(),
+        sha.to_owned(),
+    ]);
+    let Err(original) = call(gh, &args) else {
+        return Ok(());
+    };
+    match pull_request(gh, repo, pr) {
+        Ok(Some(pull)) if pull.merged => Ok(()),
+        _ => Err(original),
+    }
+}
+
 #[derive(Deserialize)]
 struct Blob {
     sha: String,
@@ -2787,10 +2811,12 @@ mod merge_from_the_board {
     #[test]
     fn merge_pull_request_whose_head_moved_is_the_original_error() {
         let moved = "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n";
-        let fake =
-            FakeTracker::answering([Answer::fail(1, moved), Answer::ok(pr_view("OPEN"))]);
+        let fake = FakeTracker::answering([Answer::fail(1, moved), Answer::ok(pr_view("OPEN"))]);
         let error = fake.merge_pull_request(REPO, 9, SHA).unwrap_err();
-        assert!(error.to_string().contains("Head branch was modified"), "{error}");
+        assert!(
+            error.to_string().contains("Head branch was modified"),
+            "{error}"
+        );
         assert_eq!(fake.calls(), vec![merge_call(), pr_view_call()]);
 
         let unread = FakeTracker::answering([
@@ -2798,7 +2824,10 @@ mod merge_from_the_board {
             Answer::fail(1, "HTTP 502: Bad Gateway"),
         ]);
         let error = unread.merge_pull_request(REPO, 9, SHA).unwrap_err();
-        assert!(error.to_string().contains("Head branch was modified"), "{error}");
+        assert!(
+            error.to_string().contains("Head branch was modified"),
+            "{error}"
+        );
 
         let closed =
             FakeTracker::answering([Answer::fail(1, moved), Answer::ok(pr_view("CLOSED"))]);

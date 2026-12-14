@@ -18,7 +18,7 @@ For factory runs, much of that answer already exists:
 - `limits.minutes` time-boxes a run, and a run that overruns ends `factory:stuck` with a reason posted;
 - the attention list raises "Run stuck", "Run needs info" and "Gate could not run";
 - every step is a `run_event` in the ledger;
-- the factory never merges and never closes an issue.
+- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board.
 
 For scheduled sessions, almost none of it exists:
 
@@ -118,7 +118,7 @@ What unattended work never does without a person. Each bound names what holds it
 
 | # | Never | Held by |
 |---|---|---|
-| B1 | Merges a pull request | Foundry's code: `factory.autonomy` accepts only `pr` (`factory/config.rs`), and no factory path calls a merge. `gate-session.md`: "A person merges it or closes the issue". No size or confidence threshold changes this |
+| B1 | Merges a pull request unasked | Foundry's code: `factory.autonomy` accepts only `pr` (`factory/config.rs`), and no factory path calls a merge on its own. The one merge call is `POST /api/factory/runs/{id}/merge`, made only when a person presses `Merge` on a Ready for merge card on the Flow board and confirms it (`flow-board.md`), and pinned to the commit the gate passed on. `gate-session.md`: "A person merges it, on GitHub or from the Flow board, or closes the issue". No size or confidence threshold changes this |
 | B2 | Closes an issue | Foundry's code: the factory moves labels and comments, and closes nothing. `gate-session.md`, as B1 |
 | B3 | Marks a pull request ready, or moves it to `factory:pr-open`, before it is gated | `ci-gate.md` and `gate-session.md`: ready only once every gate has passed on one commit |
 | B4 | Runs pull request code beside a GitHub token | P2 G5, P2c V6: the gate's terminal gets no token |
@@ -265,7 +265,7 @@ The `AGENTS.md` row:
 2. A scheduled session that stops on a permission prompt at night is in **Needs you**, is posted to the webhook, and is listed under "Needs you now" in the morning digest, with the tool it waits for.
 3. The morning digest lists the night's stuck runs with their codes, its `pr-open` runs with their pull requests, any run that ended without a merge, and every scheduled slot with its end state.
 4. For a scheduled session that ended overnight and whose terminal was closed, Settings → Schedules → History shows when it ran, where, each state, and why it ended, and its session record names a transcript file that exists on that machine.
-5. The factory still never merges and never closes an issue, and a scheduled session never runs with permissions skipped.
+5. The factory still never merges unasked and never closes an issue, and a scheduled session never runs with permissions skipped.
 6. `AGENTS.md`, `README.md` and P4 say the same thing about who owns work started while nobody watches.
 
 ## Cut

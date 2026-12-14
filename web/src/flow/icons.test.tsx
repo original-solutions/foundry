@@ -28,6 +28,7 @@ const PHONE: Record<string, keyof typeof icons> = {
   lock: "LucideLock",
   "chevron-right": "LucideChevronRight",
   "chevron-left": "LucideChevronLeft",
+  "git-merge": "LucideGitMerge",
 };
 
 const EXTRA = ["GithubMark"];
@@ -71,7 +72,7 @@ describe("the Flow icons", () => {
     expect(Object.keys(icons).sort()).toEqual([...Object.values(ICONS), ...Object.values(PHONE), ...EXTRA].sort());
   });
 
-  it("include the lock and both chevrons the phone exports draw", () => {
+  it("include the lock, both chevrons and the merge the phone exports draw", () => {
     expect([...new Set(phoneDrawn.map((d) => d.name))].sort()).toEqual(Object.keys(PHONE).sort());
   });
 

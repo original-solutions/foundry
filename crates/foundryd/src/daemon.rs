@@ -547,6 +547,14 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         secrets: secrets.clone(),
         leases: leases.clone(),
         relay: Some(relay.clone()),
+        github: Some({
+            let trackers = trackers.clone();
+            Arc::new(move |repo: &str, logins: &[String]| {
+                let (gh, _) = trackers.tracker(repo, logins)?;
+                let tracker: Arc<dyn crate::factory::github::Tracker> = Arc::new(gh);
+                Some(tracker)
+            })
+        }),
     });
     let sign_in_routes = api::accounts::sign_in_bare(sign_ins);
     let app = api::app(

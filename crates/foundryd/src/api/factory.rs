@@ -157,9 +157,12 @@ use super::{
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::file_read::{Git, ReadError, file_read};
+use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
+use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::runs::RunError;
+use crate::factory::runs::progress::read_progress;
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
@@ -1096,7 +1099,10 @@ pub struct View {
     pub secrets: Arc<dyn Secrets>,
     pub leases: Arc<Leases>,
     pub relay: Option<Arc<Relay>>,
+    pub github: Option<Github>,
 }
+
+pub type Github = Arc<dyn Fn(&str, &[String]) -> Option<Arc<dyn Tracker>> + Send + Sync>;
 
 /// The Factory view's routes. The caller guards them as it guards the rest of the API.
 pub fn view_router(view: View) -> Router {
@@ -1104,6 +1110,7 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory", get(overview))
         .route("/api/factory/runs/{id}", get(run_events))
         .route("/api/factory/runs/{id}/stop", post(stop_run))
+        .route("/api/factory/runs/{id}/merge", post(merge_run))
         .route("/api/sessions/{id}/take-over", post(take_over_session))
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
@@ -1547,12 +1554,31 @@ async fn stop_run(
         view.readable().await?;
         return stop_here(&view, run, guard, generation).await;
     }
+    to_lease_holder(
+        &view,
+        &headers,
+        &run,
+        "stop",
+        "the stop was not written",
+        "writes it",
+    )
+    .await
+}
+
+async fn to_lease_holder(
+    view: &View,
+    headers: &HeaderMap,
+    run: &RunId,
+    action: &str,
+    not_done: &str,
+    holder_does: &str,
+) -> Result<Response, ApiError> {
     let repo = run.repo().to_owned();
-    // A carried stop is answered where it landed, and never carried on.
+    // A carried call is answered where it landed, and never carried on.
     if headers.contains_key(CARRIED) {
         return Err(conflict(format!(
-            "this machine does not hold the lease of {repo}, so the stop was not written: only \
-             the lease holder writes it"
+            "this machine does not hold the lease of {repo}, so {not_done}: only the lease \
+             holder {holder_does}"
         )));
     }
     let (me, online) = (view.peers.me(), view.peers.online());
@@ -1574,17 +1600,97 @@ async fn stop_run(
     .await?;
     match holder {
         Some(holder) if holder != me => {
-            let path = format!("/api/factory/runs/{run}/stop");
+            let path = format!("/api/factory/runs/{run}/{action}");
             Ok(view.carry_to(holder, &path, None, &[]).await)
         }
         Some(_) => Err(conflict(format!(
             "this machine's status says it holds the lease of {repo}, but it no longer does, \
-             so the stop was not written; try again once the lease is held"
+             so {not_done}; try again once the lease is held"
         ))),
         None => Err(conflict(format!(
-            "no machine is known to hold the lease of {repo}, so the stop was not written; try \
-             again once its factory holds its lease"
+            "no machine is known to hold the lease of {repo}, so {not_done}; try again once \
+             its factory holds its lease"
         ))),
+    }
+}
+
+async fn merge_run(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    let held = view
+        .leases
+        .of_repo(run.repo())
+        .and_then(|(project, leased): (ProjectId, Leased)| leased.holding().map(|_| project));
+    if let Some(project) = held {
+        view.readable().await?;
+        return merge_here(&view, run, project).await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        &run,
+        "merge",
+        "the merge was not made",
+        "makes it",
+    )
+    .await
+}
+
+async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Response, ApiError> {
+    let read = run.clone();
+    let (events, settings) = on_store(&view.store, move |store| {
+        Ok((
+            crate::factory::ledger::read::events(store, &read)?,
+            store.settings()?,
+        ))
+    })
+    .await?;
+    let seen = read_progress(&events);
+    let pr = match &seen.last_pr {
+        Some(pull) if !seen.finished && seen.state == Some(LifecycleState::PrOpen) => pull.pr,
+        _ => return Err(conflict("this run is not ready for merge".to_owned())),
+    };
+    let Some(pass) = seen.pass else {
+        return Err(conflict(
+            "the gate has not passed on this pull request's head".to_owned(),
+        ));
+    };
+    let repo = run.repo().to_owned();
+    let logins = crate::factory::watched(&settings)
+        .into_iter()
+        .find(|watched| watched.project == project)
+        .map(|watched| watched.logins)
+        .unwrap_or_default();
+    let tracker = view
+        .github
+        .as_ref()
+        .and_then(|github| github(&repo, &logins))
+        .ok_or_else(|| {
+            conflict(format!(
+                "this machine holds no GitHub credential for {repo}, so the merge was not made"
+            ))
+        })?;
+    let merged = blocking(move || tracker.merge_pull_request(&repo, pr, &pass.sha)).await?;
+    match merged {
+        Ok(()) => {
+            view.answer_made(serde_json::json!({ "merged": true }))
+                .await
+        }
+        Err(e) => Err(ApiError::Rejected(
+            tracker_status(&e),
+            view.hide(e.to_string()).await,
+        )),
+    }
+}
+
+fn tracker_status(e: &TrackerError) -> StatusCode {
+    match e {
+        TrackerError::Auth { .. } => StatusCode::CONFLICT,
+        e if crate::attention::no_answer(e) => StatusCode::GATEWAY_TIMEOUT,
+        _ => StatusCode::BAD_GATEWAY,
     }
 }
 
@@ -3705,7 +3811,10 @@ mod view_tests {
             let github: Github = {
                 let (hub, asked) = (hub.clone(), asked.clone());
                 Arc::new(move |repo: &str, logins: &[String]| {
-                    asked.lock().unwrap().push((repo.to_owned(), logins.to_vec()));
+                    asked
+                        .lock()
+                        .unwrap()
+                        .push((repo.to_owned(), logins.to_vec()));
                     let tracker: Arc<dyn Tracker> = hub.clone();
                     Some(tracker)
                 })
@@ -6453,7 +6562,8 @@ mod view_tests {
 
     mod merge_from_the_board {
         use super::*;
-        use crate::factory::github::{FakePull, Op};
+        use crate::factory::github::FakePull;
+        use crate::factory::github::fake::Op;
 
         const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
         const MOVED: &str = "0123456789abcdef0123456789abcdef01234567";
