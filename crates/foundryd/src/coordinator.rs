@@ -1917,7 +1917,9 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
                 && re_add.is_some()
                 && accounts
                     .and_then(|held| held.returned.get(identity))
-                    .is_some_and(|returned| returned.re_add != *re_add);
+                    .is_some_and(|returned| {
+                        returned.re_add.is_some() && returned.re_add != *re_add
+                    });
             if re_added_since {
                 return Some(Verdict::Holds(Edit::SetRemovedAccounts {
                     provider,

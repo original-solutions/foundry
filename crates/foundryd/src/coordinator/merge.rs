@@ -4,7 +4,7 @@ use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
 use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE, RE_ADDS_SINCE};
 use foundry_proto::settings::{
-    Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Schedule, SettingKey,
+    Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned, Schedule, SettingKey,
     SettingValue, SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
@@ -84,10 +84,21 @@ pub(super) fn with_copy(
 
 fn keep_returned(held: &SharedSettings, copy: &mut SharedSettings) {
     for (provider, accounts) in &held.accounts.providers {
-        if !accounts.returned.is_empty() {
-            let returned = accounts.returned.clone();
-            put_accounts(copy, *provider, |theirs| theirs.returned = returned);
+        if accounts.returned.is_empty() {
+            continue;
         }
+        let key = StampKey::Setting(SettingKey::AccountRemoved(*provider));
+        let theirs = stamp(copy, &key);
+        let mut returned = accounts.returned.clone();
+        if theirs > stamp(held, &key) {
+            for entry in returned.values_mut() {
+                *entry = Returned {
+                    re_add: None,
+                    stamp: theirs,
+                };
+            }
+        }
+        put_accounts(copy, *provider, |copied| copied.returned = returned);
     }
 }
 
@@ -296,7 +307,8 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             put_accounts(&mut out, *provider, |held| {
                 for (identity, returned) in &accounts.returned {
                     let kept = held.returned.entry(identity.clone()).or_insert(*returned);
-                    if returned.stamp > kept.stamp {
+                    let known = kept.re_add.is_none() && returned.re_add.is_some();
+                    if returned.stamp > kept.stamp || (returned.stamp == kept.stamp && known) {
                         *kept = *returned;
                     }
                 }
