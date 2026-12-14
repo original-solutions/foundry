@@ -34,7 +34,7 @@ export function Launchpad({
   const [added, setAdded] = useState<string>();
   const steps = projects.length === 0 || added !== undefined;
   const repo = projects.find((p) => p.id === added) ?? projects[0];
-  const composer = <Composer mode="page" id="launch-task" projects={projects} workspaces={workspaces} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} doneLabel="Go to the board" settings={settings} held={held} />;
+  const composer = <Composer id="launch-task" projects={projects} workspaces={workspaces} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} doneLabel="Go to the board" settings={settings} held={held} />;
 
   return (
     <div className="absolute inset-0 overflow-y-auto">
