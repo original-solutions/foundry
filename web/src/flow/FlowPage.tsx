@@ -2,7 +2,7 @@ import "./flow.css";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { type MouseEvent, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
-import { Composer, showsLaunchpad, useCreateWorkspace } from "../Composer";
+import { showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
@@ -103,7 +103,6 @@ export function FlowPage({
   onMenu: () => void;
 }) {
   const overview = useFactoryOverview(factory, settings.seq);
-  const launch = useCreateWorkspace();
   const firstLaunch = useCreateWorkspace();
   const workspaces = machines.flatMap((m) => m.workspaces);
   const launchpad = showsLaunchpad({ workspaces, hostWorkspaces, factory }, firstLaunch, (s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
@@ -247,25 +246,7 @@ export function FlowPage({
             blockedOpen={blockedOpen}
             onBlocked={setBlockedOpen}
             slots={<SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />}
-            composer={
-              <>
-                <div className="px-6 pt-4.5 max-md:hidden">
-                  <Composer
-                    mode="bar"
-                    look="flow"
-                    id="flow-task"
-                    projects={settings.projects}
-                    workspaces={workspaces}
-                    settings={settings}
-                    held={mine}
-                    launch={launch}
-                    onCreated={onCreated}
-                    doneLabel="Clear"
-                  />
-                </div>
-                {filterOn(filter) && !lift && !launchpad && !blockedOpen && <FilterRow filter={filter} projects={settings.projects} machines={machines} />}
-              </>
-            }
+            filter={filterOn(filter) && !lift && !launchpad && !blockedOpen && <FilterRow filter={filter} projects={settings.projects} machines={machines} />}
             launchpad={
               launchpad ? (
                 <div className="relative min-h-80 flex-1">
