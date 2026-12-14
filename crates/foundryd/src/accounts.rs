@@ -334,13 +334,15 @@ impl Inner {
             Held::Removed(kept) => Some(kept),
             Held::New => None,
         };
-        let marker = dir.join(SIGNING_IN);
-        let unmarked = tokio::task::spawn_blocking(move || match std::fs::remove_file(&marker) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        })
-        .await
-        .unwrap_or_else(|_| Err(io::Error::other("the marker was not removed")));
+        let pending = if kept.is_some() { RE_ADDING } else { ADDING };
+        let (marker, owing) = (dir.join(SIGNING_IN), dir.join(pending));
+        let unmarked =
+            tokio::task::spawn_blocking(move || match std::fs::rename(&marker, &owing) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::write(&owing, ""),
+                done => done,
+            })
+            .await
+            .unwrap_or_else(|_| Err(io::Error::other("the marker was not replaced")));
         if let Err(error) = unmarked {
             tracing::warn!(sign_in = %id, %error, "the sign-in's folder could not be unmarked");
             remove(dir).await;
@@ -348,12 +350,11 @@ impl Inner {
                 reason: LoggedOut::Unchecked.said().to_owned(),
             };
         }
+        let mut home = dir.clone();
         let record = match kept {
             Some(kept) => {
-                let name = Path::new(&kept.directory)
-                    .file_name()
-                    .map_or_else(|| OsString::from(kept.id.to_string()), OsString::from);
-                let into = self.dir.join(name);
+                let into = self.dir.join(folder_name(&kept));
+                home.clone_from(&into);
                 let directory = into.display().to_string();
                 let from = dir.clone();
                 let adopted = tokio::task::spawn_blocking(move || adopt(&from, &into))
@@ -402,25 +403,12 @@ impl Inner {
         }
         drop(one);
         let edits = async {
-            if re_added {
-                self.ordered(
-                    id,
-                    Edit::RemoveAccount {
-                        provider: Provider::Claude,
-                        identity: sign_in.identity.clone(),
-                        removed: false,
-                    },
-                )
-                .await;
+            for edit in owed(re_added, &sign_in.identity) {
+                if !self.ordered(id, edit).await {
+                    return;
+                }
             }
-            self.ordered(
-                id,
-                Edit::AppendAccount {
-                    provider: Provider::Claude,
-                    identity: sign_in.identity.clone(),
-                },
-            )
-            .await;
+            sent(home).await;
         };
         if tokio::time::timeout(self.timing.settle, edits)
             .await
@@ -434,15 +422,15 @@ impl Inner {
         }
     }
 
-    async fn ordered(&self, id: AccountId, edit: Edit) {
+    async fn ordered(&self, id: AccountId, edit: Edit) -> bool {
         let mut wait = self.timing.again;
         let mut said: Option<String> = None;
         loop {
             match self.orders.edit(edit.clone()).await {
-                Ok(()) => return,
+                Ok(()) => return true,
                 Err(error) if !passing(&error) => {
                     tracing::warn!(sign_in = %id, %error, "the shared account order refused the edit; the order keeper tries it again later");
-                    return;
+                    return false;
                 }
                 Err(error) => {
                     let text = error.to_string();
@@ -458,49 +446,44 @@ impl Inner {
     }
 
     async fn reconcile(&self) {
-        let me = self.me;
+        let (me, accounts) = (self.me, self.dir.clone());
         let read = on_store(&self.store, move |store| -> Result<_, StoreError> {
-            let settings = store.settings()?;
-            let live: Vec<IdentityKey> = store
+            Ok(store
                 .accounts()?
                 .into_iter()
                 .filter(|record| {
                     record.owner == me && record.provider == Provider::Claude && !record.removed
                 })
-                .map(|record| record.identity)
-                .collect();
-            Ok((settings, live))
+                .filter_map(|record| {
+                    let home = accounts.join(folder_name(&record));
+                    let re_added = home.join(RE_ADDING).exists();
+                    (re_added || home.join(ADDING).exists()).then_some((
+                        record.identity,
+                        re_added,
+                        home,
+                    ))
+                })
+                .collect::<Vec<_>>())
         })
         .await;
-        let (settings, live) = match read {
-            Ok(read) => read,
+        let owing = match read {
+            Ok(owing) => owing,
             Err(error) => {
                 tracing::debug!(%error, "the accounts were not read to keep the shared order");
                 return;
             }
         };
-        let held = settings.accounts.providers.get(&Provider::Claude);
-        for identity in live {
-            let mut edits = Vec::new();
-            if held.is_some_and(|held| held.removed.contains(&identity)) {
-                edits.push(Edit::RemoveAccount {
-                    provider: Provider::Claude,
-                    identity: identity.clone(),
-                    removed: false,
-                });
-            }
-            if !held.is_some_and(|held| held.order.contains(&identity)) {
-                edits.push(Edit::AppendAccount {
-                    provider: Provider::Claude,
-                    identity,
-                });
-            }
-            for edit in edits {
+        'each: for (identity, re_added, home) in owing {
+            for edit in owed(re_added, &identity) {
                 if let Err(error) = self.orders.edit(edit).await {
                     tracing::debug!(%error, "the shared account order was not kept; trying again later");
-                    return;
+                    if passing(&error) {
+                        return;
+                    }
+                    continue 'each;
                 }
             }
+            sent(home).await;
         }
     }
 
@@ -511,6 +494,43 @@ impl Inner {
             reason: LoggedOut::Unchecked.said().to_owned(),
         }
     }
+}
+
+fn owed(re_added: bool, identity: &IdentityKey) -> Vec<Edit> {
+    let back = re_added.then(|| Edit::RemoveAccount {
+        provider: Provider::Claude,
+        identity: identity.clone(),
+        removed: false,
+    });
+    back.into_iter()
+        .chain([Edit::AppendAccount {
+            provider: Provider::Claude,
+            identity: identity.clone(),
+        }])
+        .collect()
+}
+
+async fn sent(home: PathBuf) {
+    let cleared = tokio::task::spawn_blocking(move || {
+        for name in [ADDING, RE_ADDING] {
+            match std::fs::remove_file(home.join(name)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|_| Err(io::Error::other("the folder was not cleared")));
+    if let Err(error) = cleared {
+        tracing::warn!(%error, "an account folder still says its order edits are owed");
+    }
+}
+
+fn folder_name(record: &AccountRecord) -> OsString {
+    Path::new(&record.directory)
+        .file_name()
+        .map_or_else(|| OsString::from(record.id.to_string()), OsString::from)
 }
 
 fn passing(error: &CoordinatorError) -> bool {
