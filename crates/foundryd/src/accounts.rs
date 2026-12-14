@@ -2394,6 +2394,35 @@ mod tests {
             }
         }
 
+        struct OlderAtRemoves {
+            coordinator: Arc<Coordinator>,
+            upgraded: AtomicBool,
+            tries: AtomicUsize,
+        }
+
+        impl Orders for OlderAtRemoves {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    let conditional = matches!(
+                        edit,
+                        Edit::RemoveAccount {
+                            removed: true,
+                            re_add: Some(_),
+                            ..
+                        }
+                    );
+                    if conditional && !self.upgraded.load(Ordering::SeqCst) {
+                        self.tries.fetch_add(1, Ordering::SeqCst);
+                        return Err(CoordinatorError::Older {
+                            acting: MachineId::random(),
+                            speaks: foundry_proto::messages::RE_ADDS_SINCE - 1,
+                        });
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
         pub(super) fn unchecked() -> Outcome {
             Outcome::Failed {
                 reason: LoggedOut::Unchecked.said().into(),
@@ -2683,10 +2712,36 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_owed_re_removal_with_no_id_in_its_marker_is_sent_unconditionally() {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            rig.coordinator
+                .edit(Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity("a@example.com"),
+                    removed: false,
+                    re_add: Some(foundry_proto::settings::ReAddId::random()),
+                })
+                .await
+                .unwrap();
+            std::fs::write(re_removal(&rig, old), "").unwrap();
+            opened(&mut rig);
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper clears what it owed", || {
+                !re_removal(&rig, old).exists()
+            })
+            .await;
+            keeper.abort();
+
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+        }
+
+        #[tokio::test]
         async fn an_owed_re_removal_an_older_coordinator_answers_older_stays_owed() {
             let mut rig = Rig::new();
             let (old, _) = put_back_lost(&mut rig).await;
-            let older = Arc::new(NotYetUpgraded {
+            let older = Arc::new(OlderAtRemoves {
                 coordinator: rig.coordinator.clone(),
                 upgraded: AtomicBool::new(false),
                 tries: AtomicUsize::new(0),

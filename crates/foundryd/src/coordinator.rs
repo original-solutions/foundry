@@ -11418,8 +11418,38 @@ mod tests {
                 assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
             }
 
+            fn returned_of(held: &SharedSettings, n: u8) -> Option<Option<ReAddId>> {
+                held.accounts
+                    .providers
+                    .get(&CLAUDE)
+                    .and_then(|held| held.returned.get(&who(n)))
+                    .map(|returned| returned.re_add)
+            }
+
+            async fn take_an_un_remove_an_older_coordinator_numbered(
+                coordinator: &Coordinator,
+                n: u8,
+            ) {
+                let held = coordinator.held().await.unwrap();
+                let mut removed = removed_of(&held);
+                removed.remove(&who(n));
+                let copy = numbered(
+                    &held,
+                    &Edit::SetRemovedAccounts {
+                        provider: CLAUDE,
+                        removed,
+                    },
+                    id(B),
+                )
+                .for_protocol(RE_ADDS_SINCE - 1);
+                coordinator
+                    .take_settings(id(B), RE_ADDS_SINCE - 1, copy)
+                    .await
+                    .unwrap();
+            }
+
             #[tokio::test]
-            async fn an_un_remove_without_an_id_counts_as_a_re_add() {
+            async fn an_un_remove_without_an_id_leaves_the_owed_re_removal_unconditional() {
                 let (_dir, coordinator) = alone();
                 let b = ReAddId::random();
                 coordinator.edit(remove(1, true)).await.unwrap();
@@ -11428,7 +11458,106 @@ mod tests {
 
                 coordinator.edit(re_remove(1, b)).await.unwrap();
 
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_an_identity_no_machine_has_re_added() {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_is_not_held_by_a_re_add_of_another_identity() {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(remove(2, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(2, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn an_owed_re_removal_removes_after_an_un_remove_an_older_coordinator_numbered() {
+                let (_dir, coordinator) = alone();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator
+                    .edit(un_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                take_an_un_remove_an_older_coordinator_numbered(&coordinator, 1).await;
                 assert!(removed_of(&coordinator.held().await.unwrap()).is_empty());
+
+                coordinator
+                    .edit(re_remove(1, ReAddId::random()))
+                    .await
+                    .unwrap();
+
+                assert_eq!(removed_of(&coordinator.held().await.unwrap()), set_of(&[1]));
+            }
+
+            #[tokio::test]
+            async fn a_removed_set_an_older_coordinator_numbered_makes_the_re_adds_held_unknown() {
+                let (_dir, coordinator) = alone();
+                let b = ReAddId::random();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(remove(2, true)).await.unwrap();
+                coordinator.edit(un_remove(1, b)).await.unwrap();
+                assert_eq!(
+                    returned_of(&coordinator.held().await.unwrap(), 1),
+                    Some(Some(b))
+                );
+
+                take_an_un_remove_an_older_coordinator_numbered(&coordinator, 2).await;
+
+                let held = coordinator.held().await.unwrap();
+                assert_eq!(returned_of(&held, 1), Some(None));
+                assert_eq!(
+                    held.accounts.providers[&CLAUDE].returned[&who(1)].stamp,
+                    stamp(
+                        &held,
+                        &StampKey::Setting(SettingKey::AccountRemoved(CLAUDE))
+                    )
+                );
+            }
+
+            #[tokio::test]
+            async fn a_merge_keeps_a_known_re_add_over_an_unknown_one_of_the_same_stamp() {
+                let (_dir, coordinator) = alone();
+                let c = ReAddId::random();
+                coordinator.edit(remove(1, true)).await.unwrap();
+                coordinator.edit(un_remove(1, c)).await.unwrap();
+                let known = coordinator.held().await.unwrap();
+                let mut unknown = known.clone();
+                unknown
+                    .accounts
+                    .providers
+                    .get_mut(&CLAUDE)
+                    .unwrap()
+                    .returned
+                    .get_mut(&who(1))
+                    .unwrap()
+                    .re_add = None;
+
+                for out in [merge(&known, &unknown), merge(&unknown, &known)] {
+                    assert_eq!(returned_of(&out, 1), Some(Some(c)));
+                }
             }
 
             #[tokio::test]
