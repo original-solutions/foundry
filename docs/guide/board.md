@@ -159,7 +159,8 @@ A card in **Need you** shows why under its title, and the buttons that answer it
 
 Everything else that needs a person is a fleet alert. An alert about a terminal or a run joins that card. Any other alert is a card of its own, headed by the project's face, or the machine's name, then `project`, `machine` or `fleet`, with a title, what happened and its buttons:
 
-- **Factory idle**, **Gate could not run** and **Foreign claim** have **Open Settings**, which opens Settings → Factory.
+- **Factory idle** and **Foreign claim** have **Open Settings**, which opens Settings → Factory.
+- **Gate could not run** names the step that failed and when the factory tries again. It has **Open** when the item or its run's card has a terminal.
 - **Machine offline**, **Disk low**, **Update refused**, **Gateway unhealthy**, **Claude Code logged out** and **Skill missing** have **Open Settings**, which opens the machine's page or category in Settings.
 - **Placement waiting**, raised by a task that has waited more than five minutes for a machine, has **Open Machines**.
 - **Setting overwritten** has **Open Settings**.
