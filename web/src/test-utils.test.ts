@@ -10,7 +10,7 @@ describe("fakeDaemon", () => {
     fakeDaemon({});
     expect(await body(await fetch("/api/attention"))).toEqual({ items: [] });
     expect(await body(await fetch("/api/machines/m1/usage", { method: "POST", body: JSON.stringify({ days: 1 }) }))).toEqual({ bucket_seconds: 3600, from: 0, to: 3600, points: [] });
-    expect(await body(await fetch("/api/workspaces/w1/pr"))).toEqual({ branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false });
+    expect(await body(await fetch("/api/workspaces/w1/pr"))).toEqual({ branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false, moved_on: false });
   });
 
   it("answers from the test's route before the default", async () => {

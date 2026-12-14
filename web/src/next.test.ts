@@ -14,7 +14,7 @@ const file = (over: Partial<FileChange> = {}): FileChange => ({
 });
 const changes = (over: Partial<Changes> = {}): Changes => ({ base: "main", commits: [], files: [], ...over });
 const committed = changes({ commits: [{ hash: "abc1234", subject: "docs: say hi" }], files: [file()] });
-const at = (over: Partial<Shipping> = {}): Shipping => ({ branch: "say-hi", pushed: false, unpushed: 0, pr: null, unreachable: false, ...over });
+const at = (over: Partial<Shipping> = {}): Shipping => ({ branch: "say-hi", pushed: false, unpushed: 0, pr: null, unreachable: false, moved_on: false, ...over });
 const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
   number: 12,
   title: "Say hi",

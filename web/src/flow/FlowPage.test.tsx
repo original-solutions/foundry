@@ -669,6 +669,7 @@ const shipping = (): Shipping => ({
   unpushed: 0,
   pr: { number: 5, title: "t", url: "https://github.com/o/r/pull/5", state: "open", draft: false, checks: "none", review: "none" },
   unreachable: false,
+  moved_on: false,
 });
 
 const manualView = (id: string, name: string, state: "idle" | "working" = "idle", extra: Partial<WorkspaceView> = {}): WorkspaceView => ({
