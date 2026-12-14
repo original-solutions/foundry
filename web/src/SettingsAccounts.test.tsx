@@ -103,6 +103,21 @@ describe("SettingsAccounts status lines", () => {
     expect(within(rows()[0]).queryByRole("button", { name: "Sign in on another machine" })).toBeNull();
   });
 
+  it("counts an offline machine with no record as another machine", async () => {
+    await page([account("w4", "a@x.dev"), account("w5", "a@x.dev"), account("mac", "a@x.dev")]);
+    expect(within(rows()[0]).getByRole("button", { name: "Sign in on another machine" })).toBeDefined();
+  });
+
+  it("leaves Sign in on another machine off a row with an at limit sign-in, even with machines that have no record", async () => {
+    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("mac", "a@x.dev")]);
+    expect(within(rows()[0]).queryByRole("button", { name: "Sign in on another machine" })).toBeNull();
+  });
+
+  it.each(["failed", "unknown"] as const)("leaves Sign in on another machine off a row with a %s sign-in", async (status) => {
+    await page([account("w4", "a@x.dev"), account("w5", "a@x.dev", status)]);
+    expect(within(rows()[0]).queryByRole("button", { name: "Sign in on another machine" })).toBeNull();
+  });
+
   it("draws each status message as one text node, as the reference does", async () => {
     await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "ci@x.dev", "signed_out")]);
     const messages = rows().map((row) => within(row).getByTestId("status-line").firstElementChild!);
