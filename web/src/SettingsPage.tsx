@@ -50,7 +50,7 @@ function Entry({ entry, active, machine, integration }: { entry: NavEntry; activ
                 className={`flex items-baseline justify-between gap-2 rounded-md px-2.5 py-1 text-xs ${machine === m.id ? "bg-neutral-800 text-neutral-50" : "text-neutral-400 hover:bg-neutral-900"}`}
               >
                 <span className="min-w-0 truncate">{m.name}</span>
-                {m.chip && <span className={`shrink-0 rounded-full border px-1.5 text-[10px] ${chipTone[m.chip]}`}>{m.chip}</span>}
+                {m.chip && <span className={`shrink-0 rounded-full border px-1.5 text-[10px] leading-[14px] ${chipTone[m.chip]}`}>{m.chip}</span>}
               </Link>
             </li>
           ))}
