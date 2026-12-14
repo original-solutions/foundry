@@ -9,7 +9,7 @@ import { githubRepo } from "../integrations";
 import { CardMenu, StopDialog, useCardActs } from "./CardMenu";
 import { GithubMark, LucideLoader } from "./icons";
 import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
-import { ageText, type FlowCard as Placed, type FlowTerminal } from "./place";
+import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, newestGate } from "./place";
 
 const CHIPS = [
   "text-(--flow-chip-1) bg-(--flow-chip-1-fill)",
@@ -52,18 +52,26 @@ function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, mod
 
 export type RowLook = { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string };
 
+function sessionLook(session: { state: SessionState; since?: number; model?: string; workspace: string }, card: Placed, now: number): RowLook {
+  const age = session.since === undefined ? undefined : ageText(now - session.since);
+  const home = card.workspaces.find((w) => w.workspace.id === session.workspace)?.workspace.name;
+  const name = home !== undefined && gateWorkspace(home) ? "gate" : "claude";
+  if (card.column === "merge" && card.kind === "run" && session.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model: session.model, age };
+  const look = SESSION[session.state];
+  return { dot: look.dot, name, label: look.label, labelLook: look.text, model: session.model, age };
+}
+
 export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowLook {
   if (terminal.kind === "shell") return { dot: "bg-(--flow-dim)", name: "shell", nameLook: "text-(--flow-muted)", label: SHELL[terminal.state], labelLook: "text-(--flow-muted)" };
-  const age = terminal.since === undefined ? undefined : ageText(now - terminal.since);
-  const home = card.workspaces.find((w) => w.workspace.id === terminal.workspace)?.workspace.name;
-  const name = home !== undefined && gateWorkspace(home) ? "gate" : "claude";
-  if (card.column === "merge" && card.kind === "run" && terminal.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model: terminal.model, age };
-  const look = SESSION[terminal.state];
-  return { dot: look.dot, name, label: look.label, labelLook: look.text, model: terminal.model, age };
+  return sessionLook(terminal, card, now);
 }
 
 function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
   return <Row {...rowLook(terminal, card, now)} />;
+}
+
+function EndedRow({ ended, card, now }: { ended: FlowEnded; card: Placed; now: number }) {
+  return <Row {...sessionLook(ended, card, now)} />;
 }
 
 const ACTIVITY: Record<RunActivity, string | null> = {
@@ -169,14 +177,6 @@ function Progress({ card, typical }: { card: Placed; typical: number | undefined
   );
 }
 
-function newestGate(names: string[]): string | undefined {
-  const gates = names.flatMap((name) => {
-    const gate = gateWorkspace(name);
-    return gate ? [{ name, gate: gate.gate }] : [];
-  });
-  return gates.reduce<{ name: string; gate: number } | undefined>((best, g) => (best === undefined || g.gate > best.gate ? g : best), undefined)?.name;
-}
-
 function issueOf(card: Placed, projects: Project[]): { issue: number; url?: string } | undefined {
   if (card.issue !== undefined) return { issue: card.issue, url: card.issueUrl };
   if (card.kind !== "manual") return undefined;
@@ -208,7 +208,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   const chip = project && <span className={`rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
   const alert = card.kind === "alert" ? card.items[0] : undefined;
   if (alert) return <AlertHead item={alert} projectChip={chip} />;
-  const gate = card.kind === "run" ? newestGate(card.workspaces.map((w) => w.workspace.name)) : undefined;
+  const gate = card.kind === "run" ? newestGate(card.workspaces)?.workspace.name : undefined;
   return (
     <div className={`flex items-center leading-[normal] ${peek ? "gap-2" : "gap-1.5"}`}>
       {chip}
@@ -295,11 +295,19 @@ export function FlowCard({
             {need.reason}
           </p>
         )}
-        {card.kind !== "alert" && card.terminals.length > 0 && (
+        {card.kind !== "alert" && (card.terminals.length > 0 || card.ended) && (
           <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">
-            {card.terminals.map((t) => (
-              <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
-            ))}
+            {card.terminals
+              .filter((t) => t.kind === "session")
+              .map((t) => (
+                <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
+              ))}
+            {card.ended && <EndedRow key={card.ended.workspace} ended={card.ended} card={card} now={now} />}
+            {card.terminals
+              .filter((t) => t.kind === "shell")
+              .map((t) => (
+                <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
+              ))}
           </ul>
         )}
         <Activity card={card} now={now} />
