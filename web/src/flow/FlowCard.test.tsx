@@ -682,6 +682,41 @@ describe("flow card shared menu, long-press and keyboard", () => {
     await waitFor(() => expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"]), { timeout: 2000 });
   });
 
+  describe("presses that are not the card's own", () => {
+    const hold = () => new Promise((done) => setTimeout(done, 900));
+    const fromButton = (card: HTMLElement) => screen.queryAllByRole("menu").map((m) => m.getAttribute("aria-labelledby") === button(card).id);
+
+    it("opens only the button's menu when a touch holds the Card actions button", async () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.pointerDown(button(card), { pointerType: "touch", clientX: 10, clientY: 10 });
+      await hold();
+      expect(fromButton(card)).not.toContain(false);
+    });
+
+    it("opens no second menu when a touch holds an item of the open Card actions menu", async () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.keyDown(button(card), { key: "Enter" });
+      fireEvent.pointerDown(screen.getByRole("menuitem", { name: "Stop" }), { pointerType: "touch", clientX: 10, clientY: 10 });
+      await hold();
+      expect(fromButton(card)).toEqual([true]);
+    });
+
+    it("opens no menu when a touch holds the Stop dialog", async () => {
+      const card = show(live(), { machines: [onFleet], wrap: actions });
+      fireEvent.keyDown(button(card), { key: "Enter" });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+      fireEvent.pointerDown(screen.getByRole("dialog", { name: "Stop this run" }), { pointerType: "touch", clientX: 10, clientY: 10 });
+      await hold();
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("leaves a card with no menu as it was, with no touch callout class or menu state", () => {
+      const card = show(placed({ key: "p0#7", kind: "ready", column: "next", issue: 7 }), { machines: [onFleet], wrap: actions });
+      expect(card.className).not.toContain("touch-callout");
+      expect(card.hasAttribute("data-state")).toBe(false);
+    });
+  });
+
   it("opens no menu when a touch press ends before the hold", async () => {
     const card = show(live(), { machines: [onFleet], wrap: actions });
     fireEvent.pointerDown(card, { pointerType: "touch", clientX: 10, clientY: 10 });
