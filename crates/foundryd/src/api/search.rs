@@ -250,7 +250,9 @@ async fn search(
     } else {
         Asked::Text(text)
     };
-    let (groups, mut skipped) = groups(&settings, only, search.searcher.as_ref());
+    let searcher = search.searcher.clone();
+    let (groups, mut skipped) =
+        blocking(move || groups(&settings, only, searcher.as_ref())).await?;
     let mut items = Vec::new();
     for group in groups {
         match &asked {
@@ -596,6 +598,7 @@ mod tests {
         logins: BTreeMap<String, Arc<FakeGh>>,
         apps: BTreeMap<String, Arc<FakeGh>>,
         asked: Mutex<Vec<(String, Vec<String>)>>,
+        threads: Mutex<Vec<std::thread::ThreadId>>,
     }
 
     impl Keys {
@@ -616,6 +619,10 @@ mod tests {
 
     impl Searcher for Keys {
         fn gh(&self, repo: &str, logins: &[String]) -> Option<(String, Arc<dyn Gh>)> {
+            self.threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
             self.asked
                 .lock()
                 .unwrap()
@@ -979,6 +986,25 @@ mod tests {
     fn one_project(held: &mut SharedSettings, id: ProjectId) {
         project(held, id, "softfac", &github("rawphp/softfac"));
         factory(held, id, &["alice"], true);
+    }
+
+    mod runtime {
+        use super::*;
+
+        #[tokio::test]
+        async fn choosing_a_credential_runs_off_the_async_runtime() {
+            let gh = searching(vec![]);
+            let keys = Arc::new(Keys::default().login("alice", &gh));
+            let id = ProjectId::random();
+            let served = Served::new(&keys, |held| one_project(held, id)).await;
+            served.search(json!({"q": "palette"})).await;
+            let threads = keys.threads.lock().unwrap().clone();
+            assert!(!threads.is_empty());
+            assert!(
+                threads.iter().all(|t| *t != std::thread::current().id()),
+                "a credential was chosen on the runtime's thread"
+            );
+        }
     }
 
     mod body {
