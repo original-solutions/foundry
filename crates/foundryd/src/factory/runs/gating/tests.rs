@@ -15150,15 +15150,13 @@ mod review_session {
         mod a_pass_github_does_not_show_yet {
             use super::*;
 
-            #[test]
-            fn a_pass_whose_posted_check_fails_is_saved_and_the_next_pass_on_the_head_marks_the_pr_ready()
-             {
-                let mut flow = Flow::ci();
+            fn refused_round_2(flow: &mut Flow, posted: impl FnOnce(&mut Flow)) {
                 flow.rig.config.limits.gate_retries = 1;
-                assert_eq!(found_round(&mut flow, 1, (1, 0)), sent_back_at(1));
+                assert_eq!(found_round(flow, 1, (1, 0)), sent_back_at(1));
                 flow.again();
-                begin(&mut flow);
+                begin(flow);
                 flow.forges();
+                posted(flow);
                 let head = flow.head.clone();
                 let state = format!("review-gate-state: round 1 head {HEAD} settled 0\n");
                 let step = flow.finishes_exact(
@@ -15182,16 +15180,22 @@ mod review_session {
                     .unwrap_or_else(|| panic!("no could-not-run in {steps:?}"));
                 assert!(saved_at < refused_at, "{steps:?}");
                 assert!(flow.hub.lock().pulls[&12].draft);
+            }
 
-                begin(&mut flow);
+            fn passes_naming(flow: &mut Flow, state: &str) -> GateStep {
+                begin(flow);
                 flow.posts_pass();
-                let state = format!("review-gate-state: round 2 head {head} settled 0\n");
-                let step = flow.finishes_exact(
+                let head = flow.head.clone();
+                flow.finishes_exact(
                     ReviewState::Done,
-                    Some(tail(&head, 0, "done", 3, (0, 0), &state)),
-                );
+                    Some(tail(&head, 0, "done", 3, (0, 0), state)),
+                )
+            }
+
+            #[track_caller]
+            fn ready(flow: &Flow, step: &GateStep) {
                 assert_eq!(
-                    step,
+                    *step,
                     GateStep::Passed { pr: 12 },
                     "{:?}",
                     flow.rig.steps(&flow.run)
@@ -15206,6 +15210,44 @@ mod review_session {
                         .any(|event| format!("{event:?}").contains("review-state-changed"))
                 );
                 assert!(!flow.rig.sim.labels().contains(&"factory:stuck".to_string()));
+            }
+
+            #[test]
+            fn a_pass_whose_posted_check_fails_is_saved_and_the_next_pass_on_the_head_marks_the_pr_ready()
+             {
+                let mut flow = Flow::ci();
+                refused_round_2(&mut flow, |_| {});
+                let state = format!("review-gate-state: round 2 head {} settled 0\n", flow.head);
+                let step = passes_naming(&mut flow, &state);
+                ready(&flow, &step);
+            }
+
+            #[test]
+            fn a_pass_github_contradicts_is_saved_and_a_next_round_naming_the_round_before_it_goes_on()
+             {
+                let mut flow = Flow::ci();
+                refused_round_2(&mut flow, |flow| {
+                    let head = flow.head.clone();
+                    flow.posts_round(BOT, "done", 4, &head);
+                });
+                let state = format!("review-gate-state: round 1 head {HEAD} settled 0\n");
+                let step = passes_naming(&mut flow, &state);
+                ready(&flow, &step);
+            }
+
+            #[test]
+            fn a_round_after_an_unshown_pass_that_names_neither_saved_round_is_stuck() {
+                let mut flow = Flow::ci();
+                refused_round_2(&mut flow, |_| {});
+                let state = format!("review-gate-state: round 7 head {HEAD} settled 0\n");
+                let step = passes_naming(&mut flow, &state);
+                stuck_with(
+                    &flow,
+                    &step,
+                    "review-state-changed",
+                    "review-gate's state on the pull request changed under the run",
+                );
+                assert!(flow.hub.lock().pulls[&12].draft);
             }
         }
 

@@ -334,12 +334,15 @@ fn block_pass(state: &serde_json::Value) -> Result<(), String> {
 }
 
 fn shown_verdict(body: &str) -> Option<(i64, u64, &str)> {
-    body.lines().find_map(|line| {
-        let (_, rest) = line.split_once("score **")?;
-        let (score, rest) = rest.split_once("/5** · round ")?;
-        let (round, status) = rest.split_once(" · ")?;
-        Some((score.parse().ok()?, round.parse().ok()?, status.trim()))
-    })
+    let line = body
+        .strip_prefix(POSTED_MARKER)?
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('>'))?;
+    let (_, rest) = line.split_once("score **")?;
+    let (score, rest) = rest.split_once("/5** · round ")?;
+    let (round, status) = rest.split_once(" · ")?;
+    Some((score.parse().ok()?, round.parse().ok()?, status.trim()))
 }
 
 fn cut_pass(body: &str, state: &serde_json::Value) -> Result<(), String> {
@@ -1486,6 +1489,36 @@ mod tests {
                 let body = cut(Some(&line(5, 10, "done")), &cut_state(10, OTHER));
                 let why = check(&[passed(&body)]).unwrap_err();
                 assert!(why.contains("another head"), "{why}");
+            }
+
+            #[test]
+            fn a_cut_comment_with_no_warning_reads_the_verdict_line_under_its_marker() {
+                let body = format!(
+                    "{POSTED_MARKER}\n{}\n\nNo open findings.\n\n{}",
+                    line(5, 10, "done"),
+                    block(&cut_state(10, GATED))
+                );
+                assert_eq!(check(&[passed(&body)]), Ok(()));
+            }
+
+            #[test]
+            fn a_5_of_5_verdict_quoted_below_the_verdict_lines_place_is_not_read() {
+                let body = format!(
+                    "{POSTED_MARKER}\n> [!WARNING]\n> cut to fit.\n\nOne-way: before deploy, show the safeguards.\n\n- **f1** quotes `{}` from an earlier round\n\n{}",
+                    line(5, 10, "done"),
+                    block(&cut_state(10, GATED))
+                );
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert_eq!(why, "review-gate's cut comment shows no verdict line");
+                let body = cut(
+                    Some(&format!(
+                        "**one-way** · risk **high** · score **5/5** round 10 · done\n\n{}",
+                        line(5, 10, "done")
+                    )),
+                    &cut_state(10, GATED),
+                );
+                let why = check(&[passed(&body)]).unwrap_err();
+                assert_eq!(why, "review-gate's cut comment shows no verdict line");
             }
 
             #[test]
