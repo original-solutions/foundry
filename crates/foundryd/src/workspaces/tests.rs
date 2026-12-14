@@ -5102,6 +5102,15 @@ async fn a_branch_at_its_merged_pull_requests_head_says_so_and_one_moved_on_does
     );
     assert!(at_head.at_head, "{at_head:?}");
 
+    git(&worktree, &["checkout", "-q", "-b", "elsewhere"]);
+    let elsewhere = workspaces.shipping(id).await.unwrap();
+    assert_eq!(elsewhere.pr.as_ref().map(|pr| pr.number), Some(7));
+    assert!(
+        !elsewhere.at_head,
+        "a worktree on another branch at the head is not on the pull request's branch: {elsewhere:?}"
+    );
+
+    git(&worktree, &["checkout", "-q", "at-head"]);
     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "after"]);
     git(&worktree, &["push", "-q", "origin", "HEAD"]);
     let after = workspaces.shipping(id).await.unwrap();
@@ -5114,14 +5123,6 @@ async fn a_branch_at_its_merged_pull_requests_head_says_so_and_one_moved_on_does
     assert!(
         !after.at_head,
         "a branch pushed past its merged pull request is not at its head: {after:?}"
-    );
-
-    git(&worktree, &["checkout", "-q", "-b", "elsewhere", &done]);
-    let elsewhere = workspaces.shipping(id).await.unwrap();
-    assert_eq!(elsewhere.pr.as_ref().map(|pr| pr.number), Some(7));
-    assert!(
-        !elsewhere.at_head,
-        "a worktree on another branch at the head is not on the pull request's branch: {elsewhere:?}"
     );
 }
 

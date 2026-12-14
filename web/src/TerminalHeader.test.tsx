@@ -13,7 +13,7 @@ const dirty: Changes = {
   commits: [],
   files: [{ path: "README.md", from: null, status: "modified", added: 2, removed: 0, uncommitted: true, patch: null }],
 };
-const quiet: Shipping = { branch: "say-hi", pushed: false, unpushed: 0, pr: null, unreachable: false, moved_on: false };
+const quiet: Shipping = { branch: "say-hi", pushed: false, unpushed: 0, pr: null, unreachable: false };
 
 function located() {
   const machines = fleet(

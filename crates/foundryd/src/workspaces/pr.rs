@@ -51,7 +51,9 @@ pub struct Shipping {
     pub pr: Option<PullRequest>,
     /// Whether GitHub was asked and could not answer, so `pr` says nothing.
     pub unreachable: bool,
-    pub moved_on: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub at_head: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -161,12 +163,8 @@ impl Workspaces {
         } else {
             (None, false, false)
         };
-        let moved_on = match &pr {
-            Some(pr) => {
-                self.inner
-                    .moved_on(worktree, &body.branch, &pr.head)
-                    .await?
-            }
+        let at_head = match &pr {
+            Some(pr) => self.inner.at_head(worktree, &body.branch, &pr.head).await?,
             None => false,
         };
         let shipping = Shipping {
@@ -175,7 +173,7 @@ impl Workspaces {
             unpushed,
             pr,
             unreachable,
-            moved_on,
+            at_head,
         };
         Ok((shipping, open_by_name))
     }
@@ -232,7 +230,7 @@ impl super::Inner {
         Ok(listed.lines().map(str::to_owned).collect())
     }
 
-    async fn moved_on(
+    async fn at_head(
         &self,
         worktree: &std::path::Path,
         branch: &str,
@@ -242,7 +240,7 @@ impl super::Inner {
         let on = self
             .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
             .await?;
-        Ok(at.trim() != head || on.trim() != format!("refs/heads/{branch}"))
+        Ok(at.trim() == head && on.trim() == format!("refs/heads/{branch}"))
     }
 
     pub(super) async fn unpushed(

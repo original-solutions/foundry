@@ -96,7 +96,7 @@ describe("workspaceChanges, workspaceCommit and sessionTrail", () => {
 
 describe("workspaceShipping", () => {
   it("posts with no body, so another machine's workspace is carried to its owner, and gives back where the branch stands", async () => {
-    const shipping = { branch: "fix-login", pushed: true, unpushed: 0, pr: null, unreachable: false, moved_on: false };
+    const shipping = { branch: "fix-login", pushed: true, unpushed: 0, pr: null, unreachable: false };
     const sent: { url: string; method?: string; body?: unknown }[] = [];
     vi.stubGlobal(
       "fetch",

@@ -70,7 +70,7 @@ const daemonDefaults: Routes = {
   "/api/machines": () => json(200, { me: "me", machines: [] } satisfies MachineList),
   "/api/machines/:id/usage": () => json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] } satisfies UsageAnswer),
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
-  "/api/workspaces/:id/pr": () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false, moved_on: false } satisfies Shipping),
+  "/api/workspaces/:id/pr": () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping),
 };
 
 function routeFor(routes: Routes, method: string, url: string): Reply | undefined {

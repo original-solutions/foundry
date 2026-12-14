@@ -565,7 +565,7 @@ describe("TerminalPane", () => {
     it("leads with an idle session's next steps, and one types its prompt and presses Enter", async () => {
       vi.useRealTimers();
       const dirty = { base: "main", commits: [], files: [{ path: "a.md", from: null, status: "modified", added: 1, removed: 0, uncommitted: true, patch: null }] };
-      const quiet = { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false, moved_on: false };
+      const quiet = { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false };
       vi.stubGlobal("fetch", vi.fn(async (url: string) => json(200, url === "/api/workspaces/w1/changes" ? dirty : quiet)));
       render(
         <Fleet><QueryClientProvider client={new QueryClient()}>

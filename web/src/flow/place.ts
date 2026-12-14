@@ -256,7 +256,7 @@ function placeOf(card: Draft, prs: FlowInput["prs"]): Column | undefined {
   const states = sessionsOf(card).map((t) => t.state);
   const read = card.kind === "manual" ? prs[card.key] : undefined;
   const open = typeof read === "object" && read.pr?.state === "open" && read.pr.draft === false;
-  const shipped = typeof read === "object" && read.pr?.state === "merged" && read.pushed === true && read.unpushed === 0 && read.moved_on === false;
+  const shipped = typeof read === "object" && read.pr?.state === "merged" && read.pushed === true && read.unpushed === 0 && read.at_head === true;
   if (card.kind === "alert" || card.kind === "ready") return card.kind === "alert" ? "need" : "next";
   if (card.items.length > 0) return "need";
   if (card.kind === "manual") {

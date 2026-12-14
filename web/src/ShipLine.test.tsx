@@ -19,7 +19,7 @@ function answer(...answers: Shipping[]): string[] {
   return urls;
 }
 
-const at = (over: Partial<Shipping> = {}): Shipping => ({ branch: "fix-login", pushed: false, unpushed: 0, pr: null, unreachable: false, moved_on: false, ...over });
+const at = (over: Partial<Shipping> = {}): Shipping => ({ branch: "fix-login", pushed: false, unpushed: 0, pr: null, unreachable: false, ...over });
 const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
   number: 12,
   title: "Fix the login form",
