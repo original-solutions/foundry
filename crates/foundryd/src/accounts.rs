@@ -1013,8 +1013,9 @@ mod tests {
         let stray = rig.accounts().join(stray.to_string());
         std::fs::create_dir_all(stray.join("inside")).unwrap();
         std::fs::write(stray.join("inside").join("file"), "x").unwrap();
+        std::fs::write(stray.join(SIGNING_IN), "").unwrap();
 
-        sweep(&rig.accounts(), rig.me, &rig.store);
+        sweep(&rig.accounts(), &rig.store);
 
         assert!(rig.accounts().join(named.to_string()).is_dir());
         assert!(rig.accounts().join(removed.to_string()).is_dir());
@@ -1024,7 +1025,7 @@ mod tests {
     #[tokio::test]
     async fn the_sweep_of_a_machine_with_no_accounts_folder_does_nothing() {
         let rig = Rig::new();
-        sweep(&rig.accounts(), rig.me, &rig.store);
+        sweep(&rig.accounts(), &rig.store);
         assert!(!rig.accounts().exists());
     }
 
@@ -1081,10 +1082,10 @@ mod tests {
         use crate::coordinator::CoordinatorError;
         use crate::store::Op;
 
-        struct Shut {
-            coordinator: Arc<Coordinator>,
-            open: AtomicBool,
-            tries: AtomicUsize,
+        pub(super) struct Shut {
+            pub(super) coordinator: Arc<Coordinator>,
+            pub(super) open: AtomicBool,
+            pub(super) tries: AtomicUsize,
         }
 
         impl Orders for Shut {
@@ -1147,11 +1148,13 @@ mod tests {
             }
         }
 
-        fn quick() -> Timing {
+        pub(super) fn quick() -> Timing {
             Timing {
                 deadline: Duration::from_secs(60),
                 kept: Duration::from_secs(3600),
                 again: Duration::from_millis(50),
+                settle: Duration::from_secs(60),
+                recheck: Duration::from_millis(100),
             }
         }
 
@@ -1341,7 +1344,11 @@ mod tests {
                 });
             }
 
-            sweep(&rig.accounts(), rig.me, &rig.store);
+            for id in [moved, linked] {
+                std::fs::write(rig.accounts().join(id.to_string()).join(SIGNING_IN), "").unwrap();
+            }
+
+            sweep(&rig.accounts(), &rig.store);
 
             assert!(rig.accounts().join(moved.to_string()).is_dir());
             assert!(rig.accounts().join(linked.to_string()).is_dir());
@@ -1407,6 +1414,337 @@ mod tests {
             assert_eq!(rig.order(), vec![identity("a@example.com")]);
             let records = rig.records();
             assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+        }
+    }
+
+    mod sign_in_round_two {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use foundry_proto::factory::AtLimit;
+        use foundry_proto::ids::SessionId;
+
+        use super::sign_in_hardening::{Shut, quick};
+        use super::*;
+        use crate::coordinator::CoordinatorError;
+
+        struct Older {
+            tries: AtomicUsize,
+        }
+
+        impl Orders for Older {
+            fn edit(&self, _: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    self.tries.fetch_add(1, Ordering::SeqCst);
+                    Err(CoordinatorError::Older {
+                        acting: MachineId::random(),
+                        speaks: 1,
+                    })
+                })
+            }
+        }
+
+        fn mark(folder: &Path) {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join(SIGNING_IN), "").unwrap();
+        }
+
+        fn shut(rig: &Rig) -> Arc<Shut> {
+            Arc::new(Shut {
+                coordinator: rig.coordinator.clone(),
+                open: AtomicBool::new(false),
+                tries: AtomicUsize::new(0),
+            })
+        }
+
+        async fn listed_then_removed(rig: &Rig, email: &str) {
+            for edit in [
+                Edit::AppendAccount {
+                    provider: Provider::Claude,
+                    identity: identity(email),
+                },
+                Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity(email),
+                    removed: true,
+                },
+            ] {
+                rig.coordinator.edit(edit).await.unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_folder_is_marked_while_the_login_runs_and_unmarked_once_its_record_is_written()
+         {
+            let rig = Rig::new();
+            let (id, _) = rig.sign_ins.start().await.unwrap();
+            let dir = rig.accounts().join(id.to_string());
+            assert!(dir.join(SIGNING_IN).is_file());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let outcome = rig.ended(id).await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert!(dir.is_dir());
+            assert!(!dir.join(SIGNING_IN).exists());
+        }
+
+        #[tokio::test]
+        async fn the_sweep_keeps_every_folder_no_sign_in_marked_even_with_no_records() {
+            let rig = Rig::new();
+            let (first, second) = (AccountId::random(), AccountId::random());
+            for id in [first, second] {
+                let folder = rig.accounts().join(id.to_string());
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join(".credentials.json"), "kept").unwrap();
+            }
+            assert!(rig.records().is_empty());
+
+            sweep(&rig.accounts(), &rig.store);
+
+            for id in [first, second] {
+                let folder = rig.accounts().join(id.to_string());
+                assert_eq!(
+                    std::fs::read_to_string(folder.join(".credentials.json")).unwrap(),
+                    "kept"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn the_sweep_keeps_a_marked_folder_a_record_of_another_machine_names() {
+            let rig = Rig::new();
+            let (other, id) = (MachineId::random(), AccountId::random());
+            let record = AccountRecord {
+                owner: other,
+                ..rig.kept(id, "a@example.com", false)
+            };
+            mark(&PathBuf::from(&record.directory));
+            rig.store
+                .lock()
+                .unwrap()
+                .write_own_factory(other, FactoryBody::Account(record))
+                .unwrap();
+
+            sweep(&rig.accounts(), &rig.store);
+
+            assert!(rig.accounts().join(id.to_string()).is_dir());
+        }
+
+        #[tokio::test]
+        async fn the_sweep_keeps_every_marked_folder_when_the_records_cannot_be_read() {
+            let rig = Rig::new();
+            let (first, second) = (AccountId::random(), AccountId::random());
+            for id in [first, second] {
+                mark(&rig.accounts().join(id.to_string()));
+            }
+            rusqlite::Connection::open(rig.data.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch("ALTER TABLE factory_records RENAME TO factory_records_gone")
+                .unwrap();
+            assert!(rig.store.lock().unwrap().accounts().is_err());
+
+            sweep(&rig.accounts(), &rig.store);
+
+            for id in [first, second] {
+                assert!(rig.accounts().join(id.to_string()).is_dir());
+            }
+        }
+
+        #[tokio::test]
+        async fn an_order_edit_refused_for_good_is_not_tried_again_and_the_sign_in_ends_signed_in()
+        {
+            let mut rig = Rig::new();
+            let older = Arc::new(Older {
+                tries: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = older.clone();
+            rig.rebuilt(orders, quick());
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert_eq!(rig.records().len(), 1);
+            tokio::time::sleep(quick().again * 6).await;
+            assert_eq!(older.tries.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_whose_order_edits_never_land_ends_signed_in_once_it_has_waited_to_settle()
+         {
+            let mut rig = Rig::new();
+            let shut = shut(&rig);
+            let orders: Arc<dyn Orders> = shut.clone();
+            rig.rebuilt(
+                orders,
+                Timing {
+                    settle: Duration::from_millis(400),
+                    ..quick()
+                },
+            );
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert!(shut.tries.load(Ordering::SeqCst) >= 2);
+            assert_eq!(rig.records().len(), 1);
+            assert!(rig.order().is_empty());
+        }
+
+        #[tokio::test]
+        async fn the_order_keeper_lists_each_live_account_of_this_machine_once_the_link_opens() {
+            let mut rig = Rig::new();
+            let (missing, held_removed, removed, elsewhere) = (
+                AccountId::random(),
+                AccountId::random(),
+                AccountId::random(),
+                AccountId::random(),
+            );
+            listed_then_removed(&rig, "b@example.com").await;
+            rig.write(rig.kept(held_removed, "b@example.com", false));
+            rig.write(rig.kept(missing, "a@example.com", false));
+            rig.write(rig.kept(removed, "c@example.com", true));
+            let other = MachineId::random();
+            rig.store
+                .lock()
+                .unwrap()
+                .write_own_factory(
+                    other,
+                    FactoryBody::Account(AccountRecord {
+                        owner: other,
+                        ..rig.kept(elsewhere, "d@example.com", false)
+                    }),
+                )
+                .unwrap();
+            let shut = shut(&rig);
+            let orders: Arc<dyn Orders> = shut.clone();
+            rig.rebuilt(orders, quick());
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper tries the link", || {
+                shut.tries.load(Ordering::SeqCst) >= 2
+            })
+            .await;
+            assert_eq!(rig.order(), vec![identity("b@example.com")]);
+            assert_eq!(rig.removed(), vec![identity("b@example.com")]);
+
+            shut.open.store(true, Ordering::SeqCst);
+            until("the keeper lists both live accounts", || {
+                rig.removed().is_empty() && rig.order().len() == 2
+            })
+            .await;
+            keeper.abort();
+
+            assert_eq!(
+                rig.order(),
+                vec![identity("b@example.com"), identity("a@example.com")]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_re_added_identity_whose_record_names_a_moved_home_takes_the_login_into_the_folder_here()
+         {
+            let rig = Rig::new();
+            let old = AccountId::random();
+            let stale = PathBuf::from("/elsewhere/home/accounts").join(old.to_string());
+            let kept = AccountRecord {
+                directory: stale.display().to_string(),
+                ..rig.kept(old, "a@example.com", true)
+            };
+            let folder = rig.accounts().join(old.to_string());
+            std::fs::write(folder.join("transcript"), "kept").unwrap();
+            rig.write(kept);
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert!(!rig.accounts().join(new.to_string()).exists());
+            assert!(!Path::new("/elsewhere").exists());
+            assert_eq!(
+                std::fs::read_to_string(folder.join("status.json")).unwrap(),
+                signed_in("a@example.com")
+            );
+            assert_eq!(
+                std::fs::read_to_string(folder.join("transcript")).unwrap(),
+                "kept"
+            );
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(records[0].directory, folder.display().to_string());
+            assert!(!records[0].removed);
+        }
+
+        #[tokio::test]
+        async fn a_re_add_whose_kept_folder_cannot_take_the_login_fails_and_the_account_stays_removed()
+         {
+            let rig = Rig::new();
+            let old = AccountId::random();
+            let kept = rig.kept(old, "a@example.com", true);
+            let folder = PathBuf::from(&kept.directory);
+            std::fs::remove_dir(&folder).unwrap();
+            std::fs::write(&folder, "not a folder").unwrap();
+            rig.write(kept);
+            listed_then_removed(&rig, "a@example.com").await;
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(
+                outcome,
+                Outcome::Failed {
+                    reason: LoggedOut::Unchecked.said().into()
+                }
+            );
+            assert!(!rig.accounts().join(new.to_string()).exists());
+            assert_eq!(std::fs::read_to_string(&folder).unwrap(), "not a folder");
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(records[0].removed);
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+        }
+
+        #[tokio::test]
+        async fn a_re_add_whose_kept_folder_is_gone_puts_the_login_back_in_a_private_folder_in_its_place()
+         {
+            let rig = Rig::new();
+            let old = AccountId::random();
+            let kept = rig.kept(old, "a@example.com", true);
+            let folder = PathBuf::from(&kept.directory);
+            std::fs::remove_dir(&folder).unwrap();
+            rig.write(kept);
+
+            let (new, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert!(!rig.accounts().join(new.to_string()).exists());
+            assert_eq!(
+                std::fs::read_to_string(folder.join("status.json")).unwrap(),
+                signed_in("a@example.com")
+            );
+            let mode = std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+            assert!(!folder.join(SIGNING_IN).exists());
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(records[0].directory, folder.display().to_string());
+            assert!(!records[0].removed);
+        }
+
+        #[tokio::test]
+        async fn a_re_added_identity_at_its_limit_stays_at_its_limit() {
+            let rig = Rig::new();
+            let old = AccountId::random();
+            let limit = AtLimit {
+                session: SessionId::random(),
+                name: "session".into(),
+            };
+            rig.write(AccountRecord {
+                status: AccountStatus::AtLimit,
+                at_limit: Some(limit.clone()),
+                ..rig.kept(old, "a@example.com", true)
+            });
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(records[0].status, AccountStatus::AtLimit);
+            assert_eq!(records[0].at_limit, Some(limit));
             assert!(!records[0].removed);
         }
     }
