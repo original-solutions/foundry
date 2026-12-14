@@ -1,4 +1,5 @@
-import type { AccountRecord, AccountSettings, SessionDefaults } from "./generated/wire";
+import { post, refused } from "./api";
+import type { AccountRecord, AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 
 export interface SignIn {
@@ -56,3 +57,53 @@ export function sessionDefaults(settings: AccountSettings | undefined): SessionD
 }
 
 export const providerLabel = (provider: string) => (provider === "claude" ? "Claude" : provider);
+
+export const MODELS = ["opus", "sonnet", "haiku"];
+
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+export type AccountAction = "disable" | "enable" | "remove";
+
+export function fullOrder(settings: AccountSettings | undefined, shown: IdentityKey[]): IdentityKey[] {
+  const order = settings?.providers?.claude?.order ?? [];
+  return [...order, ...shown.filter((key) => !order.includes(key))];
+}
+
+export function moved(order: IdentityKey[], from: IdentityKey, to: IdentityKey): IdentityKey[] | undefined {
+  const at = order.indexOf(to);
+  if (from === to || at === -1 || !order.includes(from)) return undefined;
+  const next = order.filter((key) => key !== from);
+  next.splice(at, 0, from);
+  return next;
+}
+
+export function withOrder(settings: AccountSettings | undefined, order: IdentityKey[]): AccountSettings {
+  const claude = settings?.providers?.claude ?? {};
+  return { ...settings, providers: { ...settings?.providers, claude: { ...claude, order } } };
+}
+
+export function withAction(settings: AccountSettings | undefined, action: AccountAction, identity: IdentityKey): AccountSettings {
+  const claude = settings?.providers?.claude ?? {};
+  const disabled = (claude.disabled ?? []).filter((key) => key !== identity);
+  const removed = claude.removed ?? [];
+  const next =
+    action === "disable"
+      ? { ...claude, disabled: [...disabled, identity] }
+      : action === "enable"
+        ? { ...claude, disabled }
+        : { ...claude, disabled, removed: removed.includes(identity) ? removed : [...removed, identity] };
+  return { ...settings, providers: { ...settings?.providers, claude: next } };
+}
+
+export const withDefaults = (settings: AccountSettings | undefined, defaults: SessionDefaults): AccountSettings => ({ ...settings, defaults });
+
+async function send(path: string, body: unknown): Promise<void> {
+  const { status, json } = await post(path, body);
+  if (status < 200 || status >= 300) throw refused(status, json);
+}
+
+export const saveOrder = (order: IdentityKey[]) => send("/api/accounts/order", { provider: "claude", order });
+
+export const sendAction = (action: AccountAction, identity: IdentityKey) => send(`/api/accounts/${action}`, { provider: "claude", identity });
+
+export const saveDefaults = (defaults: SessionDefaults) => send("/api/accounts/defaults", defaults);
