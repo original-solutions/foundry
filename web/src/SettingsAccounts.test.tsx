@@ -103,6 +103,12 @@ describe("SettingsAccounts status lines", () => {
     expect(within(rows()[0]).queryByRole("button", { name: "Sign in on another machine" })).toBeNull();
   });
 
+  it("draws each status message as one text node, as the reference does", async () => {
+    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "ci@x.dev", "signed_out")]);
+    const messages = rows().map((row) => within(row).getByTestId("status-line").firstElementChild!);
+    expect(messages.map((message) => message.childNodes.length)).toEqual([1, 1]);
+  });
+
   it("adds no status line while every sign-in is ready", async () => {
     await page([account("w4", "a@x.dev")]);
     expect(within(rows()[0]).queryByTestId("status-line")).toBeNull();

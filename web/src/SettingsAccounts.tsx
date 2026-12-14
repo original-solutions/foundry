@@ -113,9 +113,7 @@ function StatusLine({ identity, records }: { identity: Identity; records: AnyRec
     const name = atLimit.record.at_limit?.name ?? "";
     return (
       <div data-testid="status-line" className="flex items-center gap-1 text-(--set-warn)">
-        <span className="text-[11px] whitespace-nowrap">
-          Hit its usage limit on {atLimit.name} during session {name}. Starts on {atLimit.name} stop until a model turn completes.
-        </span>
+        <span className="text-[11px] whitespace-nowrap">{`Hit its usage limit on ${atLimit.name} during session ${name}. Starts on ${atLimit.name} stop until a model turn completes.`}</span>
         {terminal ? (
           <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} className={link}>
             Try again
@@ -129,7 +127,7 @@ function StatusLine({ identity, records }: { identity: Identity; records: AnyRec
   if (signedOut) {
     return (
       <div data-testid="status-line" className="flex items-center gap-1 text-(--set-err)">
-        <span className="text-[11px] whitespace-nowrap">Signed out on {signedOut.name}.</span>
+        <span className="text-[11px] whitespace-nowrap">{`Signed out on ${signedOut.name}.`}</span>
         <button type="button" className={link}>
           Sign in again
         </button>
