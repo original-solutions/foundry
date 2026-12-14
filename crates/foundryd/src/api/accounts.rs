@@ -10,7 +10,7 @@ use foundry_proto::settings::{Edit, SessionDefaults};
 use serde::Deserialize;
 
 use super::{ApiError, Body, edit_status};
-use crate::coordinator::Coordinator;
+use crate::coordinator::{Coordinator, CoordinatorError};
 
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -49,6 +49,16 @@ fn known(provider: Provider) -> Result<Provider, ApiError> {
         return Err(bad("no provider this build knows is named".to_owned()));
     }
     Ok(provider)
+}
+
+fn still_disabled(identity: &IdentityKey, e: CoordinatorError) -> ApiError {
+    ApiError::MayHaveRun(
+        edit_status(&e),
+        format!(
+            "{} is removed but still disabled: {e}; send remove again",
+            identity.as_str()
+        ),
+    )
 }
 
 fn done() -> Response {
@@ -125,12 +135,14 @@ async fn remove(
         })
         .await?;
     accounts
-        .send(Edit::DisableAccount {
+        .coordinator
+        .edit(Edit::DisableAccount {
             provider,
-            identity: wanted.identity,
+            identity: wanted.identity.clone(),
             disabled: false,
         })
-        .await?;
+        .await
+        .map_err(|e| still_disabled(&wanted.identity, e))?;
     Ok(done())
 }
 
@@ -621,7 +633,6 @@ mod tests {
         use axum::body::to_bytes;
 
         use super::*;
-        use crate::coordinator::CoordinatorError;
 
         #[tokio::test]
         async fn a_failed_disabled_edit_after_remove_says_the_identity_is_removed_and_may_have_run()
