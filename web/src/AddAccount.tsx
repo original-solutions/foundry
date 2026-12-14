@@ -12,8 +12,8 @@ export interface AddAccountOpen {
 }
 
 const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
-const scrim = "absolute inset-0 z-50 bg-[#00000070] [:root[data-theme=light]_&]:bg-[#0E0F1129]";
-const shadow = "shadow-[0_16px_48px_#00000099] [:root[data-theme=light]_&]:shadow-[0_16px_48px_#0E0F1126]";
+const scrim = "absolute inset-0 z-50 bg-(--set-scrim)";
+const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
 const card = `absolute top-[max(16px,calc(50vh-220px))] left-1/2 z-50 flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 const buttonText = "text-[12px] font-semibold whitespace-nowrap";
 const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
@@ -157,11 +157,11 @@ function Signing({ running, name, here }: { running: Running; name: string; here
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    refetchInterval: (query) => (query.state.status === "error" || settled(query.state.data) ? false : 1000),
+    refetchInterval: (query) => (settled(query.state.data) || (query.state.status === "error" && ended) ? false : 1000),
   });
   const shown = outcome.data && outcomeShown(outcome.data, name);
   if (shown) return shown;
-  if (outcome.error) return <Result testId="sign-in-failed-modal" ok={false}>{outcome.error.message}</Result>;
+  if (outcome.error && ended) return <Result testId="sign-in-failed-modal" ok={false}>{outcome.error.message}</Result>;
   const ending = () => {
     setEnded(true);
     void outcome.refetch();
