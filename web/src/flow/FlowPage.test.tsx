@@ -1767,19 +1767,26 @@ describe("flow board on a phone", () => {
       expect(picked()).toEqual(["issue 11"]);
     });
 
-    it("ignores J, K and Space while the Blocked view is open on a phone", async () => {
+    it("ignores J, K, Space and Enter while the Blocked view is open on a phone", async () => {
       phone();
-      await showFlow(fleet({ factory: board }));
-      for (let i = 0; i < 3; i++) press("j");
-      expect(picked()).toEqual(["one"]);
+      const studio = machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] });
+      const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")];
+      const { router } = await showFlow(fleet({ factory: board, records }, { machines: [studio] }));
+      fireEvent.click(await screen.findByRole("article", { name: "first" }));
+      press(" ");
+      expect(picked()).toEqual(["first"]);
+      expect(peeked()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
       expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
       press("k");
       press("j");
       press(" ");
+      press("Enter");
+      await new Promise((r) => setTimeout(r, 20));
+      expect(router.state.location.pathname).toBe("/");
       expect(peeked()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
-      expect(picked()).toEqual(["one"]);
+      expect(picked()).toEqual(["first"]);
       expect(peeked()).toBeNull();
     });
 
