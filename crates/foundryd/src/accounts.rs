@@ -3054,4 +3054,105 @@ mod tests {
             still_removed(&rig, old);
         }
     }
+
+    mod re_add_after_the_local_copy {
+        use super::re_add_off_the_lock::{removed_here, still_removed, unchecked};
+        use super::sign_in_hardening::quick;
+        use super::sign_in_round_two::listed_then_removed;
+        use super::*;
+        use crate::coordinator::CoordinatorError;
+
+        struct HeldBack {
+            coordinator: Arc<Coordinator>,
+            held: Mutex<Option<Edit>>,
+        }
+
+        impl Orders for HeldBack {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
+                        *lock(&self.held) = Some(edit);
+                        return Ok(());
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        fn held_back(rig: &mut Rig, timing: Timing) -> Arc<HeldBack> {
+            let held = Arc::new(HeldBack {
+                coordinator: rig.coordinator.clone(),
+                held: Mutex::new(None),
+            });
+            let orders: Arc<dyn Orders> = held.clone();
+            rig.rebuilt(orders, timing);
+            held
+        }
+
+        #[tokio::test]
+        async fn a_re_add_writes_its_live_record_only_once_the_local_copy_has_left_the_removed_set()
+        {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let held = held_back(&mut rig, quick());
+            rig.answer(&signed_in("a@example.com"));
+            rig.go();
+            let (new, _) = rig.sign_ins.start().await.unwrap();
+            until("the un-remove is answered", || lock(&held.held).is_some()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            assert_eq!(rig.sign_ins.outcome(new), Some(Outcome::Pending));
+            assert!(rig.records().iter().all(|record| record.removed));
+
+            let edit = lock(&held.held).take().unwrap();
+            rig.coordinator.edit(edit).await.unwrap();
+
+            assert!(matches!(rig.ended(new).await, Outcome::SignedIn { .. }));
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(records[0].id, old);
+            assert!(!records[0].removed);
+        }
+
+        #[tokio::test]
+        async fn a_re_add_whose_local_copy_never_leaves_the_removed_set_puts_it_back() {
+            let mut rig = Rig::new();
+            let old = removed_here(&rig, "a@example.com").await;
+            let timing = Timing {
+                settle: Duration::from_millis(300),
+                ..quick()
+            };
+            held_back(&mut rig, timing);
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert_eq!(outcome, unchecked());
+            still_removed(&rig, old);
+        }
+
+        #[tokio::test]
+        async fn a_re_added_default_login_is_an_account_folder_and_no_longer_the_default_login() {
+            let rig = Rig::new();
+            let old = AccountId::random();
+            let kept = AccountRecord {
+                directory: rig.data.path().join("dot-claude").display().to_string(),
+                default_login: true,
+                ..rig.kept(old, "a@example.com", true)
+            };
+            rig.write(kept);
+            listed_then_removed(&rig, "a@example.com").await;
+
+            let (_, outcome) = rig.signed_in_as("a@example.com").await;
+
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            let records = rig.records();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert!(!records[0].removed);
+            assert!(!records[0].default_login);
+            assert_eq!(
+                records[0].directory,
+                rig.accounts().join("dot-claude").display().to_string()
+            );
+        }
+    }
 }

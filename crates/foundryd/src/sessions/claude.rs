@@ -803,6 +803,11 @@ impl Login {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn default_dir(&self) -> Option<PathBuf> {
+        self.held.get().and_then(|held| held.default_dir.clone())
+    }
+
     pub fn logged_out(&self) -> Option<LoggedOut> {
         self.last.lock().unwrap_or_else(PoisonError::into_inner).1
     }
@@ -3056,23 +3061,27 @@ mod account_checks {
     }
 
     #[tokio::test]
-    async fn a_default_location_signed_in_as_another_identity_publishes_it_and_signs_out_the_old() {
+    async fn a_default_location_signed_in_as_another_identity_publishes_it_in_place_of_the_old() {
         let rig = Rig::new(None);
         rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
         rig.login.round().await;
         let old = rig.records().pop().unwrap();
+        rig.answer(&rig.default_location(), None);
+        rig.login.round().await;
+        let before = rig.version();
 
         rig.answer(&rig.default_location(), Some(&signed_in("b@example.com")));
         rig.login.round().await;
 
-        assert_eq!(rig.record(old.id).status, AccountStatus::SignedOut);
-        let new = rig
-            .records()
-            .into_iter()
-            .find(|record| record.identity == identity("b@example.com"))
-            .unwrap();
+        let records = rig.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        let new = &records[0];
+        assert_eq!(new.id, old.id);
+        assert_eq!(new.identity, identity("b@example.com"));
+        assert_eq!(new.email, "b@example.com");
         assert!(new.default_login);
         assert_eq!(new.status, AccountStatus::Ready);
+        assert!(rig.version() > before);
     }
 
     #[tokio::test]
@@ -3172,17 +3181,195 @@ mod account_checks {
         task.abort();
     }
 
-    #[tokio::test]
-    async fn a_record_re_added_while_the_removed_set_still_names_it_is_not_marked_again() {
-        let rig = Rig::new(Some("http://gateway"));
-        rig.removed_set(&["a@example.com"]);
-        rig.login.removals().await;
-        let record = rig.account("a@example.com", AccountStatus::Ready);
-        rig.write(&record);
+    mod review_round_one {
+        use foundry_proto::factory::FactoryRecord;
 
-        rig.other_setting_changed();
-        rig.login.removals().await;
+        use super::*;
 
-        assert!(!rig.record(record.id).removed);
+        fn fresh(rig: &Rig) -> Login {
+            let login = Login::new(rig.login.claude.clone(), Some("http://gateway".into()));
+            login.hold(rig.me, rig.store.clone(), Some(rig.default_location()));
+            login
+        }
+
+        fn live_defaults(rig: &Rig) -> Vec<AccountRecord> {
+            rig.records()
+                .into_iter()
+                .filter(|record| record.default_login && !record.removed)
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_default_login_record_whose_folder_is_not_the_default_location_is_checked_in_its_own_folder()
+         {
+            let rig = Rig::new(None);
+            rig.answer(&rig.default_location(), Some(&signed_in("b@example.com")));
+            let mut moved = rig.account("a@example.com", AccountStatus::SignedOut);
+            moved.default_login = true;
+            rig.answer(
+                Path::new(&moved.directory),
+                Some(&signed_in("a@example.com")),
+            );
+            rig.write(&moved);
+
+            rig.login.round().await;
+
+            assert_eq!(rig.record(moved.id).status, AccountStatus::Ready);
+            assert!(
+                rig.asked().contains(&format!("start {}", moved.directory)),
+                "{:?}",
+                rig.asked()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_live_record_the_removed_set_names_is_marked_by_a_running_check_as_by_one_just_started()
+         {
+            let rig = Rig::new(Some("http://gateway"));
+            rig.removed_set(&["a@example.com"]);
+            rig.login.removals().await;
+            let running = rig.account("a@example.com", AccountStatus::Ready);
+            rig.write(&running);
+
+            rig.other_setting_changed();
+            rig.login.removals().await;
+
+            assert!(rig.record(running.id).removed);
+
+            let restarted = rig.account("a@example.com", AccountStatus::Ready);
+            rig.write(&restarted);
+            fresh(&rig).removals().await;
+
+            assert!(rig.record(restarted.id).removed);
+        }
+
+        #[tokio::test]
+        async fn a_removal_that_lands_with_a_re_add_in_one_settings_change_still_marks_the_record()
+        {
+            let rig = Rig::new(Some("http://gateway"));
+            rig.removed_set(&["a@example.com"]);
+            rig.login.removals().await;
+            let record = rig.account("a@example.com", AccountStatus::Ready);
+            rig.write(&record);
+            rig.removed_set(&[]);
+            rig.removed_set(&["a@example.com"]);
+
+            rig.login.removals().await;
+
+            assert!(rig.record(record.id).removed);
+        }
+
+        #[tokio::test]
+        async fn another_machines_records_are_neither_checked_nor_marked() {
+            let rig = Rig::new(Some("http://gateway"));
+            let other = MachineId::random();
+            let theirs = AccountRecord {
+                owner: other,
+                ..rig.account("a@example.com", AccountStatus::Ready)
+            };
+            rig.store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: other,
+                        version: 1,
+                        body: FactoryBody::Account(theirs.clone()),
+                    },
+                    other,
+                )
+                .unwrap();
+            rig.removed_set(&["a@example.com"]);
+
+            rig.login.round().await;
+            rig.login.removals().await;
+            fresh(&rig).removals().await;
+
+            assert!(rig.asked().is_empty(), "{:?}", rig.asked());
+            assert_eq!(rig.record(theirs.id), theirs);
+            assert_eq!(
+                rig.store
+                    .lock()
+                    .unwrap()
+                    .highest_factory_version(other)
+                    .unwrap(),
+                Some(1)
+            );
+        }
+
+        #[tokio::test]
+        async fn the_default_location_signed_in_as_one_identity_after_another_keeps_one_default_login()
+         {
+            let rig = Rig::new(None);
+            for email in ["a@example.com", "b@example.com", "c@example.com"] {
+                rig.answer(&rig.default_location(), Some(&signed_in(email)));
+                rig.login.round().await;
+                rig.login.round().await;
+
+                let defaults = live_defaults(&rig);
+                assert_eq!(defaults.len(), 1, "{defaults:?}");
+                assert_eq!(defaults[0].identity, identity(email));
+                assert_eq!(defaults[0].email, email);
+                assert_eq!(defaults[0].status, AccountStatus::Ready);
+                assert_eq!(
+                    defaults[0].directory,
+                    rig.default_location().display().to_string()
+                );
+            }
+            assert_eq!(rig.records().len(), 1, "{:?}", rig.records());
+        }
+
+        #[tokio::test]
+        async fn the_default_location_signed_in_as_an_identity_held_elsewhere_signs_its_record_out_and_adds_none()
+         {
+            let rig = Rig::new(None);
+            rig.answer(&rig.default_location(), Some(&signed_in("a@example.com")));
+            rig.login.round().await;
+            let default = live_defaults(&rig).pop().unwrap();
+            let held = rig.account("b@example.com", AccountStatus::Ready);
+            rig.answer(
+                Path::new(&held.directory),
+                Some(&signed_in("b@example.com")),
+            );
+            rig.write(&held);
+
+            rig.answer(&rig.default_location(), Some(&signed_in("b@example.com")));
+            rig.login.round().await;
+
+            assert_eq!(rig.records().len(), 2, "{:?}", rig.records());
+            let after = rig.record(default.id);
+            assert_eq!(after.identity, identity("a@example.com"));
+            assert_eq!(after.status, AccountStatus::SignedOut);
+        }
+
+        #[tokio::test]
+        async fn a_record_going_at_limit_while_its_check_runs_stays_at_limit() {
+            let rig = Rig::new(Some("http://gateway"));
+            let record = rig.account("a@example.com", AccountStatus::Ready);
+            rig.answer(
+                Path::new(&record.directory),
+                Some(&signed_in("b@example.com")),
+            );
+            rig.write(&record);
+            let at_limit = AccountRecord {
+                status: AccountStatus::AtLimit,
+                at_limit: Some(AtLimit {
+                    session: SessionId::random(),
+                    name: "work".into(),
+                }),
+                ..record.clone()
+            };
+
+            let round = rig.login.round();
+            let hit = async {
+                until("the check to start", || !rig.asked().is_empty()).await;
+                rig.write(&at_limit);
+                rig.version()
+            };
+            let ((), written) = tokio::join!(round, hit);
+
+            assert_eq!(rig.record(record.id), at_limit);
+            assert_eq!(rig.version(), written);
+        }
     }
 }
