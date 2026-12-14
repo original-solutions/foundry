@@ -402,6 +402,38 @@ describe("SettingsAccounts one edit at a time", () => {
     expect(daemon.calls).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Effort medium" })).toBeDefined();
   });
+
+  it("sends a second edit once the first is accepted, and keeps the accepted one when the second is refused", async () => {
+    const calls = mockFetch(done(), json(409, { error: "the coordinator is busy" }));
+    await page(three);
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(within(rows()[1]).getByRole("button", { name: "Disable" }).hasAttribute("disabled")).toBe(false));
+    expect(calls).toHaveLength(1);
+    fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toEqual({ url: "/api/accounts/order", method: "POST", body: { provider: "claude", order: ["org/c@x.dev", "org/b@x.dev", "org/a@x.dev"] } });
+    expect((await screen.findByRole("alert")).textContent).toBe("the coordinator is busy");
+    expect(listed("Claude accounts")).toEqual(["b@x.dev", "c@x.dev"]);
+    expect(listed("Disabled accounts")).toEqual(["a@x.dev"]);
+  });
+
+  it("disables every edit control and dims the row buttons while an edit is unanswered, and enables them once it is answered", async () => {
+    const first = later();
+    fakeDaemon({}, first.response);
+    await page([...three, account("w4", "old@x.dev")], { shared: { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } } });
+    const controls = () => [
+      ...screen.getAllByRole("button", { name: /^(Disable|Enable|Remove)$/ }),
+      ...screen.getAllByLabelText("Drag to reorder"),
+      ...screen.getAllByRole("button", { name: /^(Provider|Model|Effort) / }),
+    ];
+    expect(controls()).toHaveLength(14);
+    expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]);
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(controls().filter((c) => !c.hasAttribute("disabled"))).toEqual([]));
+    for (const button of screen.getAllByRole("button", { name: /^(Disable|Enable|Remove)$/ })) expect(button.classList.contains("disabled:opacity-50")).toBe(true);
+    first.answer(done());
+    await waitFor(() => expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]));
+  });
 });
 
 describe("SettingsAccounts settings moving on", () => {
@@ -439,7 +471,6 @@ describe("SettingsAccounts settings moving on", () => {
 
 describe("SettingsAccounts Remove", () => {
   const done = () => new Response(null, { status: 200 });
-  const may = "org/old@x.dev is removed, but taking it out of the disabled accounts may not have happened: the coordinator did not answer; send remove again";
   const shared = { accounts: { providers: { claude: { order: ["org/a@x.dev", "org/old@x.dev"], disabled: ["org/old@x.dev"] } } } };
   const two = [account("w4", "a@x.dev"), account("w4", "old@x.dev")];
 
@@ -448,8 +479,7 @@ describe("SettingsAccounts Remove", () => {
     await page(two, { shared });
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Remove a@x.dev?" });
-    expect(dialog.textContent).toContain("Its directories stay, with their sign-in and transcripts, and running sessions are untouched.");
-    expect(dialog.textContent).toContain("Signing in to it again brings it back.");
+    expect(within(dialog).getByText(/^Foundry stops using it/).textContent).toBe("Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched.");
     expect(calls).toEqual([]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -457,36 +487,15 @@ describe("SettingsAccounts Remove", () => {
     expect(listed("Claude accounts")).toEqual(["a@x.dev"]);
   });
 
-  it("offers to send remove again from a refused Remove's line, even once the identity has left both lists", async () => {
-    const calls = mockFetch(json(503, { error: may }), done());
+  it("shows a refused Remove's error with nothing to send again", async () => {
+    mockFetch(json(503, { error: "the coordinator did not answer" }));
     await page(two, { shared });
     fireEvent.click(within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("button", { name: "Remove" }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(may);
-    fireEvent.click(within(alert).getByRole("button", { name: "Send remove again" }));
-    await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[1]).toEqual({ url: "/api/accounts/remove", method: "POST", body: { provider: "claude", identity: "org/old@x.dev" } });
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  });
-
-  it("keeps Send remove again after the settings push the identity as removed", async () => {
-    const calls = mockFetch(json(503, { error: may }), done());
-    let push: (next: Partial<SharedSettings>) => void = () => {};
-    function Live() {
-      const [extra, setExtra] = useState<Partial<SharedSettings>>(shared);
-      push = setExtra;
-      return <SettingsAccounts {...pageProps({ state: { ...emptyState, synced: true, accounts: two, settings: settings(extra) }, machines: fleetOf })} />;
-    }
-    await renderApp(<Live />, "/settings/accounts");
-    fireEvent.click(within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("button", { name: "Remove" }));
-    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
-    await screen.findByRole("alert");
-    act(() => push({ seq: 2, accounts: { providers: { claude: { order: ["org/a@x.dev", "org/old@x.dev"], disabled: ["org/old@x.dev"], removed: ["org/old@x.dev"] } } } }));
-    expect(screen.queryByRole("list", { name: "Disabled accounts" })).toBeNull();
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Send remove again" }));
-    await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[1].body).toEqual({ provider: "claude", identity: "org/old@x.dev" });
+    expect(alert.textContent).toBe("the coordinator did not answer");
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(listed("Disabled accounts")).toEqual(["old@x.dev"]);
   });
 
   it("offers no resend on a refusal of anything but Remove", async () => {
