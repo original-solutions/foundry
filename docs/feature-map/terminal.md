@@ -66,7 +66,6 @@ Preconditions:
 - A plain `exit` in the fake app's shell now reads `Ended`.
 - `Resuming…` shows only while the unsettle call runs; against the fake agent it answers too fast to see.
 - A resumed session starts under its workspace's name: the rename is not carried, so its tab reads `opus` again.
-- After `Resume`, the browser sometimes lands on `/` instead of the new terminal: the old session's deletion reaches the page while the router still holds the old terminal, and the panes logic leaves for `/` just after the push to the new one. 6 of 11 runs did so. The fix belongs in `web/src/panes.ts`; until then open the new terminal from the jump palette.
 - Clicking the button `Clear` on the last terminal of a workspace returns the browser to `/`.
 - Archive from a card with uncommitted files and no running terminal shows only `Archive anyway`; the two-step `Archive` then `Archive anyway` was not seen from `More`.
 - The key bar shows only on a touch screen, so it is not driven here.
