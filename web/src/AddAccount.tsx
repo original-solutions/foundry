@@ -74,7 +74,8 @@ function MachineRow({ machine, checked, held, last, onPick }: { machine: Machine
 
 function Pick({ open, machines, onStarted }: { open: AddAccountOpen; machines: MachineView[]; onStarted: (machine: string, started: SignInStarted) => void }) {
   const held = new Set(open.held ?? []);
-  const [selected, setSelected] = useState(open.selected);
+  const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && machines.some((m) => m.id === id && m.status === "online");
+  const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : undefined));
   const start = useMutation({
     mutationFn: (machine: string) => startSignIn(machine),
     onSuccess: (started, machine) => onStarted(machine, started),
@@ -99,7 +100,7 @@ function Pick({ open, machines, onStarted }: { open: AddAccountOpen; machines: M
       </div>
       <Footer>
         <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
-        <button type="button" disabled={selected === undefined || start.isPending} onClick={() => selected !== undefined && start.mutate(selected)} className={accentButton}>
+        <button type="button" disabled={!choosable(selected) || start.isPending} onClick={() => selected !== undefined && choosable(selected) && start.mutate(selected)} className={accentButton}>
           Open sign-in terminal
         </button>
       </Footer>
@@ -145,25 +146,39 @@ function outcomeShown(outcome: SignInOutcome, name: string) {
   }
 }
 
+const settled = (outcome: SignInOutcome | undefined) => outcome !== undefined && outcome.state !== "pending";
+
 function Signing({ running, name, here }: { running: Running; name: string; here?: string }) {
   const [ended, setEnded] = useState(false);
   const outcome = useQuery({
     queryKey: ["sign-in", running.machine, running.sign_in],
     queryFn: () => signInOutcome(running.machine, running.sign_in),
-    enabled: ended,
-    retry: false,
-    refetchInterval: (query) => (query.state.data?.state === "pending" ? 1000 : false),
+    retry: 2,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: (query) => (query.state.status === "error" || settled(query.state.data) ? false : 1000),
   });
-  if (outcome.error) return <Result testId="sign-in-failed-modal" ok={false}>{outcome.error.message}</Result>;
   const shown = outcome.data && outcomeShown(outcome.data, name);
   if (shown) return shown;
+  if (outcome.error) return <Result testId="sign-in-failed-modal" ok={false}>{outcome.error.message}</Result>;
+  const ending = () => {
+    setEnded(true);
+    void outcome.refetch();
+  };
   return (
-    <Dialog.Content data-testid="sign-in-terminal-modal" aria-describedby={undefined} className={`${card} w-[720px]`}>
+    <Dialog.Content
+      data-testid="sign-in-terminal-modal"
+      aria-describedby={undefined}
+      onEscapeKeyDown={(event) => event.preventDefault()}
+      onInteractOutside={(event) => event.preventDefault()}
+      className={`${card} w-[720px]`}
+    >
       <Head />
       <div className="flex w-full shrink-0 flex-col items-start gap-3 px-5 pt-2.5 pb-5">
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{ended ? `Checking the sign-in on ${name}.` : `Signing in on ${name}. Finish the sign-in in your browser.`}</p>
         <div className={`h-[360px] w-full overflow-hidden rounded-lg bg-(--set-bg) ${outlined}`}>
-          <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} onEnded={() => setEnded(true)} />
+          <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} onEnded={ending} />
         </div>
       </div>
     </Dialog.Content>
