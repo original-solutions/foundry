@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = ARBITER_SINCE;
+pub const PROTOCOL: u16 = RE_ADDS_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -61,6 +61,8 @@ pub const SETTLE_SINCE: u16 = 23;
 pub const ACCOUNTS_SINCE: u16 = 24;
 
 pub const ARBITER_SINCE: u16 = 25;
+
+pub const RE_ADDS_SINCE: u16 = 26;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -633,7 +635,18 @@ mod tests {
         #[test]
         fn an_arbiter_session_needs_the_protocol_after_accounts_and_this_build_speaks_it() {
             assert_eq!(ARBITER_SINCE, ACCOUNTS_SINCE + 1);
-            assert_eq!(PROTOCOL, ARBITER_SINCE);
+            const { assert!(PROTOCOL >= ARBITER_SINCE) };
+        }
+    }
+
+    mod re_adds {
+        use super::super::*;
+
+        #[test]
+        fn a_conditional_re_removal_needs_the_protocol_after_the_arbiter_and_this_build_speaks_it()
+        {
+            assert_eq!(RE_ADDS_SINCE, ARBITER_SINCE + 1);
+            assert_eq!(PROTOCOL, RE_ADDS_SINCE);
         }
     }
 

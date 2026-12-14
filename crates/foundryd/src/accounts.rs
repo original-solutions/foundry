@@ -8,7 +8,7 @@ use std::time::Duration;
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::factory::{AccountRecord, AccountStatus, FactoryBody, Plan, Provider, SignIn};
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
-use foundry_proto::settings::Edit;
+use foundry_proto::settings::{Edit, ReAddId};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -416,13 +416,14 @@ impl Inner {
                 let marker = removing.clone();
                 let marked = tokio::task::spawn_blocking(move || {
                     let owed_before = marker.exists();
-                    std::fs::write(&marker, "").map(|()| owed_before)
+                    let re_add = re_add_of(&marker).unwrap_or_else(ReAddId::random);
+                    std::fs::write(&marker, re_add.to_string()).map(|()| (owed_before, re_add))
                 })
                 .await
                 .unwrap_or_else(|_| Err(io::Error::other("the marker was not written")));
                 drop(waited);
-                let owed_before = match marked {
-                    Ok(owed_before) => owed_before,
+                let (owed_before, re_add) = match marked {
+                    Ok(marked) => marked,
                     Err(error) => {
                         tracing::warn!(sign_in = %id, %error, "the account folder could not record that a return to the removed accounts may be owed, so the account stays removed; sign in again");
                         sent(home).await;
@@ -435,6 +436,7 @@ impl Inner {
                     provider: Provider::Claude,
                     identity: sign_in.identity.clone(),
                     removed: false,
+                    re_add: Some(re_add),
                 };
                 let mut unanswered = false;
                 let un_removed = tokio::time::timeout(self.timing.settle, async {
@@ -554,10 +556,16 @@ impl Inner {
     }
 
     async fn put_back(&self, id: AccountId, identity: &IdentityKey, home: PathBuf) -> Outcome {
+        let marker = home.join(REMOVING);
+        let re_add = tokio::task::spawn_blocking(move || re_add_of(&marker))
+            .await
+            .ok()
+            .flatten();
         let again = Edit::RemoveAccount {
             provider: Provider::Claude,
             identity: identity.clone(),
             removed: true,
+            re_add,
         };
         let owed = match tokio::time::timeout(self.timing.settle, self.ordered(id, again)).await {
             Ok(Ok(())) => {
@@ -674,9 +682,15 @@ impl Inner {
                 })
                 .filter_map(|record| {
                     let marker = accounts.join(folder_name(&record)).join(REMOVING);
-                    marker
-                        .exists()
-                        .then(|| (live.contains(&record.identity), record.identity, marker))
+                    marker.exists().then(|| {
+                        let re_add = re_add_of(&marker);
+                        (
+                            live.contains(&record.identity),
+                            record.identity,
+                            re_add,
+                            marker,
+                        )
+                    })
                 })
                 .collect::<Vec<_>>())
         })
@@ -688,7 +702,7 @@ impl Inner {
                 return;
             }
         };
-        for (live, identity, marker) in owed {
+        for (live, identity, re_add, marker) in owed {
             if lock(&self.re_adding).contains(&identity) {
                 continue;
             }
@@ -697,6 +711,7 @@ impl Inner {
                     provider: Provider::Claude,
                     identity,
                     removed: true,
+                    re_add,
                 };
                 match self.orders.edit(again).await {
                     Ok(()) => {}
@@ -729,6 +744,10 @@ fn appended(identity: &IdentityKey) -> Edit {
         provider: Provider::Claude,
         identity: identity.clone(),
     }
+}
+
+fn re_add_of(marker: &Path) -> Option<ReAddId> {
+    std::fs::read_to_string(marker).ok()?.trim().parse().ok()
 }
 
 async fn clear(marker: PathBuf) {
@@ -1336,6 +1355,7 @@ mod tests {
                 provider: Provider::Claude,
                 identity: identity("a@example.com"),
                 removed: true,
+                re_add: None,
             },
         ] {
             rig.coordinator.edit(edit).await.unwrap();
@@ -1756,6 +1776,7 @@ mod tests {
                     provider: Provider::Claude,
                     identity: identity("a@example.com"),
                     removed: true,
+                    re_add: None,
                 },
             ] {
                 rig.coordinator.edit(edit).await.unwrap();
@@ -1837,6 +1858,7 @@ mod tests {
                     provider: Provider::Claude,
                     identity: identity(email),
                     removed: true,
+                    re_add: None,
                 },
             ] {
                 rig.coordinator.edit(edit).await.unwrap();
@@ -2135,6 +2157,7 @@ mod tests {
                     provider: Provider::Claude,
                     identity: identity("a@example.com"),
                     removed: true,
+                    re_add: None,
                 })
                 .await
                 .unwrap();
@@ -2251,6 +2274,7 @@ mod tests {
                     provider: Provider::Claude,
                     identity: identity("a@example.com"),
                     removed: true,
+                    re_add: None,
                 })
                 .await
                 .unwrap();
@@ -2414,6 +2438,35 @@ mod tests {
                         return Err(CoordinatorError::Older {
                             acting: MachineId::random(),
                             speaks: 1,
+                        });
+                    }
+                    self.coordinator.edit(edit).await.map(|_| ())
+                })
+            }
+        }
+
+        struct OlderAtRemoves {
+            coordinator: Arc<Coordinator>,
+            upgraded: AtomicBool,
+            tries: AtomicUsize,
+        }
+
+        impl Orders for OlderAtRemoves {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
+                Box::pin(async move {
+                    let conditional = matches!(
+                        edit,
+                        Edit::RemoveAccount {
+                            removed: true,
+                            re_add: Some(_),
+                            ..
+                        }
+                    );
+                    if conditional && !self.upgraded.load(Ordering::SeqCst) {
+                        self.tries.fetch_add(1, Ordering::SeqCst);
+                        return Err(CoordinatorError::Older {
+                            acting: MachineId::random(),
+                            speaks: foundry_proto::messages::RE_ADDS_SINCE - 1,
                         });
                     }
                     self.coordinator.edit(edit).await.map(|_| ())
@@ -2683,6 +2736,92 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_order_keeper_does_not_remove_an_identity_re_added_since_before_its_record_arrives()
+         {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            rig.coordinator
+                .edit(Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity("a@example.com"),
+                    removed: false,
+                    re_add: Some(foundry_proto::settings::ReAddId::random()),
+                })
+                .await
+                .unwrap();
+            opened(&mut rig);
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper clears what it owed", || {
+                !re_removal(&rig, old).exists()
+            })
+            .await;
+            keeper.abort();
+
+            assert!(rig.removed().is_empty());
+            assert!(rig.records().iter().all(|record| record.removed));
+        }
+
+        #[tokio::test]
+        async fn an_owed_re_removal_with_no_id_in_its_marker_is_sent_unconditionally() {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            rig.coordinator
+                .edit(Edit::RemoveAccount {
+                    provider: Provider::Claude,
+                    identity: identity("a@example.com"),
+                    removed: false,
+                    re_add: Some(foundry_proto::settings::ReAddId::random()),
+                })
+                .await
+                .unwrap();
+            std::fs::write(re_removal(&rig, old), "").unwrap();
+            opened(&mut rig);
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper clears what it owed", || {
+                !re_removal(&rig, old).exists()
+            })
+            .await;
+            keeper.abort();
+
+            assert_eq!(rig.removed(), vec![identity("a@example.com")]);
+        }
+
+        #[tokio::test]
+        async fn an_owed_re_removal_an_older_coordinator_answers_older_stays_owed() {
+            let mut rig = Rig::new();
+            let (old, _) = put_back_lost(&mut rig).await;
+            let older = Arc::new(OlderAtRemoves {
+                coordinator: rig.coordinator.clone(),
+                upgraded: AtomicBool::new(false),
+                tries: AtomicUsize::new(0),
+            });
+            let orders: Arc<dyn Orders> = older.clone();
+            rig.rebuilt(orders, quick());
+
+            let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
+            until("the keeper meets the older coordinator twice", || {
+                older.tries.load(Ordering::SeqCst) >= 2
+            })
+            .await;
+            assert!(re_removal(&rig, old).exists());
+            assert!(rig.removed().is_empty());
+
+            older.upgraded.store(true, Ordering::SeqCst);
+            until(
+                "the keeper puts the identity back in the removed set",
+                || rig.removed() == vec![identity("a@example.com")],
+            )
+            .await;
+            until("the keeper clears what it sent", || {
+                !re_removal(&rig, old).exists()
+            })
+            .await;
+            keeper.abort();
+        }
+
+        #[tokio::test]
         async fn a_re_add_that_failed_can_be_signed_in_again_and_brings_back_the_kept_record() {
             let rig = Rig::new();
             let old = removed_here(&rig, "a@example.com").await;
@@ -2901,6 +3040,7 @@ mod tests {
                     provider: Provider::Claude,
                     identity: identity("a@example.com"),
                     removed: false,
+                    re_add: None,
                 })
                 .await
                 .unwrap();
