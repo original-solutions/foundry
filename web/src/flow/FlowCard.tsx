@@ -6,7 +6,7 @@ import { branchIssue, gateWorkspace, issueUrl, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
-import { CardMenuTrigger } from "../TerminalMenu";
+import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { GithubMark, LucideLoader } from "./icons";
 import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
@@ -272,7 +272,7 @@ export function FlowCard({
   };
   return (
     <div className="@container">
-      <CardMenuTrigger open={openMenu}>
+      <PointMenuTrigger open={openMenu}>
         <article
           ref={box}
           tabIndex={-1}
@@ -319,7 +319,7 @@ export function FlowCard({
           {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
           <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
         </article>
-      </CardMenuTrigger>
+      </PointMenuTrigger>
     </div>
   );
 }

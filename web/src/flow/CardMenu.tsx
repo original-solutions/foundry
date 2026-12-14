@@ -1,8 +1,7 @@
 import { DropdownMenu } from "radix-ui";
-import { useRef } from "react";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
-import { type Act, ActItems, menu, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
+import { type Act, ActItems, claimPress, menu, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
 import { type FlowCard, stoppable } from "./place";
 
 const STOP_ICON = "M4 4h8v8H4z";
@@ -16,7 +15,7 @@ export function useCardActs(card: FlowCard, onStop: () => void): Act[] {
 }
 
 export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x: number; y: number } | undefined; onClose: () => void; onEscape: () => void }) {
-  const escaped = useRef(false);
+  const focus = useReturnFocus(onEscape);
   if (!at || acts.length === 0) return null;
   return (
     <DropdownMenu.Root
@@ -35,14 +34,7 @@ export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x
           sideOffset={0}
           collisionPadding={8}
           className={menu}
-          onEscapeKeyDown={() => {
-            escaped.current = true;
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (escaped.current) onEscape();
-            escaped.current = false;
-          }}
+          {...focus}
         >
           <ActItems acts={acts} />
         </DropdownMenu.Content>
@@ -58,6 +50,8 @@ export function CardMenuButton({ acts }: { acts: Act[] }) {
       <DropdownMenu.Trigger
         aria-label="Card actions"
         title="Card actions"
+        onPointerDown={claimPress}
+        onContextMenu={claimPress}
         className="-my-1 shrink-0 rounded p-1 text-(--flow-muted) opacity-0 group-hover/card:opacity-100 hover:bg-(--flow-raised) hover:text-(--flow-text) focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 data-[state=open]:bg-(--flow-raised) data-[state=open]:text-(--flow-text) data-[state=open]:opacity-100"
       >
         <svg viewBox="0 0 16 16" className="size-3.5" fill="currentColor" aria-hidden="true">

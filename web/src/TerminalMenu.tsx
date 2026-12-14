@@ -306,14 +306,15 @@ interface Kit {
 }
 const dropdownKit: Kit = { Item: DropdownMenu.Item, Separator: DropdownMenu.Separator, Label: DropdownMenu.Label };
 
-export function useReturnFocus() {
+export function useReturnFocus(onEscape?: () => void) {
   const escaped = useRef(false);
   return {
     onEscapeKeyDown: () => {
       escaped.current = true;
     },
     onCloseAutoFocus: (event: Event) => {
-      if (!escaped.current) event.preventDefault();
+      if (!escaped.current || onEscape) event.preventDefault();
+      if (escaped.current) onEscape?.();
       escaped.current = false;
     },
   };
@@ -514,10 +515,15 @@ export function WorkspaceMenu({ workspace, children }: { workspace: WorkspaceVie
   return cloneElement(child, trigger);
 }
 
-export function CardMenuTrigger({ open, children }: { open?: (at: { x: number; y: number }) => void; children: ReactElement }) {
+export function claimPress(event: SyntheticEvent) {
+  claimed.add(event.nativeEvent);
+}
+
+export function PointMenuTrigger({ open, children }: { open?: (at: { x: number; y: number }) => void; children: ReactElement }) {
   const child = children as ReactElement<TriggerProps>;
-  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none]", (event) => !!open && !claimed.has(event.nativeEvent), ({ x, y }) => open?.({ x, y }));
-  return cloneElement(child, trigger);
+  const own = (event: SyntheticEvent) => !claimed.has(event.nativeEvent) && event.target instanceof Node && (event.currentTarget as Node).contains(event.target);
+  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none]", own, ({ x, y }) => open?.({ x, y }));
+  return open ? cloneElement(child, trigger) : children;
 }
 
 export function TerminalMenuButton({ id }: { id: string }) {
