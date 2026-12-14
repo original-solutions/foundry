@@ -111,6 +111,10 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 - After the actions come **New shell in** each workspace. Pick one to open a shell there.
 - Once you type, the views and actions that match come first, so `mach` then `Enter` opens the machines view and `keys` the list of keys.
 - The last row, **New task "your words"**, opens the New task dialog with what you typed. If nothing matches, the palette says "Nothing matches" and that `Enter` makes it a task for Claude.
+- Once you type two letters or a number, the palette also asks GitHub, 300 ms after you stop typing, for the issues and pull requests of every project, open, closed or merged. They come under **On GitHub**, each with its project, whether it is an issue or a pull request, and its state: Open, Closed, Merged or Draft. An item a Flow card already shows is left out. Pick one, or press `Enter` or `Shift+Enter` on it, to open it on GitHub in a new tab. While it asks, the palette says "Searching GitHub…".
+- A row under the box holds two filters, **Project** (**All projects** or one project) and **State** (**Any**, **Open**, **Closed** or **Merged**). They narrow the Flow cards and the GitHub rows only, never the sessions, shells or actions, and the palette forgets them when it closes. A Flow card counts as open.
+- A project Foundry has no GitHub login for is not searched: the line "Not searched: name." names it, and pointing at the line says why.
+- A number that matches nothing reads "Searching GitHub for #n…", then "No issue or pull request #n in any project." (or in the project you picked). If GitHub cannot be asked, it reads "No issue or pull request #n is on the Flow board." over the reason.
 
 `Esc` closes the palette.
 
