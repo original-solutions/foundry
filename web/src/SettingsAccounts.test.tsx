@@ -470,7 +470,6 @@ describe("SettingsAccounts settings moving on", () => {
 });
 
 describe("SettingsAccounts Remove", () => {
-  const done = () => new Response(null, { status: 200 });
   const shared = { accounts: { providers: { claude: { order: ["org/a@x.dev", "org/old@x.dev"], disabled: ["org/old@x.dev"] } } } };
   const two = [account("w4", "a@x.dev"), account("w4", "old@x.dev")];
 

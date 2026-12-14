@@ -86,7 +86,7 @@ interface Option {
 const menu = `z-50 flex min-w-40 flex-col rounded-md bg-(--set-card) p-1 font-flow shadow-lg ${outlined}`;
 const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[12px] text-(--set-text) outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:font-semibold";
 
-function DefaultRow({ label, sub, value, current, options, onChoose }: { label: string; sub: string; value: string; current: string; options: Option[]; onChoose: (value: string) => void }) {
+function DefaultRow({ label, sub, value, current, options, onChoose, disabled }: { label: string; sub: string; value: string; current: string; options: Option[]; onChoose: (value: string) => void; disabled: boolean }) {
   const id = useId();
   return (
     <div className="mb-[-0.5px] box-content flex h-[59.5px] w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3">
@@ -99,7 +99,7 @@ function DefaultRow({ label, sub, value, current, options, onChoose }: { label: 
       <div className="flex w-[340px] flex-col items-end">
         <DropdownMenu.Root modal={false}>
           <DropdownMenu.Trigger asChild>
-            <button type="button" aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left ${outlined}`}>
+            <button type="button" disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left disabled:opacity-50 ${outlined}`}>
               <span id={`${id}-value`} className="flex-1 text-[12px] text-(--set-text)">
                 {value}
               </span>
@@ -125,31 +125,33 @@ function DefaultRow({ label, sub, value, current, options, onChoose }: { label: 
 
 function RowButton({ children, danger, ...rest }: { children: string; danger?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button type="button" {...rest} className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
+    <button type="button" {...rest} className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap disabled:opacity-50 ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
       {children}
     </button>
   );
 }
 
-function RemoveButton({ email, onConfirm }: { email: string; onConfirm: () => void }) {
+function RemoveButton({ email, onConfirm, disabled }: { email: string; onConfirm: () => void; disabled: boolean }) {
   return (
     <AlertDialog.Root>
       <AlertDialog.Trigger asChild>
-        <RowButton danger>Remove</RowButton>
+        <RowButton danger disabled={disabled}>
+          Remove
+        </RowButton>
       </AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
         <AlertDialog.Content className={`fixed top-1/2 left-1/2 z-50 flex w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 rounded-lg bg-(--set-card) p-5 font-flow leading-[normal] shadow-xl ${outlined}`}>
           <AlertDialog.Title className="text-[14px] font-semibold text-(--set-text)">{`Remove ${email}?`}</AlertDialog.Title>
           <AlertDialog.Description className="text-[12px] leading-[17px] text-(--set-muted)">
-            Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched. Signing in to it again brings it back.
+            Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched.
           </AlertDialog.Description>
           <div className="mt-2 flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
               <RowButton>Cancel</RowButton>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
-              <RowButton danger onClick={onConfirm}>
+              <RowButton danger disabled={disabled} onClick={onConfirm}>
                 Remove
               </RowButton>
             </AlertDialog.Action>
@@ -225,7 +227,7 @@ interface Reorder {
   step: (identity: IdentityKey, by: -1 | 1) => void;
 }
 
-function AccountRow({ identity, position, machines, records, reorder, act }: { identity: Identity; position: number; machines: string[]; records: AnyRecord[]; reorder: Reorder; act: (action: AccountAction) => void }) {
+function AccountRow({ identity, position, machines, records, reorder, act, pending }: { identity: Identity; position: number; machines: string[]; records: AnyRecord[]; reorder: Reorder; act: (action: AccountAction) => void; pending: boolean }) {
   const line = hasLine(identity);
   const signedIn = new Set(identity.signins.map((s) => s.machine));
   const another = identity.signins.every((s) => s.record.status === "ready") && machines.some((m) => !signedIn.has(m));
@@ -242,9 +244,10 @@ function AccountRow({ identity, position, machines, records, reorder, act }: { i
       <div className="flex w-10 items-center gap-1.5 pt-0.5">
         <button
           type="button"
-          draggable
+          draggable={!pending}
+          disabled={pending}
           aria-label="Drag to reorder"
-          className="flex cursor-grab active:cursor-grabbing"
+          className="flex cursor-grab active:cursor-grabbing disabled:cursor-default disabled:opacity-50"
           onDragStart={(e: DragEvent<HTMLButtonElement>) => {
             reorder.start(identity.identity);
             e.dataTransfer?.setData("text/plain", identity.email);
@@ -285,14 +288,16 @@ function AccountRow({ identity, position, machines, records, reorder, act }: { i
         <StatusLine identity={identity} records={records} />
       </div>
       <div className="flex items-center gap-2">
-        <RowButton onClick={() => act("disable")}>Disable</RowButton>
-        <RemoveButton email={identity.email} onConfirm={() => act("remove")} />
+        <RowButton disabled={pending} onClick={() => act("disable")}>
+          Disable
+        </RowButton>
+        <RemoveButton email={identity.email} disabled={pending} onConfirm={() => act("remove")} />
       </div>
     </li>
   );
 }
 
-function DisabledRow({ identity, act }: { identity: Identity; act: (action: AccountAction) => void }) {
+function DisabledRow({ identity, act, pending }: { identity: Identity; act: (action: AccountAction) => void; pending: boolean }) {
   return (
     <li className="flex w-full items-center gap-3 p-3.5">
       <div className="flex flex-1 items-center gap-2 pl-[52px] opacity-50">
@@ -304,25 +309,19 @@ function DisabledRow({ identity, act }: { identity: Identity; act: (action: Acco
         </span>
       </div>
       <div className="flex items-center gap-2">
-        <RowButton onClick={() => act("enable")}>Enable</RowButton>
-        <RemoveButton email={identity.email} onConfirm={() => act("remove")} />
+        <RowButton disabled={pending} onClick={() => act("enable")}>
+          Enable
+        </RowButton>
+        <RemoveButton email={identity.email} disabled={pending} onConfirm={() => act("remove")} />
       </div>
     </li>
   );
 }
 
-function Refusal({ message, className, resend }: { message: string; className: string; resend?: () => void }) {
+function Refusal({ message, className }: { message: string; className: string }) {
   return (
     <p role="alert" className={`text-[12px] text-(--set-err) ${className}`}>
       {message}
-      {resend && (
-        <>
-          {" "}
-          <button type="button" onClick={resend} className="font-medium underline">
-            Send remove again
-          </button>
-        </>
-      )}
     </p>
   );
 }
@@ -331,13 +330,11 @@ interface Edit {
   where: "defaults" | "accounts";
   next: AccountSettings;
   send: () => Promise<void>;
-  removing?: IdentityKey;
 }
 
 interface Refused {
   where: Edit["where"];
   message: string;
-  removing?: IdentityKey;
 }
 
 interface Sent {
@@ -361,7 +358,7 @@ function useEdits(seq: number, saved: AccountSettings | undefined) {
     },
     onError: (error, e, context) => {
       setSent(context?.before);
-      setRefusal({ where: e.where, message: error.message, removing: e.removing });
+      setRefusal({ where: e.where, message: error.message });
     },
     onSettled: () => {
       busy.current = false;
@@ -372,7 +369,7 @@ function useEdits(seq: number, saved: AccountSettings | undefined) {
     busy.current = true;
     edit.mutate(e);
   };
-  return { shown, refusal, apply };
+  return { shown, refusal, apply, pending: edit.isPending };
 }
 
 const table = `flex w-full flex-col items-start overflow-hidden rounded-lg bg-(--set-card) ${outlined}`;
@@ -380,7 +377,7 @@ const table = `flex w-full flex-col items-start overflow-hidden rounded-lg bg-(-
 export function SettingsAccounts(props: PageProps) {
   const { state, machines } = props;
   const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
-  const { shown, refusal, apply } = useEdits(state.settings.seq, state.settings.accounts);
+  const { shown, refusal, apply, pending } = useEdits(state.settings.seq, state.settings.accounts);
   const { enabled, disabled } = groupAccounts(state.accounts, shown, nameOf);
   const defaults = sessionDefaults(shown);
   const fleet = machines.map((m) => m.id);
@@ -407,9 +404,7 @@ export function SettingsAccounts(props: PageProps) {
     },
   };
   const act = (identity: IdentityKey) => (action: AccountAction) =>
-    apply({ where: "accounts", next: withAction(shown, action, identity), send: () => sendAction(action, identity), removing: action === "remove" ? identity : undefined });
-  const removing = refusal?.removing;
-  const resend = removing === undefined ? undefined : () => act(removing)("remove");
+    apply({ where: "accounts", next: withAction(shown, action, identity), send: () => sendAction(action, identity) });
   const choose = (change: Partial<SessionDefaults>) => {
     const next = { ...defaults, ...change };
     apply({ where: "defaults", next: withDefaults(shown, next), send: () => saveDefaults(next) });
@@ -434,9 +429,10 @@ export function SettingsAccounts(props: PageProps) {
             current={defaults.provider}
             options={[{ value: "claude", label: providerLabel("claude") }]}
             onChoose={(provider) => choose({ provider })}
+            disabled={pending}
           />
-          <DefaultRow label="Model" sub="The model a new session starts with." value={defaults.model} current={defaults.model} options={options(models)} onChoose={(model) => choose({ model })} />
-          <DefaultRow label="Effort" sub="The effort a new session starts with." value={defaults.effort} current={defaults.effort} options={options(EFFORTS)} onChoose={(effort) => choose({ effort })} />
+          <DefaultRow label="Model" sub="The model a new session starts with." value={defaults.model} current={defaults.model} options={options(models)} onChoose={(model) => choose({ model })} disabled={pending} />
+          <DefaultRow label="Effort" sub="The effort a new session starts with." value={defaults.effort} current={defaults.effort} options={options(EFFORTS)} onChoose={(effort) => choose({ effort })} disabled={pending} />
           <div className="flex w-full items-center gap-2 pt-2.5">
             <InfoIcon className="text-(--set-dim)" />
             <p className="text-[12px] whitespace-nowrap text-(--set-dim)">The factory keeps its own model and effort.</p>
@@ -456,11 +452,11 @@ export function SettingsAccounts(props: PageProps) {
             </div>
           </SectionHead>
           <div className="flex w-full flex-col items-start pt-3">
-            {refusal?.where === "accounts" && <Refusal message={refusal.message} className="pb-3" resend={resend} />}
+            {refusal?.where === "accounts" && <Refusal message={refusal.message} className="pb-3" />}
             {enabled.length > 0 && (
               <ul aria-label="Claude accounts" className={table}>
                 {enabled.map((identity, at) => (
-                  <AccountRow key={identity.identity} identity={identity} position={at + 1} machines={fleet} records={state.records} reorder={reorder} act={act(identity.identity)} />
+                  <AccountRow key={identity.identity} identity={identity} position={at + 1} machines={fleet} records={state.records} reorder={reorder} act={act(identity.identity)} pending={pending} />
                 ))}
               </ul>
             )}
@@ -471,7 +467,7 @@ export function SettingsAccounts(props: PageProps) {
                 </div>
                 <ul aria-label="Disabled accounts" className={table}>
                   {disabled.map((identity) => (
-                    <DisabledRow key={identity.identity} identity={identity} act={act(identity.identity)} />
+                    <DisabledRow key={identity.identity} identity={identity} act={act(identity.identity)} pending={pending} />
                   ))}
                 </ul>
               </>
