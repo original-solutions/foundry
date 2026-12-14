@@ -110,3 +110,4 @@
 - [108. Workspaces read git state from disk and fall back to git](0108-workspaces-read-git-state-from-disk-and-fall-back-to-git.md)
 - [109. A gate waiting for room goes before every new claim](0109-a-gate-waiting-for-room-goes-before-every-new-claim.md)
 - [110. A retired protocol number keeps its constant](0110-a-retired-protocol-number-keeps-its-constant.md)
+- [111. The issue search runs on the coordinator over REST with its own limits](0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)

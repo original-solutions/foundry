@@ -26,7 +26,15 @@ export type FileChange = { path: string, from: string | null, status: FileStatus
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "untracked";
 
+export type FoundIssue = { project: string, number: number, title: string, url: string, kind: FoundKind, state: FoundState, draft?: boolean, };
+
+export type FoundKind = "issue" | "pull_request";
+
+export type FoundState = "open" | "closed" | "merged";
+
 export type HeldLesson = { project_name: string | null, id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
+
+export type IssueSearch = { items: Array<FoundIssue>, skipped: Array<SkippedProject>, };
 
 export type LessonList = { lessons: Array<HeldLesson>, };
 
@@ -67,6 +75,8 @@ export type SharedFile = { name: string, type: string, size: number, };
 export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: PullRequest | null, unreachable: boolean, at_head?: boolean, };
 
 export type SkillUploaded = { id: SkillId | null, name: string, replaced: boolean, };
+
+export type SkippedProject = { project: string, reason: string, };
 
 export type Step = { kind: StepKind, text: string, tool?: string, };
 
