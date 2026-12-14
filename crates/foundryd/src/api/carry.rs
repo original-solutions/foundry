@@ -153,6 +153,8 @@ pub(super) enum Worker {
     File(WorkspaceId),
     Review(WorkspaceId),
     ReviewState(WorkspaceId),
+    Arbiter(WorkspaceId),
+    ArbiterState(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),
     /// A read of a factory session's turn.
@@ -163,13 +165,15 @@ pub(super) enum Worker {
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 9] = [
+pub(super) const WORKER_ROUTES: [&str; 11] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
     "/api/workspaces/{id}/factory/file",
     "/api/workspaces/{id}/factory/review",
     "/api/workspaces/{id}/factory/review/state",
+    "/api/workspaces/{id}/factory/arbiter",
+    "/api/workspaces/{id}/factory/arbiter/state",
     "/api/sessions/{id}/factory/message",
     "/api/sessions/{id}/factory/turn",
     "/api/terminals/{id}/tail",
@@ -236,6 +240,12 @@ fn target(path: &str) -> Option<Target> {
         ))),
         ["workspaces", id, "factory", "review", "state"] => Some(Target::Worker(
             Worker::ReviewState(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "arbiter"] => Some(Target::Worker(Worker::Arbiter(
+            WorkspaceId(id.parse().ok()?),
+        ))),
+        ["workspaces", id, "factory", "arbiter", "state"] => Some(Target::Worker(
+            Worker::ArbiterState(WorkspaceId(id.parse().ok()?)),
         )),
         ["sessions", id, "factory", "message"] => {
             Some(Target::Worker(Worker::Message(SessionId(id.parse().ok()?))))
@@ -376,7 +386,9 @@ pub(super) async fn worker_owner(
         | Worker::End(id)
         | Worker::File(id)
         | Worker::Review(id)
-        | Worker::ReviewState(id) => on_store(&api.store, move |store| store.workspace(id))
+        | Worker::ReviewState(id)
+        | Worker::Arbiter(id)
+        | Worker::ArbiterState(id) => on_store(&api.store, move |store| store.workspace(id))
             .await?
             .map(|record| (record.owner, record.deleted)),
         // A deleted session record names no owner, as it never did: the call is refused until
@@ -689,7 +701,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 9);
+        assert_eq!(WORKER_ROUTES.len(), 11);
     }
 
     #[test]
@@ -1410,6 +1422,40 @@ mod tests {
                 }
                 assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
+        }
+    }
+
+    mod arbiter {
+        use super::super::*;
+
+        #[test]
+        fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
+            assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
+            assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
+            assert_eq!(WORKER_ROUTES.len(), 11);
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/arbiter")),
+                Some(Worker::Arbiter(WorkspaceId(id)))
+            );
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/arbiter/state")),
+                Some(Worker::ArbiterState(WorkspaceId(id)))
+            );
+        }
+
+        #[test]
+        fn an_arbiter_path_with_a_bad_id_or_more_parts_is_no_route() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                "/api/workspaces/not-an-id/factory/arbiter".to_owned(),
+                "/api/workspaces/not-an-id/factory/arbiter/state".to_owned(),
+                format!("/api/workspaces/{id}/factory/arbiter/state/more"),
+                format!("/api/workspaces/{id}/factory/arbiter/more"),
+                format!("/api/workspaces/{id}/factory/arbiter?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
             }
         }
     }

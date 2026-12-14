@@ -1517,6 +1517,20 @@ impl Worker for NoWorker {
     ) -> Result<worker::ReviewRead, worker::WorkerError> {
         Err(Self::refused())
     }
+    fn start_arbiter(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+        _: worker::RulingStart,
+    ) -> Result<(), worker::WorkerError> {
+        Err(Self::refused())
+    }
+    fn arbiter_state(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+        _: &str,
+    ) -> Result<worker::RulingRead, worker::WorkerError> {
+        Err(Self::refused())
+    }
     fn send(
         &self,
         _: foundry_proto::ids::SessionId,
