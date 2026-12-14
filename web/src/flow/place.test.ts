@@ -435,10 +435,41 @@ describe("placement", () => {
   it.each([
     ["pending", "pending" as const],
     ["failed", "failed" as const],
-    ["merged", shipping("merged")],
     ["closed", shipping("closed")],
   ])("counts a %s PR read as no open pull request", (_name, read) => {
     expect(card(build({ records: manualWith("idle"), prs: { w1: read } }), "w1").column).toBe("need");
+  });
+
+  describe("merged pull request", () => {
+    it.each(["idle", "finished", "unreachable"] as SessionState[])("puts a quiet %s manual card whose pull request merged with nothing unpushed off the board", (state) => {
+      const board = build({ records: manualWith(state), prs: { w1: shipping("merged") } });
+      expect(all(board)).toEqual([]);
+      expect(board.offBoard).toEqual(["w1"]);
+    });
+
+    it("keeps a quiet manual card whose pull request merged with unpushed commits in Need you", () => {
+      const prs = { w1: { ...shipping("merged"), unpushed: 2 } };
+      expect(card(build({ records: manualWith("idle"), prs }), "w1").column).toBe("need");
+    });
+
+    it("keeps a quiet manual card whose pull request merged and whose branch is not pushed in Need you", () => {
+      const prs = { w1: { ...shipping("merged"), pushed: false } };
+      expect(card(build({ records: manualWith("idle"), prs }), "w1").column).toBe("need");
+    });
+
+    it.each(["waiting_for_you", "stuck", "failed"] as SessionState[])("keeps a needing %s manual card whose pull request merged in Need you", (state) => {
+      expect(card(build({ records: manualWith(state), prs: { w1: shipping("merged") } }), "w1").column).toBe("need");
+    });
+
+    it.each(["starting", "working"] as SessionState[])("puts a %s manual card whose pull request merged in Building", (state) => {
+      expect(card(build({ records: manualWith(state), prs: { w1: shipping("merged") } }), "w1").column).toBe("building");
+    });
+
+    it("puts a quiet manual card whose pull request merged in Need you when an attention item joins it", () => {
+      const board = build({ records: manualWith("idle"), prs: { w1: shipping("merged") }, attention: [item("a1", { terminal: "t-w1" })] });
+      expect(card(board, "w1").column).toBe("need");
+      expect(board.offBoard).toEqual([]);
+    });
   });
 
   it("ignores shells when it asks whether every session is quiet", () => {
