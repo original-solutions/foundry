@@ -234,6 +234,7 @@ pub struct Api {
     store_changes: tokio::sync::watch::Receiver<u64>,
     events_every: Duration,
     rounds: review_round::Rounds,
+    arbiters: arbiter::Rulings,
     state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
     events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
 }
@@ -257,6 +258,10 @@ impl Api {
             workspaces.clone(),
             sessions.clone(),
         )));
+        let arbiters = arbiter::Rulings::new(Arc::new(arbiter::LiveHost::new(
+            workspaces.clone(),
+            sessions.clone(),
+        )));
         Self {
             store,
             peers,
@@ -271,6 +276,7 @@ impl Api {
             store_changes,
             events_every: EVENTS_EVERY,
             rounds,
+            arbiters,
             state_cache: Arc::default(),
             events_cache: Arc::default(),
         }

@@ -122,6 +122,21 @@ impl Worker for Watched {
     ) -> Result<crate::factory::worker::ReviewRead, WorkerError> {
         self.inner.review_state(w, c)
     }
+    fn start_arbiter(
+        &self,
+        w: WorkspaceId,
+        s: crate::factory::worker::RulingStart,
+    ) -> Result<(), WorkerError> {
+        self.note("start_arbiter");
+        self.inner.start_arbiter(w, s)
+    }
+    fn arbiter_state(
+        &self,
+        w: WorkspaceId,
+        c: &str,
+    ) -> Result<crate::factory::worker::RulingRead, WorkerError> {
+        self.inner.arbiter_state(w, c)
+    }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
         self.note("send");
         self.inner.send(s, m, o)

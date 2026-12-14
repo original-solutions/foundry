@@ -76,6 +76,7 @@ impl WorkerError {
 pub enum FactoryFile {
     AcReceipt,
     ReviewResult,
+    ArbiterResult,
 }
 
 impl FactoryFile {
@@ -83,6 +84,7 @@ impl FactoryFile {
         match self {
             Self::AcReceipt => ".factory/ac-receipt.txt",
             Self::ReviewResult => crate::workspaces::REVIEW_RESULT,
+            Self::ArbiterResult => ".factory/arbiter-result.txt",
         }
     }
 }
@@ -128,6 +130,74 @@ pub struct ReviewRead {
 impl From<ReviewState> for ReviewRead {
     fn from(state: ReviewState) -> Self {
         Self { state, why: None }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulingStart {
+    pub project: ProjectId,
+    pub effort: String,
+    pub token: String,
+    pub login: String,
+    pub repo: String,
+    pub pull_request: u64,
+    pub issue_body: String,
+    pub title: String,
+    pub pull_request_body: String,
+    pub findings: Vec<String>,
+    pub message: String,
+    pub base: String,
+    pub head: String,
+    pub run: String,
+}
+
+impl std::fmt::Debug for RulingStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RulingStart")
+            .field("project", &self.project)
+            .field("effort", &self.effort)
+            .field("token", &if self.token.is_empty() { "" } else { "***" })
+            .field("login", &self.login)
+            .field("repo", &self.repo)
+            .field("pull_request", &self.pull_request)
+            .field("findings", &self.findings.len())
+            .field("base", &self.base)
+            .field("head", &self.head)
+            .field("run", &self.run)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RulingState {
+    Running,
+    Done,
+    Lost,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulingRead {
+    pub state: RulingState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<String>,
+}
+
+impl From<RulingState> for RulingRead {
+    fn from(state: RulingState) -> Self {
+        Self {
+            state,
+            result: None,
+            head: String::new(),
+            status: Vec::new(),
+        }
     }
 }
 
@@ -226,6 +296,14 @@ pub trait Worker: Send + Sync {
 
     fn review_state(&self, workspace: WorkspaceId, commit: &str)
     -> Result<ReviewRead, WorkerError>;
+
+    fn start_arbiter(&self, workspace: WorkspaceId, start: RulingStart) -> Result<(), WorkerError>;
+
+    fn arbiter_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<RulingRead, WorkerError>;
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -819,6 +897,19 @@ impl Worker for Routed<'_> {
         self.of_workspace(workspace).review_state(workspace, commit)
     }
 
+    fn start_arbiter(&self, workspace: WorkspaceId, start: RulingStart) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).start_arbiter(workspace, start)
+    }
+
+    fn arbiter_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<RulingRead, WorkerError> {
+        self.of_workspace(workspace)
+            .arbiter_state(workspace, commit)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -1042,6 +1133,15 @@ pub enum Call {
         head: String,
     },
     ReviewState {
+        workspace: WorkspaceId,
+        commit: String,
+    },
+    StartArbiter {
+        workspace: WorkspaceId,
+        run: String,
+        head: String,
+    },
+    ArbiterState {
         workspace: WorkspaceId,
         commit: String,
     },
@@ -1468,6 +1568,27 @@ impl Worker for FakeWorker {
             .review_state
             .pop_front()
             .unwrap_or(Ok(ReviewRead::from(ReviewState::Running)))
+    }
+
+    fn start_arbiter(&self, workspace: WorkspaceId, start: RulingStart) -> Result<(), WorkerError> {
+        self.lock().calls.push(Call::StartArbiter {
+            workspace,
+            run: start.run,
+            head: start.head,
+        });
+        Ok(())
+    }
+
+    fn arbiter_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<RulingRead, WorkerError> {
+        self.lock().calls.push(Call::ArbiterState {
+            workspace,
+            commit: commit.to_owned(),
+        });
+        Ok(RulingRead::from(RulingState::Running))
     }
 
     fn send(
@@ -3261,6 +3382,12 @@ mod tests {
         fn review_state(&self, w: WorkspaceId, c: &str) -> Result<ReviewRead, WorkerError> {
             self.worker.review_state(w, c)
         }
+        fn start_arbiter(&self, w: WorkspaceId, s: RulingStart) -> Result<(), WorkerError> {
+            self.worker.start_arbiter(w, s)
+        }
+        fn arbiter_state(&self, w: WorkspaceId, c: &str) -> Result<RulingRead, WorkerError> {
+            self.worker.arbiter_state(w, c)
+        }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
@@ -3851,6 +3978,12 @@ mod tests {
                 Err(bare())
             }
             fn review_state(&self, _: WorkspaceId, _: &str) -> Result<ReviewRead, WorkerError> {
+                Err(bare())
+            }
+            fn start_arbiter(&self, _: WorkspaceId, _: RulingStart) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn arbiter_state(&self, _: WorkspaceId, _: &str) -> Result<RulingRead, WorkerError> {
                 Err(bare())
             }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {

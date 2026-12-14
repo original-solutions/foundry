@@ -165,7 +165,9 @@ use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
-use crate::factory::worker::{FactoryFile, Guard, ReviewRead, ReviewStart};
+use crate::factory::worker::{
+    FactoryFile, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState,
+};
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
@@ -213,6 +215,8 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::File(id) => file(api, id, &body).await,
         Worker::Review(id) => review(api, id, &body).await,
         Worker::ReviewState(id) => review_state(api, id, &body).await,
+        Worker::Arbiter(id) => arbiter(api, id, &body).await,
+        Worker::ArbiterState(id) => arbiter_state(api, id, &body).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
@@ -587,6 +591,7 @@ async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
         return Err(ApiError::NotFound(format!("no workspace {id} here")));
     }
     api.rounds.stop(id);
+    api.arbiters.stop(id);
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -671,6 +676,107 @@ async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respon
         read = ReviewRead::from(crate::factory::worker::ReviewState::Done);
     }
     Ok(Json(read).into_response())
+}
+
+const RULING_FIELDS: &str = "project, effort, token, login, repo, pull_request, issue_body, \
+     title, pull_request_body, findings, message, base, head and run";
+
+async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: RulingStart = read_fields(body, RULING_FIELDS)?;
+    one_word("an effort", &ask.effort)?;
+    if !is_commit_id(&ask.head) {
+        return Err(unprocessable("head is not a commit sha".to_owned()));
+    }
+    if !is_commit_id(&ask.base) {
+        return Err(unprocessable("base is not a commit sha".to_owned()));
+    }
+    if super::arbiter::run_name(&ask.repo, &ask.run).is_none() {
+        return Err(unprocessable(
+            "run is not an arbiter run of the repo, such as 9-1-a1".to_owned(),
+        ));
+    }
+    if super::arbiter::disputed_ids(&ask.findings).is_none() {
+        return Err(unprocessable(
+            "findings is not one or more finding lines".to_owned(),
+        ));
+    }
+    let me = api.peers.me();
+    let owned = on_store(&api.store, move |store| store.workspace(id))
+        .await?
+        .is_some_and(|record| record.owner == me);
+    if !owned {
+        return Err(ApiError::NotFound(format!("no workspace {id} here")));
+    }
+    if api.arbiters.has(id, &ask.run, &ask.head) {
+        return Ok(StatusCode::ACCEPTED.into_response());
+    }
+    api.arbiters.stop(id);
+    api.sessions.end_factory(id).await?;
+    api.arbiters.begin(id, ask);
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: ReviewStateAsk = read_fields(body, "commit")?;
+    if !is_commit_id(&ask.commit) {
+        return Err(unprocessable("commit is not a commit sha".to_owned()));
+    }
+    let commit = ask.commit.clone();
+    let found = api
+        .workspaces
+        .start_in(id, move |worktree| async move {
+            Ok::<_, ApiError>(
+                file_read(
+                    &Git::new(),
+                    &worktree,
+                    FactoryFile::ArbiterResult,
+                    &commit,
+                    super::carry::CARRIED_FILE,
+                )
+                .await,
+            )
+        })
+        .await;
+    let found = match found {
+        Ok(Ok(found)) => Some(found),
+        Ok(Err(ReadError::BadCommit)) | Err(ApiError::Workspace(WorkspaceError::Unknown(_))) => {
+            None
+        }
+        Ok(Err(ReadError::Failed(why))) => {
+            return Err(ApiError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                why.to_owned(),
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    let running = api.arbiters.running(id, &ask.commit);
+    let mut read = RulingRead::from(if running {
+        RulingState::Running
+    } else {
+        RulingState::Lost
+    });
+    if let Some(found) = found {
+        read.head = found.head;
+        read.status = found.status;
+        if !running
+            && let Some(text) = found
+                .text
+                .filter(|text| super::arbiter::names_head(text, &ask.commit))
+        {
+            read.state = RulingState::Done;
+            read.result = Some(text);
+        }
+    }
+    let value = serde_json::to_value(read).map_err(|e| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the ruling's state could not be answered: {e}"),
+        )
+    })?;
+    let secrets = api.secrets.clone();
+    let value = blocking(move || hidden(value, secrets.as_deref())).await??;
+    Ok(Json(value).into_response())
 }
 
 async fn posted(api: &Api, id: WorkspaceId, commit: String) -> Result<bool, ApiError> {
@@ -2992,7 +3098,8 @@ mod arbiter {
     async fn a_bad_head_base_run_repo_effort_or_finding_is_422() {
         let dir = tempfile::tempdir().unwrap();
         let (api, id) = owned(dir.path());
-        let bad: Vec<Box<dyn Fn(&mut Value)>> = vec![
+        type Change = Box<dyn Fn(&mut Value)>;
+        let bad: Vec<Change> = vec![
             Box::new(|body| body["head"] = "abc123".into()),
             Box::new(|body| body["base"] = "main".into()),
             Box::new(|body| body["run"] = "9-1".into()),

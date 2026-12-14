@@ -448,6 +448,22 @@ impl Worker for Recording {
         self.inner.review_state(w, c)
     }
 
+    fn start_arbiter(
+        &self,
+        w: WorkspaceId,
+        s: foundryd::factory::worker::RulingStart,
+    ) -> Result<(), WorkerError> {
+        self.inner.start_arbiter(w, s)
+    }
+
+    fn arbiter_state(
+        &self,
+        w: WorkspaceId,
+        c: &str,
+    ) -> Result<foundryd::factory::worker::RulingRead, WorkerError> {
+        self.inner.arbiter_state(w, c)
+    }
+
     fn send(
         &self,
         session: SessionId,

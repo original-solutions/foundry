@@ -3394,6 +3394,26 @@ impl Worker for VimsWorker<'_> {
         ))
     }
 
+    fn start_arbiter(
+        &self,
+        _: WorkspaceId,
+        _: crate::factory::worker::RulingStart,
+    ) -> Result<(), WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host runs no arbiter session".into(),
+        ))
+    }
+
+    fn arbiter_state(
+        &self,
+        _: WorkspaceId,
+        _: &str,
+    ) -> Result<crate::factory::worker::RulingRead, WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host runs no arbiter session".into(),
+        ))
+    }
+
     /// Writes the message's body, if it has one, and starts the next turn with `--resume`, once
     /// per ledger message ([`turns`]).
     fn send(

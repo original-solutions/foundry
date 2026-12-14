@@ -1,3 +1,623 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use foundry_proto::factory::RunId;
+use foundry_proto::ids::{SessionId, WorkspaceId};
+use futures::future::BoxFuture;
+use tokio::task::JoinHandle;
+
+use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
+use crate::factory::messages::Message;
+use crate::factory::worker::RulingStart;
+use crate::secrets::redact;
+use crate::sessions::factory::ArbiterStart;
+use crate::sessions::{SessionError, Sessions};
+use crate::sync::lock;
+use crate::workspaces::{WorkspaceError, Workspaces};
+
+pub(crate) const RESULT_PATH: &str = ".factory/arbiter-result.txt";
+const RESULT_WRITING: &str = ".factory/arbiter-result.txt.part";
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+const GIT_LIMIT: Duration = Duration::from_secs(120);
+const GH_LIMIT: Duration = Duration::from_secs(60);
+const HIDDEN: &str = "***";
+
+#[derive(Debug)]
+pub(crate) struct Files {
+    base: String,
+    head: String,
+    body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Ended(String),
+    Running,
+    Gone,
+}
+
+pub(crate) trait ArbiterHost: Send + Sync + 'static {
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        files: Files,
+    ) -> BoxFuture<'static, Result<PathBuf, String>>;
+
+    fn start(
+        &self,
+        workspace: WorkspaceId,
+        start: ArbiterStart,
+        first: Message,
+        stopped: Arc<AtomicBool>,
+    ) -> BoxFuture<'static, Result<SessionId, String>>;
+
+    fn look(&self, session: SessionId) -> BoxFuture<'static, Look>;
+
+    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
+}
+
+pub(crate) struct LiveHost {
+    workspaces: Arc<Workspaces>,
+    sessions: Arc<Sessions>,
+}
+
+impl LiveHost {
+    pub(crate) fn new(workspaces: Arc<Workspaces>, sessions: Arc<Sessions>) -> Self {
+        Self {
+            workspaces,
+            sessions,
+        }
+    }
+}
+
+enum Failed {
+    Workspace(WorkspaceError),
+    Session(SessionError),
+    Files(String),
+    Stopped,
+}
+
+impl From<WorkspaceError> for Failed {
+    fn from(error: WorkspaceError) -> Self {
+        Failed::Workspace(error)
+    }
+}
+
+impl Failed {
+    fn said(&self) -> String {
+        match self {
+            Failed::Workspace(error) => redact(&error.to_string()),
+            Failed::Session(error) => redact(&error.to_string()),
+            Failed::Files(why) => why.clone(),
+            Failed::Stopped => "the ruling was stopped".to_owned(),
+        }
+    }
+}
+
+impl ArbiterHost for LiveHost {
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        files: Files,
+    ) -> BoxFuture<'static, Result<PathBuf, String>> {
+        let workspaces = self.workspaces.clone();
+        Box::pin(async move {
+            workspaces
+                .start_in(workspace, move |worktree| async move {
+                    write_files(&worktree, &files)
+                        .await
+                        .map_err(Failed::Files)
+                        .map(|()| worktree)
+                })
+                .await
+                .map_err(|failed: Failed| failed.said())
+        })
+    }
+
+    fn start(
+        &self,
+        workspace: WorkspaceId,
+        start: ArbiterStart,
+        first: Message,
+        stopped: Arc<AtomicBool>,
+    ) -> BoxFuture<'static, Result<SessionId, String>> {
+        let workspaces = self.workspaces.clone();
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            workspaces
+                .start_in(workspace, move |worktree| async move {
+                    if stopped.load(Ordering::SeqCst) {
+                        return Err(Failed::Stopped);
+                    }
+                    let session = sessions
+                        .start_arbiter_session(workspace, &worktree, start, first)
+                        .await
+                        .map_err(Failed::Session)?;
+                    if stopped.load(Ordering::SeqCst) {
+                        if let Err(error) = sessions.end_factory(workspace).await {
+                            tracing::warn!(%workspace, error = %redact(&error.to_string()), "a stopped ruling's arbiter session did not end");
+                        }
+                        return Err(Failed::Stopped);
+                    }
+                    Ok(session)
+                })
+                .await
+                .map_err(|failed: Failed| failed.said())
+        })
+    }
+
+    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            if let Some(turn) = sessions.turn_text(session, 1).await {
+                return Look::Ended(turn.message);
+            }
+            if sessions.all_factory_sessions().contains(&session) {
+                return Look::Running;
+            }
+            match sessions.turn_text(session, 1).await {
+                Some(turn) => Look::Ended(turn.message),
+                None => Look::Gone,
+            }
+        })
+    }
+
+    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            if let Err(error) = sessions.end_factory(workspace).await {
+                tracing::warn!(%workspace, error = %redact(&error.to_string()), "an arbiter session did not end");
+            }
+        })
+    }
+}
+
+async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
+    match tokio::fs::remove_file(worktree.join(path)).await {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{path} cannot be removed: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
+    remove_stale(worktree, RESULT_PATH).await?;
+    remove_stale(worktree, RESULT_WRITING).await?;
+    let factory = worktree.join(".factory");
+    tokio::fs::create_dir_all(&factory)
+        .await
+        .map_err(|error| format!(".factory cannot be made: {error}"))?;
+    let patch = diff(worktree, &files.base, &files.head).await?;
+    tokio::fs::write(worktree.join(ruling::PATCH_PATH), patch)
+        .await
+        .map_err(|error| format!("{} cannot be written: {error}", ruling::PATCH_PATH))?;
+    tokio::fs::write(worktree.join(ruling::BODY_PATH), &files.body)
+        .await
+        .map_err(|error| format!("{} cannot be written: {error}", ruling::BODY_PATH))
+}
+
+async fn diff(worktree: &Path, base: &str, head: &str) -> Result<Vec<u8>, String> {
+    let mut command = std::process::Command::new("git");
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    crate::git_auth::harden(&mut command);
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            &format!("{base}...{head}"),
+        ])
+        .current_dir(worktree)
+        .stdin(Stdio::null());
+    let mut command = tokio::process::Command::from(command);
+    match crate::process::output_within(&mut command, GIT_LIMIT).await {
+        None => Err("the patch's git diff did not finish in time".to_owned()),
+        Some(Err(_)) => Err("the patch's git diff could not run".to_owned()),
+        Some(Ok(out)) if out.status.success() => Ok(out.stdout),
+        Some(Ok(_)) => Err("the patch's git diff failed".to_owned()),
+    }
+}
+
+pub(crate) fn names_head(result: &str, head: &str) -> bool {
+    result
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("head "))
+        .is_some_and(|named| !head.is_empty() && named.trim_end().eq_ignore_ascii_case(head))
+}
+
+fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
+    let mut parts = run.split('-');
+    let issue: u64 = number(parts.next()?)?;
+    let attempt: u32 = number(parts.next()?)?;
+    let k: u32 = number(parts.next()?.strip_prefix('a')?)?;
+    if parts.next().is_some() || issue == 0 || attempt == 0 || k == 0 {
+        return None;
+    }
+    Some((RunId::new(repo, issue, attempt).ok()?, k))
+}
+
+pub(crate) fn disputed_ids(findings: &[String]) -> Option<Vec<String>> {
+    if findings.is_empty() {
+        return None;
+    }
+    findings
+        .iter()
+        .map(|line| Finding::parse(line).map(|finding| finding.id))
+        .collect()
+}
+
+struct Entry {
+    run: String,
+    head: String,
+    stopped: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+impl Entry {
+    fn stop(self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.task.abort();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Rulings {
+    host: Arc<dyn ArbiterHost>,
+    entries: Arc<Mutex<HashMap<WorkspaceId, Entry>>>,
+    gh: PathBuf,
+    look_every: Duration,
+    limit: Duration,
+}
+
+impl Rulings {
+    pub(crate) fn new(host: Arc<dyn ArbiterHost>) -> Self {
+        Self {
+            host,
+            entries: Arc::default(),
+            gh: PathBuf::from("gh"),
+            look_every: LOOK_EVERY,
+            limit: ruling::TIME_LIMIT,
+        }
+    }
+
+    pub(crate) fn has(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
+        lock(&self.entries)
+            .get(&workspace)
+            .is_some_and(|entry| entry.run == run && entry.head == head)
+    }
+
+    pub(crate) fn running(&self, workspace: WorkspaceId, head: &str) -> bool {
+        lock(&self.entries).get(&workspace).is_some_and(|entry| {
+            entry.head.eq_ignore_ascii_case(head) && !entry.done.load(Ordering::SeqCst)
+        })
+    }
+
+    pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
+        match lock(&self.entries).remove(&workspace) {
+            Some(entry) => {
+                entry.stop();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn begin(&self, workspace: WorkspaceId, start: RulingStart) {
+        let mut entries = lock(&self.entries);
+        if entries
+            .get(&workspace)
+            .is_some_and(|entry| entry.run == start.run && entry.head == start.head)
+        {
+            return;
+        }
+        if let Some(old) = entries.remove(&workspace) {
+            old.stop();
+        }
+        let stopped = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let (run, head) = (start.run.clone(), start.head.clone());
+        let job = Job {
+            workspace,
+            start,
+            host: self.host.clone(),
+            gh: self.gh.clone(),
+            look_every: self.look_every,
+            limit: self.limit,
+            stopped: stopped.clone(),
+        };
+        let finished = done.clone();
+        let task = tokio::spawn(async move {
+            job.run().await;
+            finished.store(true, Ordering::SeqCst);
+        });
+        entries.insert(
+            workspace,
+            Entry {
+                run,
+                head,
+                stopped,
+                done,
+                task,
+            },
+        );
+    }
+}
+
+struct Job {
+    workspace: WorkspaceId,
+    start: RulingStart,
+    host: Arc<dyn ArbiterHost>,
+    gh: PathBuf,
+    look_every: Duration,
+    limit: Duration,
+    stopped: Arc<AtomicBool>,
+}
+
+enum Posted {
+    Url(String),
+    Refused,
+}
+
+impl Job {
+    fn hide(&self, text: &str) -> String {
+        let token = &self.start.token;
+        if token.is_empty() {
+            redact(text)
+        } else {
+            redact(&text.replace(token.as_str(), HIDDEN))
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    async fn run(self) {
+        let workspace = self.workspace;
+        let Some((run, k)) = run_name(&self.start.repo, &self.start.run) else {
+            tracing::warn!(%workspace, "a ruling's run name is not a ruling's name");
+            return;
+        };
+        let Some(ids) = disputed_ids(&self.start.findings) else {
+            tracing::warn!(%workspace, "a ruling came with no finding it can read");
+            return;
+        };
+        let worktree = match self.host.prepare(workspace, self.files(run.issue())).await {
+            Ok(worktree) => worktree,
+            Err(why) => {
+                tracing::warn!(%workspace, why = %self.hide(&why), "a ruling's files could not be written");
+                return;
+            }
+        };
+        let mut result = format!("head {}\n", self.start.head);
+        let ended = self
+            .rule(workspace, &worktree, &run, k, &ids, &mut result)
+            .await;
+        if self.stopped() {
+            return;
+        }
+        if let Some(failure) = ended {
+            result.push_str(&format!("failed {failure}\n"));
+        }
+        if let Err(error) = write_result(&worktree, &result).await {
+            tracing::warn!(%workspace, %error, "a ruling's result could not be written");
+        }
+    }
+
+    fn files(&self, issue: u64) -> Files {
+        let hidden = |text: &str| self.hide(text);
+        let findings: Vec<String> = self.start.findings.iter().map(|f| hidden(f)).collect();
+        let (issue_body, title, pull_request_body, message) = (
+            hidden(&self.start.issue_body),
+            hidden(&self.start.title),
+            hidden(&self.start.pull_request_body),
+            hidden(&self.start.message),
+        );
+        Files {
+            base: self.start.base.clone(),
+            head: self.start.head.clone(),
+            body: ruling::body(&Request {
+                issue,
+                issue_body: &issue_body,
+                title: &title,
+                pull_request_body: &pull_request_body,
+                findings: &findings,
+                message: &message,
+            }),
+        }
+    }
+
+    async fn rule(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        run: &RunId,
+        k: u32,
+        ids: &[String],
+        result: &mut String,
+    ) -> Option<&'static str> {
+        if self.start.token.is_empty() {
+            return Some("token-missing");
+        }
+        let start = ArbiterStart {
+            project: self.start.project,
+            effort: self.start.effort.clone(),
+        };
+        let first = Message {
+            line: ruling::first_message(ids),
+            body: None,
+        };
+        let session = match self
+            .host
+            .start(workspace, start, first, self.stopped.clone())
+            .await
+        {
+            Ok(session) => session,
+            Err(why) => {
+                tracing::warn!(%workspace, why = %self.hide(&why), "an arbiter session did not start");
+                return Some("session-not-started");
+            }
+        };
+        let looked = tokio::time::timeout(self.limit, self.watch(session)).await;
+        self.host.end(workspace).await;
+        let message = match looked {
+            Err(_) => return Some("timed-out"),
+            Ok(Look::Ended(message)) if !message.trim().is_empty() => message,
+            Ok(_) => return Some("no-last-message"),
+        };
+        let rulings = ruling::rulings(&self.hide(&message), ids);
+        for found in &rulings {
+            result.push_str(&format!(
+                "ruling {} {}: {}\n",
+                found.id,
+                found.verdict.word(),
+                found.reason
+            ));
+        }
+        if self.stopped() || rulings.iter().any(|r| r.verdict == Verdict::Unsure) {
+            return None;
+        }
+        match self.post(worktree, run, k, &rulings, ids).await {
+            Posted::Url(url) => {
+                result.push_str(&format!("comment {url}\n"));
+                None
+            }
+            Posted::Refused => Some("comment-refused"),
+        }
+    }
+
+    async fn watch(&self, session: SessionId) -> Look {
+        loop {
+            tokio::time::sleep(self.look_every).await;
+            match self.host.look(session).await {
+                Look::Running => {}
+                ended => return ended,
+            }
+        }
+    }
+
+    fn comments_path(&self) -> String {
+        format!(
+            "repos/{}/issues/{}/comments",
+            self.start.repo, self.start.pull_request
+        )
+    }
+
+    async fn gh(&self, worktree: &Path, args: &[&str]) -> Option<String> {
+        let mut command = tokio::process::Command::new(&self.gh);
+        command
+            .args(args)
+            .current_dir(worktree)
+            .env_remove(crate::workspaces::REVIEW_TOKEN_VAR)
+            .env_remove(crate::git_auth::TOKEN_VAR)
+            .env(crate::git_auth::GH_TOKEN_VAR, &self.start.token)
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null());
+        crate::git_auth::gh_without_prompts(command.as_std_mut());
+        match crate::process::output_within(&mut command, GH_LIMIT).await {
+            Some(Ok(out)) if out.status.success() => {
+                Some(String::from_utf8_lossy(&out.stdout).into_owned())
+            }
+            Some(Ok(out)) => {
+                tracing::warn!(workspace = %self.workspace, code = ?out.status.code(), "a ruling's gh call failed");
+                None
+            }
+            Some(Err(_)) => {
+                tracing::warn!(workspace = %self.workspace, "a ruling's gh call could not run");
+                None
+            }
+            None => {
+                tracing::warn!(workspace = %self.workspace, "a ruling's gh call did not finish in time");
+                None
+            }
+        }
+    }
+
+    async fn post(
+        &self,
+        worktree: &Path,
+        run: &RunId,
+        k: u32,
+        rulings: &[Ruling],
+        ids: &[String],
+    ) -> Posted {
+        let comment = ruling::comment(run, k, &self.start.head, rulings);
+        let path = self.comments_path();
+        let body = format!("body={comment}");
+        let posted = self
+            .gh(
+                worktree,
+                &[
+                    "api",
+                    &path,
+                    "--method",
+                    "POST",
+                    "--raw-field",
+                    &body,
+                    "--jq",
+                    ".html_url",
+                ],
+            )
+            .await
+            .map(|out| out.trim().to_owned())
+            .filter(|url| !url.is_empty());
+        if let Some(url) = posted {
+            return Posted::Url(self.hide(&url));
+        }
+        if self.stopped() {
+            return Posted::Refused;
+        }
+        let Some(listed) = self
+            .gh(
+                worktree,
+                &[
+                    "api",
+                    &path,
+                    "--paginate",
+                    "--jq",
+                    ".[] | [.user.login, .html_url, .body] | @json",
+                ],
+            )
+            .await
+        else {
+            return Posted::Refused;
+        };
+        listed
+            .lines()
+            .filter_map(|line| serde_json::from_str::<(String, String, String)>(line).ok())
+            .find(|(login, _, body)| {
+                login.eq_ignore_ascii_case(&self.start.login)
+                    && ruling::read_comment(body, run, k, &self.start.head, ids).is_some()
+            })
+            .map_or(Posted::Refused, |(_, url, _)| Posted::Url(self.hide(&url)))
+    }
+}
+
+async fn write_result(worktree: &Path, result: &str) -> std::io::Result<()> {
+    let writing = worktree.join(RESULT_WRITING);
+    tokio::fs::write(&writing, result).await?;
+    tokio::fs::rename(&writing, worktree.join(RESULT_PATH)).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
@@ -72,6 +692,8 @@ mod tests {
         Refused,
     }
 
+    type Started = (WorkspaceId, ArbiterStart, Message, bool, bool);
+
     struct Host {
         worktree: PathBuf,
         script: Script,
@@ -79,7 +701,7 @@ mod tests {
         looks: AtomicUsize,
         ended: AtomicUsize,
         prepared: AtomicUsize,
-        started: Mutex<Vec<(WorkspaceId, ArbiterStart, Message, bool, bool)>>,
+        started: Mutex<Vec<Started>>,
     }
 
     impl Host {
@@ -289,7 +911,7 @@ mod tests {
             let started = rig.host.started.lock().unwrap();
             let (_, _, _, body_first, patch_first) = &started[0];
             assert!(
-                body_first && patch_first,
+                *body_first && *patch_first,
                 "the files came after the session"
             );
             let body = rig.file(BODY_PATH);

@@ -23,8 +23,8 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{
-    CreateWorkspace, FactoryFile, FileRead, ReviewRead, ReviewStart, Target, Worker, WorkerError,
-    fleet_machine,
+    CreateWorkspace, FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart,
+    Target, Worker, WorkerError, fleet_machine,
 };
 use crate::api::factory::{NotSent, NotSentReason};
 use crate::api::{self, Api};
@@ -296,6 +296,41 @@ fn review_started(answer: &Answer) -> Result<(), WorkerError> {
     }
 }
 
+fn arbiter_start_request(workspace: WorkspaceId, start: &RulingStart) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/arbiter"),
+        body: Some(serde_json::to_value(start).unwrap_or_default()),
+    }
+}
+
+fn arbiter_state_request(workspace: WorkspaceId, commit: &str) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/arbiter/state"),
+        body: Some(serde_json::json!({ "commit": commit })),
+    }
+}
+
+fn arbiter_started(answer: &Answer) -> Result<(), WorkerError> {
+    if success(answer) {
+        Ok(())
+    } else {
+        Err(WorkerError::Failed(reason(answer)))
+    }
+}
+
+fn arbiter_state_read(answer: &Answer) -> Result<RulingRead, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    let read = serde_json::from_slice::<RulingRead>(&answer.body).map_err(|e| {
+        WorkerError::Failed(format!("the machine's answer is not a ruling state: {e}"))
+    })?;
+    Ok(RulingRead {
+        result: read.result.map(|result| crate::secrets::redact(&result)),
+        ..read
+    })
+}
+
 const REVIEW_WHY_CHARS: usize = 200;
 
 fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
@@ -413,6 +448,20 @@ impl Worker for FleetWorker {
     ) -> Result<ReviewRead, WorkerError> {
         let answer = self.answered(review_state_request(workspace, commit))?;
         review_state_read(&answer)
+    }
+
+    fn start_arbiter(&self, workspace: WorkspaceId, start: RulingStart) -> Result<(), WorkerError> {
+        let answer = self.answered(arbiter_start_request(workspace, &start))?;
+        arbiter_started(&answer)
+    }
+
+    fn arbiter_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<RulingRead, WorkerError> {
+        let answer = self.answered(arbiter_state_request(workspace, commit))?;
+        arbiter_state_read(&answer)
     }
 
     fn start_gate_session(
