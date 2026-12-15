@@ -2099,6 +2099,33 @@ mod tests {
         }
     }
 
+    mod server_error_retry {
+        use super::*;
+
+        #[test]
+        fn is_one_fixed_line_with_no_body() {
+            assert_eq!(
+                SERVER_ERROR_RETRY,
+                "The last turn was cut off by an API error, so its response may be incomplete. Carry on from where it stopped, and end with a result line."
+            );
+            assert_eq!(
+                server_error_retry(),
+                Message {
+                    line: SERVER_ERROR_RETRY.to_string(),
+                    body: None,
+                }
+            );
+        }
+
+        #[test]
+        fn the_reason_after_every_retry_failed_names_the_twelve_retries() {
+            assert_eq!(
+                MODEL_REQUEST_FAILED_AFTER_RETRIES,
+                "the build session's model request failed after 12 retries"
+            );
+        }
+    }
+
     mod interruption_message {
         use super::*;
 
