@@ -362,3 +362,195 @@ mod tests {
         assert!(!ct_eq(b"a", b""));
     }
 }
+
+#[cfg(test)]
+mod at_limit {
+    use foundry_proto::factory::{
+        AccountRecord, AccountStatus, AtLimit, IdentityKey, Plan, Provider,
+    };
+    use foundry_proto::ids::{AccountId, MachineId, SessionId};
+    use foundry_proto::record::SessionAccount;
+
+    use super::*;
+
+    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000004";
+
+    fn record(email: &str, status: AccountStatus) -> AccountRecord {
+        AccountRecord {
+            id: AccountId::random(),
+            owner: MachineId::random(),
+            provider: Provider::Claude,
+            identity: IdentityKey::new(ORG, email),
+            email: email.into(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{email}"),
+            default_login: false,
+            status,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    fn on(record: &AccountRecord) -> SessionAccount {
+        SessionAccount {
+            identity: record.identity.clone(),
+            directory: record.directory.clone(),
+        }
+    }
+
+    fn by() -> AtLimit {
+        AtLimit {
+            session: SessionId::random(),
+            name: "fix-login-redirect".into(),
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_stop_failure_marks_the_account_at_limit_naming_the_session() {
+        let ready = record("a@example.com", AccountStatus::Ready);
+        let by = by();
+
+        let after = account_after(
+            &ready,
+            &on(&ready),
+            Hook::StopFailure,
+            Some("rate_limit"),
+            &by,
+        );
+
+        assert_eq!(
+            after,
+            Some(AccountRecord {
+                status: AccountStatus::AtLimit,
+                at_limit: Some(by),
+                ..ready
+            })
+        );
+    }
+
+    #[test]
+    fn another_stop_failure_error_leaves_the_account_as_it_was() {
+        let ready = record("a@example.com", AccountStatus::Ready);
+
+        for error in [
+            "unknown",
+            "server_error",
+            "authentication_failed",
+            "rate_limited",
+        ] {
+            assert_eq!(
+                account_after(&ready, &on(&ready), Hook::StopFailure, Some(error), &by()),
+                None,
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_on_an_account_already_at_limit_names_the_latest_session() {
+        let first = by();
+        let held = AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(first),
+            ..record("a@example.com", AccountStatus::Ready)
+        };
+        let second = by();
+
+        let after = account_after(
+            &held,
+            &on(&held),
+            Hook::StopFailure,
+            Some("rate_limit"),
+            &second,
+        );
+
+        assert_eq!(after.and_then(|after| after.at_limit), Some(second));
+    }
+
+    #[test]
+    fn a_completed_turn_clears_at_limit() {
+        let held = AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(by()),
+            ..record("a@example.com", AccountStatus::Ready)
+        };
+
+        for hook in [Hook::Stop, Hook::StopAwaitingBackground] {
+            assert_eq!(
+                account_after(&held, &on(&held), hook, None, &by()),
+                Some(AccountRecord {
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    ..held.clone()
+                }),
+                "{hook:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_completed_turn_on_an_account_not_at_limit_writes_nothing() {
+        for status in [
+            AccountStatus::Ready,
+            AccountStatus::SignedOut,
+            AccountStatus::Failed,
+        ] {
+            let held = record("a@example.com", status);
+
+            assert_eq!(
+                account_after(&held, &on(&held), Hook::Stop, None, &by()),
+                None,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_on_another_account_neither_marks_nor_clears_this_one() {
+        let ready = record("a@example.com", AccountStatus::Ready);
+        let held = AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(by()),
+            ..record("a@example.com", AccountStatus::Ready)
+        };
+        let other = on(&record("b@example.com", AccountStatus::Ready));
+
+        assert_eq!(
+            account_after(&ready, &other, Hook::StopFailure, Some("rate_limit"), &by()),
+            None
+        );
+        assert_eq!(account_after(&held, &other, Hook::Stop, None, &by()), None);
+    }
+
+    #[test]
+    fn a_prompt_or_tool_hook_does_not_clear_at_limit() {
+        let held = AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(by()),
+            ..record("a@example.com", AccountStatus::Ready)
+        };
+
+        for hook in [Hook::UserPromptSubmit, Hook::PreToolUse, Hook::SessionStart] {
+            assert_eq!(
+                account_after(&held, &on(&held), hook, None, &by()),
+                None,
+                "{hook:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_session_is_named_by_its_name_or_else_its_short_id() {
+        let id = SessionId::random();
+
+        assert_eq!(
+            limit_by(id, Some("fix-login-redirect")),
+            AtLimit {
+                session: id,
+                name: "fix-login-redirect".into()
+            }
+        );
+        assert_eq!(limit_by(id, None).name, id.to_string()[..8]);
+        assert_eq!(limit_by(id, Some("")).name, id.to_string()[..8]);
+    }
+}

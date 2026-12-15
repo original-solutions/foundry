@@ -6388,3 +6388,60 @@ mod resume_on_its_account {
         assert_eq!(replacement(&f, old), None);
     }
 }
+
+mod at_limit_from_its_hooks {
+    use foundry_proto::factory::{AccountRecord, AccountStatus, AtLimit};
+
+    use super::start_on_an_account::{account, chosen, held_login};
+    use super::*;
+
+    const SCRIPT: &str = "
+- hook: {event: SessionStart}
+- wait_input
+- hook: {event: StopFailure, error: rate_limit}
+- wait_input
+- hook: {event: Stop, background_tasks: []}
+- wait_input
+";
+
+    fn held(f: &Fixture, record: &AccountRecord) -> AccountRecord {
+        f.store
+            .lock()
+            .unwrap()
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|held| held.id == record.id)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_marks_the_sessions_account_at_limit_and_its_next_completed_turn_clears_it()
+     {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let id = chosen(&f, StartChoice::default()).await.unwrap();
+        f.until_state(id, SessionState::Idle).await;
+
+        f.enter(id).await;
+        until("the account to be at limit", || {
+            held(&f, &record).status == AccountStatus::AtLimit
+        })
+        .await;
+        assert_eq!(
+            held(&f, &record).at_limit,
+            Some(AtLimit {
+                session: id,
+                name: id.to_string()[..8].to_owned()
+            })
+        );
+
+        f.enter(id).await;
+        until("the account to be ready", || {
+            held(&f, &record).status == AccountStatus::Ready
+        })
+        .await;
+        assert_eq!(held(&f, &record).at_limit, None);
+    }
+}
