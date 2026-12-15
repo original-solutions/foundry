@@ -885,7 +885,7 @@ fn factory_items(
             item.pr_url = held
                 .pr_url
                 .clone()
-                .filter(|url| url.starts_with("https://github.com/"));
+                .filter(|url| crate::git_auth::github_page(url));
             item.terminal = held
                 .session
                 .and_then(|id| sessions.get(&id).copied())

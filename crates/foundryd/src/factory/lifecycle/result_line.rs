@@ -52,7 +52,6 @@ pub struct PullRequestUrl {
     pub pr: u64,
 }
 
-const PULL_URL_PREFIX: &str = "https://github.com/";
 /// The largest pull request number taken, as the runner takes it: past 2^53 it is not one
 /// GitHub writes.
 const MAX_PR: u64 = (1 << 53) - 1;
@@ -90,7 +89,7 @@ fn is_name(text: &str) -> bool {
 /// `https://github.com/<owner>/<name>/pull/<n>`. The number is written the way GitHub writes
 /// it: positive, no leading zeros, and no larger than 2^53 - 1.
 pub fn pull_request_url(url: &str) -> Option<PullRequestUrl> {
-    let rest = url.strip_prefix(PULL_URL_PREFIX)?;
+    let rest = url.strip_prefix(crate::git_auth::GITHUB_WEB)?;
     let mut parts = rest.split('/');
     let (owner, name, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() || pull != "pull" || !is_name(owner) || !is_name(name) {

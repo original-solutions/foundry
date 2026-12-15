@@ -172,7 +172,7 @@ use crate::factory::worker::{
     FactoryFile, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState,
 };
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
-use crate::git_auth::NoToken;
+use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::SessionError;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused, runs_in, runs_on};
@@ -1085,9 +1085,6 @@ fn last_bytes(text: &str, max: usize) -> &str {
     &text[at..]
 }
 
-/// The start every repo URL a factory may be turned on for has.
-pub const GITHUB_HTTPS: &str = "https://github.com/";
-
 /// What the Factory view's routes act on: this machine's store and peers, the coordinator that
 /// sends each settings edit, the secret store that holds the default login and the secrets to
 /// hide, and the leases of the projects this machine runs.
@@ -1827,7 +1824,7 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
 /// Whether a project on `repo` may have its factory on: an `https://github.com/` URL that
 /// names a repo.
 fn on_github_https(repo: &str) -> bool {
-    repo.starts_with(GITHUB_HTTPS) && github_repo(repo).is_some()
+    github_page(repo) && github_repo(repo).is_some()
 }
 
 /// A project's factory setting as an edit sends it: whole, but for a login it may leave out.
@@ -1888,7 +1885,7 @@ async fn project_factory(
         unprocessable_field(
             format!(
                 "the factory of {:?} cannot be turned on: its repo URL does not start \
-                 {GITHUB_HTTPS} and name a repo there, and a factory reaches GitHub only over HTTPS",
+                 {GITHUB_WEB} and name a repo there, and a factory reaches GitHub only over HTTPS",
                 held_project.name
             ),
             rules::field::ON,

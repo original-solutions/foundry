@@ -820,7 +820,7 @@ impl Round<'_> {
         git.args([
             "config",
             "remote.origin.url",
-            &format!("https://github.com/{}.git", self.request.repo),
+            &foundryd::git_auth::clone_url(&self.request.repo),
         ]);
         self.checked(git, &repo, "git config")?;
         let (base, head) = (&self.request.base_sha, &self.request.head);

@@ -475,7 +475,7 @@ impl Repo {
             .filter(|fake| fake.pull.open && keep(fake))
             .map(|fake| OpenPullRequest {
                 number: fake.pull.number,
-                url: format!("https://github.com/{repo}/pull/{}", fake.pull.number),
+                url: crate::factory::pull_url(repo, fake.pull.number),
                 head_ref: fake.pull.head_ref.clone(),
                 base_ref: fake.pull.base_ref.clone(),
                 cross_repository: fake.pull.cross_repository,
@@ -1434,7 +1434,7 @@ impl Tracker for FakeGitHub {
             opened.title = title.to_owned();
             opened.body = body.to_owned();
             at.pulls.insert(number, opened);
-            Ok((number, format!("https://github.com/{repo}/pull/{number}")))
+            Ok((number, crate::factory::pull_url(repo, number)))
         })
     }
 
