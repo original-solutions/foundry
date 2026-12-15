@@ -1,7 +1,6 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { rows, settledSessions, type Located, type MachineView } from "./fleet";
-import { focusCard } from "./flow/FlowCard";
 import type { AnyRecord } from "./generated/wire";
 import { lostFocus } from "./Modal";
 import { beside, follow, type Split } from "./split";
@@ -51,7 +50,7 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
       return;
     }
     void navigate({ to: "/" }).then(() => {
-      if (lostFocus()) focusCard(document);
+      if (lostFocus()) focusBoard?.();
     });
   }, [left, navigate, router]);
   if (keep.some((id) => id !== terminalId && gone.has(id))) keep = keep.filter((id) => id === terminalId || !gone.has(id));
@@ -87,6 +86,16 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
   const land = (session: string) => setLanding(session);
 
   return { attached, split, pair, changed, closePane, openBeside, closeSplit, land };
+}
+
+let focusBoard: (() => void) | undefined;
+
+export function holdBoardFocus(focus: () => void) {
+  focusBoard = focus;
+}
+
+export function releaseBoardFocus(focus: () => void) {
+  if (focusBoard === focus) focusBoard = undefined;
 }
 
 let focusOpen: (() => void) | undefined;

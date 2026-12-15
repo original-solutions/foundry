@@ -9,6 +9,7 @@ import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
 import { MD, useMediaQuery } from "../media";
 import { useFocusBack } from "../Modal";
+import { holdBoardFocus, releaseBoardFocus } from "../panes";
 import { useShell } from "../pages";
 import { FlowCard, focusCard, leadOf } from "./FlowCard";
 import { FlowBody } from "./FlowBody";
@@ -212,6 +213,11 @@ export function FlowPage({
     return () => window.removeEventListener("keydown", listen);
   }, []);
   const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const focus = () => void focusCard(page.current);
+    holdBoardFocus(focus);
+    return () => releaseBoardFocus(focus);
+  }, []);
   const closePeek = useCallback(() => {
     const held = document.activeElement;
     if (held instanceof HTMLElement && held.closest("aside") !== null && page.current?.contains(held)) {

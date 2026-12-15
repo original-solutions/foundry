@@ -503,7 +503,6 @@ function openUrl(url: string) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-
 function touch(): boolean {
   return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 }
