@@ -30,12 +30,12 @@ Only a session reports what it is doing. A shell shows **Open** while it is open
 
 Press **+**, then choose:
 
-- **New session…** asks for a **Model**, which starts as `opus`, and an optional **First prompt**. If you write one, Claude starts on it the moment it opens. `Cmd+Enter`, or `Ctrl+Enter` elsewhere, starts the session from the prompt box.
+- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and Claude starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · auto**: it starts on the model and effort set under **Settings → AI accounts**, `opus` when none is set, and **auto** when no effort is set or the workspace's machine runs a Foundry too old to take one, in which case Claude Code picks. Click it to pick another model or effort. **Account** says which account the session runs on. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it.
 - **New shell** opens a shell at once and takes you to it.
 
 ![The plus menu with New session and New shell](images/sessions-new-menu.png)
 
-![The new-session dialog with a model and a first prompt](images/sessions-new-dialog.png)
+![The New session dialog with a workspace, a prompt, the model and effort, and the account](images/sessions-new-dialog.png)
 
 ### Rename a session
 
