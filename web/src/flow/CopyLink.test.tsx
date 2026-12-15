@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CopyLink } from "./CopyLink";
+import { CopyLink, copyText } from "./CopyLink";
 
 const LINK = "https://github.com/o/r/pull/77";
 
@@ -165,5 +165,40 @@ describe("CopyLink", () => {
     for (const c of ["pointer-coarse:inline-flex", "pointer-coarse:size-10", "pointer-coarse:p-0", "pointer-coarse:-my-[14px]", "items-center", "justify-center"]) expect(classes).toContain(c);
     expect(button.querySelector("svg")?.getAttribute("class")?.split(" ")).toContain("pointer-coarse:size-3.5");
     expect([...classes, ...(button.querySelector("svg")?.getAttribute("class")?.split(" ") ?? [])].filter((c) => c.includes(":pointer-coarse:"))).toEqual([]);
+  });
+});
+
+describe("copyText", () => {
+  it("writes the text through the clipboard API and says it copied", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const exec = stubExecCommand(() => true);
+    expect(await copyText(LINK)).toBe(true);
+    expect(writeText).toHaveBeenCalledWith(LINK);
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("with no element to sit beside, copies through a selected off-screen textarea in the body, then removes it and gives focus back", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    render(<input aria-label="before" />);
+    const before = screen.getByRole("textbox", { name: "before" });
+    before.focus();
+    const seen: { parent: HTMLElement | null; selected: string }[] = [];
+    stubExecCommand(() => {
+      const area = document.querySelector("textarea");
+      if (area) seen.push({ parent: area.parentElement, selected: area.value.slice(area.selectionStart, area.selectionEnd) });
+      return true;
+    });
+    expect(await copyText(LINK)).toBe(true);
+    expect(seen).toEqual([{ parent: document.body, selected: LINK }]);
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(document.activeElement).toBe(before);
+  });
+
+  it("says it could not copy when the clipboard API refuses and execCommand fails", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => Promise.reject(new Error("no"))) } });
+    stubExecCommand(() => false);
+    expect(await copyText(LINK)).toBe(false);
+    expect(document.querySelector("textarea")).toBeNull();
   });
 });

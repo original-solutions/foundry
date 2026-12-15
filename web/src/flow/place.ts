@@ -1,6 +1,6 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import { atBuildingStep, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
+import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
 import { type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
@@ -372,4 +372,13 @@ export function headers(board: FlowBoard, now: number, maxGates?: number): Recor
     gate: { count: gate.length, ...(maxGates !== undefined && { qualifier: `gates ${held} of ${maxGates}` }) },
     merge: { count: merge.length, ...oldest(now, built, ageText) },
   };
+}
+
+export function issueOf(card: FlowCard, projects: Project[]): { issue: number; url?: string } | undefined {
+  if (card.issue !== undefined) return { issue: card.issue, url: card.issueUrl };
+  if (card.kind !== "manual") return undefined;
+  const found = branchIssue(card.workspaces[0]?.workspace.branch ?? "");
+  if (found === undefined) return undefined;
+  const repo = githubRepo(projects.find((p) => p.id === card.project)?.repo ?? "");
+  return { issue: found, url: repo && issueUrl({ ...repo, issue: found }) };
 }

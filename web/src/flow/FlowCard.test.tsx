@@ -691,7 +691,7 @@ describe("flow card menu", () => {
   it("adds Stop for a live run, which asks before it stops", () => {
     const card = show(runCard(liveRun({ run: "o__r__42__1" }), "building", { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
     fireEvent.contextMenu(card);
-    expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"]);
+    expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Open #42 on GitHub", "Copy link to #42", "Archive login-fix", "Stop"]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
     fireEvent.click(screen.getByRole("button", { name: "Stop #42" }));
     expect(screen.getByText("Stop run #42? It goes stuck on the holder's next pass.")).toBeDefined();
@@ -703,16 +703,16 @@ describe("flow card menu", () => {
     expect(entries()).toContain("Stop");
   });
 
-  it("offers only Stop for a run with no fleet workspace", () => {
+  it("offers only its issue entries and Stop for a run with no fleet workspace", () => {
     const card = show(runCard(liveRun({ run: "o__r__42__1" }), "building"), { wrap: actions });
     fireEvent.contextMenu(card);
-    expect(entries()).toEqual(["Stop"]);
+    expect(entries()).toEqual(["Open #42 on GitHub", "Copy link to #42", "Stop"]);
   });
 
   it.each([
-    ["a ready card", placed({ key: "p0#7", kind: "ready", column: "next", issue: 7 })],
-    ["an alert card", placed({ key: "a1", kind: "alert", column: "need" })],
-  ])("opens no menu on %s, even with a fleet workspace", async (_, base) => {
+    ["a ready card", placed({ key: "p0#7", kind: "ready", column: "next", issue: 7, issueUrl: "https://github.com/o/r/issues/7" })],
+    ["an alert card", placed({ key: "a1", kind: "alert", column: "need", issue: 7, issueUrl: "https://github.com/o/r/issues/7", prUrl: "https://github.com/o/r/pull/77" })],
+  ])("opens no menu on %s, even with a fleet workspace, an issue link and a pull request link", async (_, base) => {
     const card = await (base.column === "need" ? showNeed : show)({ ...base, workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }, { machines: [onFleet], wrap: actions });
     fireEvent.contextMenu(card);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -753,6 +753,199 @@ describe("flow card menu", () => {
   });
 });
 
+describe("flow card menu issue and pull request links", () => {
+  const actions = (ui: ReactNode) => (
+    <TerminalActions machines={[studio]} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+      {ui}
+    </TerminalActions>
+  );
+  const issueUrl = "https://github.com/o/r/issues/42";
+  const prUrl = "https://github.com/o/r/pull/77";
+  const exited = view({ id: "w1", name: "login-fix", shells: [{ id: "t2", name: "shell", state: "exited", exitCode: 0 }] });
+  const onFleet: MachineView = { ...studio, workspaces: [exited] };
+  const entries = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
+  const layout = () => [...screen.getByRole("menu").children].map((child) => (child.getAttribute("role") === "separator" ? "---" : child.textContent));
+  const full = () => runCard(liveRun({ run: "o__r__42__1", pr_url: prUrl }), "building", { prUrl, workspaces: [{ workspace: exited, machine: onFleet }] });
+  const bare = (extra: Partial<Placed> = {}) => held(heldUp({ run: "o__r__42__1", kind: "needs_info" }), { workspaces: [], ...extra });
+  const pick = async (name: string) => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+    });
+  };
+  const stubExec = (impl: (command: string) => boolean) => {
+    const exec = vi.fn(impl);
+    Object.defineProperty(document, "execCommand", { configurable: true, writable: true, value: exec });
+    return exec;
+  };
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "execCommand");
+  });
+
+  it("puts the issue and pull request entries in a group of their own between the workspace's go and new entries and its end entries", () => {
+    const card = show(full(), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(layout()).toEqual([
+      "Changes in login-fix",
+      "---",
+      "New session in login-fix",
+      "New shell in login-fix",
+      "---",
+      "Open #42 on GitHub",
+      "Copy link to #42",
+      "Open PR #77 on GitHub",
+      "Copy link to PR #77",
+      "---",
+      "Clear 1 ended in login-fix",
+      "Archive login-fix",
+      "Stop",
+    ]);
+  });
+
+  it("gives the Card actions button the same entries", () => {
+    const card = show(full(), { machines: [onFleet], wrap: actions });
+    fireEvent.keyDown(within(card).getByRole("button", { name: "Card actions" }), { key: "Enter" });
+    expect(entries()).toEqual([
+      "Changes in login-fix",
+      "New session in login-fix",
+      "New shell in login-fix",
+      "Open #42 on GitHub",
+      "Copy link to #42",
+      "Open PR #77 on GitHub",
+      "Copy link to PR #77",
+      "Clear 1 ended in login-fix",
+      "Archive login-fix",
+      "Stop",
+    ]);
+  });
+
+  it("gives a held run with an issue link and no workspace a menu on right-click and a Card actions button, holding only its issue entries", async () => {
+    const card = await showNeed(bare(), { wrap: actions });
+    expect(within(card).getByRole("button", { name: "Card actions" })).toBeDefined();
+    fireEvent.contextMenu(card);
+    expect(layout()).toEqual(["Open #42 on GitHub", "Copy link to #42"]);
+  });
+
+  it("adds the pull request entries to a held run with no workspace that has a pull request", async () => {
+    const card = await showNeed(bare({ prUrl }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["Open #42 on GitHub", "Copy link to #42", "Open PR #77 on GitHub", "Copy link to PR #77"]);
+  });
+
+  it("gives a manual card whose branch names an issue that issue's entries, from the project's GitHub repo", () => {
+    const fac = view({ id: "w1", name: "fac-1270", branch: "fac/1270-1" });
+    const card = show(placed({ workspaces: [{ workspace: fac, machine: studio }] }), { wrap: actions });
+    expect(within(card).getByRole("button", { name: "Card actions" })).toBeDefined();
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["Open #1270 on GitHub", "Copy link to #1270"]);
+  });
+
+  it("gives a manual card with a pull request and no fleet workspace its pull request entries", () => {
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["Open PR #77 on GitHub", "Copy link to PR #77"]);
+  });
+
+  it("offers no issue entries when the issue number has no URL, so a held run with nothing else has no menu", async () => {
+    const card = await showNeed(bare({ issueUrl: undefined }), { wrap: actions });
+    expect(within(card).queryByRole("button", { name: "Card actions" })).toBeNull();
+    fireEvent.contextMenu(card);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("offers no issue entries on a manual card whose project is not on GitHub", () => {
+    const fac = view({ id: "w1", name: "fac-1270", branch: "fac/1270-1" });
+    const card = show(placed({ workspaces: [{ workspace: fac, machine: studio }] }), { projects: [{ id: "p0", name: "alpha", repo: "/srv/git/alpha" }], wrap: actions });
+    expect(within(card).queryByRole("button", { name: "Card actions" })).toBeNull();
+    fireEvent.contextMenu(card);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("opens no menu on a manual card with no fleet workspace, no issue and no pull request", () => {
+    const card = show(placed({ workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    expect(within(card).queryByRole("button", { name: "Card actions" })).toBeNull();
+    fireEvent.contextMenu(card);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it.each([
+    ["Open #42 on GitHub", issueUrl],
+    ["Open PR #77 on GitHub", prUrl],
+  ])("%s opens its URL in a new tab with noopener and closes the menu", async (name, url) => {
+    const open = vi.fn(() => null);
+    vi.stubGlobal("open", open);
+    const card = show(full(), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick(name);
+    expect(open).toHaveBeenCalledWith(url, "_blank", "noopener");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it.each([
+    ["Copy link to #42", issueUrl],
+    ["Copy link to PR #77", prUrl],
+  ])("%s writes its URL through the clipboard API, closes the menu and says nothing", async (name, url) => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const exec = stubExec(() => true);
+    const card = show(full(), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick(name);
+    expect(writeText).toHaveBeenCalledWith(url);
+    expect(exec).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.queryByText(/Copied|Could not copy/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(card).getByRole("button", { name: "Copy link to #42" })).toBeDefined();
+    expect(within(card).getByRole("button", { name: "Copy link to PR #77" })).toBeDefined();
+  });
+
+  it.each([
+    ["Copy link to #42", issueUrl, "missing"],
+    ["Copy link to PR #77", prUrl, "missing"],
+    ["Copy link to #42", issueUrl, "refused"],
+    ["Copy link to PR #77", prUrl, "refused"],
+  ])("%s copies %s through a selected off-screen textarea when the clipboard API is %s, then removes it", async (name, url, clipboard) => {
+    const writeText = vi.fn(async () => Promise.reject(new Error("not allowed")));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: clipboard === "refused" ? { writeText } : undefined });
+    const seen: { value: string; selected: string }[] = [];
+    const exec = stubExec(() => {
+      const area = document.querySelector("textarea");
+      if (area) seen.push({ value: area.value, selected: area.value.slice(area.selectionStart, area.selectionEnd) });
+      return true;
+    });
+    const card = show(full(), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick(name);
+    expect(exec).toHaveBeenCalledWith("copy");
+    expect(seen).toEqual([{ value: url, selected: url }]);
+    expect(document.querySelector("textarea")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.queryByText(/Copied|Could not copy/)).toBeNull();
+  });
+
+  it("says nothing when the fallback copy fails too", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    stubExec(() => {
+      throw new Error("no");
+    });
+    const card = show(full(), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("Copy link to #42");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(screen.queryByText(/Copied|Could not copy/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("copies through the helper CopyLink uses, not a second copy of its code", () => {
+    const source = readFileSync(join(import.meta.dirname, "CardMenu.tsx"), "utf8");
+    expect(source).not.toContain("execCommand");
+    expect(source).not.toContain("clipboard");
+    expect(source).toMatch(/import \{[^}]*\bcopyText\b[^}]*\} from "\.\/CopyLink"/);
+  });
+});
+
 describe("flow card shared menu, long-press and keyboard", () => {
   const actions = (ui: ReactNode) => (
     <TerminalActions machines={[studio]} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
@@ -778,12 +971,12 @@ describe("flow card shared menu, long-press and keyboard", () => {
     const card = show(live(), { machines: [onFleet], wrap: actions });
     fireEvent.pointerDown(card, { pointerType: "touch", clientX: 10, clientY: 10 });
     expect(screen.queryByRole("menu")).toBeNull();
-    await waitFor(() => expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"]), { timeout: 2000 });
+    await waitFor(() => expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Open #42 on GitHub", "Copy link to #42", "Archive login-fix", "Stop"]), { timeout: 2000 });
   });
 
   describe("presses on the card's own content", () => {
     const title = (card: HTMLElement) => within(card).getByRole("heading");
-    const all = ["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"];
+    const all = ["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Open #42 on GitHub", "Copy link to #42", "Archive login-fix", "Stop"];
 
     it("opens on a touch long-press of the card's title", async () => {
       const card = show(live(), { machines: [onFleet], wrap: actions });
@@ -864,7 +1057,7 @@ describe("flow card shared menu, long-press and keyboard", () => {
     const trigger = button(card);
     trigger.focus();
     fireEvent.keyDown(trigger, { key });
-    expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"]);
+    expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Open #42 on GitHub", "Copy link to #42", "Archive login-fix", "Stop"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(document.activeElement).toBe(trigger);
