@@ -5,6 +5,7 @@ import { useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties,
 import { ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { AddClaudeAccount, outlined, type AddAccountOpen } from "./AddAccount";
 import {
+  dots,
   EFFORTS,
   fullOrder,
   groupAccounts,
@@ -15,45 +16,23 @@ import {
   saveOrder,
   sendAction,
   sessionDefaults,
+  tones,
   withAction,
   withDefaults,
   withOrder,
+  words,
   type AccountAction,
   type Identity,
   type SignIn,
 } from "./accounts";
 import type { AnyRecord } from "./api";
-import type { AccountSettings, AccountStatus, IdentityKey, SessionDefaults } from "./generated/wire";
+import type { AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
 import type { PageProps } from "./SettingsRow";
 
 const edge = "linear-gradient(var(--set-border), var(--set-border))";
 
 const mainStyle: CSSProperties = {
   background: `${edge} left top / calc(100% - 4px) 1px no-repeat, ${edge} left top / 1px 100% no-repeat, var(--set-bg)`,
-};
-
-export const words: Record<AccountStatus, string> = {
-  ready: "Ready",
-  at_limit: "At limit",
-  signed_out: "Signed out",
-  failed: "Failed",
-  unknown: "Unknown",
-};
-
-export const dots: Record<AccountStatus, string> = {
-  ready: "bg-(--set-ok)",
-  at_limit: "bg-(--set-warn)",
-  signed_out: "bg-(--set-err)",
-  failed: "bg-(--set-err)",
-  unknown: "bg-(--set-dim)",
-};
-
-export const tones: Record<AccountStatus, string> = {
-  ready: "text-(--set-muted)",
-  at_limit: "text-(--set-warn)",
-  signed_out: "text-(--set-err)",
-  failed: "text-(--set-err)",
-  unknown: "text-(--set-muted)",
 };
 
 function terminalOf(records: AnyRecord[], signin: SignIn): string | undefined {
