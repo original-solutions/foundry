@@ -554,10 +554,8 @@ impl Arbiter<'_, '_> {
         let Some(pull) = tracker.pull_request(self.ctx.repo(), self.pr)? else {
             return Err(RunError::Invalid("the run's pull request is gone".into()));
         };
-        match tracker.arbiter_poster(&self.login()) {
-            Ok(_) => {}
-            Err(NoPoster::Never(_)) => return self.could_not_rule(&Failure::TokenMissing, None),
-            Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
+        if let Err(step) = self.poster()? {
+            return Ok(step);
         }
         if slots.gates_free == 0 {
             self.queue(log, room, false)?;
@@ -610,11 +608,9 @@ impl Arbiter<'_, '_> {
         head: &str,
         findings: Vec<String>,
     ) -> Result<GateStep, RunError> {
-        let tracker = self.ctx.tracker()?;
-        let poster = match tracker.arbiter_poster(&self.login()) {
+        let poster = match self.poster()? {
             Ok(poster) => poster,
-            Err(NoPoster::Never(_)) => return self.could_not_rule(&Failure::TokenMissing, None),
-            Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
+            Err(step) => return Ok(step),
         };
         let request = CreateWorkspace {
             project: self.ctx.project.id,
@@ -699,6 +695,14 @@ impl Arbiter<'_, '_> {
         Ok(GateStep::Running)
     }
 
+    fn poster(&self) -> Result<Result<Poster, GateStep>, RunError> {
+        match self.ctx.tracker()?.arbiter_poster(&self.login()) {
+            Ok(poster) => Ok(Ok(poster)),
+            Err(NoPoster::Never(_)) => Ok(Err(self.could_not_rule(&Failure::TokenMissing, None)?)),
+            Err(NoPoster::Later(error)) => Err(RunError::Tracker(error)),
+        }
+    }
+
     fn not_on_record(&self) -> Result<GateStep, RunError> {
         let said = self.said()?;
         let stop = Stop {
@@ -730,12 +734,9 @@ impl Arbiter<'_, '_> {
             if findings.is_empty() {
                 return self.not_on_record();
             }
-            let poster = match self.ctx.tracker()?.arbiter_poster(&self.login()) {
+            let poster = match self.poster()? {
                 Ok(poster) => poster,
-                Err(NoPoster::Never(_)) => {
-                    return self.could_not_rule(&Failure::TokenMissing, None);
-                }
-                Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
+                Err(step) => return Ok(step),
             };
             return self.start(seen, ask.k, target, workspace, &ask.head, findings, poster);
         }
