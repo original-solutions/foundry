@@ -16018,9 +16018,13 @@ mod review_session {
                 }
 
                 fn ruled(flow: &Flow, lines: &str) -> GateStep {
+                    finished(flow, &format!("comment {RULED}\n{lines}"))
+                }
+
+                fn finished(flow: &Flow, result: &str) -> GateStep {
                     flow.rig.worker.on_arbiter_read(Ok(RulingRead {
                         state: RulingState::Done,
-                        result: Some(format!("comment {RULED}\n{lines}")),
+                        result: Some(result.into()),
                         head: HEAD.into(),
                         status: Vec::new(),
                     }));
@@ -16160,11 +16164,11 @@ mod review_session {
                 fn an_unsure_ruling_sticks_with_every_ruling_under_the_sessions_message() {
                     let mut flow = arbitrated();
                     placed(&mut flow);
-                    let step = ruled(&flow, "ruling F1 unsure: the spec says nothing");
+                    let step = finished(&flow, "ruling F1 unsure: the spec says nothing\n");
                     let comment = stuck_as(&flow, &step, "arbiter-unsure");
                     assert!(comment.contains("the spec says nothing"), "{comment}");
                     assert!(comment.contains("the test already covers it"), "{comment}");
-                    assert!(has_step(&flow.rig, &flow.run, "ruling-saved 1 "));
+                    assert!(has_step(&flow.rig, &flow.run, "ruling-saved 1 - "));
                     assert!(!archived(&flow.rig).contains(&arb_ws(1)));
                 }
 
