@@ -6768,7 +6768,7 @@ mod gateway_url_source {
         }
     }
 
-    struct UrlBroken;
+    struct UrlBroken(Option<Option<&'static str>>);
 
     impl Secrets for UrlBroken {
         fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
@@ -6784,6 +6784,9 @@ mod gateway_url_source {
         }
         fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
             unreachable!()
+        }
+        fn last_gateway_url(&self) -> Option<Option<String>> {
+            self.0.map(|last| last.map(str::to_owned))
         }
     }
 
@@ -6845,28 +6848,52 @@ mod gateway_url_source {
     }
 
     #[test]
-    fn an_unreadable_stored_url_with_no_install_url_is_no_gateway_and_is_logged() {
-        let logged = Logged::default();
-        let _guard = logged.capture();
-        assert!(stored_gateway(None, Some(&UrlBroken)).unwrap().is_none());
-        let warnings = logged.warnings();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0].contains("the secret gateway-url cannot be read")
-                && warnings[0].contains("/data/secrets.json"),
-            "{warnings:?}"
-        );
+    fn an_unreadable_store_last_read_with_no_url_is_no_gateway_and_is_logged() {
+        for last in [None, Some("")] {
+            let logged = Logged::default();
+            let _guard = logged.capture();
+            assert!(
+                stored_gateway(None, Some(&UrlBroken(Some(last))))
+                    .unwrap()
+                    .is_none()
+            );
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("the secret gateway-url cannot be read")
+                    && warnings[0].contains("/data/secrets.json"),
+                "{warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_store_last_read_with_a_url_or_never_read_refuses_the_start() {
+        for last in [Some(Some(STORED)), None] {
+            let missing = stored_gateway(None, Some(&UrlBroken(last))).unwrap_err();
+            assert_eq!(
+                missing.said,
+                "sessions cannot start: the secret gateway-url could not be read; see the daemon log"
+            );
+            assert!(
+                missing.log.contains("/data/secrets.json"),
+                "{}",
+                missing.log
+            );
+        }
     }
 
     #[test]
     fn an_unreadable_store_leaves_the_install_url_in_use() {
-        let gateway = stored_gateway(Some(INSTALL.into()), Some(&UrlBroken))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (gateway.base_url.as_str(), gateway.key.as_str()),
-            (INSTALL, KEY)
-        );
+        for last in [None, Some(None), Some(Some(STORED))] {
+            let gateway = stored_gateway(Some(INSTALL.into()), Some(&UrlBroken(last)))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (gateway.base_url.as_str(), gateway.key.as_str()),
+                (INSTALL, KEY)
+            );
+        }
     }
 
     struct UrlFails(Arc<dyn Secrets>);
@@ -6886,10 +6913,56 @@ mod gateway_url_source {
         fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
             self.0.update(name, edit)
         }
+        fn last_gateway_url(&self) -> Option<Option<String>> {
+            self.0.last_gateway_url()
+        }
+    }
+
+    fn failing_after_a_read(f: &mut Fixture) -> Arc<UrlFails> {
+        let kept: Arc<dyn Secrets> = Arc::new(crate::secrets::Kept::new(f.secrets.clone()));
+        kept.get(GATEWAY_URL).unwrap();
+        let fails = Arc::new(UrlFails(kept));
+        f.sessions = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            f.sessions.inner.config.clone(),
+        )
+        .with_secrets(fails.clone());
+        fails
     }
 
     #[tokio::test]
-    async fn a_start_with_an_unreadable_store_and_no_install_url_runs_on_its_own_login() {
+    async fn a_start_with_an_unreadable_store_last_read_with_a_url_is_refused_and_asks_no_login() {
+        let mut f = Fixture::new("- wait_input\n").await;
+        let asked = super::optional_gateway::own_login(
+            &mut f,
+            None,
+            "printf '{\"loggedIn\": true}'; exit 0",
+        );
+        f.secrets.set(GATEWAY_URL, STORED).unwrap();
+        failing_after_a_read(&mut f);
+
+        let error = f
+            .sessions
+            .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+            .await
+            .unwrap_err();
+
+        let SessionError::Refused(said) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            said,
+            "sessions cannot start: the secret gateway-url could not be read; see the daemon log"
+        );
+        assert_eq!(session_records(&f.store, f.me), 0);
+        assert!(!asked.exists(), "auth status was asked");
+    }
+
+    #[tokio::test]
+    async fn a_start_with_an_unreadable_store_last_read_with_no_url_runs_on_its_own_login() {
         let mut f = Fixture::new(
             "
 - hook: {event: SessionStart}
@@ -6904,14 +6977,7 @@ mod gateway_url_source {
             None,
             "printf '{\"loggedIn\": true}'; exit 0",
         );
-        f.sessions = Sessions::new(
-            f.me,
-            f.store.clone(),
-            f.terminals.clone(),
-            f.data.path(),
-            f.sessions.inner.config.clone(),
-        )
-        .with_secrets(Arc::new(UrlFails(f.secrets.clone())));
+        failing_after_a_read(&mut f);
 
         let id = f.start().await;
         let terminal = f.record(id).unwrap().body.terminal;

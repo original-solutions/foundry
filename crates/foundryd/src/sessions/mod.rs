@@ -229,22 +229,39 @@ pub(crate) fn stored_gateway(
     url: Option<String>,
     secrets: Option<&dyn Secrets>,
 ) -> Result<Option<Gateway>, Missing> {
-    let Some((url, _)) = url_or_none(url, secrets) else {
-        return Ok(None);
+    let url = match url_now(url, secrets) {
+        Ok(Some((url, _))) => url,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            return Err(Missing {
+                said: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} could not be read; see the daemon log"
+                ),
+                log: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} cannot be read: {error}"
+                ),
+            });
+        }
     };
     let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
     gateway(Some(url), key)
 }
 
-pub(crate) fn url_or_none(
+pub(crate) fn url_now(
     install: Option<String>,
     secrets: Option<&dyn Secrets>,
-) -> Option<(String, GatewayUrlSource)> {
-    url_from(install, secrets).unwrap_or_else(|error| {
+) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
+    url_from(install, secrets).or_else(|error| {
+        let held_none = secrets
+            .and_then(Secrets::last_gateway_url)
+            .is_some_and(|last| gateway_url(last).is_none());
+        if !held_none {
+            return Err(error);
+        }
         tracing::warn!(
-            "the secret {GATEWAY_URL} cannot be read, so no gateway URL is used: {error}"
+            "the secret {GATEWAY_URL} cannot be read, and it held no URL when last read, so no gateway URL is used: {error}"
         );
-        None
+        Ok(None)
     })
 }
 

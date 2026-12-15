@@ -26,7 +26,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::attention::{Fleet, Item, Kind, Source};
 use crate::clock::Clock;
-use crate::secrets::{GATEWAY_MANAGEMENT, Secrets, SecretsError, redact};
+use crate::secrets::{GATEWAY_MANAGEMENT, GATEWAY_URL, Secrets, SecretsError, redact};
 
 /// How often the gateway is read.
 pub const READ_EVERY: Duration = Duration::from_secs(10);
@@ -61,6 +61,7 @@ pub enum Health {
     /// not answer, say. The gateway's own answer is given up on sooner, after
     /// [`ANSWER_WITHIN`].
     KeyReadStuck,
+    UrlUnreadable,
     /// It answered with no account that is not disabled.
     NoAccounts,
     /// Every account that is not disabled is cooling down. `free_in` is how long until the
@@ -309,14 +310,17 @@ impl Reader {
     }
 
     pub fn pool(&self, now: Duration) -> Pool {
-        if self.url().is_none() {
-            return Pool::NoGateway;
-        }
         let kept = self
             .health
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        if let Some((Health::UrlUnreadable, _)) = kept {
+            return unknown("the gateway URL cannot be read");
+        }
+        if self.url().is_none() {
+            return Pool::NoGateway;
+        }
         let Some((health, read_at)) = kept else {
             return unknown("the gateway has not been read yet");
         };
@@ -344,6 +348,7 @@ impl Reader {
             Health::KeyReadStuck => {
                 unknown("reading the gateway's management key has not finished")
             }
+            Health::UrlUnreadable => unknown("the gateway URL cannot be read"),
         }
     }
 
@@ -374,25 +379,26 @@ impl Reader {
     }
 
     fn read_blocking(&self) -> Option<(Health, Duration)> {
-        let url = self.read_url()?;
+        let url = match self.read_url() {
+            Ok(url) => url?,
+            Err(error) => {
+                tracing::warn!("gateway: the secret {GATEWAY_URL} cannot be read: {error}");
+                return Some((Health::UrlUnreadable, self.clock.now()));
+            }
+        };
         let health = self.read_key_then_gateway(&url);
         Some((health, self.clock.now()))
     }
 
-    fn read_url(&self) -> Option<String> {
-        let read = match crate::sessions::url_from(self.install.clone(), Some(&*self.secrets)) {
-            Ok(read) => read.map(|(url, _)| url),
-            Err(error) => {
-                tracing::warn!("gateway: the secret gateway-url cannot be read: {error}");
-                return self.url();
-            }
-        };
+    fn read_url(&self) -> Result<Option<String>, SecretsError> {
+        let read = crate::sessions::url_now(self.install.clone(), Some(&*self.secrets))?
+            .map(|(url, _)| url);
         let mut url = self.url.lock().unwrap_or_else(PoisonError::into_inner);
         if *url != read {
             *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Key::Unread;
             url.clone_from(&read);
         }
-        read
+        Ok(read)
     }
 
     /// One read: the key as held, read from the store when it is not, then the gateway.
@@ -499,6 +505,12 @@ impl Source for Reader {
                 ),
                 "See the daemon log, and check that the disk holding foundry's data directory \
                  answers"
+                    .to_owned(),
+            ),
+            Some(Health::UrlUnreadable) => (
+                format!("The gateway cannot be checked: the secret {GATEWAY_URL} could not be read"),
+                "See the daemon log for why and fix it. Sessions on this machine are refused until \
+                 it can be read"
                     .to_owned(),
             ),
             Some(Health::Unanswered(why)) => (
@@ -1587,6 +1599,94 @@ mod tests {
             machine.secrets.set(GATEWAY_URL, &url).unwrap();
             let items = machine.items(None).await;
             assert!(one(&items).what.contains(&url), "{}", one(&items).what);
+        }
+
+        fn kept_reader(
+            home: &tempfile::TempDir,
+            clock: &Arc<FakeClock>,
+        ) -> (Arc<Counting>, Arc<dyn Secrets>, Arc<Reader>) {
+            let counting = counting(home);
+            let secrets: Arc<dyn Secrets> = Arc::new(crate::secrets::Kept::new(counting.clone()));
+            secrets.set(GATEWAY_MANAGEMENT, KEY).unwrap();
+            let reader = Arc::new(Reader::new(None, secrets.clone()).with_clock(clock.clone()));
+            (counting, secrets, reader)
+        }
+
+        fn agrees_with_sessions(secrets: &Arc<dyn Secrets>, reader: &Reader, clock: &FakeClock) {
+            let sessions = crate::sessions::stored_gateway(None, Some(&**secrets));
+            match (reader.pool(clock.now()), sessions) {
+                (Pool::NoGateway, Ok(None)) | (Pool::Unknown { .. }, Err(_)) => {}
+                (pool, sessions) => panic!(
+                    "the pool is {pool:?} while sessions get {:?}",
+                    sessions.map(|gateway| gateway.is_some())
+                ),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_store_that_cannot_be_read_after_a_stored_url_is_unknown_and_raised_as_sessions_refuse()
+         {
+            let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(FakeClock::new());
+            let (counting, secrets, reader) = kept_reader(&home, &clock);
+            secrets.set(GATEWAY_URL, &url).unwrap();
+            reader.read_once().await;
+            assert_eq!(reader.pool(clock.now()), Pool::Free);
+
+            counting
+                .fail
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::UrlUnreadable));
+            assert_eq!(
+                reader.pool(clock.now()),
+                unknown("the gateway URL cannot be read")
+            );
+            let items = reader.items(&Machine::new(None).fleet());
+            assert_eq!(
+                one(&items).what,
+                "The gateway cannot be checked: the secret gateway-url could not be read"
+            );
+            agrees_with_sessions(&secrets, &reader, &clock);
+        }
+
+        #[tokio::test]
+        async fn a_store_that_cannot_be_read_before_any_read_is_unknown_as_sessions_refuse() {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(FakeClock::new());
+            let counting = counting(&home);
+            counting
+                .fail
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let secrets: Arc<dyn Secrets> = Arc::new(crate::secrets::Kept::new(counting));
+            let reader = Arc::new(Reader::new(None, secrets.clone()).with_clock(clock.clone()));
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::UrlUnreadable));
+            assert_eq!(
+                reader.pool(clock.now()),
+                unknown("the gateway URL cannot be read")
+            );
+            agrees_with_sessions(&secrets, &reader, &clock);
+        }
+
+        #[tokio::test]
+        async fn a_store_that_cannot_be_read_after_no_url_was_read_is_no_gateway_as_sessions_have()
+        {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(FakeClock::new());
+            let (counting, secrets, reader) = kept_reader(&home, &clock);
+            reader.read_once().await;
+            assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+
+            counting
+                .fail
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            reader.read_once().await;
+            assert_eq!(reader.health(), None);
+            assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+            assert!(reader.items(&Machine::new(None).fleet()).is_empty());
+            agrees_with_sessions(&secrets, &reader, &clock);
         }
     }
 

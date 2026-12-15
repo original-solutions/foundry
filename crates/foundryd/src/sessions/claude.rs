@@ -1035,8 +1035,8 @@ impl Login {
             return true;
         };
         matches!(
-            tokio::task::spawn_blocking(move || super::url_or_none(None, Some(&*secrets))).await,
-            Ok(None)
+            tokio::task::spawn_blocking(move || super::url_now(None, Some(&*secrets))).await,
+            Ok(Ok(None))
         )
     }
 
@@ -2942,7 +2942,7 @@ mod claude_logged_out {
 
         const STORED: &str = "http://stored.test/gateway";
 
-        struct UrlFails;
+        struct UrlFails(Option<Option<&'static str>>);
 
         impl Secrets for UrlFails {
             fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
@@ -2956,6 +2956,9 @@ mod claude_logged_out {
             }
             fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
                 unreachable!()
+            }
+            fn last_gateway_url(&self) -> Option<Option<String>> {
+                self.0.map(|last| last.map(str::to_owned))
             }
         }
 
@@ -2982,14 +2985,30 @@ mod claude_logged_out {
         }
 
         #[tokio::test]
-        async fn a_store_that_cannot_be_read_leaves_the_check_on_its_own_login() {
-            let fake = Fake::new(LOGGED_OUT);
-            let login = fake.login(None);
-            login.set_secrets(Arc::new(UrlFails));
+        async fn a_store_that_cannot_be_read_and_last_held_no_url_leaves_the_check_on_its_own_login()
+         {
+            for last in [None, Some("")] {
+                let fake = Fake::new(LOGGED_OUT);
+                let login = fake.login(None);
+                login.set_secrets(Arc::new(UrlFails(Some(last))));
 
-            login.round().await;
-            assert_eq!(fake.asked(), 1);
-            assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+                login.round().await;
+                assert_eq!(fake.asked(), 1);
+                assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_store_that_cannot_be_read_and_last_held_a_url_or_was_never_read_asks_nothing() {
+            for last in [Some(Some(STORED)), None] {
+                let fake = Fake::new(LOGGED_OUT);
+                let login = fake.login(None);
+                login.set_secrets(Arc::new(UrlFails(last)));
+
+                login.round().await;
+                assert_eq!(fake.asked(), 0, "auth status was asked");
+                assert_eq!(login.logged_out(), None);
+            }
         }
     }
 }

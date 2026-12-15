@@ -104,6 +104,9 @@ pub trait Secrets: Send + Sync {
     fn hold(&self, _holder: &str, _values: Vec<String>) {}
     /// Lets go of what [`hold`](Secrets::hold) noted for `holder`. The default does nothing.
     fn release(&self, _holder: &str) {}
+    fn last_gateway_url(&self) -> Option<Option<String>> {
+        None
+    }
 }
 
 /// What [`Secrets::update`] does to a secret: given its value now, the value to set, or `None`
@@ -849,6 +852,7 @@ pub struct Kept<S: Secrets> {
     inner: S,
     replaced: Mutex<Vec<String>>,
     held: Mutex<BTreeMap<String, Vec<String>>>,
+    url: Mutex<Option<Option<String>>>,
 }
 
 impl<S: Secrets> Kept<S> {
@@ -858,6 +862,13 @@ impl<S: Secrets> Kept<S> {
             inner,
             replaced: Mutex::new(Vec::new()),
             held: Mutex::new(BTreeMap::new()),
+            url: Mutex::new(None),
+        }
+    }
+
+    fn read_url(&self, name: &str, value: Option<String>) {
+        if name == GATEWAY_URL {
+            *self.url.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
         }
     }
 
@@ -881,7 +892,9 @@ impl<S: Secrets> Kept<S> {
 
 impl<S: Secrets> Secrets for Kept<S> {
     fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-        self.inner.get(name)
+        let value = self.inner.get(name)?;
+        self.read_url(name, value.clone());
+        Ok(value)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
@@ -899,6 +912,7 @@ impl<S: Secrets> Secrets for Kept<S> {
             }),
         )?;
         if let Some((old, new)) = change {
+            self.read_url(name, new.clone().or_else(|| old.clone()));
             self.replaced(name, old, new.as_deref());
         }
         Ok(())
@@ -953,6 +967,13 @@ impl<S: Secrets> Secrets for Kept<S> {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(holder);
     }
+
+    fn last_gateway_url(&self) -> Option<Option<String>> {
+        self.url
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// A shared store is the store it shares, so a [`Kept`] over an `Arc<dyn Secrets>` is the one
@@ -992,6 +1013,10 @@ impl<S: Secrets + ?Sized> Secrets for Arc<S> {
 
     fn release(&self, holder: &str) {
         (**self).release(holder);
+    }
+
+    fn last_gateway_url(&self) -> Option<Option<String>> {
+        (**self).last_gateway_url()
     }
 }
 
@@ -4234,6 +4259,68 @@ mod gateway_url {
         assert_eq!(secrets.get(GATEWAY).unwrap().as_deref(), Some("sk-kept"));
         clear_value(&secrets, GATEWAY_URL).unwrap();
         assert_eq!(secrets.get(GATEWAY_URL).unwrap().as_deref(), Some(""));
+    }
+
+    struct Failing {
+        inner: MemorySecrets,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl Secrets for Failing {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(SecretsError::Unreadable {
+                    path: PathBuf::from("/data/secrets.json"),
+                });
+            }
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.inner.set(name, value)
+        }
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.inner.update(name, edit)
+        }
+    }
+
+    #[test]
+    fn a_kept_store_remembers_the_gateway_url_it_last_read_or_wrote() {
+        let kept = Kept::new(Failing {
+            inner: MemorySecrets::default(),
+            fail: false.into(),
+        });
+        assert_eq!(kept.last_gateway_url(), None);
+        assert_eq!(MemorySecrets::default().last_gateway_url(), None);
+
+        kept.get(GATEWAY).unwrap();
+        assert_eq!(kept.last_gateway_url(), None);
+        kept.get(GATEWAY_URL).unwrap();
+        assert_eq!(kept.last_gateway_url(), Some(None));
+
+        kept.set(GATEWAY_URL, "http://gw.test").unwrap();
+        assert_eq!(kept.last_gateway_url(), Some(Some("http://gw.test".into())));
+        let shared: Arc<dyn Secrets> = Arc::new(kept);
+        assert_eq!(
+            shared.last_gateway_url(),
+            Some(Some("http://gw.test".into()))
+        );
+
+        clear_value(&shared, GATEWAY_URL).unwrap();
+        assert_eq!(shared.last_gateway_url(), Some(Some(String::new())));
+    }
+
+    #[test]
+    fn a_failed_read_leaves_what_a_kept_store_remembers() {
+        let kept = Kept::new(Failing {
+            inner: MemorySecrets::default(),
+            fail: false.into(),
+        });
+        kept.set(GATEWAY_URL, "http://gw.test").unwrap();
+        kept.inner
+            .fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(kept.get(GATEWAY_URL).is_err());
+        assert_eq!(kept.last_gateway_url(), Some(Some("http://gw.test".into())));
     }
 
     #[test]
