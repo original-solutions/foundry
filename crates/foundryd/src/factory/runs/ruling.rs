@@ -248,6 +248,21 @@ pub fn owns(events: &[RunEvent]) -> bool {
     Log::read(events).owned().is_some()
 }
 
+pub fn end_on_stop(ctx: &RunContext<'_>, run: &RunId) -> Result<(), RunError> {
+    let events = ctx.ledger.read(run)?;
+    let log = Log::read(&events);
+    let Some(ask) = log.owned().filter(|ask| !log.saved.contains_key(&ask.k)) else {
+        return Ok(());
+    };
+    if let Some(workspace) = ctx
+        .view
+        .workspace_named(ctx.project.id, &gate::arbiter_name(run, ask.k))
+    {
+        ctx.end_sessions(workspace.body.id)?;
+    }
+    Ok(())
+}
+
 pub fn dispute(
     ctx: &RunContext<'_>,
     events: &[RunEvent],

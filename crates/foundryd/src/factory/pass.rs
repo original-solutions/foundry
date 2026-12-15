@@ -1752,6 +1752,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         if !k.seen.stop_requested || !matches!(k.info.state, Some(State::Building | State::Stuck)) {
             return Ok(None);
         }
+        ruling::end_on_stop(ctx, &k.info.id)?;
         Ok(match stop::advance(ctx, &k.info.id)? {
             StopStep::Skipped { .. } => None,
             StopStep::GateHolds => Some(self.gate(ctx, &k.info.id, true, None)?),
