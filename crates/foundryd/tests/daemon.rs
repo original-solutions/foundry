@@ -1059,11 +1059,9 @@ fn a_session_start_with_no_gateway_url_and_claude_logged_out_is_refused_saying_s
         &format!("/api/workspaces/{workspace}/sessions"),
         Some(serde_json::json!({"model": "opus"})),
     );
-    assert!(!(200..300).contains(&status), "{status}: {body}");
-    assert!(
-        body.contains("Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)"),
-        "{body}"
-    );
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("No Claude account is signed in on"), "{body}");
+    assert!(body.contains("\"reason\":\"no_account\""), "{body}");
     assert!(!body.contains(key), "{body}");
     assert!(!fixture.log().contains(key), "the key reached the log");
     assert!(

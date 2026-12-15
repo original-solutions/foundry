@@ -434,11 +434,7 @@ impl Inner {
         branch: &str,
         head: &str,
     ) -> Result<(), WorkspaceError> {
-        let at = self.git(worktree, "rev-parse", ["HEAD"]).await?;
-        let on = self
-            .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
-            .await?;
-        if at.trim() == head && on.trim() == format!("refs/heads/{branch}") {
+        if self.at_head(worktree, branch, head).await? {
             Ok(())
         } else {
             Err(WorkspaceError::MovedOn {
@@ -453,11 +449,7 @@ impl Inner {
         worktree: &Path,
         branch: &str,
     ) -> Result<(), WorkspaceError> {
-        let on = self
-            .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
-            .await?;
-        if on.trim() == format!("refs/heads/{branch}") && self.unpushed(worktree).await? == Some(0)
-        {
+        if self.on_branch(worktree, branch).await? && self.unpushed(worktree).await? == Some(0) {
             Ok(())
         } else {
             Err(WorkspaceError::OffUpstream(branch.to_owned()))

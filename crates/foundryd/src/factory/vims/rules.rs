@@ -355,7 +355,7 @@ pub(super) fn usable_template(
         Err(error)
             if error
                 .refusal()
-                .is_some_and(|refusal| refusal.code == "NOT_FOUND") =>
+                .is_some_and(|refusal| refusal.is_not_found()) =>
         {
             return Err(TemplateProblem::Missing);
         }

@@ -1,18 +1,42 @@
 import { type PointerEvent, type MouseEvent, useRef } from "react";
 import { DropdownMenu } from "radix-ui";
+import type { Project } from "../api";
+import { prNumber } from "../factory";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
 import { type Act, ActItems, claimPress, menu, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
-import { type FlowCard, stoppable } from "./place";
+import { copyText } from "./CopyLink";
+import { type FlowCard, issueOf, stoppable } from "./place";
 
 const STOP_ICON = "M4 4h8v8H4z";
+const OPEN_ICON = "M9 2.5h4.5V7M13.5 2.5L7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3";
+const COPY_ICON = "M5.5 5.5h8.5v8.5H5.5zM10.5 5.5v-2A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2";
 
-export function useCardActs(card: FlowCard, onStop: () => void): Act[] {
+function linkActs(key: string, what: string, url: string): Act[] {
+  return [
+    { key: `open-${key}`, label: `Open ${what} on GitHub`, icon: OPEN_ICON, run: () => void window.open(url, "_blank", "noopener"), group: "link" },
+    { key: `copy-${key}`, label: `Copy link to ${what}`, icon: COPY_ICON, run: () => void copyText(url), group: "link" },
+  ];
+}
+
+function cardLinks(card: FlowCard, projects: Project[]): Act[] {
+  if (card.kind !== "run" && card.kind !== "manual") return [];
+  const issue = issueOf(card, projects);
+  const pr = prNumber(card.prUrl);
+  return [...(issue?.url ? linkActs("issue", `#${issue.issue}`, issue.url) : []), ...(pr !== undefined && card.prUrl ? linkActs("pr", `PR #${pr}`, card.prUrl) : [])];
+}
+
+export function useCardActs(card: FlowCard, projects: Project[], onStop: () => void): Act[] {
   const at = useTerminalActions();
   const first = card.workspaces[0];
   const onFleet = first?.machine?.workspaces.some((w) => w.id === first.workspace.id) === true;
   const shared = at && first?.machine && onFleet ? workspaceActs(first.workspace, first.machine, at) : [];
-  return [...shared, ...(stoppable(card) ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : [])];
+  return [
+    ...shared.filter((act) => act.group !== "end"),
+    ...cardLinks(card, projects),
+    ...shared.filter((act) => act.group === "end"),
+    ...(stoppable(card) ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : []),
+  ];
 }
 
 export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x: number; y: number } | undefined; onClose: () => void; onEscape: () => void }) {

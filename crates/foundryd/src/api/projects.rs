@@ -520,7 +520,7 @@ fn does_not_load(refused: &ConfigErrors) -> Response {
         .into_response()
 }
 
-fn status_of(e: &TrackerError) -> StatusCode {
+pub(super) fn status_of(e: &TrackerError) -> StatusCode {
     match e {
         TrackerError::Auth { .. } => StatusCode::CONFLICT,
         e if no_answer(e) => StatusCode::GATEWAY_TIMEOUT,

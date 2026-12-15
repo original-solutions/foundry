@@ -329,7 +329,7 @@ export interface Act {
   label: string;
   icon: string;
   run: () => void;
-  group: "go" | "new" | "end";
+  group: "go" | "new" | "link" | "end";
   danger?: boolean;
 }
 

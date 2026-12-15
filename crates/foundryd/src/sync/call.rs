@@ -41,8 +41,8 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, MACHINE_SETTINGS_SINCE,
-    PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
+    MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -113,13 +113,15 @@ fn needs(path: &str, body: &[u8]) -> u16 {
             .fold(MACHINE_SETTINGS_SINCE, u16::max),
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
         ["", "api", "machines", _, "accounts", "sign-in"]
-        | ["", "api", "machines", _, "accounts", "sign-in", _] => ACCOUNTS_SINCE,
+        | ["", "api", "machines", _, "accounts", "sign-in", _]
+        | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
         ["", "api", "projects", _, "host"] => HOSTS_SINCE,
         ["", "api", "projects", _, "factory-config"]
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
+        ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         _ => CALLS_SINCE,
     }
 }
@@ -1371,6 +1373,24 @@ mod tests {
         }
     }
 
+    mod gateway_url_clear {
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_clear_of_the_gateway_url_needs_accounts_since() {
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                needs(
+                    &format!("/api/machines/{id}/secrets/clear"),
+                    br#"{"name":"gateway-url"}"#
+                ),
+                ACCOUNTS_SINCE
+            );
+        }
+    }
+
     mod unsettle {
         use foundry_proto::messages::SETTLE_SINCE;
 
@@ -1471,6 +1491,42 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(calling.await.unwrap().unwrap().status, 200);
+        }
+    }
+
+    mod issue_search {
+        use foundry_proto::messages::ISSUE_SEARCH_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn an_issue_search_needs_issue_search_since() {
+            assert_eq!(
+                needs("/api/issues/search", br#"{"q":"palette"}"#),
+                ISSUE_SEARCH_SINCE
+            );
+        }
+
+        #[tokio::test]
+        async fn an_issue_search_to_a_coordinator_below_issue_search_since_is_older_and_not_sent() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, ISSUE_SEARCH_SINCE - 1, link);
+            match peers
+                .call(
+                    old,
+                    "/api/issues/search",
+                    Some("application/json"),
+                    br#"{"q":"palette"}"#,
+                )
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("issue search not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "an issue search was sent");
         }
     }
 }

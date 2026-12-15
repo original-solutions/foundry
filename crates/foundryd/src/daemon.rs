@@ -32,7 +32,7 @@ use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
 use crate::machine;
 use crate::placement;
-use crate::secrets::{self, GATEWAY, Secrets, SecretsError};
+use crate::secrets::{self, GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::sessions::{self, Sessions};
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
@@ -213,6 +213,39 @@ fn shared_store<S: Secrets + 'static>(inner: S) -> Arc<dyn Secrets> {
     Arc::new(secrets::Kept::new(inner))
 }
 
+fn start_said(
+    url: Result<Option<String>, SecretsError>,
+    key: Result<Option<String>, SecretsError>,
+) -> Option<(tracing::Level, String)> {
+    let url = match url {
+        Ok(url) => url,
+        Err(error) => {
+            return Some((
+                tracing::Level::WARN,
+                format!(
+                    "sessions cannot start until the secret {GATEWAY_URL} can be read: {error}"
+                ),
+            ));
+        }
+    };
+    let key = key.map(sessions::gateway_key);
+    let key_set = matches!(key, Ok(Some(_)));
+    match sessions::gateway(url, key) {
+        Ok(Some(_)) => None,
+        Ok(None) if key_set => Some((
+            tracing::Level::WARN,
+            format!(
+                "the secret {GATEWAY} is set but FOUNDRY_GATEWAY_URL is not, so the key is not used"
+            ),
+        )),
+        Ok(None) => Some((
+            tracing::Level::INFO,
+            "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set".to_owned(),
+        )),
+        Err(missing) => Some((tracing::Level::WARN, missing.log)),
+    }
+}
+
 pub(crate) struct NodeConfig {
     pub home: PathBuf,
     pub port: u16,
@@ -352,9 +385,15 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         let secrets = secrets.clone();
         tokio::task::spawn_blocking(move || Keys::open(secrets)).await??
     };
-    let key = {
-        let secrets = secrets.clone();
-        tokio::task::spawn_blocking(move || secrets.get(GATEWAY)).await?
+    let (key, url) = {
+        let (secrets, install) = (secrets.clone(), gateway_url.clone());
+        tokio::task::spawn_blocking(move || {
+            (
+                secrets.get(GATEWAY),
+                sessions::url_now(install, Some(&*secrets)).map(|url| url.map(|(url, _)| url)),
+            )
+        })
+        .await?
     };
     let me = keys.me();
 
@@ -371,19 +410,10 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
 
     // Whether the key is stored is read again at each start: a key stored later, from the
     // API or `foundryd secret set`, works with no restart.
-    let key = key.map(sessions::gateway_key);
-    let key_set = matches!(key, Ok(Some(_)));
-    match sessions::gateway(gateway_url.clone(), key) {
-        Ok(Some(_)) => {}
-        Ok(None) if key_set => tracing::warn!(
-            "the secret {GATEWAY} is set but FOUNDRY_GATEWAY_URL is not, so the key is not used"
-        ),
-        Ok(None) => {
-            tracing::info!(
-                "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"
-            )
-        }
-        Err(missing) => tracing::warn!("{}", missing.log),
+    match start_said(url, key) {
+        Some((tracing::Level::INFO, said)) => tracing::info!("{said}"),
+        Some((_, said)) => tracing::warn!("{said}"),
+        None => {}
     }
     let lessons = crate::lessons::Queue::new();
     let factory_lessons = lessons.sender();
@@ -482,8 +512,9 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     peers.serve_relay(relay.clone());
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
-    let gateway_reader =
-        Arc::new(gateway::Reader::new(gateway_url, secrets.clone()).with_clock(clock.clone()));
+    let gateway_reader = Arc::new(
+        gateway::Reader::new(gateway_url.clone(), secrets.clone()).with_clock(clock.clone()),
+    );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
     let attention = attention(
@@ -517,6 +548,16 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             }),
         ),
     );
+    let project_routes = project_routes.merge(api::search::router(
+        coordinator.clone(),
+        store.clone(),
+        peers.clone(),
+        Arc::new(FactoryRetrier {
+            trackers: trackers.clone(),
+            secrets: secrets.clone(),
+        }),
+        clock.clone(),
+    ));
     let schedule_routes = api::schedules::router(coordinator.clone(), store.clone());
     let skill_routes = api::skills::router(home.clone(), coordinator.clone(), store.clone());
     let lesson_routes = api::lessons::router(coordinator.clone(), store.clone());
@@ -547,6 +588,14 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         secrets: secrets.clone(),
         leases: leases.clone(),
         relay: Some(relay.clone()),
+        github: Some({
+            let trackers = trackers.clone();
+            Arc::new(move |repo: &str, logins: &[String]| {
+                let (gh, _) = trackers.tracker(repo, logins)?;
+                let tracker: Arc<dyn crate::factory::github::Tracker> = Arc::new(gh);
+                Some(tracker)
+            })
+        }),
     });
     let sign_in_routes = api::accounts::sign_in_bare(sign_ins);
     let app = api::app(
@@ -582,6 +631,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 store.clone(),
                 me,
                 secrets.clone(),
+                gateway_url,
             )),
         ),
         (
@@ -734,6 +784,21 @@ impl Retrier for FactoryRetrier {
     fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
         let gh = self.trackers.gh(login)?;
         Some(Arc::new(gh))
+    }
+
+    fn hide(&self, text: &str) -> String {
+        secrets::hide_known(text, &*self.secrets)
+    }
+}
+
+impl api::search::Searcher for FactoryRetrier {
+    fn gh(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> Option<(String, Arc<dyn crate::factory::github::Gh>)> {
+        let (gh, _) = self.trackers.tracker(repo, logins)?;
+        Some((gh.login().to_owned(), Arc::new(gh)))
     }
 
     fn hide(&self, text: &str) -> String {
@@ -1294,6 +1359,83 @@ mod tests {
         const { assert!(CLOCK_AHEAD_ALLOWED) };
         let clock = clock_for(Some(file.into_os_string()), CLOCK_AHEAD_ALLOWED, dyn_base);
         assert_eq!(clock.now(), Duration::from_secs(600));
+    }
+
+    mod gateway_url_at_start {
+        use super::*;
+
+        fn unreadable() -> SecretsError {
+            SecretsError::Unreadable {
+                path: PathBuf::from("/home/x/secrets.json"),
+            }
+        }
+
+        #[test]
+        fn a_store_that_cannot_be_read_is_logged_as_sessions_refused_not_as_their_own_login() {
+            let said = start_said(Err(unreadable()), Ok(None));
+            assert_eq!(
+                said,
+                Some((
+                    tracing::Level::WARN,
+                    format!(
+                        "sessions cannot start until the secret {GATEWAY_URL} can be read: {}",
+                        unreadable()
+                    )
+                ))
+            );
+        }
+
+        #[test]
+        fn no_url_anywhere_is_logged_as_their_own_login() {
+            assert_eq!(
+                start_said(Ok(None), Ok(None)),
+                Some((
+                    tracing::Level::INFO,
+                    "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"
+                        .to_owned()
+                ))
+            );
+        }
+
+        #[test]
+        fn a_key_with_no_url_is_logged_as_unused() {
+            assert_eq!(
+                start_said(Ok(None), Ok(Some("k".to_owned()))),
+                Some((
+                    tracing::Level::WARN,
+                    format!(
+                        "the secret {GATEWAY} is set but FOUNDRY_GATEWAY_URL is not, so the key is not used"
+                    )
+                ))
+            );
+        }
+
+        #[test]
+        fn a_url_and_a_key_log_nothing() {
+            assert_eq!(
+                start_said(
+                    Ok(Some("http://127.0.0.1:9".to_owned())),
+                    Ok(Some("k".to_owned()))
+                ),
+                None
+            );
+        }
+
+        #[test]
+        fn a_store_whose_last_read_held_no_url_is_logged_as_their_own_login() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("secrets.json");
+            let secrets = secrets::Kept::new(Arc::new(secrets::FileSecrets::new(path.clone())));
+            assert_eq!(sessions::url_from(None, Some(&secrets)).unwrap(), None);
+            std::fs::write(&path, "not json").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+            let url = sessions::url_now(None, Some(&secrets)).map(|url| url.map(|(url, _)| url));
+            assert_eq!(
+                start_said(url, Ok(None)).map(|(level, _)| level),
+                Some(tracing::Level::INFO)
+            );
+        }
     }
 
     mod built_node {

@@ -191,73 +191,12 @@ describe("flow page", () => {
     expect(screen.getByRole("region", { name: "Up next" }).className).not.toContain("bg-(--flow-accent-wash)");
   });
 
-  it("shows the New task box in the flow look, with its start hint", async () => {
+  it("has no New task box, and puts the columns straight under the slots strip", async () => {
     await showFlow(fleet({ factory: busy }));
-    const box = screen.getByRole("textbox", { name: "New task" });
-    expect(box.id).toBe("flow-task");
-    expect(box.getAttribute("placeholder")).toBe("Give Claude a new task…");
-    expect(screen.getByText("↵ start")).toBeDefined();
-  });
-
-  it("sets the New task box's start hint in the flow hint font token", async () => {
-    await showFlow(fleet({ factory: busy }));
-    const hint = screen.getByText("↵ start");
-    expect(hint.className.split(/\s+/)).toContain("font-flow-hint");
-    expect(hint.className).not.toContain("JetBrains_Mono");
-  });
-
-  it("keeps the New task box in the flow palette while it is open, with its options and skills", async () => {
-    const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
-    const other = { ...skill, id: "tidy-up", name: "tidy-up", description: "Tidy the repo." };
-    const projects = [...settings().projects, { id: "p9", name: "api", repo: "git@github.com:o/api.git" }];
-    await showFlow(fleet({ factory: busy, settings: settings({ projects, skills: { [skill.id]: skill, [other.id]: other } }) }), undefined, {}, {
-      "/api/machines": () => json(200, { me: ME, machines: [{ id: "m2", name: "laptop", online: true }] }),
-    });
-    const box = screen.getByRole("textbox", { name: "New task" });
-    fireEvent.focus(box);
-    fireEvent.change(box, { target: { value: "/" } });
-    const listbox = screen.getByRole("listbox", { name: "Skills" });
-    const row = screen.getByRole("button", { name: "Projects" }).parentElement!;
-    const chip = (screen.getByRole("radio", { name: "demo" }) as HTMLInputElement).closest("label")!;
-    const start = screen.getByRole("button", { name: "Start" });
-    const board = (el: Element) => [el, ...el.querySelectorAll("*")].flatMap((e) => (e.getAttribute("class") ?? "").split(/\s+/)).filter((c) => /(^|:)(\w+-)?(neutral|emerald)-/.test(c));
-    expect(board(listbox)).toEqual([]);
-    expect(board(row)).toEqual([]);
-    expect(board(chip)).toEqual([]);
-    expect(board(start)).toEqual([]);
-    expect(row.className).toContain("border-(--flow-border)");
-    expect(row.className).toContain("text-(--flow-muted)");
-    expect(chip.className).toContain("border-(--flow-accent-line)");
-    expect(chip.className).toContain("text-(--flow-accent)");
-    expect(start.className).toContain("bg-(--flow-accent)");
-    expect(start.className).toContain("text-(--flow-on-accent)");
-    expect(listbox.querySelector("code")?.className).toContain("text-(--flow-accent)");
-    expect(listbox.querySelector("span")?.className).toContain("text-(--flow-muted)");
-    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
-    const machine = await screen.findByRole("combobox", { name: "Machine" });
-    const unchosen = (screen.getByRole("radio", { name: "api" }) as HTMLInputElement).closest("label")!;
-    expect(board(machine)).toEqual([]);
-    expect(board(unchosen)).toEqual([]);
-    expect(board(row)).toEqual([]);
-    expect(machine.className).toContain("bg-(--flow-card)");
-    expect(machine.className.split(/\s+/)).toContain("font-flow");
-    expect(machine.className.split(/\s+/)).not.toContain("font-flow-mono");
-    expect(unchosen.className).toContain("border-(--flow-border)");
-    expect(unchosen.className).toContain("text-(--flow-text)");
-    const base = screen.getByRole("textbox", { name: "Base" });
-    expect(base.className).toContain("bg-(--flow-card)");
-    expect(base.className.split(/\s+/)).toContain("font-flow-mono");
-    expect(screen.getByRole("button", { name: "Projects" }).className).toContain("border-(--flow-border)");
-    expect(row.querySelector("kbd")?.className).toContain("text-(--flow-dim)");
-  });
-
-  it("starts a task typed into the New task box and opens its session", async () => {
-    const started = vi.fn();
-    await showFlow(fleet({ factory: busy }), undefined, { started }, { "POST /api/workspaces": () => json(201, { id: "w9" }), "POST /api/workspaces/:id/sessions": () => json(201, { id: "s9" }) });
-    const box = screen.getByRole("textbox", { name: "New task" });
-    fireEvent.change(box, { target: { value: "Fix the login" } });
-    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
-    await waitFor(() => expect(started).toHaveBeenCalledWith("s9", null));
+    expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
+    const columns = strip().nextElementSibling!;
+    expect(columns.contains(screen.getByRole("region", { name: "Need you" }))).toBe(true);
+    expect(columns.className.split(/\s+/)).toContain("pt-4.5");
   });
 
   it("scrolls as one page inside the outlet", async () => {
@@ -437,7 +376,7 @@ describe("flow factory error", () => {
 });
 
 describe("flow launchpad", () => {
-  it("shows the launchpad in place of the columns on an empty fleet, with its seven props, and keeps the strip and task box", async () => {
+  it("shows the launchpad in place of the columns on an empty fleet, with its seven props, and keeps the strip", async () => {
     const started = vi.fn();
     const openJump = vi.fn();
     const state = { factory: { p1: status("p1") } };
@@ -446,7 +385,6 @@ describe("flow launchpad", () => {
     expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
     expect(screen.queryByRole("heading", { name: "NEED YOU" })).toBeNull();
     expect(strip()).toBeDefined();
-    expect(screen.getByRole("textbox", { name: "New task" })).toBeDefined();
     const props = launchpads.seen.at(-1)!;
     expect(Object.keys(props).sort()).toEqual(["held", "launch", "onCreated", "onMenu", "projects", "settings", "workspaces"]);
     expect(props.projects).toBe(shown.state!.settings.projects);
@@ -458,13 +396,12 @@ describe("flow launchpad", () => {
     expect(props.held).toBe(bot);
   });
 
-  it("places the launchpad in its own positioned area below the strip and task box", async () => {
+  it("places the launchpad in its own positioned area below the strip", async () => {
     await showFlow(fleet({ factory: { p1: status("p1") } }));
     const area = screen.getByRole("heading", { name: "What should Claude work on?" }).parentElement!;
     expect(area.className).toMatch(/\brelative\b/);
     expect(area.className).toMatch(/\bflex-1\b/);
     expect(area.contains(strip())).toBe(false);
-    expect(area.contains(screen.getByRole("textbox", { name: "New task" }))).toBe(false);
   });
 
   const manual = (extra: Partial<ManualWorkspace> = {}): ManualWorkspace => ({ workspace: "h1", owner: ME, name: "by hand", project: "p1", branch: "by-hand", source: "", power: "running", ...extra });
@@ -1230,16 +1167,6 @@ describe("selecting a card and the peek", () => {
     expect(selected()).toEqual(["one"]);
   });
 
-  it("ignores the keys in the New task box", async () => {
-    await showBoard();
-    fireEvent.click(card("one"));
-    const box = screen.getByRole("textbox", { name: "New task" });
-    press(" ", box);
-    press("j", box);
-    expect(peeked()).toBe("o__r__1__1");
-    expect(selected()).toEqual(["one"]);
-  });
-
   it("ignores the keys in a dialog", async () => {
     await showBoard();
     fireEvent.click(card("one"));
@@ -1447,12 +1374,6 @@ describe("flow board on a phone", () => {
     phone();
     await showFlow(fleet({ factory: busy }), undefined, {}, { "/api/attention": () => json(500, { error: "down" }) });
     expect(within(await screen.findByRole("region", { name: "Need you" })).getByText("Could not read what needs you")).toBeDefined();
-  });
-
-  it("hides the New task box", async () => {
-    phone();
-    await showFlow(fleet({ factory: busy }));
-    expect(screen.getByRole("textbox", { name: "New task" }).closest(".max-md\\:hidden")).not.toBeNull();
   });
 
   it("puts the Stages strip directly under Slots, with each column's count above its label", async () => {

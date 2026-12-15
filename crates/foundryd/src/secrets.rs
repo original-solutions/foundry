@@ -104,6 +104,9 @@ pub trait Secrets: Send + Sync {
     fn hold(&self, _holder: &str, _values: Vec<String>) {}
     /// Lets go of what [`hold`](Secrets::hold) noted for `holder`. The default does nothing.
     fn release(&self, _holder: &str) {}
+    fn last_gateway_url(&self) -> Option<Option<String>> {
+        None
+    }
 }
 
 /// What [`Secrets::update`] does to a secret: given its value now, the value to set, or `None`
@@ -157,6 +160,8 @@ pub const GATEWAY: &str = "gateway";
 /// The secret the gateway's management key is held under.
 pub const GATEWAY_MANAGEMENT: &str = "gateway-management";
 
+pub const GATEWAY_URL: &str = "gateway-url";
+
 pub(crate) const KEYS_SECRET: &str = "machine-keys";
 
 pub(crate) const IDENTITY_SECRET: &str = "machine";
@@ -171,11 +176,16 @@ pub fn host_token(name: &str) -> Option<HostKind> {
     (name == VIMS).then_some(HostKind::Vims)
 }
 
-/// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`, a host's
-/// token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
+fn clearable(name: &str) -> bool {
+    name == GATEWAY_URL
+}
+
+/// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`,
+/// `gateway-url`, a host's token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
 fn storable(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
+        || name == GATEWAY_URL
         || host_token(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
 }
@@ -846,6 +856,7 @@ pub struct Kept<S: Secrets> {
     inner: S,
     replaced: Mutex<Vec<String>>,
     held: Mutex<BTreeMap<String, Vec<String>>>,
+    url: Mutex<Option<Option<String>>>,
 }
 
 impl<S: Secrets> Kept<S> {
@@ -855,6 +866,13 @@ impl<S: Secrets> Kept<S> {
             inner,
             replaced: Mutex::new(Vec::new()),
             held: Mutex::new(BTreeMap::new()),
+            url: Mutex::new(None),
+        }
+    }
+
+    fn read_url(&self, name: &str, value: Option<String>) {
+        if name == GATEWAY_URL {
+            *self.url.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
         }
     }
 
@@ -878,7 +896,9 @@ impl<S: Secrets> Kept<S> {
 
 impl<S: Secrets> Secrets for Kept<S> {
     fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-        self.inner.get(name)
+        let value = self.inner.get(name)?;
+        self.read_url(name, value.clone());
+        Ok(value)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
@@ -896,6 +916,7 @@ impl<S: Secrets> Secrets for Kept<S> {
             }),
         )?;
         if let Some((old, new)) = change {
+            self.read_url(name, new.clone().or_else(|| old.clone()));
             self.replaced(name, old, new.as_deref());
         }
         Ok(())
@@ -950,6 +971,13 @@ impl<S: Secrets> Secrets for Kept<S> {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(holder);
     }
+
+    fn last_gateway_url(&self) -> Option<Option<String>> {
+        self.url
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// A shared store is the store it shares, so a [`Kept`] over an `Arc<dyn Secrets>` is the one
@@ -989,6 +1017,10 @@ impl<S: Secrets + ?Sized> Secrets for Arc<S> {
 
     fn release(&self, holder: &str) {
         (**self).release(holder);
+    }
+
+    fn last_gateway_url(&self) -> Option<Option<String>> {
+        (**self).last_gateway_url()
     }
 }
 
@@ -1097,7 +1129,7 @@ fn move_secrets(old: &dyn OldStore, new: &FileSecrets) -> Result<(), SecretsErro
 pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and \
+         {GATEWAY_URL}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and \
          {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
@@ -1130,7 +1162,7 @@ pub enum StoreError {
     /// The name is none of the four kinds that can be stored.
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+         {GATEWAY_URL}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
     )]
     UnknownName,
     /// The value is empty or only white space.
@@ -1142,6 +1174,10 @@ pub enum StoreError {
     /// The value holds a control character.
     #[error("the value holds a control character")]
     Control,
+    #[error("a gateway-url value is an http or https URL on one line")]
+    NotUrl,
+    #[error("only {GATEWAY_URL} can be cleared")]
+    NotClearable,
     /// The store failed; the cause names the store, never the value.
     #[error("the secret store could not store it")]
     Store(#[source] SecretsError),
@@ -1169,7 +1205,31 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(),
         return Err(StoreError::UnknownName);
     }
     check_value(value)?;
+    if name == GATEWAY_URL && !is_web_url(value) {
+        return Err(StoreError::NotUrl);
+    }
     secrets.set(name, value).map_err(StoreError::Store)
+}
+
+pub fn clear_value(secrets: &dyn Secrets, name: &str) -> Result<(), StoreError> {
+    if !clearable(name) {
+        return Err(StoreError::NotClearable);
+    }
+    secrets.set(name, "").map_err(StoreError::Store)
+}
+
+fn is_web_url(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    !host.is_empty() && !value.contains(char::is_whitespace)
 }
 
 /// `foundryd secret set <name>`: reads one line from stdin, or all of it for a GitHub App, and
@@ -1191,6 +1251,34 @@ pub fn set_command(name: &str) -> ExitCode {
         }
         Err(error) => {
             eprintln!("foundryd secret set: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub fn clear_command(name: &str) -> ExitCode {
+    let Some(home) = crate::home::home() else {
+        eprintln!("foundryd secret clear: set FOUNDRY_HOME or HOME");
+        return ExitCode::FAILURE;
+    };
+    let cleared = if clearable(name) {
+        for_this_machine(&home)
+            .map_err(StoreError::Store)
+            .and_then(|secrets| clear_value(&*secrets, name))
+    } else {
+        Err(StoreError::NotClearable)
+    };
+    match cleared {
+        Ok(()) => {
+            println!("foundryd secret clear {name}: cleared; no restart is needed");
+            ExitCode::SUCCESS
+        }
+        Err(StoreError::Store(why)) => {
+            eprintln!("foundryd secret clear: {why}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("foundryd secret clear: {error}");
             ExitCode::FAILURE
         }
     }
@@ -4182,6 +4270,165 @@ mod tests {
         assert_eq!(
             hide_known(&format!("body {body} done"), &kept),
             "body *** done"
+        );
+    }
+}
+
+#[cfg(test)]
+mod gateway_url {
+    use super::*;
+
+    #[test]
+    fn a_clear_empties_the_gateway_url_and_refuses_any_other_name() {
+        let secrets = MemorySecrets::default();
+        secrets.set(GATEWAY_URL, "http://gw.test").unwrap();
+        secrets.set(GATEWAY, "sk-kept").unwrap();
+        for name in [GATEWAY, "github:octocat", "nope"] {
+            let refused = clear_value(&secrets, name).unwrap_err();
+            assert!(matches!(refused, StoreError::NotClearable), "{name}");
+            assert_eq!(refused.to_string(), "only gateway-url can be cleared");
+        }
+        assert_eq!(secrets.get(GATEWAY).unwrap().as_deref(), Some("sk-kept"));
+        clear_value(&secrets, GATEWAY_URL).unwrap();
+        assert_eq!(secrets.get(GATEWAY_URL).unwrap().as_deref(), Some(""));
+    }
+
+    struct Failing {
+        inner: MemorySecrets,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl Secrets for Failing {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(SecretsError::Unreadable {
+                    path: PathBuf::from("/data/secrets.json"),
+                });
+            }
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.inner.set(name, value)
+        }
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.inner.update(name, edit)
+        }
+    }
+
+    #[test]
+    fn a_kept_store_remembers_the_gateway_url_it_last_read_or_wrote() {
+        let kept = Kept::new(Failing {
+            inner: MemorySecrets::default(),
+            fail: false.into(),
+        });
+        assert_eq!(kept.last_gateway_url(), None);
+        assert_eq!(MemorySecrets::default().last_gateway_url(), None);
+
+        kept.get(GATEWAY).unwrap();
+        assert_eq!(kept.last_gateway_url(), None);
+        kept.get(GATEWAY_URL).unwrap();
+        assert_eq!(kept.last_gateway_url(), Some(None));
+
+        kept.set(GATEWAY_URL, "http://gw.test").unwrap();
+        assert_eq!(kept.last_gateway_url(), Some(Some("http://gw.test".into())));
+        let shared: Arc<dyn Secrets> = Arc::new(kept);
+        assert_eq!(
+            shared.last_gateway_url(),
+            Some(Some("http://gw.test".into()))
+        );
+
+        clear_value(&shared, GATEWAY_URL).unwrap();
+        assert_eq!(shared.last_gateway_url(), Some(Some(String::new())));
+    }
+
+    #[test]
+    fn a_failed_read_leaves_what_a_kept_store_remembers() {
+        let kept = Kept::new(Failing {
+            inner: MemorySecrets::default(),
+            fail: false.into(),
+        });
+        kept.set(GATEWAY_URL, "http://gw.test").unwrap();
+        kept.inner
+            .fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(kept.get(GATEWAY_URL).is_err());
+        assert_eq!(kept.last_gateway_url(), Some(Some("http://gw.test".into())));
+    }
+
+    #[test]
+    fn a_gateway_url_is_a_name_to_store_and_is_not_hidden() {
+        assert_eq!(GATEWAY_URL, "gateway-url");
+        assert!(storable(GATEWAY_URL));
+        assert!(!is_hidden_name(GATEWAY_URL));
+    }
+
+    #[test]
+    fn an_http_or_https_url_on_one_line_is_stored() {
+        let secrets = MemorySecrets::default();
+        for url in [
+            "http://gw.test",
+            "https://gw.test/v1",
+            "http://10.0.0.7:8080",
+            "HTTPS://Gw.Test/",
+        ] {
+            store_value(&secrets, GATEWAY_URL, url).unwrap();
+            assert_eq!(secrets.get(GATEWAY_URL).unwrap().as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn anything_else_is_refused_with_one_fixed_text_and_stores_nothing() {
+        let secrets = MemorySecrets::default();
+        for url in [
+            "ftp://gw.test",
+            "gw.test",
+            "http://",
+            "https://",
+            "https:///path",
+            "http://gw test",
+            "http:/gw.test",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://@",
+            "https://:443",
+            "http://user@:8080/v1",
+        ] {
+            let error = store_value(&secrets, GATEWAY_URL, url).unwrap_err();
+            assert!(matches!(error, StoreError::NotUrl), "{url}: {error:?}");
+            assert_eq!(
+                error.to_string(),
+                "a gateway-url value is an http or https URL on one line"
+            );
+            assert_eq!(secrets.get(GATEWAY_URL).unwrap(), None, "{url}");
+        }
+        for (url, why) in [
+            ("", "blank"),
+            ("http://gw.test\nx", "line"),
+            ("http://gw.test\tx", "control"),
+        ] {
+            assert!(store_value(&secrets, GATEWAY_URL, url).is_err(), "{why}");
+        }
+        assert_eq!(secrets.get(GATEWAY_URL).unwrap(), None);
+    }
+
+    #[test]
+    fn the_unknown_name_text_names_the_gateway_url() {
+        assert!(StoreError::UnknownName.to_string().contains(GATEWAY_URL));
+        assert!(SetError::UnknownName.to_string().contains(GATEWAY_URL));
+    }
+
+    #[test]
+    fn the_command_line_stores_a_gateway_url_and_refuses_a_bad_one() {
+        let secrets = MemorySecrets::default();
+        set_from(&secrets, GATEWAY_URL, "https://gw.test\n".as_bytes()).unwrap();
+        assert_eq!(
+            secrets.get(GATEWAY_URL).unwrap().as_deref(),
+            Some("https://gw.test")
+        );
+        assert!(set_from(&secrets, GATEWAY_URL, "gw.test\n".as_bytes()).is_err());
+        assert_eq!(
+            secrets.get(GATEWAY_URL).unwrap().as_deref(),
+            Some("https://gw.test")
         );
     }
 }

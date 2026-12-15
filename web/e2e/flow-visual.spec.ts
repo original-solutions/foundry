@@ -380,8 +380,8 @@ for (const frame of ["pipeline", "peek"] as const) {
 }
 
 test("the text check reads an empty field as its placeholder, at its place", async ({ page }) => {
-  await page.setContent(`<body><div>before</div><input placeholder="Give Claude a new task…"><textarea placeholder="  a   note "></textarea><input placeholder="typed" value="kept"><div>after</div></body>`);
-  expect(await textLines(page)).toEqual(["before", "Give Claude a new task…", "a note", "after"]);
+  await page.setContent(`<body><div>before</div><input placeholder="Search the board…"><textarea placeholder="  a   note "></textarea><input placeholder="typed" value="kept"><div>after</div></body>`);
+  expect(await textLines(page)).toEqual(["before", "Search the board…", "a note", "after"]);
 });
 
 const CONTROLS: [string, (page: Page) => Promise<void>][] = [
@@ -546,9 +546,8 @@ test.describe("on a phone", () => {
     await expect(page.getByRole("region", { name: "Gate", exact: true })).toBeInViewport();
   });
 
-  test("hides the New task box, and stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page, guard }) => {
+  test("stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page, guard }) => {
     await phoneBoard(page, guard);
-    await expect(page.getByRole("textbox", { name: "New task" })).toBeHidden();
     const tops: number[] = [];
     for (const name of PHONE_ORDER) {
       const region = page.getByRole("region", { name, exact: true });

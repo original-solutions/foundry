@@ -300,12 +300,9 @@ impl Inner {
             .filter(|(key, _)| key != super::REVIEW_TOKEN_VAR)
             .collect();
         env.push((super::REVIEW_TOKEN_VAR.into(), token.to_owned()));
-        let Some(url) = crate::sessions::gateway_url(self.gateway_url.clone()) else {
-            return Ok(env);
-        };
-        let secrets = self.secrets.clone();
+        let (install, secrets) = (self.gateway_url.clone(), self.secrets.clone());
         match tokio::task::spawn_blocking(move || {
-            crate::sessions::stored_gateway(Some(url), secrets.as_deref())
+            crate::sessions::stored_gateway(install, secrets.as_deref())
         })
         .await?
         {

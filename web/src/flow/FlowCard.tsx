@@ -1,17 +1,19 @@
+import { useMutation } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
-import type { LiveRun, Project, SessionState, TerminalState } from "../api";
+import { type LiveRun, mergeRun, type Project, type SessionState, type TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
-import { branchIssue, gateWorkspace, issueUrl, prNumber } from "../factory";
+import { gateWorkspace, inReview, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
-import { githubRepo } from "../integrations";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
-import { GithubMark, LucideLoader } from "./icons";
-import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { CopyLink } from "./CopyLink";
+import { button, Modal, primaryButton } from "../Modal";
+import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
+import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
-import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, newestGate } from "./place";
+import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
 const CHIPS = [
   "text-(--flow-chip-1) bg-(--flow-chip-1-fill)",
@@ -179,15 +181,6 @@ function Progress({ card, typical }: { card: Placed; typical: number | undefined
   );
 }
 
-function issueOf(card: Placed, projects: Project[]): { issue: number; url?: string } | undefined {
-  if (card.issue !== undefined) return { issue: card.issue, url: card.issueUrl };
-  if (card.kind !== "manual") return undefined;
-  const found = branchIssue(card.workspaces[0]?.workspace.branch ?? "");
-  if (found === undefined) return undefined;
-  const repo = githubRepo(projects.find((p) => p.id === card.project)?.repo ?? "");
-  return { issue: found, url: repo && issueUrl({ ...repo, issue: found }) };
-}
-
 export function titleOf(card: Placed): string {
   if (card.kind === "ready") return card.ready?.title ?? card.title;
   if (card.kind === "run") return card.title || (card.issue !== undefined ? `#${card.issue}` : "");
@@ -207,6 +200,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   const pr = card.kind === "run" || card.kind === "manual" ? prNumber(card.prUrl) : undefined;
   const size = peek ? "text-[12px]" : "text-[11px]";
   const link = `font-flow-mono ${size} hover:underline`;
+  const gap = peek ? "gap-2" : "gap-1.5";
   const chosen = useFlowFilter().project;
   const chipLook = `rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`;
   const chip =
@@ -228,26 +222,82 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   if (alert) return <AlertHead item={alert} projectChip={chip} />;
   const gate = card.kind === "run" ? newestGate(card.workspaces)?.workspace.name : undefined;
   return (
-    <div className={`flex items-center leading-[normal] ${peek ? "gap-2" : "gap-1.5"}`}>
+    <div className={`group/head flex items-center leading-[normal] pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
       {chip}
       {issue &&
         (issue.url ? (
-          <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
-            #{issue.issue}
-          </a>
+          <span className={`inline-flex items-center pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
+            <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
+              #{issue.issue}
+            </a>
+            <CopyLink url={issue.url} what={`#${issue.issue}`} />
+          </span>
         ) : (
           <span className={`font-flow-mono ${size} text-(--flow-muted)`}>#{issue.issue}</span>
         ))}
       {pr !== undefined && card.prUrl && (
-        <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
-          PR #{pr}
-        </a>
+        <span className={`inline-flex items-center pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
+          <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
+            PR #{pr}
+          </a>
+          <CopyLink url={card.prUrl} what={`PR #${pr}`} />
+        </span>
       )}
       {gate !== undefined && (
-        <span data-gate-workspace title={`Gate workspace ${gate}`} className="ml-auto min-w-0 truncate rounded bg-(--flow-raised) px-1 font-flow-mono text-[10px] text-(--flow-muted)">
+        <span data-gate-workspace title={`Gate workspace ${gate}`} className="ml-auto min-w-0 truncate rounded pointer-coarse:max-w-fit pointer-coarse:grow pointer-coarse:basis-0 bg-(--flow-raised) px-1 font-flow-mono text-[10px] text-(--flow-muted)">
           gate · {gate}
         </span>
       )}
+    </div>
+  );
+}
+
+function MergeActions({ card }: { card: Placed }) {
+  const [asking, setAsking] = useState(false);
+  const merge = useMutation({ mutationFn: mergeRun });
+  const live = liveOf(card);
+  const url = live?.pr_url ?? card.prUrl;
+  const pr = prNumber(url);
+  if (card.kind !== "run" || card.column !== "merge" || !live || !inReview(live) || !url || pr === undefined) return null;
+  const title = titleOf(card);
+  const confirm = () => {
+    setAsking(false);
+    merge.mutate(live.run);
+  };
+  return (
+    <div className="flex flex-col gap-1 pt-1">
+      <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
+        <button
+          type="button"
+          disabled={merge.isPending || merge.isSuccess}
+          onClick={() => {
+            merge.reset();
+            setAsking(true);
+          }}
+          className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
+        >
+          <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
+          {merge.isSuccess ? "Merged" : "Merge"}
+        </button>
+        <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
+          Open PR
+        </a>
+      </div>
+      {merge.isError && (
+        <p role="alert" className={`text-xs ${TONE.err}`}>
+          {merge.error.message}
+        </p>
+      )}
+      <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title}>
+        <div className="mt-3 flex justify-end gap-2">
+          <button type="button" onClick={() => setAsking(false)} className={button}>
+            Cancel
+          </button>
+          <button type="button" onClick={confirm} className={primaryButton}>
+            Merge
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }
@@ -274,7 +324,7 @@ export function FlowCard({
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
   const [stopping, setStopping] = useState(false);
   const box = useRef<HTMLElement>(null);
-  const acts = useCardActs(card, () => setStopping(true));
+  const acts = useCardActs(card, projects, () => setStopping(true));
   const menu = card.kind !== "ready" && card.kind !== "alert" && acts.length > 0;
   const title = titleOf(card);
   const need = card.column === "need" ? needOf(card) : undefined;
@@ -333,6 +383,7 @@ export function FlowCard({
           <Meta card={card} machines={machines} />
           <Progress card={card} typical={typical} />
           {card.column === "need" && <NeedActions card={card} />}
+          <MergeActions card={card} />
           {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
           <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
         </article>

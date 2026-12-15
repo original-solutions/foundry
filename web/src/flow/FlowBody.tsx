@@ -12,7 +12,7 @@ export function FlowBody({
   blockedOpen,
   onBlocked,
   slots,
-  composer,
+  filter,
   launchpad,
   desktop,
   column,
@@ -28,7 +28,7 @@ export function FlowBody({
   blockedOpen: boolean;
   onBlocked: (open: boolean) => void;
   slots: ReactNode;
-  composer: ReactNode;
+  filter: ReactNode;
   launchpad: ReactNode | undefined;
   desktop: ReactNode;
   column: (id: Column, cards: FlowCard[]) => ReactNode;
@@ -51,7 +51,7 @@ export function FlowBody({
           {phone && launchpad === undefined && <StageStrip counts={counts} names={names} />}
         </>
       )}
-      {composer}
+      {filter}
       {launchpad ??
         (blockedOpen ? null : phone ? (
           <div className="grid grid-cols-1 gap-[22px] px-4 pt-4 pb-7">

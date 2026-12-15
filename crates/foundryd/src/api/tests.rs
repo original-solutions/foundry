@@ -189,6 +189,29 @@ impl Daemon {
         keyless: bool,
         gh: Option<&Path>,
     ) -> Self {
+        Self::start_with_url(
+            script,
+            holder,
+            names,
+            keyless,
+            gh,
+            Some("http://127.0.0.1:9/gateway"),
+        )
+        .await
+    }
+
+    async fn without_install_url() -> Self {
+        Self::start_with_url(TURN, built("foundry-holder"), &[], false, None, None).await
+    }
+
+    async fn start_with_url(
+        script: &str,
+        holder: PathBuf,
+        names: &[&str],
+        keyless: bool,
+        gh: Option<&Path>,
+        gateway_url: Option<&str>,
+    ) -> Self {
         // A Unix socket path is at most about 100 bytes, which the system's own temporary
         // folder on macOS would take most of.
         let data = tempfile::Builder::new()
@@ -218,7 +241,7 @@ impl Daemon {
             ],
             claude_json: home.path().join(".claude.json"),
             hook_port: hooks.local_addr().unwrap().port(),
-            gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+            gateway_url: gateway_url.map(str::to_owned),
         };
         let flaky = Flaky::default();
         let failing = flaky.fail.clone();
@@ -227,7 +250,7 @@ impl Daemon {
             secrets.set(GATEWAY, &key).unwrap();
         }
         let reader = Arc::new(crate::gateway::Reader::new(
-            Some("http://127.0.0.1:9/gateway".into()),
+            gateway_url.map(str::to_owned),
             secrets.clone(),
         ));
         let sessions = Arc::new(
@@ -917,6 +940,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         gateway: Some(foundry_proto::factory::GatewayKeys {
             key: true,
             management: false,
+            url: foundry_proto::factory::GatewayUrlSource::None,
         }),
         review: false,
     }
@@ -3305,6 +3329,7 @@ async fn ui_router(
                 secrets,
                 leases: Arc::new(crate::factory::Leases::default()),
                 relay: None,
+                github: None,
             }),
             shares: shares::router(api.shares()),
         },
@@ -3502,6 +3527,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             conversation: None,
             transcript: None,
             resumed_from: None,
+            account: None,
         },
     })
 }
@@ -7143,5 +7169,238 @@ mod unsettle {
         assert_eq!(reply.status, 503, "{}", reply.body);
         assert_eq!(reply.json()["error"], "peer is offline");
         assert_eq!(&session_record(&daemon, record.body.id), record);
+    }
+}
+
+mod start_choice {
+    use super::*;
+
+    const PRINTS: &str = "- print_args\n- hook: {event: Stop}\n- wait_input\n";
+
+    async fn args_of(daemon: &Daemon, session: SessionId) -> Vec<String> {
+        let terminal = daemon
+            .until_session(session, SessionState::Idle)
+            .await
+            .terminal;
+        let screen = daemon.terminals.tail(terminal, 1 << 16).await.unwrap();
+        screen
+            .lines()
+            .filter_map(|line| line.trim_end().strip_prefix("ARG="))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn after(args: &[String], flag: &str) -> Option<String> {
+        let at = args.iter().position(|a| a == flag)?;
+        args.get(at + 1).cloned()
+    }
+
+    #[tokio::test]
+    async fn a_manual_start_takes_an_account_try_again_and_an_effort_and_passes_the_effort() {
+        let daemon = Daemon::new(PRINTS).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "chosen").await;
+        let sessions = format!("/api/workspaces/{workspace}/sessions");
+
+        let reply = daemon
+            .call(
+                "POST",
+                &sessions,
+                Some(serde_json::json!({
+                    "model": MODEL,
+                    "account": "4c1f0e1a-0000-4000-8000-000000000004/a@example.com",
+                    "try_again": true,
+                    "effort": "high",
+                })),
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let session: SessionId = serde_json::from_value(reply.json()["id"].clone()).unwrap();
+        let args = args_of(&daemon, session).await;
+        assert_eq!(
+            after(&args, "--effort").as_deref(),
+            Some("high"),
+            "{args:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_manual_start_without_them_passes_no_effort() {
+        let daemon = Daemon::new(PRINTS).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "plain").await;
+
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(serde_json::json!({"model": MODEL})),
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let session: SessionId = serde_json::from_value(reply.json()["id"].clone()).unwrap();
+        let args = args_of(&daemon, session).await;
+        assert!(!args.iter().any(|a| a == "--effort"), "{args:?}");
+    }
+
+    #[tokio::test]
+    async fn an_effort_that_is_not_one_word_or_a_try_again_that_is_not_a_bool_is_refused() {
+        let daemon = Daemon::new(PRINTS).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "refused").await;
+        let sessions = format!("/api/workspaces/{workspace}/sessions");
+        for body in [
+            serde_json::json!({"model": MODEL, "effort": ""}),
+            serde_json::json!({"model": MODEL, "effort": "--dangerously-skip-permissions"}),
+            serde_json::json!({"model": MODEL, "effort": "very high"}),
+            serde_json::json!({"model": MODEL, "try_again": "yes"}),
+            serde_json::json!({"model": MODEL, "account": 7}),
+        ] {
+            let reply = daemon.call("POST", &sessions, Some(body.clone())).await;
+            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
+            assert!(reply.json()["error"].is_string(), "{}", reply.body);
+        }
+        let started = daemon
+            .records()
+            .into_iter()
+            .filter(|r| matches!(r, AnyRecord::Session(s) if s.body.workspace == workspace))
+            .count();
+        assert_eq!(started, 0);
+    }
+}
+
+mod gateway_url {
+    use super::*;
+    use crate::secrets::GATEWAY_URL;
+
+    const URL: &str = "https://gw-unique.example.test/v1";
+    const NOT_URL: &str = "a gateway-url value is an http or https URL on one line";
+    const FROM_INSTALL: &str = "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here";
+
+    fn clear(name: &str) -> String {
+        serde_json::json!({ "name": name }).to_string()
+    }
+
+    #[tokio::test]
+    async fn a_gateway_url_stored_here_is_204_and_lands_in_the_store_and_in_no_answer() {
+        let daemon = Daemon::without_install_url().await;
+        for url in [URL, "http://10.0.0.7:8080", "HTTPS://Gw.Test/"] {
+            let reply = daemon
+                .settings(
+                    &daemon.store_path("secrets"),
+                    &secret(GATEWAY_URL, url),
+                    false,
+                )
+                .await;
+            assert_eq!(reply.status, 204, "{url}: {}", reply.body);
+            assert_eq!(reply.body, "");
+            assert_eq!(daemon.held(GATEWAY_URL).as_deref(), Some(url));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gateway_url_that_is_not_an_http_or_https_url_on_one_line_is_400_and_stores_nothing()
+    {
+        let daemon = Daemon::without_install_url().await;
+        for url in [
+            "ftp://gw.test",
+            "gw.test",
+            "http://",
+            "https://",
+            "http://gw test",
+            "http:/gw.test",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            let reply = daemon
+                .settings(
+                    &daemon.store_path("secrets"),
+                    &secret(GATEWAY_URL, url),
+                    false,
+                )
+                .await;
+            assert_eq!(reply.status, 400, "{url}: {}", reply.body);
+            assert_eq!(reply.json()["error"], NOT_URL, "{url}");
+            assert_eq!(daemon.held(GATEWAY_URL), None, "{url}");
+        }
+        let reply = daemon
+            .settings(
+                &daemon.store_path("secrets"),
+                &secret(GATEWAY_URL, "http://gw.test\nx"),
+                false,
+            )
+            .await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert_eq!(daemon.held(GATEWAY_URL), None);
+    }
+
+    #[tokio::test]
+    async fn a_clear_with_no_install_url_is_204_and_empties_the_stored_url() {
+        let daemon = Daemon::without_install_url().await;
+        daemon.secrets.set(GATEWAY_URL, URL).unwrap();
+        let reply = daemon
+            .settings(
+                &daemon.store_path("secrets/clear"),
+                &clear(GATEWAY_URL),
+                false,
+            )
+            .await;
+        assert_eq!(reply.status, 204, "{}", reply.body);
+        assert_eq!(reply.body, "");
+        assert_eq!(daemon.held(GATEWAY_URL).as_deref().unwrap_or(""), "");
+        let again = daemon
+            .settings(
+                &daemon.store_path("secrets/clear"),
+                &clear(GATEWAY_URL),
+                false,
+            )
+            .await;
+        assert_eq!(again.status, 204, "{}", again.body);
+    }
+
+    #[tokio::test]
+    async fn a_clear_while_the_install_url_is_set_is_409_and_leaves_the_store() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.secrets.set(GATEWAY_URL, URL).unwrap();
+        let reply = daemon
+            .settings(
+                &daemon.store_path("secrets/clear"),
+                &clear(GATEWAY_URL),
+                false,
+            )
+            .await;
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert_eq!(reply.json()["error"], FROM_INSTALL);
+        assert!(!reply.body.contains(URL), "{}", reply.body);
+        assert_eq!(daemon.held(GATEWAY_URL).as_deref(), Some(URL));
+    }
+
+    #[tokio::test]
+    async fn a_clear_of_any_other_name_or_a_bad_body_is_400_and_clears_nothing() {
+        let daemon = Daemon::without_install_url().await;
+        daemon.secrets.set("github:octocat", TOKEN).unwrap();
+        for body in [
+            clear("github:octocat"),
+            clear("gateway"),
+            "not json".to_owned(),
+            r#"{"name":"gateway-url","value":"x"}"#.to_owned(),
+        ] {
+            let reply = daemon
+                .settings(&daemon.store_path("secrets/clear"), &body, false)
+                .await;
+            assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+        }
+        assert_eq!(daemon.held("github:octocat").as_deref(), Some(TOKEN));
+        assert!(daemon.held(GATEWAY).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_carried_clear_naming_another_machine_is_421() {
+        let daemon = Daemon::without_install_url().await;
+        daemon.secrets.set(GATEWAY_URL, URL).unwrap();
+        let path = format!("/api/machines/{}/secrets/clear", MachineId::random());
+        let reply = daemon.settings(&path, &clear(GATEWAY_URL), true).await;
+        assert_eq!(reply.status, 421, "{}", reply.body);
+        assert_eq!(daemon.held(GATEWAY_URL).as_deref(), Some(URL));
     }
 }

@@ -31,6 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::routing::post;
 use bytes::Bytes;
+use foundry_proto::factory::{GatewayUrlSource, IdentityKey};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -39,7 +40,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::secrets::{GATEWAY, Secrets, SecretsError};
+use crate::secrets::{GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::skills::Delivery;
 use crate::skills::fetch::Fetcher;
 #[cfg(test)]
@@ -138,6 +139,8 @@ pub enum SessionError {
     /// secret.
     #[error("{0}")]
     Refused(String),
+    #[error("{said}")]
+    Account { reason: &'static str, said: String },
     #[error("sessions: the workspace's factory sessions were ended while this one was starting")]
     Ended,
     #[error(
@@ -226,11 +229,53 @@ pub(crate) fn stored_gateway(
     url: Option<String>,
     secrets: Option<&dyn Secrets>,
 ) -> Result<Option<Gateway>, Missing> {
-    let Some(url) = gateway_url(url) else {
-        return Ok(None);
+    let url = match url_now(url, secrets) {
+        Ok(Some((url, _))) => url,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            return Err(Missing {
+                said: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} could not be read; see the daemon log"
+                ),
+                log: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} cannot be read: {error}"
+                ),
+            });
+        }
     };
     let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
     gateway(Some(url), key)
+}
+
+pub(crate) fn url_now(
+    install: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
+    url_from(install, secrets).or_else(|error| {
+        let held_none = secrets
+            .and_then(Secrets::last_gateway_url)
+            .is_some_and(|last| gateway_url(last).is_none());
+        if !held_none {
+            return Err(error);
+        }
+        tracing::warn!(
+            "the secret {GATEWAY_URL} cannot be read, and it held no URL when last read, so no gateway URL is used: {error}"
+        );
+        Ok(None)
+    })
+}
+
+pub(crate) fn url_from(
+    install: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
+    if let Some(url) = gateway_url(install) {
+        return Ok(Some((url, GatewayUrlSource::Install)));
+    }
+    let Some(secrets) = secrets else {
+        return Ok(None);
+    };
+    Ok(gateway_url(secrets.get(GATEWAY_URL)?).map(|url| (url, GatewayUrlSource::Stored)))
 }
 
 pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
@@ -387,6 +432,7 @@ impl Sessions {
     /// Only the first store given is kept. With none, a factory start is refused as having no
     /// token.
     pub fn with_secrets(self, secrets: Arc<dyn Secrets>) -> Self {
+        self.inner.login.set_secrets(secrets.clone());
         let _ = self.inner.secrets.set(secrets);
         self
     }
@@ -444,6 +490,32 @@ impl Sessions {
         self.start_with(workspace, worktree, model, None).await
     }
 
+    pub async fn start_chosen(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        choice: &StartChoice,
+    ) -> Result<SessionId, SessionError> {
+        let inner = self.inner.clone();
+        let (worktree, model) = (worktree.to_path_buf(), model.to_string());
+        let prompt = prompt.and_then(first_prompt);
+        let choice = choice.clone();
+        tokio::spawn(async move {
+            inner
+                .start_kind(
+                    workspace,
+                    &worktree,
+                    &model,
+                    prompt.as_deref(),
+                    Kind::Plain(&choice),
+                )
+                .await
+        })
+        .await?
+    }
+
     /// [`Sessions::start`], with `prompt` as Claude Code's first prompt, never on a command line.
     /// It is typed as a paste and Enter once `SessionStart` has come and the output shows Claude
     /// Code takes input ([`claude::TAKES_INPUT`]); a long one that starts with a slash command is
@@ -455,15 +527,8 @@ impl Sessions {
         model: &str,
         prompt: Option<&str>,
     ) -> Result<SessionId, SessionError> {
-        let inner = self.inner.clone();
-        let (worktree, model) = (worktree.to_path_buf(), model.to_string());
-        let prompt = prompt.and_then(first_prompt);
-        tokio::spawn(async move {
-            inner
-                .start(workspace, &worktree, &model, prompt.as_deref(), None)
-                .await
-        })
-        .await?
+        self.start_chosen(workspace, worktree, model, prompt, &PLAIN)
+            .await
     }
 
     pub async fn start_resumed(
@@ -609,7 +674,7 @@ impl Inner {
         prompt: Option<&str>,
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
-        let kind = factory.map_or(Kind::Plain, Kind::Factory);
+        let kind = factory.map_or(Kind::Plain(&PLAIN), Kind::Factory);
         self.start_kind(workspace, worktree, model, prompt, kind)
             .await
     }
@@ -635,18 +700,36 @@ impl Inner {
         prompt: Option<&str>,
         kind: Kind<'_>,
     ) -> Result<(SessionId, TerminalId), SessionError> {
-        let (factory, gate, resume) = match kind {
-            Kind::Plain => (None, false, None),
-            Kind::Factory(launch) => (Some(launch), false, None),
-            Kind::Gate(launch) => (Some(launch), true, None),
-            Kind::Resume(resume) => (None, false, Some(resume)),
+        let (factory, gate, resume, choice) = match kind {
+            Kind::Plain(choice) => (None, false, None, choice),
+            Kind::Factory(launch) => (Some(launch), false, None, &PLAIN),
+            Kind::Gate(launch) => (Some(launch), true, None, &PLAIN),
+            Kind::Resume(resume) => (None, false, Some(resume), &PLAIN),
         };
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
-        if gateway.is_none() {
-            self.login.check().await?;
-        }
+        let (bound, account) = match (&gateway, resume) {
+            (Some(_), _) => (None, None),
+            (
+                None,
+                Some(Resume {
+                    account: Some(bound),
+                    ..
+                }),
+            ) => (Some(bound.clone()), self.login.resume(bound).await?),
+            (None, Some(_)) => {
+                self.login.check().await?;
+                (None, None)
+            }
+            (None, None) => self
+                .login
+                .choose(choice.account.as_ref(), choice.try_again)
+                .await?
+                .map_or((None, None), |chosen| {
+                    (Some(chosen.account), chosen.config_dir)
+                }),
+        };
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {
             Some(text) if factory.is_none() => {
@@ -758,12 +841,11 @@ impl Inner {
             (line, _) => line,
         };
         let trusted = {
-            let (me, json, worktree, stage) = (
-                self.clone(),
-                self.config.claude_json.clone(),
-                worktree.to_path_buf(),
-                skill_stage.clone(),
+            let json = account.as_ref().map_or_else(
+                || self.config.claude_json.clone(),
+                |dir| dir.join(".claude.json"),
             );
+            let (me, worktree, stage) = (self.clone(), worktree.to_path_buf(), skill_stage.clone());
             blocking(move || {
                 claude::mark_trusted_locked(&me.trust, &json, &worktree)?;
                 if let Some(stage) = &stage {
@@ -800,6 +882,7 @@ impl Inner {
                 conversation: resume.map(|resume| resume.conversation.clone()),
                 transcript: resume.and_then(|resume| resume.transcript.clone()),
                 resumed_from: resume.map(|resume| resume.from),
+                account: bound,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -855,6 +938,8 @@ impl Inner {
                 lessons_prompt,
                 skill_stage.as_deref(),
                 resume.map(|resume| resume.conversation.as_str()),
+                account.as_deref(),
+                choice.effort.as_deref(),
             )
             .await;
         let (terminal, floor) = match started {
@@ -1297,15 +1382,13 @@ impl Inner {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }
 
-    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL`, else it and the key in the
-    /// secret store now, so a key stored since the daemon started counts. A missing key, or a
-    /// store that cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
+    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL` and no stored URL readable,
+    /// else the URL and key held now, so either stored since the daemon started counts. A key
+    /// missing or unreadable under a URL is [`SessionError::Refused`] with the text [`gateway`] says.
     async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
-        let Some(url) = gateway_url(self.config.gateway_url.clone()) else {
-            return Ok(None);
-        };
+        let install = self.config.gateway_url.clone();
         let secrets = self.secrets.get().cloned();
-        blocking(move || stored_gateway(Some(url), secrets.as_deref()))
+        blocking(move || stored_gateway(install, secrets.as_deref()))
             .await?
             .map_err(|missing| {
                 tracing::warn!("{}", missing.log);
@@ -1328,6 +1411,8 @@ impl Inner {
         lessons_prompt: Option<String>,
         skill_stage: Option<&Path>,
         resume: Option<&str>,
+        account: Option<&Path>,
+        effort: Option<&str>,
     ) -> Result<(TerminalId, u64), SessionError> {
         #[cfg(test)]
         drop(self.launch_gate.lock().await);
@@ -1351,7 +1436,16 @@ impl Inner {
         if let Some(conversation) = resume {
             argv.extend(claude::resume_args(conversation));
         }
+        if let Some(effort) = effort {
+            argv.extend(["--effort".into(), effort.to_owned()]);
+        }
         let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
+        if let Some(dir) = account {
+            env.push((
+                "CLAUDE_CONFIG_DIR".into(),
+                dir.to_string_lossy().into_owned(),
+            ));
+        }
         if let Some(factory) = factory {
             argv.extend(match factory.args {
                 factory::FactoryArgs::Local => {
@@ -1769,9 +1863,22 @@ struct FirstPrompt {
     pending: Option<Arc<AtomicBool>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartChoice {
+    pub account: Option<IdentityKey>,
+    pub try_again: bool,
+    pub effort: Option<String>,
+}
+
+static PLAIN: StartChoice = StartChoice {
+    account: None,
+    try_again: false,
+    effort: None,
+};
+
 #[derive(Clone, Copy)]
 enum Kind<'a> {
-    Plain,
+    Plain(&'a StartChoice),
     Factory(&'a FactoryLaunch),
     Gate(&'a FactoryLaunch),
     Resume(&'a Resume),
@@ -2354,6 +2461,7 @@ mod adopt_tests {
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         }));
         for record in &records {
@@ -2739,6 +2847,7 @@ mod adopt_tests {
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             store.apply(&session, me).unwrap();

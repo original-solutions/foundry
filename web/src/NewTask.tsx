@@ -116,7 +116,6 @@ function Body({
         )}
       </div>
       <Composer
-        mode="page"
         id="new-task"
         projects={projects}
         workspaces={workspaces}

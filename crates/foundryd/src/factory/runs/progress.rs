@@ -6700,6 +6700,7 @@ mod tests {
                 | "SendTyped"
                 | "InterruptionSent"
                 | "RateLimitedSent"
+                | "ServerErrorRetry"
                 | "ForwardWaitCancelled"
                 | "CommentRefused"
                 | "BodyEditRefused"

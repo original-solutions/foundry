@@ -2,7 +2,7 @@
 
 The Flow board is the home of Foundry, at `/`. It shows every factory run, every workspace you started and every issue the factory will build next as a card, in five columns from what needs you to what is ready for merge.
 
-![The Flow board: the top bar, the slots strip, the task bar, and the Need you, Up next, Building, Gate and Ready for merge columns with their cards](images/board-flow.png)
+![The Flow board: the top bar, the slots strip, and the Need you, Up next, Building, Gate and Ready for merge columns with their cards](images/board-flow.png)
 
 To get back to the board from anywhere, click **Foundry** or **Flow** in the bar across the top of every page. On a phone, **Flow** is in the bar at the bottom.
 
@@ -26,7 +26,7 @@ Under the top bar, a line says how the factory's run slots are used, such as "SL
 
 On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when the factory may not use it, and `offline` when it is offline. A project on Vims adds a `vims` group.
 
-Under the strip, the task bar reads "Give Claude a new task…". Click it and it opens to show the project, base, model and **Start**. Type a task and press **Start**, or `Cmd+Enter`. See [Start any later task](getting-started.md#start-any-later-task).
+The top bar's **New task** button starts a task, as [Start any later task](getting-started.md#start-any-later-task) explains.
 
 ## Project faces
 
@@ -111,6 +111,10 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 - After the actions come **New shell in** each workspace. Pick one to open a shell there.
 - Once you type, the views and actions that match come first, so `mach` then `Enter` opens the machines view and `keys` the list of keys.
 - The last row, **New task "your words"**, opens the New task dialog with what you typed. If nothing matches, the palette says "Nothing matches" and that `Enter` makes it a task for Claude.
+- Once you type two letters or a number, the palette also asks GitHub, 300 ms after you stop typing, for the issues and pull requests of every project, open, closed or merged. They come under **On GitHub**, each with its project, whether it is an issue or a pull request, and its state: Open, Closed, Merged or Draft. An item a Flow card already shows is left out. Pick one, or press `Enter` or `Shift+Enter` on it, to open it on GitHub in a new tab. While it asks, the palette says "Searching GitHub…".
+- A row under the box holds two filters, **Project** (**All projects** or one project) and **State** (**Any**, **Open**, **Closed** or **Merged**). They narrow the Flow cards and the GitHub rows only, never the sessions, shells or actions, and the palette forgets them when it closes. A Flow card counts as open.
+- A project Foundry has no GitHub login for is not searched: the line "Not searched: name." names it, and pointing at the line says why.
+- A number that matches nothing reads "Searching GitHub for #n…", then "No issue or pull request #n in any project." (or in the project you picked). If GitHub cannot be asked, it reads "No issue or pull request #n is on the Flow board." over the reason.
 
 `Esc` closes the palette.
 
@@ -194,7 +198,7 @@ If the page has never heard from the daemon and remembers nothing, it fills with
 
 On a phone, the columns stack, **Need you** first.
 
-![The Flow board on a phone: the slots strip, the task bar, the Need you column with its cards, and the bottom bar with Flow, Machines and Settings](images/board-narrow.png)
+![The Flow board on a phone: the slots strip, the Need you column with its cards, and the bottom bar with Flow, Machines and Settings](images/board-narrow.png)
 
 - A bar at the bottom has **Flow**, **Machines** and **Settings**, and the page you are on is marked. **Flow** carries the count of cards in **Need you**, and **Machines** a red dot while a machine is offline. The bar hides while a terminal is open.
 - Tap a card to peek at it. The peek covers the board.

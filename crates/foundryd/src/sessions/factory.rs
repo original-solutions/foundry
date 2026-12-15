@@ -5526,6 +5526,7 @@ exec "$agent" "$@""#;
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         };
         for state in [
@@ -5861,6 +5862,189 @@ exec "$agent" "$@""#;
                 );
                 assert!(hidden.contains(&API.to_owned()), "api key not held again");
             }
+        }
+    }
+
+    mod account_at_start {
+        use foundry_proto::factory::{
+            AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
+        };
+        use foundry_proto::ids::AccountId;
+
+        use super::*;
+
+        const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000005";
+        const SCRIPT: &str =
+            "- print_env: CLAUDE_CONFIG_DIR\n- print_env: DONE_PRINTING\n- wait_input\n";
+
+        async fn held(f: &mut Fx) -> PathBuf {
+            let default = f.data.path().join("default-login");
+            std::fs::create_dir_all(&default).unwrap();
+            let asked = f.data.path().join("auth-asked");
+            let check = format!(
+                "case \"$*\" in *\"auth status --json\") at=\"${{CLAUDE_CONFIG_DIR:-{}}}\"; echo \"$at\" >> '{}'; if [ -f \"$at/status.json\" ]; then cat \"$at/status.json\"; exit 0; fi; printf '{{\"loggedIn\": false}}'; exit 1 ;; esac\nexec \"$@\"",
+                default.display(),
+                asked.display()
+            );
+            f.config.claude = ["sh".to_owned(), "-c".to_owned(), check, "sh".to_owned()]
+                .into_iter()
+                .chain(f.config.claude.clone())
+                .collect();
+            f.config.gateway_url = None;
+            f.restart().await;
+            f.sessions
+                .login()
+                .hold(f.me, f.store.clone(), Some(default));
+            asked
+        }
+
+        fn account(f: &Fx, email: &str, status: AccountStatus) -> AccountRecord {
+            let id = AccountId::random();
+            let directory = f.data.path().join("accounts").join(id.to_string());
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                directory.join("status.json"),
+                format!(
+                    r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","subscriptionType":"max"}}"#
+                ),
+            )
+            .unwrap();
+            let record = AccountRecord {
+                id,
+                owner: f.me,
+                provider: Provider::Claude,
+                identity: IdentityKey::new(ORG, email),
+                email: email.into(),
+                plan: Plan::default(),
+                directory: directory.display().to_string(),
+                default_login: false,
+                status,
+                at_limit: None,
+                removed: false,
+            };
+            f.store
+                .lock()
+                .unwrap()
+                .write_own_factory(f.me, FactoryBody::Account(record.clone()))
+                .unwrap();
+            record
+        }
+
+        fn ordered(f: &Fx, order: &[&AccountRecord]) {
+            let mut store = f.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings
+                .accounts
+                .providers
+                .entry(Provider::Claude)
+                .or_default()
+                .order = order.iter().map(|r| r.identity.clone()).collect();
+            store.apply_settings(settings).unwrap();
+        }
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        async fn refused_at_limit_first(gate_start: bool) {
+            let mut f = Fx::new(SCRIPT).await;
+            let asked = held(&mut f).await;
+            let first = account(&f, "a@example.com", AccountStatus::AtLimit);
+            let second = account(&f, "b@example.com", AccountStatus::Ready);
+            ordered(&f, &[&first, &second]);
+            let project = ProjectId::random();
+
+            let error = if gate_start {
+                f.sessions
+                    .start_gate_session(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        gate(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap_err()
+            } else {
+                f.sessions
+                    .start_factory(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        f.start_for(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap_err()
+            };
+
+            let SessionError::Account { reason, said } = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(reason, "account_at_limit");
+            assert!(
+                said.starts_with("a@example.com hit its usage limit on "),
+                "{said}"
+            );
+            let checked = std::fs::read_to_string(&asked).unwrap_or_default();
+            assert!(!checked.contains(&second.directory), "{checked}");
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_factory_start_with_the_first_account_at_limit_is_refused_and_not_moved() {
+            refused_at_limit_first(false).await;
+        }
+
+        #[tokio::test]
+        async fn a_gate_start_with_the_first_account_at_limit_is_refused_and_not_moved() {
+            refused_at_limit_first(true).await;
+        }
+
+        #[tokio::test]
+        async fn a_factory_start_runs_on_the_first_ready_account_in_the_order() {
+            let mut f = Fx::new(SCRIPT).await;
+            held(&mut f).await;
+            let first = account(&f, "a@example.com", AccountStatus::Ready);
+            let second = account(&f, "b@example.com", AccountStatus::Ready);
+            ordered(&f, &[&second, &first]);
+
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
+            assert!(
+                seen.contains(&format!("CLAUDE_CONFIG_DIR={}", second.directory)),
+                "{seen}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_gate_start_runs_on_the_first_ready_account_in_the_order() {
+            let mut f = Fx::new(SCRIPT).await;
+            held(&mut f).await;
+            let first = account(&f, "a@example.com", AccountStatus::Ready);
+
+            let id = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(ProjectId::random()),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
+            assert!(
+                seen.contains(&format!("CLAUDE_CONFIG_DIR={}", first.directory)),
+                "{seen}"
+            );
         }
     }
 

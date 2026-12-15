@@ -1,6 +1,8 @@
 # 51. A tap inside the composer does not close its bar
 
-Status: accepted, 2026-12-01
+Status: superseded, 2026-12-15
+
+The bar it protected was removed with the Flow board's New task box.
 
 ## Context
 
@@ -13,4 +15,3 @@ iOS Safari does not focus a tapped label, radio or button. A tap blurs the task 
 ## Code
 
 - `web/src/Composer.tsx`: `Composer`
-- `web/src/Composer.test.tsx`: `tap`
