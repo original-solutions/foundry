@@ -4187,6 +4187,85 @@ mod tests {
 }
 
 #[cfg(test)]
+mod gateway_url {
+    use super::*;
+
+    #[test]
+    fn a_gateway_url_is_a_name_to_store_and_is_not_hidden() {
+        assert_eq!(GATEWAY_URL, "gateway-url");
+        assert!(storable(GATEWAY_URL));
+        assert!(!is_hidden_name(GATEWAY_URL));
+    }
+
+    #[test]
+    fn an_http_or_https_url_on_one_line_is_stored() {
+        let secrets = MemorySecrets::default();
+        for url in [
+            "http://gw.test",
+            "https://gw.test/v1",
+            "http://10.0.0.7:8080",
+            "HTTPS://Gw.Test/",
+        ] {
+            store_value(&secrets, GATEWAY_URL, url).unwrap();
+            assert_eq!(secrets.get(GATEWAY_URL).unwrap().as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn anything_else_is_refused_with_one_fixed_text_and_stores_nothing() {
+        let secrets = MemorySecrets::default();
+        for url in [
+            "ftp://gw.test",
+            "gw.test",
+            "http://",
+            "https://",
+            "https:///path",
+            "http://gw test",
+            "http:/gw.test",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            let error = store_value(&secrets, GATEWAY_URL, url).unwrap_err();
+            assert!(matches!(error, StoreError::NotUrl), "{url}: {error:?}");
+            assert_eq!(
+                error.to_string(),
+                "a gateway-url value is an http or https URL on one line"
+            );
+            assert_eq!(secrets.get(GATEWAY_URL).unwrap(), None, "{url}");
+        }
+        for (url, why) in [
+            ("", "blank"),
+            ("http://gw.test\nx", "line"),
+            ("http://gw.test\tx", "control"),
+        ] {
+            assert!(store_value(&secrets, GATEWAY_URL, url).is_err(), "{why}");
+        }
+        assert_eq!(secrets.get(GATEWAY_URL).unwrap(), None);
+    }
+
+    #[test]
+    fn the_unknown_name_text_names_the_gateway_url() {
+        assert!(StoreError::UnknownName.to_string().contains(GATEWAY_URL));
+        assert!(SetError::UnknownName.to_string().contains(GATEWAY_URL));
+    }
+
+    #[test]
+    fn the_command_line_stores_a_gateway_url_and_refuses_a_bad_one() {
+        let secrets = MemorySecrets::default();
+        set_from(&secrets, GATEWAY_URL, "https://gw.test\n".as_bytes()).unwrap();
+        assert_eq!(
+            secrets.get(GATEWAY_URL).unwrap().as_deref(),
+            Some("https://gw.test")
+        );
+        assert!(set_from(&secrets, GATEWAY_URL, "gw.test\n".as_bytes()).is_err());
+        assert_eq!(
+            secrets.get(GATEWAY_URL).unwrap().as_deref(),
+            Some("https://gw.test")
+        );
+    }
+}
+
+#[cfg(test)]
 mod perf_secrets_cache {
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

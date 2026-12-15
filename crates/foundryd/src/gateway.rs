@@ -689,7 +689,9 @@ mod tests {
 
     impl Secrets for Counting {
         fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if name != crate::secrets::GATEWAY_URL {
+                self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(SecretsError::Io {
                     path: "secrets.json".into(),
@@ -1500,6 +1502,61 @@ mod tests {
             assert!(ran.is_err(), "the health task returned");
             assert_eq!(reads(&secrets), 0);
             assert_eq!(reader.health(), None);
+        }
+    }
+
+    mod stored_url {
+        use super::*;
+        use crate::clock::FakeClock;
+        use crate::secrets::GATEWAY_URL;
+
+        #[tokio::test]
+        async fn with_no_install_url_the_stored_one_is_read_and_a_cleared_one_is_no_gateway() {
+            let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+            let machine = Machine::new(Some(KEY));
+            let clock = Arc::new(FakeClock::new());
+            let reader =
+                Arc::new(Reader::new(None, machine.secrets.clone()).with_clock(clock.clone()));
+            assert!(!reader.install_set());
+            assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+
+            machine.secrets.set(GATEWAY_URL, &url).unwrap();
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::Healthy));
+            assert_eq!(reader.pool(clock.now()), Pool::Free);
+
+            machine.secrets.set(GATEWAY_URL, "").unwrap();
+            reader.read_once().await;
+            assert_eq!(reader.health(), None);
+            assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+            assert!(reader.items(&machine.fleet()).is_empty());
+        }
+
+        #[tokio::test]
+        async fn the_install_url_wins_over_a_stored_one() {
+            let healthy = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+            let machine = Machine::new(Some(KEY));
+            machine.secrets.set(GATEWAY_URL, &healthy).unwrap();
+            let install = refusing();
+            let reader = Arc::new(Reader::new(Some(install.clone()), machine.secrets.clone()));
+            assert!(reader.install_set());
+            reader.read_once().await;
+            assert!(
+                matches!(reader.health(), Some(Health::Unanswered(_))),
+                "{:?}",
+                reader.health()
+            );
+            let items = reader.items(&machine.fleet());
+            assert!(one(&items).what.contains(&install), "{}", one(&items).what);
+        }
+
+        #[tokio::test]
+        async fn an_item_names_the_stored_url_it_read() {
+            let machine = Machine::new(Some(KEY));
+            let url = refusing();
+            machine.secrets.set(GATEWAY_URL, &url).unwrap();
+            let items = machine.items(None).await;
+            assert!(one(&items).what.contains(&url), "{}", one(&items).what);
         }
     }
 

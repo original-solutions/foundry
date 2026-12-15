@@ -358,7 +358,7 @@ mod tests {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
-    use foundry_proto::factory::{FactoryRecord, GatewayKeys, MachineHeld};
+    use foundry_proto::factory::{FactoryRecord, GatewayKeys, GatewayUrlSource, MachineHeld};
     use foundry_proto::ids::MachineId;
 
     use super::*;
@@ -430,6 +430,7 @@ mod tests {
             store.clone(),
             me,
             counting,
+            None,
             Some(skill.clone()),
             review,
             clock.clone(),
@@ -493,7 +494,8 @@ mod tests {
                 default: None,
                 gateway: Some(GatewayKeys {
                     key: false,
-                    management: false
+                    management: false,
+                    url: GatewayUrlSource::None,
                 }),
                 review: false,
             })
@@ -651,7 +653,8 @@ mod tests {
             held(&rig).unwrap().gateway,
             Some(GatewayKeys {
                 key: false,
-                management: false
+                management: false,
+                url: GatewayUrlSource::None,
             })
         );
         set_from(
@@ -667,7 +670,8 @@ mod tests {
             held(&rig).unwrap().gateway,
             Some(GatewayKeys {
                 key: false,
-                management: true
+                management: true,
+                url: GatewayUrlSource::None,
             })
         );
         set_from(&*rig.secrets, "gateway", "sk-key-unique\n".as_bytes()).unwrap();
@@ -678,7 +682,8 @@ mod tests {
             held(&rig).unwrap().gateway,
             Some(GatewayKeys {
                 key: true,
-                management: true
+                management: true,
+                url: GatewayUrlSource::None,
             })
         );
         let text = logged.text();
@@ -707,10 +712,10 @@ mod tests {
     #[test]
     fn check_writes_nothing_when_what_is_held_is_what_was_written() {
         let (_dir, store, secrets, me) = rig_without_a_task();
-        let first = check(&store, me, &secrets, None, false, None).unwrap();
+        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
         let version = version_of(&store, me);
         assert!(version.is_some());
-        let again = check(&store, me, &secrets, None, false, Some(first.clone())).unwrap();
+        let again = check(&store, me, &secrets, None, false, None, Some(first.clone())).unwrap();
         assert_eq!(again, first);
         assert_eq!(version_of(&store, me), version);
     }
@@ -751,7 +756,7 @@ mod tests {
         };
         secrets.set("github:octocat", "ghp_held_nine").unwrap();
 
-        let held = check(&store, me, &secrets, None, false, None).unwrap();
+        let held = check(&store, me, &secrets, None, false, None, None).unwrap();
 
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
@@ -790,7 +795,7 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_ten").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "not a/login").unwrap();
 
-        let held = check(&store, me, &secrets, None, false, None).unwrap();
+        let held = check(&store, me, &secrets, None, false, None, None).unwrap();
 
         assert_eq!(held.default, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
@@ -801,14 +806,14 @@ mod tests {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "octocat").unwrap();
-        let first = check(&store, me, &secrets, None, false, None).unwrap();
+        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
         let version = version_of(&store, me);
 
         let unreadable = DefaultUnreadable {
             inner: FileSecrets::new(dir.path().join("secrets.json")),
         };
-        assert!(check(&store, me, &unreadable, None, false, Some(first.clone())).is_err());
+        assert!(check(&store, me, &unreadable, None, false, None, Some(first.clone())).is_err());
 
         assert_eq!(version_of(&store, me), version);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(first));
@@ -821,7 +826,7 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_five").unwrap();
         let path = dir.path().join("secrets.json");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(check(&store, me, &secrets, None, false, None).is_err());
+        assert!(check(&store, me, &secrets, None, false, None, None).is_err());
         assert_eq!(version_of(&store, me), None);
     }
 
@@ -829,13 +834,13 @@ mod tests {
     fn check_writes_a_new_version_with_no_logins_when_the_last_login_is_gone() {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
-        let first = check(&store, me, &secrets, None, false, None).unwrap();
+        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
         assert_eq!(first.logins, ["octocat"]);
         let version = version_of(&store, me);
 
         let path = dir.path().join("secrets.json");
         std::fs::write(&path, "{}").unwrap();
-        let second = check(&store, me, &secrets, None, false, Some(first)).unwrap();
+        let second = check(&store, me, &secrets, None, false, None, Some(first)).unwrap();
         assert!(second.logins.is_empty());
         assert!(version_of(&store, me) > version);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(second));
@@ -924,6 +929,7 @@ mod tests {
             }),
             None,
             None,
+            None,
             clock.clone(),
         ));
         let rig = Rig {
@@ -1000,12 +1006,68 @@ mod tests {
             .unwrap();
         assert_eq!(applied, Applied::Stored);
 
-        let result = check(&store, me, &secrets, None, false, None);
+        let result = check(&store, me, &secrets, None, false, None, None);
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
     }
 
+
+    mod gateway_url {
+        use super::*;
+        use crate::secrets::{GATEWAY_URL, MemorySecrets};
+
+        const STORED: &str = "http://stored-unique.test/gateway";
+        const INSTALL: &str = "http://install-unique.test/gateway";
+
+        fn url_of(secrets: &MemorySecrets, install: Option<&str>) -> GatewayUrlSource {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+            check(&store, MachineId::random(), secrets, None, false, install, None)
+                .unwrap()
+                .gateway
+                .unwrap()
+                .url
+        }
+
+        #[test]
+        fn no_url_in_either_place_is_none() {
+            let secrets = MemorySecrets::default();
+            assert_eq!(url_of(&secrets, None), GatewayUrlSource::None);
+            assert_eq!(url_of(&secrets, Some("")), GatewayUrlSource::None);
+            secrets.set(GATEWAY_URL, "").unwrap();
+            assert_eq!(url_of(&secrets, None), GatewayUrlSource::None);
+        }
+
+        #[test]
+        fn a_stored_url_with_no_install_url_is_stored() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            assert_eq!(url_of(&secrets, None), GatewayUrlSource::Stored);
+        }
+
+        #[test]
+        fn the_install_url_is_install_and_wins_over_a_stored_one() {
+            let secrets = MemorySecrets::default();
+            assert_eq!(url_of(&secrets, Some(INSTALL)), GatewayUrlSource::Install);
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            assert_eq!(url_of(&secrets, Some(INSTALL)), GatewayUrlSource::Install);
+        }
+
+        #[test]
+        fn the_record_holds_where_the_url_comes_from_and_never_the_url() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+            for install in [None, Some(INSTALL)] {
+                let held = check(&store, MachineId::random(), &secrets, None, false, install, None)
+                    .unwrap();
+                let json = serde_json::to_string(&held).unwrap();
+                assert!(!json.contains("unique.test"), "{json}");
+            }
+        }
+    }
     mod review {
         use std::os::unix::fs::PermissionsExt;
 

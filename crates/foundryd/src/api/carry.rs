@@ -1016,6 +1016,26 @@ mod tests {
         }
     }
 
+    mod gateway_url_clear {
+        use super::*;
+
+        #[test]
+        fn a_clear_is_carried_to_the_machine_it_names_with_the_settings_limit() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{id}/secrets/clear");
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+            assert!(worker(&path).is_none());
+            assert_eq!(body_limit(&path), SETTINGS_BODY_LIMIT);
+            for other in [
+                "/api/machines/not-an-id/secrets/clear".to_owned(),
+                format!("/api/machines/{id}/secrets/clear/more"),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
     mod account_choice {
         use foundry_proto::messages::ACCOUNTS_SINCE;
 

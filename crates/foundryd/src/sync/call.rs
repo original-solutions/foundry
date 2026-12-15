@@ -1372,6 +1372,24 @@ mod tests {
         }
     }
 
+    mod gateway_url_clear {
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_clear_of_the_gateway_url_needs_accounts_since() {
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                needs(
+                    &format!("/api/machines/{id}/secrets/clear"),
+                    br#"{"name":"gateway-url"}"#
+                ),
+                ACCOUNTS_SINCE
+            );
+        }
+    }
+
     mod unsettle {
         use foundry_proto::messages::SETTLE_SINCE;
 
