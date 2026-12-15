@@ -17073,6 +17073,7 @@ mod review_session {
                         );
                         reported_again(&mut flow.rig, &flow.run, &flow.hub, 3);
                         fleet(&mut flow, 3, &[], None);
+                        flow.hub.set_tip(BRANCH, &ruled_head);
                         for _ in 0..4 {
                             flow.go();
                         }

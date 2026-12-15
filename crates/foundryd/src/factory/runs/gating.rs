@@ -1220,6 +1220,7 @@ impl Log {
                                 .and_then(|attempt| u32::try_from(attempt).ok())
                         {
                             log.passed.insert(attempt, (sha.to_lowercase(), n));
+                            log.last_ruling = None;
                         }
                         log.step(&step);
                     }
@@ -2748,7 +2749,12 @@ impl Gate<'_, '_> {
             return Ok(None);
         }
         let (latest, attempt) = Self::next_attempt(seen, log);
-        if latest != from || attempt != from + 1 {
+        let retrying = latest == from + 1
+            && log
+                .lane(ReqKind::Review)
+                .active_cnr()
+                .is_some_and(|cnr| cnr.attempt == latest);
+        if attempt != from + 1 || (latest != from && !retrying) {
             return Ok(None);
         }
         let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
