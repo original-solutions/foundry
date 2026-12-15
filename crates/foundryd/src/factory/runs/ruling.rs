@@ -13,7 +13,7 @@ use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
 use crate::factory::gate;
 use crate::factory::github::NoPoster;
-use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
+use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::result_line::{self, SAID_STUCK, SessionResult};
 use crate::factory::messages::{self, prepare_session_text};
@@ -262,47 +262,19 @@ fn sends_back(rulings: &[StepRuling]) -> bool {
     matches!(arbiter::end(&rulings), arbiter::End::SendBack)
 }
 
-fn owed(events: &[RunEvent]) -> Option<(usize, u32, u32)> {
-    let interrupted = events.iter().rposition(resume_interrupted)?;
-    let from = events[..interrupted]
-        .iter()
-        .rposition(|event| event.event == names::SESSION_LAUNCHED)
-        .map_or(0, |at| at + 1);
-    let (saved, k) = (from..interrupted)
-        .rev()
-        .find_map(|at| match step_of(&events[at]) {
-            Some(Step::RulingSaved { k, rulings, .. }) if sends_back(&rulings) => Some((at, k)),
-            _ => None,
-        })?;
-    let attempt = events[..saved]
-        .iter()
-        .rev()
-        .find_map(|event| match step_of(event) {
-            Some(Step::GateSending { attempt, .. }) => Some(attempt),
-            _ => None,
-        })?;
-    let sent = events[saved..interrupted].iter().any(|event| {
-        event.event == names::GATE_SENT_BACK
-            && matches!(
-                Event::from_parts(&event.event, &event.data),
-                Some(Event::GateSentBack { attempt: sent, .. }) if sent == attempt
-            )
-    });
-    (!sent).then_some((interrupted, attempt, k))
+pub(super) fn saved_of(event: &RunEvent) -> Option<(u32, bool)> {
+    match step_of(event)? {
+        Step::RulingSaved { k, rulings, .. } => Some((k, sends_back(&rulings))),
+        _ => None,
+    }
 }
 
-pub(super) fn owed_attempt(events: &[RunEvent]) -> Option<(usize, u32)> {
-    owed(events).map(|(at, attempt, _)| (at, attempt))
-}
-
-pub(super) fn owed_message(
+pub(super) fn ruled_message(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
+    k: u32,
 ) -> Result<Option<messages::Message>, RunError> {
-    let Some((_, _, k)) = owed(events) else {
-        return Ok(None);
-    };
     let log = Log::read(events);
     let (Some(ask), Some((comment, rulings))) = (
         log.asks.iter().rev().find(|ask| ask.k == k),
