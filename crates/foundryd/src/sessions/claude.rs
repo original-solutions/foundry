@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AccountStatus, AuthStatus, AuthStatusError, FactoryBody, IdentityKey, Provider,
-    SignIn, read_auth_status,
+    AccountRecord, AccountStatus, AtLimit, AuthStatus, AuthStatusError, FactoryBody, IdentityKey,
+    Provider, SignIn, read_auth_status,
 };
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::record::SessionAccount;
@@ -634,6 +634,37 @@ pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    RateLimited,
+    Completed,
+}
+
+fn after_turn(
+    record: &AccountRecord,
+    on: &SessionAccount,
+    end: TurnEnd,
+    by: &AtLimit,
+) -> Option<AccountRecord> {
+    if record.identity != on.identity {
+        return None;
+    }
+    let after = match end {
+        TurnEnd::RateLimited => AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(by.clone()),
+            ..record.clone()
+        },
+        TurnEnd::Completed if record.status == AccountStatus::AtLimit => AccountRecord {
+            status: AccountStatus::Ready,
+            at_limit: None,
+            ..record.clone()
+        },
+        TurnEnd::Completed => return None,
+    };
+    (after != *record).then_some(after)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     SignedOut,
     AtLimit,
@@ -871,6 +902,28 @@ impl Held {
         }
     }
 
+    async fn turn_ended(
+        &self,
+        on: SessionAccount,
+        end: TurnEnd,
+        by: AtLimit,
+    ) -> Result<(), StoreError> {
+        let me = self.me;
+        on_store(&self.store, move |store| {
+            let owed: Vec<AccountRecord> = store
+                .accounts()?
+                .into_iter()
+                .filter(live_here(me))
+                .filter_map(|record| after_turn(&record, &on, end, &by))
+                .collect();
+            for record in owed {
+                store.write_own_factory(me, FactoryBody::Account(record))?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     async fn removals(&self) {
         let me = self.me;
         let marked = on_store(&self.store, move |store| -> Result<(), StoreError> {
@@ -1096,6 +1149,18 @@ impl Login {
             let answer = logged_in(&self.claude, Some(&dir)).await;
             held.settle(id, answer).await;
         }
+    }
+
+    pub(crate) async fn turn_ended(
+        &self,
+        on: &SessionAccount,
+        end: TurnEnd,
+        by: &AtLimit,
+    ) -> Result<(), SessionError> {
+        let Some(held) = self.held.get() else {
+            return Ok(());
+        };
+        Ok(held.turn_ended(on.clone(), end, by.clone()).await?)
     }
 
     pub(crate) async fn removals(&self) {
@@ -4229,5 +4294,123 @@ mod account_at_start {
         assert_eq!(listed_name(&settings(me, &[]), MachineId::random()), None);
         assert_eq!(listed_name(&blank, me), None);
         assert_eq!(machine_name(&blank, me), "this machine");
+    }
+}
+
+#[cfg(test)]
+mod after_a_turn {
+    use foundry_proto::factory::{AccountRecord, AccountStatus, AtLimit, IdentityKey, Plan};
+    use foundry_proto::ids::{AccountId, MachineId, SessionId};
+    use foundry_proto::record::SessionAccount;
+
+    use super::*;
+
+    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000004";
+
+    fn record(email: &str, status: AccountStatus) -> AccountRecord {
+        AccountRecord {
+            id: AccountId::random(),
+            owner: MachineId::random(),
+            provider: Provider::Claude,
+            identity: IdentityKey::new(ORG, email),
+            email: email.into(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{email}"),
+            default_login: false,
+            status,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    fn at_limit(email: &str) -> AccountRecord {
+        AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(by()),
+            ..record(email, AccountStatus::Ready)
+        }
+    }
+
+    fn on(record: &AccountRecord) -> SessionAccount {
+        SessionAccount {
+            identity: record.identity.clone(),
+            directory: record.directory.clone(),
+        }
+    }
+
+    fn by() -> AtLimit {
+        AtLimit {
+            session: SessionId::random(),
+            name: "fix-login-redirect".into(),
+        }
+    }
+
+    #[test]
+    fn a_rate_limited_turn_marks_the_account_at_limit_naming_the_session() {
+        let ready = record("a@example.com", AccountStatus::Ready);
+        let by = by();
+
+        assert_eq!(
+            after_turn(&ready, &on(&ready), TurnEnd::RateLimited, &by),
+            Some(AccountRecord {
+                status: AccountStatus::AtLimit,
+                at_limit: Some(by),
+                ..ready
+            })
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_on_an_account_already_at_limit_names_the_latest_session() {
+        let held = at_limit("a@example.com");
+        let second = by();
+
+        let after = after_turn(&held, &on(&held), TurnEnd::RateLimited, &second);
+
+        assert_eq!(after.and_then(|after| after.at_limit), Some(second));
+    }
+
+    #[test]
+    fn a_completed_turn_clears_at_limit() {
+        let held = at_limit("a@example.com");
+
+        assert_eq!(
+            after_turn(&held, &on(&held), TurnEnd::Completed, &by()),
+            Some(AccountRecord {
+                status: AccountStatus::Ready,
+                at_limit: None,
+                ..held.clone()
+            })
+        );
+    }
+
+    #[test]
+    fn a_completed_turn_on_an_account_not_at_limit_writes_nothing() {
+        for status in [
+            AccountStatus::Ready,
+            AccountStatus::SignedOut,
+            AccountStatus::Failed,
+        ] {
+            let held = record("a@example.com", status);
+
+            assert_eq!(
+                after_turn(&held, &on(&held), TurnEnd::Completed, &by()),
+                None,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_on_another_account_neither_marks_nor_clears_this_one() {
+        let ready = record("a@example.com", AccountStatus::Ready);
+        let held = at_limit("a@example.com");
+        let other = on(&record("b@example.com", AccountStatus::Ready));
+
+        assert_eq!(
+            after_turn(&ready, &other, TurnEnd::RateLimited, &by()),
+            None
+        );
+        assert_eq!(after_turn(&held, &other, TurnEnd::Completed, &by()), None);
     }
 }

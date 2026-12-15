@@ -7,12 +7,12 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
-use foundry_proto::factory::{AccountRecord, AccountStatus, AtLimit, FactoryBody};
+use foundry_proto::factory::AtLimit;
 use foundry_proto::ids::SessionId;
-use foundry_proto::record::SessionAccount;
+use tokio::time::Instant;
 
 use super::brief::acts_on;
-use super::claude::live_here;
+use super::claude::TurnEnd;
 use super::state::{Event, Hook, at_rest_after};
 use super::{Backoff, Inner, Live, lock};
 
@@ -62,15 +62,21 @@ pub(super) async fn hook(
     let api_error = api_error_of(hook, &payload);
     let at_rest = at_rest_after(hook, &payload);
     let prompted = prompted_of(hook, &payload);
+    let ended = turn_end(&payload);
     let said = Said {
         text,
         api_error,
         prompted,
     };
     tokio::spawn(async move {
-        let status = apply(&inner, &live, hook, &said, at_rest).await;
-        mark_account(&inner, &live, hook, said.api_error.as_deref()).await;
-        status
+        let give_up_at = Instant::now() + KEEP_TRYING_FOR;
+        let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
+        match ended {
+            Some(end) if status == StatusCode::NO_CONTENT => {
+                mark_account(&inner, &live, end, give_up_at).await
+            }
+            _ => status,
+        }
     })
     .await
     .unwrap_or_else(|error| {
@@ -183,8 +189,8 @@ async fn apply(
     hook: Hook,
     said: &Said,
     at_rest: Option<bool>,
+    give_up_at: Instant,
 ) -> StatusCode {
-    let give_up_at = tokio::time::Instant::now() + KEEP_TRYING_FOR;
     let mut backoff = Backoff::new();
     let mut prepared = false;
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
@@ -216,16 +222,28 @@ async fn apply(
             Ok(_) => return StatusCode::NO_CONTENT,
             Err(error) => error,
         };
-        let wait = backoff.next_wait();
-        if tokio::time::Instant::now() + wait >= give_up_at {
-            tracing::error!(session = %live.id, %error, "hook not recorded");
+        if !again(&mut backoff, give_up_at, live.id, &error).await {
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
-        if backoff.first_failure() {
-            tracing::warn!(session = %live.id, %error, "hook not recorded; trying again");
-        }
-        tokio::time::sleep(wait).await;
     }
+}
+
+async fn again(
+    backoff: &mut Backoff,
+    give_up_at: Instant,
+    session: SessionId,
+    error: &super::SessionError,
+) -> bool {
+    let wait = backoff.next_wait();
+    if Instant::now() + wait >= give_up_at {
+        tracing::error!(session = %session, %error, "hook not recorded");
+        return false;
+    }
+    if backoff.first_failure() {
+        tracing::warn!(session = %session, %error, "hook not recorded; trying again");
+    }
+    tokio::time::sleep(wait).await;
+    true
 }
 
 const RATE_LIMIT: &str = "rate_limit";
@@ -238,65 +256,32 @@ fn limit_by(session: SessionId, name: Option<&str>) -> AtLimit {
     AtLimit { session, name }
 }
 
-fn account_after(
-    record: &AccountRecord,
-    on: &SessionAccount,
-    hook: Hook,
-    api_error: Option<&str>,
-    by: &AtLimit,
-) -> Option<AccountRecord> {
-    if record.identity != on.identity {
-        return None;
+fn turn_end(payload: &serde_json::Value) -> Option<TurnEnd> {
+    let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
+    match Hook::from_name(text("hook_event_name")?) {
+        Hook::StopFailure if text("error") == Some(RATE_LIMIT) => Some(TurnEnd::RateLimited),
+        Hook::Stop => Some(TurnEnd::Completed),
+        _ => None,
     }
-    let after = match hook {
-        Hook::StopFailure if api_error == Some(RATE_LIMIT) => AccountRecord {
-            status: AccountStatus::AtLimit,
-            at_limit: Some(by.clone()),
-            ..record.clone()
-        },
-        Hook::Stop | Hook::StopAwaitingBackground if record.status == AccountStatus::AtLimit => {
-            AccountRecord {
-                status: AccountStatus::Ready,
-                at_limit: None,
-                ..record.clone()
-            }
-        }
-        _ => return None,
-    };
-    (after != *record).then_some(after)
 }
 
-async fn mark_account(inner: &Inner, live: &Live, hook: Hook, api_error: Option<&str>) {
-    if !matches!(
-        hook,
-        Hook::StopFailure | Hook::Stop | Hook::StopAwaitingBackground
-    ) {
-        return;
-    }
+async fn mark_account(inner: &Inner, live: &Live, end: TurnEnd, give_up_at: Instant) -> StatusCode {
     let (on, by) = {
         let body = live.body.lock().await;
         let Some(on) = body.account.clone() else {
-            return;
+            return StatusCode::NO_CONTENT;
         };
         (on, limit_by(body.id, body.name.as_deref()))
     };
-    let (me, api_error) = (inner.me, api_error.map(str::to_owned));
-    let written = inner
-        .on_store(move |store| {
-            let owed: Vec<AccountRecord> = store
-                .accounts()?
-                .into_iter()
-                .filter(live_here(me))
-                .filter_map(|record| account_after(&record, &on, hook, api_error.as_deref(), &by))
-                .collect();
-            for record in owed {
-                store.write_own_factory(me, FactoryBody::Account(record))?;
-            }
-            Ok(())
-        })
-        .await;
-    if let Err(error) = written {
-        tracing::warn!(session = %live.id, %error, "the session's account status could not be written");
+    let mut backoff = Backoff::new();
+    loop {
+        let error = match inner.login.turn_ended(&on, end, &by).await {
+            Ok(()) => return StatusCode::NO_CONTENT,
+            Err(error) => error,
+        };
+        if !again(&mut backoff, give_up_at, live.id, &error).await {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
     }
 }
 
@@ -444,177 +429,74 @@ mod tests {
 
 #[cfg(test)]
 mod at_limit {
-    use foundry_proto::factory::{
-        AccountRecord, AccountStatus, AtLimit, IdentityKey, Plan, Provider,
-    };
-    use foundry_proto::ids::{AccountId, MachineId, SessionId};
-    use foundry_proto::record::SessionAccount;
+    use foundry_proto::ids::SessionId;
+    use serde_json::json;
 
     use super::*;
 
-    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000004";
+    const AT_WORK: &str = r#"[{"id": "a1", "type": "subagent", "status": "running"}]"#;
 
-    fn record(email: &str, status: AccountStatus) -> AccountRecord {
-        AccountRecord {
-            id: AccountId::random(),
-            owner: MachineId::random(),
-            provider: Provider::Claude,
-            identity: IdentityKey::new(ORG, email),
-            email: email.into(),
-            plan: Plan::default(),
-            directory: format!("/accounts/{email}"),
-            default_login: false,
-            status,
-            at_limit: None,
-            removed: false,
+    fn ended(event: &str, error: Option<&str>, at_work: bool) -> Option<TurnEnd> {
+        let mut payload = json!({"hook_event_name": event, "last_assistant_message": "x"});
+        if let Some(error) = error {
+            payload["error"] = error.into();
         }
+        if at_work {
+            payload["background_tasks"] = serde_json::from_str(AT_WORK).unwrap();
+        }
+        turn_end(&payload)
     }
 
-    fn on(record: &AccountRecord) -> SessionAccount {
-        SessionAccount {
-            identity: record.identity.clone(),
-            directory: record.directory.clone(),
-        }
-    }
-
-    fn by() -> AtLimit {
-        AtLimit {
-            session: SessionId::random(),
-            name: "fix-login-redirect".into(),
+    #[test]
+    fn a_rate_limit_stop_failure_is_a_rate_limited_turn_with_or_without_an_agent_at_work() {
+        for at_work in [false, true] {
+            assert_eq!(
+                ended("StopFailure", Some("rate_limit"), at_work),
+                Some(TurnEnd::RateLimited),
+                "{at_work}"
+            );
         }
     }
 
     #[test]
-    fn a_rate_limit_stop_failure_marks_the_account_at_limit_naming_the_session() {
-        let ready = record("a@example.com", AccountStatus::Ready);
-        let by = by();
-
-        let after = account_after(
-            &ready,
-            &on(&ready),
-            Hook::StopFailure,
-            Some("rate_limit"),
-            &by,
-        );
-
-        assert_eq!(
-            after,
-            Some(AccountRecord {
-                status: AccountStatus::AtLimit,
-                at_limit: Some(by),
-                ..ready
-            })
-        );
-    }
-
-    #[test]
-    fn another_stop_failure_error_leaves_the_account_as_it_was() {
-        let ready = record("a@example.com", AccountStatus::Ready);
-
+    fn another_stop_failure_ends_no_turn_with_or_without_an_agent_at_work() {
         for error in [
-            "unknown",
-            "server_error",
-            "authentication_failed",
-            "rate_limited",
+            None,
+            Some("unknown"),
+            Some("server_error"),
+            Some("authentication_failed"),
+            Some("rate_limited"),
         ] {
+            for at_work in [false, true] {
+                assert_eq!(
+                    ended("StopFailure", error, at_work),
+                    None,
+                    "{error:?} {at_work}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_is_a_completed_turn_with_or_without_an_agent_at_work() {
+        for at_work in [false, true] {
             assert_eq!(
-                account_after(&ready, &on(&ready), Hook::StopFailure, Some(error), &by()),
-                None,
-                "{error}"
+                ended("Stop", None, at_work),
+                Some(TurnEnd::Completed),
+                "{at_work}"
             );
         }
     }
 
     #[test]
-    fn a_rate_limit_on_an_account_already_at_limit_names_the_latest_session() {
-        let first = by();
-        let held = AccountRecord {
-            status: AccountStatus::AtLimit,
-            at_limit: Some(first),
-            ..record("a@example.com", AccountStatus::Ready)
-        };
-        let second = by();
-
-        let after = account_after(
-            &held,
-            &on(&held),
-            Hook::StopFailure,
-            Some("rate_limit"),
-            &second,
-        );
-
-        assert_eq!(after.and_then(|after| after.at_limit), Some(second));
-    }
-
-    #[test]
-    fn a_completed_turn_clears_at_limit() {
-        let held = AccountRecord {
-            status: AccountStatus::AtLimit,
-            at_limit: Some(by()),
-            ..record("a@example.com", AccountStatus::Ready)
-        };
-
-        for hook in [Hook::Stop, Hook::StopAwaitingBackground] {
-            assert_eq!(
-                account_after(&held, &on(&held), hook, None, &by()),
-                Some(AccountRecord {
-                    status: AccountStatus::Ready,
-                    at_limit: None,
-                    ..held.clone()
-                }),
-                "{hook:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_completed_turn_on_an_account_not_at_limit_writes_nothing() {
-        for status in [
-            AccountStatus::Ready,
-            AccountStatus::SignedOut,
-            AccountStatus::Failed,
+    fn a_prompt_or_tool_hook_ends_no_turn() {
+        for event in [
+            "UserPromptSubmit",
+            "PreToolUse",
+            "SessionStart",
+            "Notification",
         ] {
-            let held = record("a@example.com", status);
-
-            assert_eq!(
-                account_after(&held, &on(&held), Hook::Stop, None, &by()),
-                None,
-                "{status:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_session_on_another_account_neither_marks_nor_clears_this_one() {
-        let ready = record("a@example.com", AccountStatus::Ready);
-        let held = AccountRecord {
-            status: AccountStatus::AtLimit,
-            at_limit: Some(by()),
-            ..record("a@example.com", AccountStatus::Ready)
-        };
-        let other = on(&record("b@example.com", AccountStatus::Ready));
-
-        assert_eq!(
-            account_after(&ready, &other, Hook::StopFailure, Some("rate_limit"), &by()),
-            None
-        );
-        assert_eq!(account_after(&held, &other, Hook::Stop, None, &by()), None);
-    }
-
-    #[test]
-    fn a_prompt_or_tool_hook_does_not_clear_at_limit() {
-        let held = AccountRecord {
-            status: AccountStatus::AtLimit,
-            at_limit: Some(by()),
-            ..record("a@example.com", AccountStatus::Ready)
-        };
-
-        for hook in [Hook::UserPromptSubmit, Hook::PreToolUse, Hook::SessionStart] {
-            assert_eq!(
-                account_after(&held, &on(&held), hook, None, &by()),
-                None,
-                "{hook:?}"
-            );
+            assert_eq!(ended(event, Some("rate_limit"), false), None, "{event}");
         }
     }
 
