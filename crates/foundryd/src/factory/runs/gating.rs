@@ -1571,6 +1571,7 @@ impl Log {
             | Step::ResultLineReminded
             | Step::InterruptionSent { .. }
             | Step::RateLimitedSent { .. }
+            | Step::ServerErrorRetry { .. }
             | Step::AgentDiedResumed { .. }
             | Step::ForwardWait { .. }
             | Step::ForwardWaitCancelled { .. }

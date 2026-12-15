@@ -16,6 +16,8 @@ pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
     if plain { text.parse().ok() } else { None }
 }
 
+pub const SERVER_ERROR_RETRIES: u32 = 12;
+
 fn lenient<T: FromStr>(text: &str) -> Option<T> {
     text.parse().ok()
 }
@@ -435,6 +437,11 @@ pub enum Step {
     RateLimitedSent {
         run_ordinal: u32,
     },
+    ServerErrorRetry {
+        k: u32,
+        of: u32,
+        n: u64,
+    },
     AgentDiedResumed {
         k: u32,
     },
@@ -558,6 +565,18 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("rate-limited-sent", Some(rest)) => Some(Step::RateLimitedSent {
             run_ordinal: canonical(rest)?,
         }),
+        ("server-error-retry", Some(rest)) => {
+            let (k, rest) = rest.split_once(" of ")?;
+            let (of, n) = rest.split_once(" turn ")?;
+            let k: u32 = canonical(k)?;
+            let of: u32 = canonical(of)?;
+            (1..=of).contains(&k).then_some(())?;
+            Some(Step::ServerErrorRetry {
+                k,
+                of,
+                n: canonical(n)?,
+            })
+        }
         ("agent-died-resumed", Some(rest)) => Some(Step::AgentDiedResumed {
             k: canonical(rest)?,
         }),
@@ -1480,6 +1499,9 @@ impl fmt::Display for Step {
             Step::ResultLineReminded => f.write_str("result-line-reminded"),
             Step::InterruptionSent { resumes } => write!(f, "interruption-sent {resumes}"),
             Step::RateLimitedSent { run_ordinal } => write!(f, "rate-limited-sent {run_ordinal}"),
+            Step::ServerErrorRetry { k, of, n } => {
+                write!(f, "server-error-retry {k} of {of} turn {n}")
+            }
             Step::AgentDiedResumed { k } => write!(f, "agent-died-resumed {k}"),
             Step::ForwardWait { k } => write!(f, "forward-wait {k}"),
             Step::ForwardWaitCancelled { k } => write!(f, "forward-wait-cancelled {k}"),
@@ -1683,6 +1705,7 @@ mod tests {
                 Step::ResultLineReminded => "ResultLineReminded",
                 Step::InterruptionSent { .. } => "InterruptionSent",
                 Step::RateLimitedSent { .. } => "RateLimitedSent",
+                Step::ServerErrorRetry { .. } => "ServerErrorRetry",
                 Step::AgentDiedResumed { .. } => "AgentDiedResumed",
                 Step::ForwardWait { .. } => "ForwardWait",
                 Step::ForwardWaitCancelled { .. } => "ForwardWaitCancelled",
@@ -1705,7 +1728,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 107);
+            assert_eq!(distinct.len(), 108);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1775,6 +1798,7 @@ mod tests {
                 Step::ResultLineReminded,
                 Step::InterruptionSent { resumes: 1 },
                 Step::RateLimitedSent { run_ordinal: 2 },
+                Step::ServerErrorRetry { k: 2, of: 12, n: 5 },
                 Step::AgentDiedResumed { k: 2 },
                 Step::ForwardWait { k: 2 },
                 Step::ForwardWaitCancelled { k: 2 },
@@ -2218,7 +2242,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 107);
+            assert_eq!(named.len(), 108);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -4046,6 +4070,7 @@ pub(crate) mod send_forms {
         "ResultLineReminded",
         "InterruptionSent",
         "RateLimitedSent",
+        "ServerErrorRetry",
         "AgentDiedResumed",
         "ForwardWait",
         "ForwardWaitCancelled",
@@ -4096,6 +4121,14 @@ pub(crate) mod send_forms {
         ("RateLimitedSent", "rate-limited-sent 0"),
         ("RateLimitedSent", "rate-limited-sent 2"),
         ("RateLimitedSent", "rate-limited-sent 4294967295"),
+        ("ServerErrorRetry", "server-error-retry 1 of 12 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 12 of 12 turn 0"),
+        (
+            "ServerErrorRetry",
+            "server-error-retry 7 of 12 turn 18446744073709551615",
+        ),
+        ("ServerErrorRetry", "server-error-retry 1 of 11 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 10 of 10 turn 3"),
         ("AgentDiedResumed", "agent-died-resumed 0"),
         ("AgentDiedResumed", "agent-died-resumed 2"),
         ("AgentDiedResumed", "agent-died-resumed 4294967295"),
@@ -4188,6 +4221,28 @@ pub(crate) mod send_forms {
         ("RateLimitedSent", "rate-limited-sent 02"),
         ("RateLimitedSent", "rate-limited-sent x"),
         ("RateLimitedSent", "rate-limited-sent 4294967296"),
+        ("ServerErrorRetry", "server-error-retry"),
+        ("ServerErrorRetry", "server-error-retry "),
+        ("ServerErrorRetry", "server-error-retry 1 of 12"),
+        ("ServerErrorRetry", "server-error-retry 1 of 12 turn"),
+        ("ServerErrorRetry", "server-error-retry 1 of 12 turn "),
+        ("ServerErrorRetry", "server-error-retry 1 of 12 turn 1 "),
+        ("ServerErrorRetry", "server-error-retry 1 of 12 turn 01"),
+        ("ServerErrorRetry", "server-error-retry 1 of 12 turn x"),
+        ("ServerErrorRetry", "server-error-retry 01 of 12 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 0 of 12 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 13 of 12 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 11 of 10 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 0 of 0 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 1 of 0 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 1 of 012 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 1  of 12 turn 1"),
+        ("ServerErrorRetry", "server-error-retry 1 of 12  turn 1"),
+        (
+            "ServerErrorRetry",
+            "server-error-retry 1 of 12 turn 18446744073709551616",
+        ),
+        ("ServerErrorRetry", "server-error-retryx 1 of 12 turn 1"),
         ("AgentDiedResumed", "agent-died-resumed"),
         ("AgentDiedResumed", "agent-died-resumed -1"),
         ("AgentDiedResumed", "agent-died-resumed 4294967296"),
@@ -4241,8 +4296,8 @@ pub(crate) mod send_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 20);
+    fn every_form_is_tagged_with_one_of_the_twenty_one_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 21);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
