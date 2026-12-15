@@ -9,7 +9,7 @@ Source: web/src/SettingsNotifications.tsx, web/src/SettingsAppearance.tsx, web/s
 - **Notification switches**: switches `Cards in the page`, `Desktop alerts` and `Catch-up when you come back`, each with a line saying what it does.
 - **Browser permission**: the line `Browser permission: …` reads `not asked yet`, `allowed`, `blocked` or `not supported`. `Desktop alerts` is disabled while it reads `blocked` or `not supported`.
 - **Nav summary**: under link `Notifications` in navigation `Settings`, a line lists what is on (`cards · desktop · catch-up`, in that order, only the ones on, or `all off`).
-- **Theme**: radiogroup `Theme` with radios `Dark` and `Light`.
+- **Theme**: radiogroup `Theme` with radios `Dark` and `Light`. While `Light` is on, the line `The Flow board and the top bar stay dark in the light theme.` shows under it.
 - **Appearance summary**: under link `Appearance`, a line reads the current theme (`dark` or `light`).
 - **Keyboard list**: every key Foundry answers, grouped by where it works. Read-only.
 

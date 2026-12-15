@@ -15,7 +15,7 @@ Source: web/src/SettingsFactory.tsx, web/src/SettingsFactoryStatus.tsx, web/src/
 - **Gates at once**: spinbutton `Max gates` (its row reads `Gates at once`).
 - **Poll interval**: spinbutton `Poll seconds` (its row reads `Poll interval`), 10 to 60 seconds.
 - **Feedback interval**: spinbutton `Feedback seconds` (its row reads `Feedback interval`).
-- **Review bar**: region `Unsaved changes` lists each edit as `<row label> old → new`, with buttons `Save N change(s)` and `Discard`.
+- **Review bar**: region `Unsaved changes` lists each edit as `<row label> old → new`, with buttons `Save N change(s)` and `Discard`. An empty value reads `empty`. After a save or a discard the bar leaves and status `Changes saved.` or `Changes discarded.` (read to a screen reader, not shown) holds the keyboard focus.
 - **Refusal**: the daemon's reason for a refused value shows beside its row and in the bar; the edit stays.
 - **Status**: region `Status` (heading `Status`) inside region `Factory`, after the form, read-only and never in the review bar. Each project in the factory overview has its own region named for it, holding:
   - its status lines: `Factory off`; `No status yet`; `Holds the lease at generation <n>, on <machine>`, then `Idle: <why>` when it is idle; `Idle: this coordinator holds no token for <login>`; `Idle here: <machine> holds the lease at generation <n>`; or `Idle: <why>` / `Idle`;
