@@ -5589,6 +5589,95 @@ mod tests {
         async fn a_fleet_project_whose_vims_runs_ended_with_no_workspace_builds_no_vims_worker() {
             assert!(!vims_read(vec![host_run(Vec::new()), finished()]).await);
         }
+
+        fn claimed_at_vims() -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: run(),
+                generation: 1,
+                ts: "2026-12-16T00:00:00Z".into(),
+                ms: 0,
+                event: crate::factory::ledger::events::names::CLAIMED.into(),
+                data: json!({
+                    "machine": foundry_proto::factory::Target::Host(foundry_proto::factory::HostKind::Vims).to_string(),
+                    "github_user": LOGIN,
+                }),
+                cause: None,
+            })
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_whose_vims_switch_is_off_reads_vims_for_a_run_claimed_there_with_no_host_run()
+         {
+            assert!(vims_read(vec![claimed_at_vims()]).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_s_passes_go_on_past_a_host_run_this_build_cannot_read() {
+            let (dir, store) = open_store();
+            store
+                .lock()
+                .unwrap()
+                .apply_settings(settings_with(&[(1, LOGIN)]))
+                .unwrap();
+            let mut body = serde_json::to_value(match host_run(Vec::new()) {
+                FactoryBody::HostRun(host_run) => host_run,
+                _ => unreachable!(),
+            })
+            .unwrap();
+            body["generation"] = json!("from a newer build");
+            let record = json!({
+                "owner": me().to_string(),
+                "version": 1,
+                "kind": "host_run",
+                "body": body,
+            });
+            rusqlite::Connection::open(dir.path().join("foundry.db"))
+                .unwrap()
+                .execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        "host_run",
+                        format!("{}/1", run()),
+                        me().to_string(),
+                        1,
+                        record.to_string()
+                    ],
+                )
+                .unwrap();
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let status = tokio::task::spawn_blocking(move || {
+                let mut moved_after = 0;
+                let mut last = None;
+                came(|| {
+                    let Some(status) = status_of(&store, project(1)) else {
+                        return false;
+                    };
+                    if status.pass > moved_after {
+                        moved_after = status.pass;
+                        clock.advance(Duration::from_secs(3600));
+                    }
+                    let done = status.pass >= 4;
+                    last = Some(status);
+                    done
+                });
+                last
+            })
+            .await
+            .unwrap();
+            running.abort();
+            let status = status.expect("a status");
+            assert!(status.pass >= 4, "{status:?}");
+            assert_eq!(status.idle, None, "{status:?}");
+        }
     }
 
     mod relay {

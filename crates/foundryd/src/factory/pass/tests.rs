@@ -17585,6 +17585,98 @@ mod each_run_on_its_own_host {
             report.runs
         );
     }
+
+    fn refused_place() -> HostPlace {
+        HostPlace {
+            workspace: "fac/5-1".into(),
+            waits_on: Some("QUOTA_EXCEEDED: the quota is spent".into()),
+            rested: false,
+            slotless: true,
+            excused: Vec::new(),
+            power: None,
+            workspaces: Vec::new(),
+        }
+    }
+
+    fn triage_on_vims(rig: &mut Rig, issue: u64) -> RunId {
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        vims_run_finishing(rig, issue);
+        let run = rig.run_in(issue, 1, State::Triage);
+        rig.hub.issue(issue, &[State::Triage.label()]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        rig.claimed_at = None;
+        rig.worker.inner.on_host_place(&run, refused_place());
+        run
+    }
+
+    #[test]
+    fn a_vims_run_whose_create_was_refused_holds_no_slot_with_the_projects_vims_switch_off() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let run = triage_on_vims(&mut rig, 5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.worker.inner.grants(), std::slice::from_ref(&run));
+        assert_eq!(rig.book.runs_free(1), 1);
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert!(!live.holds_slot, "{live:?}");
+    }
+
+    #[test]
+    fn a_ready_issue_takes_the_slot_a_refused_vims_run_does_not_hold() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_runs = 1);
+        triage_on_vims(&mut rig, 5);
+        rig.hub.ready(6);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![6], "{report:?}");
+    }
+
+    #[test]
+    fn a_fleet_run_of_a_project_on_vims_holds_its_slot_whatever_vims_says_of_it() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let run = building(&rig, 5);
+        rig.worker.inner.on_host_place(&run, refused_place());
+        rig.pass();
+        assert!(rig.worker.inner.grants().is_empty());
+        assert_eq!(rig.book.runs_free(1), 0);
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert!(live.holds_slot, "{live:?}");
+    }
+
+    #[test]
+    fn three_passes_on_which_vims_could_not_be_reached_raise_idle_with_the_projects_vims_switch_off()
+     {
+        let mut rig = Rig::new();
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        vims_run_finishing(&mut rig, 5);
+        building(&rig, 5);
+        rig.host_online = Some(false);
+        rig.pass();
+        rig.pass();
+        assert_eq!(rig.status().idle, None);
+        rig.pass();
+        let idle = rig.status().idle.expect("idle on the third pass");
+        assert!(
+            idle.contains("Vims has not answered for 3 passes"),
+            "{idle}"
+        );
+    }
 }
 
 mod run_notes_and_gate_detail {
