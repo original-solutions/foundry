@@ -1496,7 +1496,7 @@ mod tests {
             let rig = rig(Script::RunsOn);
             std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();
             let earlier = format!(
-                "head {}\nruling f1 wrong: b is used by a\ncomment {URL}\n",
+                "head {}\nrun 9-1-a1\nruling f1 wrong: b is used by a\ncomment {URL}\n",
                 rig.repo.head
             );
             std::fs::write(rig.repo.path.join(RESULT_PATH), &earlier).unwrap();
@@ -1708,6 +1708,71 @@ mod tests {
                 assert!(rig.rulings.has(WS, "9-1-a1", &rig.repo.head));
                 assert_eq!(rig.posts(), 0);
                 rig.rulings.stop(WS);
+            }
+
+            #[tokio::test]
+            async fn a_result_names_its_run_on_the_line_after_its_head() {
+                let rig = rig(Script::EndsWith(wrong_both()));
+
+                let result = rig.run(rig.start()).await;
+
+                assert!(
+                    result.starts_with(&format!("head {}\nrun 9-1-a1\nruling ", rig.repo.head)),
+                    "{result}"
+                );
+            }
+
+            #[tokio::test]
+            async fn a_start_sent_again_after_a_worker_restart_keeps_the_result_and_starts_no_session()
+             {
+                let rig = rig(Script::EndsWith(wrong_both()));
+                std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();
+                let finished = format!(
+                    "head {}\nrun 9-1-a1\nruling f1 wrong: b is used by a\nruling f6 wrong: a is tested in t.rs\ncomment {URL}\n",
+                    rig.repo.head
+                );
+                std::fs::write(rig.repo.path.join(RESULT_PATH), &finished).unwrap();
+
+                let result = rig.run(rig.start()).await;
+
+                assert_eq!(result, finished);
+                assert_eq!(rig.host.starts(), 0);
+                assert_eq!(rig.posts(), 0);
+                assert_eq!(rig.gh_log(), "");
+                assert!(rig.rulings.has(WS, "9-1-a1", &rig.repo.head));
+            }
+
+            #[tokio::test]
+            async fn a_failed_result_for_the_run_and_head_is_kept_and_not_ruled_again() {
+                let rig = rig(Script::EndsWith(wrong_both()));
+                std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();
+                let finished = format!("head {}\nrun 9-1-a1\nfailed timed-out\n", rig.repo.head);
+                std::fs::write(rig.repo.path.join(RESULT_PATH), &finished).unwrap();
+
+                let result = rig.run(rig.start()).await;
+
+                assert_eq!(result, finished);
+                assert_eq!(rig.host.starts(), 0);
+                assert_eq!(rig.posts(), 0);
+            }
+
+            #[tokio::test]
+            async fn a_result_for_the_head_that_links_out_of_the_worktree_is_not_kept() {
+                let rig = rig(Script::EndsWith(wrong_both()));
+                std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();
+                let outside = tempfile::tempdir().unwrap();
+                let target = outside.path().join("arbiter-result.txt");
+                std::fs::write(
+                    &target,
+                    format!("head {}\nrun 9-1-a1\nfailed timed-out\n", rig.repo.head),
+                )
+                .unwrap();
+                std::os::unix::fs::symlink(&target, rig.repo.path.join(RESULT_PATH)).unwrap();
+
+                let result = rig.run(rig.start()).await;
+
+                assert_eq!(rig.host.starts(), 1);
+                assert!(result.contains("\nruling f1 wrong: "), "{result}");
             }
         }
     }
