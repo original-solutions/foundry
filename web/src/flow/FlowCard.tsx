@@ -11,7 +11,7 @@ import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
-import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
@@ -258,6 +258,7 @@ export function MergeActions({ card }: { card: Placed }) {
   const live = liveOf(card);
   const mutationKey = ["flow-merge", live?.run ?? card.key];
   const merge = useMutation({ mutationKey, mutationFn: mergeRun });
+  useForgetRefused(mutationKey);
   const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
   const last = states.at(-1);
   const merged = states.some((s) => s.status === "success");
