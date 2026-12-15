@@ -23,8 +23,8 @@ function viaTextarea(url: string, button: HTMLButtonElement): boolean {
   button.after(area);
   area.select();
   const done = execCopy();
-  area.remove();
   button.focus();
+  area.remove();
   return done;
 }
 
