@@ -132,6 +132,7 @@ function Panel({
     [machines, commands, board, headings, projects, besideOnly, current],
   );
   const q = query.trim();
+  const said = q.length > 60 ? `${q.slice(0, 60)}…` : q;
   const wanted = !besideOnly && !acting && (numberQuery(q) !== undefined || q.length >= 2) && [...q].length <= SEARCH_AT_MOST;
   const key = wanted ? JSON.stringify([q, project, state]) : "";
   const [settled, setSettled] = useState("");
@@ -275,6 +276,7 @@ function Panel({
         {target ? (
           <button
             type="button"
+            onMouseDown={(event) => event.preventDefault()}
             onClick={leave}
             title="Back to the list (Esc)"
             className="flex min-w-0 max-w-[55%] shrink-0 items-center gap-2 rounded-md border border-neutral-700 bg-neutral-800 py-1 pr-2 pl-1.5 text-xs text-neutral-100 hover:border-neutral-500"
@@ -445,6 +447,7 @@ function Panel({
                         tabIndex={-1}
                         aria-label={`Actions for ${d.title}`}
                         title="What can be done with it (Tab)"
+                        onMouseDown={(event) => event.preventDefault()}
                         onClick={(event) => {
                           event.stopPropagation();
                           act(d.terminal, i);
@@ -459,7 +462,7 @@ function Panel({
               ))}
             </ul>
           )}
-          {acts && acts.length === 0 && <p className="px-4 pb-4 pt-1 text-neutral-500">No action matches “{query.trim()}”. ⌫ goes back.</p>}
+          {acts && acts.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">No action matches “{said}”. ⌫ goes back.</p>}
           {!acts &&
             missing !== undefined &&
             (searching ? (
@@ -469,7 +472,7 @@ function Panel({
             ) : (
               <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} in ${filtered ?? "any project"}.`}</p>
             ))}
-          {!acts && found.length === 0 && missing === undefined && !searching && <p className="px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{q}”. ↵ makes it a task for Claude.</p>}
+          {!acts && found.length === 0 && missing === undefined && !searching && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{said}”. ↵ makes it a task for Claude.</p>}
           {!acts && searching && missing === undefined && (
             <p role="status" className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               Searching GitHub…

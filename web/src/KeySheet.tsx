@@ -18,6 +18,15 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
     ],
   },
   {
+    where: "The Flow board, with a card selected",
+    keys: [
+      [["Space"], "Open or close the card's peek"],
+      [["Enter"], "Open the card's lead terminal"],
+      [["J"], "Select the next card, in column order"],
+      [["K"], "Select the card before"],
+    ],
+  },
+  {
     where: "The task box",
     keys: [
       [[mod, "Enter"], "Start the task"],

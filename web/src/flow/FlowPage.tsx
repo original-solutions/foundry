@@ -1,6 +1,6 @@
 import "./flow.css";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { type MouseEvent, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
@@ -8,6 +8,7 @@ import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
 import { MD, useMediaQuery } from "../media";
+import { useFocusBack } from "../Modal";
 import { useShell } from "../pages";
 import { FlowCard, leadOf } from "./FlowCard";
 import { FlowBody } from "./FlowBody";
@@ -51,8 +52,15 @@ function FilterRow({ filter, projects, machines }: { filter: FlowFilter; project
     filter.project !== undefined && (projects.find((p) => p.id === filter.project)?.name ?? filter.project),
     filter.machine !== undefined && (machines.find((m) => m.id === filter.machine)?.name ?? filter.machine),
   ].filter((name): name is string => typeof name === "string");
+  const row = useRef<HTMLElement>(null);
+  const focusBack = useFocusBack();
+  const clear = () => {
+    const board = row.current?.closest("[data-flow]") ?? null;
+    if (!focusBack(row.current)) board?.querySelector<HTMLElement>("article[data-card]")?.focus();
+    clearFlowFilter();
+  };
   return (
-    <section aria-label="Filter" className="px-6 pt-4.5 max-md:px-4 max-md:pt-4">
+    <section ref={row} aria-label="Filter" className="px-6 pt-4.5 max-md:px-4 max-md:pt-4">
       <p className="flex flex-wrap items-center gap-x-3 font-flow text-xs leading-[normal] text-(--flow-muted)">
         <span>
           Showing{" "}
@@ -65,7 +73,7 @@ function FilterRow({ filter, projects, machines }: { filter: FlowFilter; project
         </span>
         <button
           type="button"
-          onClick={clearFlowFilter}
+          onClick={clear}
           className="cursor-pointer text-xs text-(--flow-muted) hover:underline"
         >
           Clear
@@ -203,7 +211,14 @@ export function FlowPage({
     window.addEventListener("keydown", listen);
     return () => window.removeEventListener("keydown", listen);
   }, []);
-  const closePeek = useCallback(() => setPeekOpen(false), []);
+  const page = useRef<HTMLDivElement>(null);
+  const closePeek = useCallback(() => {
+    const held = document.activeElement;
+    if (held instanceof HTMLElement && held.closest("aside") !== null && page.current?.contains(held)) {
+      [...page.current.querySelectorAll<HTMLElement>("article[data-card]")].find((a) => a.dataset.card === chosen)?.focus();
+    }
+    setPeekOpen(false);
+  }, [chosen]);
   const column = (id: Column, cards = board.columns[id]) => {
     const look = LOOK[id];
     return (
@@ -237,7 +252,7 @@ export function FlowPage({
     );
   };
   return (
-    <div className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
+    <div ref={page} data-flow className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
       <div className="absolute inset-0 overflow-y-auto">
         <div className="flex min-h-full flex-col">
           <FlowBody

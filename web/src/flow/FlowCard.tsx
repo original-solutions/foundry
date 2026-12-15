@@ -352,6 +352,7 @@ export function FlowCard({
         <article
           ref={box}
           tabIndex={-1}
+          data-card={card.key}
           aria-label={title}
           onClick={onClick}
           className={`group/card flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
@@ -362,7 +363,9 @@ export function FlowCard({
             </div>
             {menu && <CardMenuButton acts={acts} />}
           </div>
-          <h3 className="text-[13px] leading-[18px] font-normal text-(--flow-text)">{title}</h3>
+          <h3 title={title} className="line-clamp-5 break-words text-[13px] leading-[18px] font-normal text-(--flow-text)">
+            {title}
+          </h3>
           {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
             <p data-ready-reason className="text-xs leading-[17px] text-(--flow-muted)">
               {card.ready.reason}

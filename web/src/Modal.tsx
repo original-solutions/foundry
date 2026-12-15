@@ -15,15 +15,26 @@ export const field = `mt-1 w-full ${box} px-2 py-1 text-sm`;
 export const inlineField = `${box} px-1.5 py-0.5 font-mono`;
 
 const focused: Element[] = [];
+const openers = new WeakMap<Element, HTMLButtonElement>();
 let watching = false;
 function watchFocus() {
   if (watching || typeof document === "undefined") return;
   watching = true;
   document.addEventListener("focusin", (event) => {
     if (!(event.target instanceof Element)) return;
+    const menu = event.target.closest("[role=menu]");
+    const opener = menu && document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
+    if (opener instanceof HTMLButtonElement) openers.set(event.target, opener);
     focused.push(event.target);
     if (focused.length > 20) focused.shift();
   });
+}
+
+function backFrom(leaving: Node | null) {
+  return [...focused]
+    .reverse()
+    .map((el) => (el.isConnected || leaving?.contains(el) ? el : (openers.get(el) ?? el)))
+    .find((el) => el.isConnected && el !== document.body && !leaving?.contains(el));
 }
 
 export function useReturnFocus(skip?: () => boolean) {
@@ -31,12 +42,21 @@ export function useReturnFocus(skip?: () => boolean) {
   return {
     onCloseAutoFocus: (event: Event) => {
       if (skip?.()) return;
-      const back = [...focused].reverse().find((el) => el.isConnected && el !== document.body);
+      const back = backFrom(event.currentTarget instanceof Node ? event.currentTarget : null);
       if (back instanceof HTMLElement) {
         event.preventDefault();
         back.focus();
       }
     },
+  };
+}
+
+export function useFocusBack() {
+  watchFocus();
+  return (leaving: Node | null) => {
+    const back = backFrom(leaving);
+    if (back instanceof HTMLElement) back.focus();
+    return back instanceof HTMLElement;
   };
 }
 

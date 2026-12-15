@@ -171,7 +171,7 @@ function NeedPart({ card }: { card: Placed }) {
   );
 }
 
-const BUTTON = "flex h-[30px] items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold";
+const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
 
 export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: () => void }) {
   const panel = useRef<HTMLElement>(null);
@@ -244,7 +244,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
             Stop
           </button>
         )}
-        <span className="ml-auto font-flow-hint text-[10px] text-(--flow-dim)">space peek · ↵ open · J/K next card</span>
+        <span className="ml-auto font-flow-hint text-[10px] text-(--flow-dim) max-md:hidden">space peek · ↵ open · J/K next card</span>
       </div>
       {stoppable(card) && <StopDialog card={card} open={stopping} onOpenChange={setStopping} />}
     </aside>

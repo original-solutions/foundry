@@ -474,6 +474,15 @@ describe("flow card title", () => {
     expect(within(show(placed({ workspaces: [{ workspace: view({ sessions }), machine: studio }], terminals: [lead], lead }))).getByRole("heading", { name: "Tidy the login page" })).toBeDefined();
   });
 
+  it("clamps a long title at five lines, breaking long words, with the whole title as its tooltip", () => {
+    const long = `fm-fix ${"a long workspace name ".repeat(15)}`.trim();
+    const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1" }];
+    const lead = sessionRow("working");
+    const title = within(show(placed({ workspaces: [{ workspace: view({ sessions, name: long }), machine: studio }], terminals: [lead], lead }))).getByRole("heading", { name: long });
+    expect(title.className.split(" ")).toEqual(expect.arrayContaining(["line-clamp-5", "break-words"]));
+    expect(title.getAttribute("title")).toBe(long);
+  });
+
   it("shows the workspace name when the lead session has no title", () => {
     const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1" }];
     const lead = sessionRow("working");

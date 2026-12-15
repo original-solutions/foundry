@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type KeyboardEvent as KeyEvent, type MutableRefObject } from "react";
-import { AttachButton, addFiles, FileChips } from "./Attachments";
+import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
@@ -409,7 +409,17 @@ export function Composer({
             </span>
           </div>
         </div>
-        {attaching && <FileChips files={files} disabled={busy || made} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
+        {attaching && (
+          <FileChips
+            files={files}
+            disabled={busy || made}
+            onRemove={(gone) => {
+              const next = removeFile(files, refusals, gone);
+              setFiles(next.files);
+              setRefusals(next.refused);
+            }}
+          />
+        )}
         {refusals.map((refusal) => (
           <p key={refusal} role="alert" className="px-1 text-xs text-red-400">
             {refusal}

@@ -78,6 +78,7 @@ export function ArchiveDialog({
   const shipping = useQuery({ ...shippingQuery(workspace.id), enabled: !leaving && !elsewhere, retry: false });
   const unpushed = shipping.data?.unpushed ?? 0;
   const lost = changes.data?.files.filter((f) => f.uncommitted) ?? [];
+  const lostOnly = blockers ? lost.filter((f) => !blockers.uncommitted.includes(f.path)) : lost;
   const terminals = rows(workspace);
   const records = useContext(FleetViewContext)?.state.records ?? [];
   const resumable = records.some((r) => r.kind === "session" && !r.deleted && r.body.workspace === workspace.id && !!r.body.conversation);
@@ -143,11 +144,11 @@ export function ArchiveDialog({
           )}
         </Part>
 
-        {lost.length > 0 && (
+        {lostOnly.length > 0 && (
           <Part title="Lost with the worktree" tone="text-amber-300" icon="M8 2.5l6 11H2zM8 6.5v3M8 11.5v.01" warn>
-            <p className="mb-1 text-xs text-neutral-400">{plural(lost.length, "file")} with work not committed:</p>
+            <p className="mb-1 text-xs text-neutral-400">{plural(lostOnly.length, "file")} with work not committed:</p>
             <ul className="flex flex-col gap-0.5 font-mono text-xs">
-              {lost.map((f) => (
+              {lostOnly.map((f) => (
                 <Lost key={f.path} file={f} />
               ))}
             </ul>

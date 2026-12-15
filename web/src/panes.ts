@@ -44,7 +44,13 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
     if (!left) return;
     const from = router.buildLocation({ to: "/terminals/$terminalId", params: { terminalId: left.from } }).pathname;
     if (router.history.location.pathname !== from) return;
-    void navigate(left.to ? { to: "/terminals/$terminalId", params: { terminalId: left.to } } : { to: "/" });
+    if (left.to) {
+      void navigate({ to: "/terminals/$terminalId", params: { terminalId: left.to } });
+      return;
+    }
+    void navigate({ to: "/" }).then(() => {
+      if (document.activeElement === null || document.activeElement === document.body) document.querySelector<HTMLElement>("article[data-card]")?.focus();
+    });
   }, [left, navigate, router]);
   if (keep.some((id) => id !== terminalId && gone.has(id))) keep = keep.filter((id) => id === terminalId || !gone.has(id));
   if (keep !== attached) setAttached(keep);

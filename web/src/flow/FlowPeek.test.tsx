@@ -499,6 +499,12 @@ describe("flow peek footer", () => {
     expect(hint.className).not.toContain("JetBrains_Mono");
   });
 
+  it("drops the key hint on a phone, where there is no keyboard to press it on, so Open workspace keeps one line", async () => {
+    const { drawer } = await peek(placed());
+    expect(within(drawer).getByText("space peek · ↵ open · J/K next card").className.split(/\s+/)).toContain("max-md:hidden");
+    expect(within(drawer).getByRole("link", { name: "Open workspace" }).className.split(/\s+/)).toContain("shrink-0");
+  });
+
   it("shows Stop with today's confirm for a live run", async () => {
     await peek(runCard({ step: "building" }, "building"));
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));

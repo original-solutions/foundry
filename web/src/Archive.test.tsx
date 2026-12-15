@@ -233,6 +233,26 @@ describe("ArchiveDialog", () => {
     expect(onArchive).toHaveBeenCalledWith(true);
   });
 
+  it("names an uncommitted file once, under what the archive was held up for, and drops Lost with the worktree when that was its only file", async () => {
+    stub(() => json(200, changes));
+    const dialog = await show({ held: { ...unsaved, uncommitted: ["README.md", "src/a.rs"] } });
+
+    await waitFor(() => expect(within(dialog).getByRole("region", { name: /^Kept on/ }).textContent).toContain("abc1234"));
+    expect(within(dialog).queryByRole("region", { name: "Lost with the worktree" })).toBeNull();
+    const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
+    expect(held.textContent).toContain("README.md");
+    expect(held.textContent).toContain("src/a.rs");
+    expect(dialog.textContent?.split("README.md")).toHaveLength(2);
+  });
+
+  it("keeps an uncommitted file the archive was not held up for under Lost with the worktree", async () => {
+    stub(() => json(200, changes));
+    const dialog = await show({ held: unsaved });
+
+    const lost = await within(dialog).findByRole("region", { name: "Lost with the worktree" });
+    expect(lost.textContent).toContain("README.md");
+  });
+
   it("says a factory build runs in the workspace when one held the archive up, and archives anyway with force", async () => {
     const onArchive = vi.fn();
     stub(() => json(200, changes));

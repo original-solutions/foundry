@@ -516,6 +516,16 @@ describe("flow in the layout", () => {
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["NEED YOU", "UP NEXT", "BUILDING", "GATE", "READY FOR MERGE"]);
   });
 
+  it("rings the Jump to button with the focus outline, keeping the border colour only while it is not focused, and narrows it below lg so the nav fits", async () => {
+    await open("/");
+    const jump = within(document.querySelector("header") as HTMLElement).getByRole("button", { name: "Jump to" });
+    const classes = jump.className.split(" ");
+    expect(classes).toContain("not-focus-visible:outline-(--flow-border)");
+    expect(classes).not.toContain("outline-(--flow-border)");
+    expect(classes).toEqual(expect.arrayContaining(["md:w-48", "lg:w-70"]));
+    expect(classes).not.toContain("md:w-70");
+  });
+
   it.each(["/", "/machines", "/settings"])("renders the flow top bar, and no next-up strip or Sessions list, on %s", async (path) => {
     localStorage.setItem("foundry.sessions", "docked");
     await open(path);
@@ -1240,6 +1250,25 @@ describe("selecting a card and the peek", () => {
     expect(selected()).toEqual(["one"]);
   });
 
+  it("hands focus back to the card when the peek's Close button shuts it", async () => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    const close = screen.getByRole("button", { name: "Close peek" });
+    close.focus();
+    fireEvent.click(close);
+    expect(peeked()).toBeNull();
+    expect(document.activeElement).toBe(card("one"));
+  });
+
+  it("leaves focus where it is when the peek closes while focus is outside it", async () => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    const outside = within(card("two")).getAllByRole("button")[0];
+    outside.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Close peek" }));
+    expect(document.activeElement).toBe(outside);
+  });
+
   it("drops the selection when its card leaves the board", async () => {
     const before = fleet({ factory, records }, { machines: [studio()] });
     const after = fleet({ factory: { p1: status("p1", { runs: [holding(2, ME, { title: "two" })] }) }, records }, { machines: [studio()] });
@@ -1803,6 +1832,29 @@ describe("flow filter", () => {
     expect(stored()).toBeNull();
     expect(row()).toBeNull();
     expect(names()).toContain("third");
+  });
+
+  it("puts the keyboard back on the chip that set the filter when Clear turns it off", async () => {
+    await showFlow(view());
+    const first = chip("first", "demo");
+    first.focus();
+    fireEvent.click(first);
+    const clear = within(row() as HTMLElement).getByRole("button", { name: "Clear" });
+    clear.focus();
+    fireEvent.click(clear);
+    expect(row()).toBeNull();
+    expect(document.activeElement).toBe(chip("first", "demo"));
+  });
+
+  it("puts the keyboard on the first card when Clear turns off a filter the board opened with", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+    await showFlow(view());
+    (document.activeElement as HTMLElement | null)?.blur();
+    const clear = within(row() as HTMLElement).getByRole("button", { name: "Clear" });
+    clear.focus();
+    fireEvent.click(clear);
+    expect(row()).toBeNull();
+    expect(document.activeElement).toBe(screen.getAllByRole("article")[0]);
   });
 
   it("filters to a machine from its button in the Slots strip, and back off again", async () => {

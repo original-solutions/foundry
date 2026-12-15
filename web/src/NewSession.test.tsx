@@ -210,8 +210,10 @@ describe("attached files", () => {
     expect(within(dialog).getByRole("alert").textContent).toBe("video.mov is over 25 MB");
     expect(chips(dialog)).toHaveLength(1);
     pick(dialog, ...Array.from({ length: 10 }, (_, i) => named(`n${i}.txt`)));
-    expect(within(dialog).getByRole("alert").textContent).toBe("At most 10 files");
+    expect(within(dialog).getByRole("alert").textContent).toBe("At most 10 files. Left out n9.txt.");
     expect(chips(dialog)).toHaveLength(10);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove n0.txt" }));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
   it("takes no file and lets no chip go while starting", async () => {

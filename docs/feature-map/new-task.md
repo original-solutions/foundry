@@ -57,7 +57,7 @@ Preconditions:
 
 - The first-run screen shows whenever the fleet has no workspaces and no live factory runs, including after every workspace is archived. A live factory run, such as one waiting for its pull request to merge, keeps `/` on the Flow columns; a held-up run does not.
 - The first repo step (heading `Two steps to Claude at work`, textbox `Repo URL`, textbox `Project name`, button `Add`) needs a fleet with no project. `demo` must stay, so it is not driven here. Likewise the `Projects` dialog's `Add a project` only shows with no projects.
-- The `Machine` combobox replaces `on this machine` only with a second machine or Vims. Attach limits (at most 10 files; paste or drop) and the Share messages were not driven.
+- The `Machine` combobox replaces `on this machine` only with a second machine or Vims. Paste or drop and the Share messages were not driven. Attaching 12 files keeps 10 and alerts `At most 10 files. Left out many-11.txt, many-12.txt.`; removing a chip clears that alert and moves the keyboard to the next chip's `Remove` button, or to `Attach files` after the last.
 - A task text matching an existing workspace is not refused. The name is numbered instead (`fm-newtask-custom-2`). Only a name typed into `Workspace name` is refused.
 - With a fleet alert or an idle session, link `Flow` in navigation `Foundry` is named `Flow, <n> needs you` / `Flow, <n> need you`. Match it as `role=link[name=/^Flow/]`; the exact name `Flow` finds nothing.
 - `Settings` is also a link inside a fleet alert. Scope it to role `banner` too.
