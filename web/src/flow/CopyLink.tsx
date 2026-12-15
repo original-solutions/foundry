@@ -12,7 +12,8 @@ async function viaClipboard(url: string): Promise<boolean> {
   );
 }
 
-function viaTextarea(url: string, button: HTMLButtonElement): boolean {
+function viaTextarea(url: string, beside: HTMLElement | undefined): boolean {
+  const back = beside ?? (document.activeElement instanceof HTMLElement ? document.activeElement : undefined);
   const area = document.createElement("textarea");
   area.value = url;
   area.readOnly = true;
@@ -20,10 +21,11 @@ function viaTextarea(url: string, button: HTMLButtonElement): boolean {
   area.style.position = "fixed";
   area.style.top = "0";
   area.style.left = "-9999px";
-  button.after(area);
+  if (beside) beside.after(area);
+  else document.body.append(area);
   area.select();
   const done = execCopy();
-  button.focus();
+  back?.focus();
   area.remove();
   return done;
 }
@@ -36,13 +38,17 @@ function execCopy(): boolean {
   }
 }
 
+export async function copyText(text: string, beside?: HTMLElement): Promise<boolean> {
+  return (await viaClipboard(text)) || viaTextarea(text, beside);
+}
+
 export function CopyLink({ url, what }: { url: string; what: string }) {
   const [said, setSaid] = useState<Said>();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const copy = async (event: MouseEvent<HTMLButtonElement>) => {
     const button = event.currentTarget;
-    const done = (await viaClipboard(url)) || viaTextarea(url, button);
+    const done = await copyText(url, button);
     clearTimeout(timer.current);
     setSaid(done ? "copied" : "failed");
     timer.current = setTimeout(() => setSaid(undefined), SAY_MS);

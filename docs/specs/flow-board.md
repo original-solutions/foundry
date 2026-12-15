@@ -206,7 +206,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 
 The Need you column has the `flow-accent-wash` fill and a `flow-accent-line` stroke. A card in it whose reason is `flow-err` takes a `flow-err-line` stroke. An alert card keeps the `flow-border` stroke.
 
-The right-click card menu stays as today: Changes in, New session in, New shell in, Archive, plus `Stop` for a live, unheld factory run at its building step, gating or not, which is today's stop with its confirm. A run at any other step has no `Stop`, as the daemon refuses to stop it.
+The right-click card menu stays as today: Changes in, New session in, New shell in, Archive, plus `Stop` for a live, unheld factory run at its building step, gating or not, which is today's stop with its confirm. A run at any other step has no `Stop`, as the daemon refuses to stop it. A `run` or `manual` card whose head links its issue also lists `Open #<n> on GitHub`, which opens the issue in a new tab, and `Copy link to #<n>`, which copies its URL. One whose head shows `PR #<n>` also lists `Open PR #<n> on GitHub` and `Copy link to PR #<n>`. These items are their own group, with a separator above and below, after `Changes in`, `New session in` and `New shell in` and before `Clear <n> ended in`, `Archive` and `Stop`: the issue before the pull request, each Open before its Copy. A copy uses the same clipboard-then-`execCommand` fallback as the head's copy buttons, closes the menu and says nothing. A card with an issue or pull request link and no workspace on the fleet, such as a run held at `needs_info` or `stuck`, has a menu and a `Card actions` button holding only those items. `ready` and `alert` cards still have no menu.
 
 ## Need you
 
