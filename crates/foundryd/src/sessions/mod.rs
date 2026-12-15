@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::routing::post;
 use bytes::Bytes;
-use foundry_proto::factory::IdentityKey;
+use foundry_proto::factory::{GatewayUrlSource, IdentityKey};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -40,7 +40,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::secrets::{GATEWAY, Secrets, SecretsError};
+use crate::secrets::{GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::skills::Delivery;
 use crate::skills::fetch::Fetcher;
 #[cfg(test)]
@@ -229,11 +229,35 @@ pub(crate) fn stored_gateway(
     url: Option<String>,
     secrets: Option<&dyn Secrets>,
 ) -> Result<Option<Gateway>, Missing> {
-    let Some(url) = gateway_url(url) else {
-        return Ok(None);
+    let url = match url_from(url, secrets) {
+        Ok(Some((url, _))) => url,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            return Err(Missing {
+                said: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} could not be read; see the daemon log"
+                ),
+                log: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} cannot be read: {error}"
+                ),
+            });
+        }
     };
     let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
     gateway(Some(url), key)
+}
+
+pub(crate) fn url_from(
+    install: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
+    if let Some(url) = gateway_url(install) {
+        return Ok(Some((url, GatewayUrlSource::Install)));
+    }
+    let Some(secrets) = secrets else {
+        return Ok(None);
+    };
+    Ok(gateway_url(secrets.get(GATEWAY_URL)?).map(|url| (url, GatewayUrlSource::Stored)))
 }
 
 pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
@@ -390,6 +414,7 @@ impl Sessions {
     /// Only the first store given is kept. With none, a factory start is refused as having no
     /// token.
     pub fn with_secrets(self, secrets: Arc<dyn Secrets>) -> Self {
+        self.inner.login.set_secrets(secrets.clone());
         let _ = self.inner.secrets.set(secrets);
         self
     }
@@ -1339,15 +1364,13 @@ impl Inner {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }
 
-    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL`, else it and the key in the
-    /// secret store now, so a key stored since the daemon started counts. A missing key, or a
-    /// store that cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
+    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL` and no stored URL, else the
+    /// URL and key held now, so either stored since the daemon started counts. A missing key, or
+    /// a store that cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
     async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
-        let Some(url) = gateway_url(self.config.gateway_url.clone()) else {
-            return Ok(None);
-        };
+        let install = self.config.gateway_url.clone();
         let secrets = self.secrets.get().cloned();
-        blocking(move || stored_gateway(Some(url), secrets.as_deref()))
+        blocking(move || stored_gateway(install, secrets.as_deref()))
             .await?
             .map_err(|missing| {
                 tracing::warn!("{}", missing.log);

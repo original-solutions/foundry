@@ -19,7 +19,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, GatewayKeys, HostKind, MachineHeld};
+use foundry_proto::factory::{FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, MachineHeld};
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
@@ -73,14 +73,28 @@ pub(crate) struct ReviewCheck {
 }
 
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
-pub async fn run(store: Arc<Mutex<Store>>, me: MachineId, secrets: Arc<dyn Secrets>) {
+pub async fn run(
+    store: Arc<Mutex<Store>>,
+    me: MachineId,
+    secrets: Arc<dyn Secrets>,
+    install: Option<String>,
+) {
     let home = std::env::var_os("HOME");
     let skill = skill_file(home.clone());
     let review = review_link(home).map(|link| ReviewCheck {
         link,
         python: PathBuf::from(PYTHON),
     });
-    run_with(store, me, secrets, skill, review, crate::clock::system()).await;
+    run_with(
+        store,
+        me,
+        secrets,
+        install,
+        skill,
+        review,
+        crate::clock::system(),
+    )
+    .await;
 }
 
 pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
@@ -109,6 +123,7 @@ pub(crate) async fn run_with(
     store: Arc<Mutex<Store>>,
     me: MachineId,
     secrets: Arc<dyn Secrets>,
+    install: Option<String>,
     skill: Option<PathBuf>,
     review: Option<ReviewCheck>,
     clock: Arc<dyn Clock>,
@@ -144,9 +159,10 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, skill, link, probed, last) = (
+        let (store, secrets, install, skill, link, probed, last) = (
             store.clone(),
             secrets.clone(),
+            install.clone(),
             skill.clone(),
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
@@ -165,7 +181,15 @@ pub(crate) async fn run_with(
                         })
                 })
             });
-            let held = check(&store, me, &*secrets, skill, review_ok(&review), last);
+            let held = check(
+                &store,
+                me,
+                &*secrets,
+                skill,
+                review_ok(&review),
+                install.as_deref(),
+                last,
+            );
             (review, held)
         })
         .await
@@ -239,9 +263,12 @@ fn check(
     secrets: &dyn Secrets,
     skill: Option<PathBuf>,
     review: bool,
+    install: Option<&str>,
     last: Option<MachineHeld>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
+    let url = crate::sessions::url_from(install.map(str::to_owned), Some(secrets))?
+        .map_or(GatewayUrlSource::None, |(_, source)| source);
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
     let held = MachineHeld {
@@ -252,6 +279,7 @@ fn check(
         gateway: names.as_ref().map(|names| GatewayKeys {
             key: names.iter().any(|name| name == secrets::GATEWAY),
             management: names.iter().any(|name| name == secrets::GATEWAY_MANAGEMENT),
+            url,
         }),
         vims: names.as_ref().map(|names| {
             names
@@ -813,7 +841,18 @@ mod tests {
         let unreadable = DefaultUnreadable {
             inner: FileSecrets::new(dir.path().join("secrets.json")),
         };
-        assert!(check(&store, me, &unreadable, None, false, None, Some(first.clone())).is_err());
+        assert!(
+            check(
+                &store,
+                me,
+                &unreadable,
+                None,
+                false,
+                None,
+                Some(first.clone())
+            )
+            .is_err()
+        );
 
         assert_eq!(version_of(&store, me), version);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(first));
@@ -1012,7 +1051,6 @@ mod tests {
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
     }
 
-
     mod gateway_url {
         use super::*;
         use crate::secrets::{GATEWAY_URL, MemorySecrets};
@@ -1023,11 +1061,19 @@ mod tests {
         fn url_of(secrets: &MemorySecrets, install: Option<&str>) -> GatewayUrlSource {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-            check(&store, MachineId::random(), secrets, None, false, install, None)
-                .unwrap()
-                .gateway
-                .unwrap()
-                .url
+            check(
+                &store,
+                MachineId::random(),
+                secrets,
+                None,
+                false,
+                install,
+                None,
+            )
+            .unwrap()
+            .gateway
+            .unwrap()
+            .url
         }
 
         #[test]
@@ -1061,8 +1107,16 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
             for install in [None, Some(INSTALL)] {
-                let held = check(&store, MachineId::random(), &secrets, None, false, install, None)
-                    .unwrap();
+                let held = check(
+                    &store,
+                    MachineId::random(),
+                    &secrets,
+                    None,
+                    false,
+                    install,
+                    None,
+                )
+                .unwrap();
                 let json = serde_json::to_string(&held).unwrap();
                 assert!(!json.contains("unique.test"), "{json}");
             }

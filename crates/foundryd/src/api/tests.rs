@@ -940,6 +940,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         gateway: Some(foundry_proto::factory::GatewayKeys {
             key: true,
             management: false,
+            url: foundry_proto::factory::GatewayUrlSource::None,
         }),
         review: false,
     }
@@ -7285,7 +7286,11 @@ mod gateway_url {
         let daemon = Daemon::without_install_url().await;
         for url in [URL, "http://10.0.0.7:8080", "HTTPS://Gw.Test/"] {
             let reply = daemon
-                .settings(&daemon.store_path("secrets"), &secret(GATEWAY_URL, url), false)
+                .settings(
+                    &daemon.store_path("secrets"),
+                    &secret(GATEWAY_URL, url),
+                    false,
+                )
                 .await;
             assert_eq!(reply.status, 204, "{url}: {}", reply.body);
             assert_eq!(reply.body, "");
@@ -7308,7 +7313,11 @@ mod gateway_url {
             "javascript:alert(1)",
         ] {
             let reply = daemon
-                .settings(&daemon.store_path("secrets"), &secret(GATEWAY_URL, url), false)
+                .settings(
+                    &daemon.store_path("secrets"),
+                    &secret(GATEWAY_URL, url),
+                    false,
+                )
                 .await;
             assert_eq!(reply.status, 400, "{url}: {}", reply.body);
             assert_eq!(reply.json()["error"], NOT_URL, "{url}");
@@ -7330,13 +7339,21 @@ mod gateway_url {
         let daemon = Daemon::without_install_url().await;
         daemon.secrets.set(GATEWAY_URL, URL).unwrap();
         let reply = daemon
-            .settings(&daemon.store_path("secrets/clear"), &clear(GATEWAY_URL), false)
+            .settings(
+                &daemon.store_path("secrets/clear"),
+                &clear(GATEWAY_URL),
+                false,
+            )
             .await;
         assert_eq!(reply.status, 204, "{}", reply.body);
         assert_eq!(reply.body, "");
         assert_eq!(daemon.held(GATEWAY_URL).as_deref().unwrap_or(""), "");
         let again = daemon
-            .settings(&daemon.store_path("secrets/clear"), &clear(GATEWAY_URL), false)
+            .settings(
+                &daemon.store_path("secrets/clear"),
+                &clear(GATEWAY_URL),
+                false,
+            )
             .await;
         assert_eq!(again.status, 204, "{}", again.body);
     }
@@ -7346,7 +7363,11 @@ mod gateway_url {
         let daemon = Daemon::new(TURN).await;
         daemon.secrets.set(GATEWAY_URL, URL).unwrap();
         let reply = daemon
-            .settings(&daemon.store_path("secrets/clear"), &clear(GATEWAY_URL), false)
+            .settings(
+                &daemon.store_path("secrets/clear"),
+                &clear(GATEWAY_URL),
+                false,
+            )
             .await;
         assert_eq!(reply.status, 409, "{}", reply.body);
         assert_eq!(reply.json()["error"], FROM_INSTALL);

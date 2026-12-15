@@ -157,6 +157,8 @@ pub const GATEWAY: &str = "gateway";
 /// The secret the gateway's management key is held under.
 pub const GATEWAY_MANAGEMENT: &str = "gateway-management";
 
+pub const GATEWAY_URL: &str = "gateway-url";
+
 pub(crate) const KEYS_SECRET: &str = "machine-keys";
 
 pub(crate) const IDENTITY_SECRET: &str = "machine";
@@ -176,6 +178,7 @@ pub fn host_token(name: &str) -> Option<HostKind> {
 fn storable(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
+        || name == GATEWAY_URL
         || host_token(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
 }
@@ -1097,7 +1100,7 @@ fn move_secrets(old: &dyn OldStore, new: &FileSecrets) -> Result<(), SecretsErro
 pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and \
+         {GATEWAY_URL}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and \
          {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
@@ -1130,7 +1133,7 @@ pub enum StoreError {
     /// The name is none of the four kinds that can be stored.
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+         {GATEWAY_URL}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
     )]
     UnknownName,
     /// The value is empty or only white space.
@@ -1142,6 +1145,8 @@ pub enum StoreError {
     /// The value holds a control character.
     #[error("the value holds a control character")]
     Control,
+    #[error("a gateway-url value is an http or https URL on one line")]
+    NotUrl,
     /// The store failed; the cause names the store, never the value.
     #[error("the secret store could not store it")]
     Store(#[source] SecretsError),
@@ -1169,7 +1174,22 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(),
         return Err(StoreError::UnknownName);
     }
     check_value(value)?;
+    if name == GATEWAY_URL && !is_web_url(value) {
+        return Err(StoreError::NotUrl);
+    }
     secrets.set(name, value).map_err(StoreError::Store)
+}
+
+fn is_web_url(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.is_empty() && !value.contains(char::is_whitespace)
 }
 
 /// `foundryd secret set <name>`: reads one line from stdin, or all of it for a GitHub App, and

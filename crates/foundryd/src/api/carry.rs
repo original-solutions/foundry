@@ -120,7 +120,9 @@ fn body_limit(path: &str) -> usize {
         .map(|rest| rest.split('/').collect::<Vec<_>>())
         .as_deref()
     {
-        Some([_, "secrets"] | [_, "github", "default"]) => SETTINGS_BODY_LIMIT,
+        Some([_, "secrets"] | [_, "secrets", "clear"] | [_, "github", "default"]) => {
+            SETTINGS_BODY_LIMIT
+        }
         _ if is_files(path) => super::files::MAX_FILE,
         _ => BODY_LIMIT,
     }
@@ -222,6 +224,7 @@ fn target(path: &str) -> Option<Target> {
         ] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
+        | ["machines", id, "secrets", "clear"]
         | ["machines", id, "usage"]
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]

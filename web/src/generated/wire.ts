@@ -34,7 +34,9 @@ export type ForeignClaim = { issue: number, title: string, state: string, };
 
 export type GateInfraDetail = { run: RunId, reason: string, failures: number, passes_left: number, };
 
-export type GatewayKeys = { key: boolean, management: boolean, };
+export type GatewayKeys = { key: boolean, management: boolean, url?: GatewayUrlSource, };
+
+export type GatewayUrlSource = "stored" | "install" | "none";
 
 export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, };
 

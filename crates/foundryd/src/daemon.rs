@@ -32,7 +32,7 @@ use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
 use crate::machine;
 use crate::placement;
-use crate::secrets::{self, GATEWAY, Secrets, SecretsError};
+use crate::secrets::{self, GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::sessions::{self, Sessions};
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
@@ -352,9 +352,15 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         let secrets = secrets.clone();
         tokio::task::spawn_blocking(move || Keys::open(secrets)).await??
     };
-    let key = {
-        let secrets = secrets.clone();
-        tokio::task::spawn_blocking(move || secrets.get(GATEWAY)).await?
+    let (key, url) = {
+        let (secrets, install) = (secrets.clone(), gateway_url.clone());
+        tokio::task::spawn_blocking(move || {
+            (
+                secrets.get(GATEWAY),
+                sessions::url_from(install, Some(&*secrets)),
+            )
+        })
+        .await?
     };
     let me = keys.me();
 
@@ -373,7 +379,11 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // API or `foundryd secret set`, works with no restart.
     let key = key.map(sessions::gateway_key);
     let key_set = matches!(key, Ok(Some(_)));
-    match sessions::gateway(gateway_url.clone(), key) {
+    let url = url.unwrap_or_else(|error| {
+        tracing::warn!("the secret {GATEWAY_URL} cannot be read: {error}");
+        None
+    });
+    match sessions::gateway(url.map(|(url, _)| url), key) {
         Ok(Some(_)) => {}
         Ok(None) if key_set => tracing::warn!(
             "the secret {GATEWAY} is set but FOUNDRY_GATEWAY_URL is not, so the key is not used"
@@ -482,8 +492,9 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     peers.serve_relay(relay.clone());
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
-    let gateway_reader =
-        Arc::new(gateway::Reader::new(gateway_url, secrets.clone()).with_clock(clock.clone()));
+    let gateway_reader = Arc::new(
+        gateway::Reader::new(gateway_url.clone(), secrets.clone()).with_clock(clock.clone()),
+    );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
     let attention = attention(
@@ -600,6 +611,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 store.clone(),
                 me,
                 secrets.clone(),
+                gateway_url,
             )),
         ),
         (

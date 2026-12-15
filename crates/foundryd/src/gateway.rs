@@ -243,9 +243,12 @@ enum Key {
     },
 }
 
+type Kept = (Health, Duration);
+
 /// This machine's reader of the gateway, and the newest health it read.
 pub struct Reader {
-    url: Option<String>,
+    install: Option<String>,
+    url: Mutex<Option<String>>,
     secrets: Arc<dyn Secrets>,
     key: Mutex<Key>,
     /// [`RETRY_REFUSED`], shorter in tests.
@@ -255,17 +258,19 @@ pub struct Reader {
     /// [`READ_EVERY`], shorter in tests: how long a read runs before it counts as stuck.
     read_within: Duration,
     /// A read that had not ended when last waited on. The next wait is on it, not a new read.
-    pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<(Health, Duration)>>>,
+    pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Option<Kept>>>>,
     /// `None` until the first read ends.
     health: Mutex<Option<(Health, Duration)>>,
     clock: Arc<dyn Clock>,
 }
 
 impl Reader {
-    /// Reads the gateway at `url` (`FOUNDRY_GATEWAY_URL`) with the management key in `secrets`.
+    /// Reads the gateway at `url` (`FOUNDRY_GATEWAY_URL`), else the stored `gateway-url`, with the management key in `secrets`.
     pub fn new(url: Option<String>, secrets: Arc<dyn Secrets>) -> Self {
+        let install = crate::sessions::gateway_url(url);
         Self {
-            url: crate::sessions::gateway_url(url),
+            url: Mutex::new(install.clone()),
+            install,
             secrets,
             key: Mutex::new(Key::Unread),
             retry_refused: RETRY_REFUSED,
@@ -292,8 +297,19 @@ impl Reader {
             .map(|(health, _)| health.clone())
     }
 
+    pub fn install_set(&self) -> bool {
+        self.install.is_some()
+    }
+
+    fn url(&self) -> Option<String> {
+        self.url
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn pool(&self, now: Duration) -> Pool {
-        if self.url.is_none() {
+        if self.url().is_none() {
             return Pool::NoGateway;
         }
         let kept = self
@@ -335,13 +351,10 @@ impl Reader {
     /// running after `read_within` is kept as [`Health::KeyReadStuck`] and waited on again by
     /// the next call, which starts no read of its own until it ends.
     pub async fn read_once(self: &Arc<Self>) {
-        let Some(url) = self.url.clone() else {
-            return;
-        };
         let mut pending = self.pending.lock().await;
         let mut read = pending.take().unwrap_or_else(|| {
             let reader = Arc::clone(self);
-            tokio::task::spawn_blocking(move || reader.read_blocking(&url))
+            tokio::task::spawn_blocking(move || reader.read_blocking())
         });
         let kept = match tokio::time::timeout(self.read_within, &mut read).await {
             Ok(Ok(kept)) => kept,
@@ -351,15 +364,38 @@ impl Reader {
             }
             Err(_) => {
                 *pending = Some(read);
-                (Health::KeyReadStuck, self.clock.now())
+                if self.url().is_none() {
+                    return;
+                }
+                Some((Health::KeyReadStuck, self.clock.now()))
             }
         };
-        *self.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+        *self.health.lock().unwrap_or_else(PoisonError::into_inner) = kept;
     }
 
-    fn read_blocking(&self, url: &str) -> (Health, Duration) {
-        let health = self.read_key_then_gateway(url);
-        (health, self.clock.now())
+    fn read_blocking(&self) -> Option<(Health, Duration)> {
+        let url = self.read_url()?;
+        let health = self.read_key_then_gateway(&url);
+        Some((health, self.clock.now()))
+    }
+
+    fn read_url(&self) -> Option<String> {
+        let read = match &self.install {
+            Some(install) => Some(install.clone()),
+            None => match crate::sessions::url_from(None, Some(&*self.secrets)) {
+                Ok(stored) => stored.map(|(url, _)| url),
+                Err(error) => {
+                    tracing::warn!("gateway: the secret gateway-url cannot be read: {error}");
+                    return self.url();
+                }
+            },
+        };
+        let mut url = self.url.lock().unwrap_or_else(PoisonError::into_inner);
+        if *url != read {
+            *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Key::Unread;
+            url.clone_from(&read);
+        }
+        read
     }
 
     /// One read: the key as held, read from the store when it is not, then the gateway.
@@ -396,9 +432,6 @@ impl Reader {
     /// Reads the gateway every [`READ_EVERY`], the first at once. A read waits for the one
     /// before it, so a slow gateway or secret store never piles reads up.
     pub async fn run(self: Arc<Self>) {
-        if self.url.is_none() {
-            return std::future::pending().await;
-        }
         let mut every = tokio::time::interval(READ_EVERY);
         every.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -427,7 +460,7 @@ impl Reader {
 
     /// The URL as an item may show it, with any password hidden.
     fn shown_url(&self) -> String {
-        redact(self.url.as_deref().unwrap_or_default())
+        redact(self.url().as_deref().unwrap_or_default())
     }
 }
 

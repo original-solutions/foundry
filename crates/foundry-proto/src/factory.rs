@@ -1383,6 +1383,29 @@ impl MachineHeld {
 pub struct GatewayKeys {
     pub key: bool,
     pub management: bool,
+    #[serde(default, skip_serializing_if = "GatewayUrlSource::is_none")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<GatewayUrlSource>")
+    )]
+    pub url: GatewayUrlSource,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayUrlSource {
+    Stored,
+    Install,
+    #[default]
+    #[serde(other)]
+    None,
+}
+
+impl GatewayUrlSource {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

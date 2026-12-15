@@ -21,6 +21,7 @@ use foundry_proto::settings::SharedSettings;
 use serde_json::{Map, Value, json};
 
 use crate::file_stamp::FileStamp;
+use crate::secrets::Secrets;
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 
@@ -1001,7 +1002,8 @@ async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
 
 pub struct Login {
     claude: Vec<String>,
-    own_login: bool,
+    install: Option<String>,
+    secrets: OnceLock<Arc<dyn Secrets>>,
     every: Duration,
     began: AtomicU64,
     last: Mutex<(u64, Option<LoggedOut>)>,
@@ -1012,12 +1014,30 @@ impl Login {
     pub fn new(claude: Vec<String>, gateway_url: Option<String>) -> Self {
         Self {
             claude,
-            own_login: super::gateway_url(gateway_url).is_none(),
+            install: super::gateway_url(gateway_url),
+            secrets: OnceLock::new(),
             every: LOGIN_EVERY,
             began: AtomicU64::new(0),
             last: Mutex::new((0, None)),
             held: OnceLock::new(),
         }
+    }
+
+    pub fn set_secrets(&self, secrets: Arc<dyn Secrets>) {
+        let _ = self.secrets.set(secrets);
+    }
+
+    async fn own_login(&self) -> bool {
+        if self.install.is_some() {
+            return false;
+        }
+        let Some(secrets) = self.secrets.get().cloned() else {
+            return true;
+        };
+        matches!(
+            tokio::task::spawn_blocking(move || super::url_from(None, Some(&*secrets))).await,
+            Ok(Ok(None))
+        )
     }
 
     pub fn hold(&self, me: MachineId, store: Arc<Mutex<Store>>, default_dir: Option<PathBuf>) {
@@ -1156,11 +1176,13 @@ impl Login {
     }
 
     pub(crate) async fn round(&self) {
-        if self.own_login {
+        if self.own_login().await {
             let answer = self.ask().await;
             if let Some(held) = self.held.get() {
                 held.default_answer(answer).await;
             }
+        } else {
+            self.last.lock().unwrap_or_else(PoisonError::into_inner).1 = None;
         }
         let Some(held) = self.held.get() else {
             return;
@@ -1190,7 +1212,7 @@ impl Login {
     }
 
     pub async fn run(self: Arc<Self>) {
-        if !self.own_login && self.held.get().is_none() {
+        if self.install.is_some() && self.held.get().is_none() {
             return std::future::pending().await;
         }
         let mut changes = self.held.get().map(|held| {
