@@ -208,6 +208,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   const pr = card.kind === "run" || card.kind === "manual" ? prNumber(card.prUrl) : undefined;
   const size = peek ? "text-[12px]" : "text-[11px]";
   const link = `font-flow-mono ${size} hover:underline`;
+  const gap = peek ? "gap-2" : "gap-1.5";
   const chosen = useFlowFilter().project;
   const chipLook = `rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`;
   const chip =
@@ -229,29 +230,29 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   if (alert) return <AlertHead item={alert} projectChip={chip} />;
   const gate = card.kind === "run" ? newestGate(card.workspaces)?.workspace.name : undefined;
   return (
-    <div className={`group/head flex items-center leading-[normal] ${peek ? "gap-2" : "gap-1.5"}`}>
+    <div className={`group/head flex items-center leading-[normal] pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
       {chip}
       {issue &&
         (issue.url ? (
-          <>
+          <span className={`inline-flex items-center pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
             <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
               #{issue.issue}
             </a>
             <CopyLink url={issue.url} what={`#${issue.issue}`} />
-          </>
+          </span>
         ) : (
           <span className={`font-flow-mono ${size} text-(--flow-muted)`}>#{issue.issue}</span>
         ))}
       {pr !== undefined && card.prUrl && (
-        <>
+        <span className={`inline-flex items-center pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
           <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
             PR #{pr}
           </a>
           <CopyLink url={card.prUrl} what={`PR #${pr}`} />
-        </>
+        </span>
       )}
       {gate !== undefined && (
-        <span data-gate-workspace title={`Gate workspace ${gate}`} className="ml-auto min-w-0 truncate rounded bg-(--flow-raised) px-1 font-flow-mono text-[10px] text-(--flow-muted)">
+        <span data-gate-workspace title={`Gate workspace ${gate}`} className="ml-auto min-w-0 truncate rounded pointer-coarse:max-w-fit pointer-coarse:grow pointer-coarse:basis-0 bg-(--flow-raised) px-1 font-flow-mono text-[10px] text-(--flow-muted)">
           gate · {gate}
         </span>
       )}
