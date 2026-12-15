@@ -597,7 +597,8 @@ describe("flow peek need you and merge", () => {
     const reason = reasonIn(drawer) as HTMLElement;
     expect(reason.textContent).toBe("Which base branch?");
     expect(drawer.querySelector("[data-actions]")).toBeNull();
-    expect(within(drawer).queryAllByRole("button").map((b) => b.textContent)).toEqual([""]);
+    for (const name of ["Retry", "Changes", "Dismiss", "Close terminal", "Merge"]) expect(within(drawer).queryByRole("button", { name })).toBeNull();
+    expect(within(drawer).queryByRole("link", { name: "Open" })).toBeNull();
     const none = within(drawer).getByText("No workspace on this fleet");
     expect(above(workspaceHeading(drawer), none)).toBe(true);
     expect(above(reason, none)).toBe(true);

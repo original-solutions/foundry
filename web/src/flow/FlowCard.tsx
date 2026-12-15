@@ -262,7 +262,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   );
 }
 
-function MergeActions({ card }: { card: Placed }) {
+export function MergeActions({ card }: { card: Placed }) {
   const [asking, setAsking] = useState(false);
   const merge = useMutation({ mutationFn: mergeRun });
   const live = liveOf(card);

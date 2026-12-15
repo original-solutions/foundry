@@ -12,8 +12,9 @@ import { useNow } from "../StepsPanel";
 import { TerminalPane } from "../TerminalPane";
 import { usePeekEscape } from "../usePeekEscape";
 import { StopDialog } from "./CardMenu";
-import { Head, leadOf, liveOf, rowLook, titleOf } from "./FlowCard";
+import { Head, leadOf, liveOf, MergeActions, rowLook, titleOf } from "./FlowCard";
 import { LucideLoader, LucideMaximize2, LucideSquare, LucideSquareTerminal, LucideTerminal, LucideX } from "./icons";
+import { NeedActions, needOf, TONE } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
@@ -155,6 +156,20 @@ function Changes({ workspace }: { workspace: string }) {
   );
 }
 
+function NeedPart({ card }: { card: Placed }) {
+  const need = needOf(card);
+  return (
+    <div data-need className="flex flex-col gap-1.5">
+      {need && (
+        <p data-reason className={`text-xs leading-[17px] break-words ${TONE[need.tone]}`}>
+          {need.reason}
+        </p>
+      )}
+      <NeedActions card={card} />
+    </div>
+  );
+}
+
 const BUTTON = "flex h-[30px] items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold";
 
 export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: () => void }) {
@@ -186,6 +201,8 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         {card.kind === "run" && live && <StageTrack stages={stagesOf(card, live)} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
+        {card.column === "need" && <NeedPart card={card} />}
+        <MergeActions card={card} />
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="text-[14px] font-semibold text-(--flow-text)">Workspace</h3>
