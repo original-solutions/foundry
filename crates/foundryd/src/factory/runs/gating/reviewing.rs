@@ -3,6 +3,7 @@ use super::{
     Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
     session_shown,
 };
+use foundry_proto::factory::RunId;
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
 
@@ -14,7 +15,7 @@ use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::progress::{PassRecord, parse_machine};
-use crate::factory::runs::{RunError, Stop, workspace_id};
+use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
     FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
@@ -671,6 +672,8 @@ impl Gate<'_, '_> {
             .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
+        let arbiter_settled =
+            super::super::ruling::arbiter_settled(&self.ctx.ledger.read(self.run)?, req.k);
         let file = review::parse(text.as_bytes());
         let outcome = may_name(&log, &req)
             .into_iter()
@@ -681,6 +684,7 @@ impl Gate<'_, '_> {
                         gated: &req.sha,
                         head: &req.sha,
                         state_must_name,
+                        arbiter_settled,
                     },
                 )
             })
@@ -875,6 +879,27 @@ impl Gate<'_, '_> {
         Ok(Some((round.saved.clone(), findings)))
     }
 
+    fn saved_findings(&self) -> Result<Vec<String>, RunError> {
+        let (_, log) = self.fresh()?;
+        let Some(round) = log.saved.last() else {
+            return Ok(Vec::new());
+        };
+        let Some((_, tail)) = log
+            .reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.k == round.k)
+            .and_then(|req| req.ended.as_ref())
+        else {
+            return Ok(Vec::new());
+        };
+        let text = self.review_text(tail)?;
+        Ok(review::parse(text.as_bytes())
+            .map(|file| file.findings)
+            .unwrap_or_default())
+    }
+
     pub(super) fn review_text(&self, tail: &str) -> Result<String, RunError> {
         let hidden = self.ctx.hide(tail);
         if hidden == crate::secrets::HIDDEN_UNREADABLE && tail != hidden {
@@ -914,6 +939,19 @@ impl Gate<'_, '_> {
             BODY_PATH,
             room,
         ))
+    }
+}
+
+impl RunContext<'_> {
+    pub(in crate::factory::runs) fn saved_review_findings(
+        &self,
+        run: &RunId,
+    ) -> Result<Vec<String>, RunError> {
+        let seen = self.seen(run)?;
+        match Gate::of_the_ledger(self, run, &seen)? {
+            Some(gate) => gate.saved_findings(),
+            None => Ok(Vec::new()),
+        }
     }
 }
 

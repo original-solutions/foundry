@@ -378,6 +378,22 @@ impl Trackers {
         Ok(github::Poster { login, token })
     }
 
+    pub(crate) fn arbiter_poster(&self, login: &str) -> Result<github::Poster, github::NoPoster> {
+        match usable_token(&*self.secrets, login) {
+            Ok(Some(token)) => Ok(github::Poster {
+                login: login.to_owned(),
+                token,
+            }),
+            Ok(None) => Err(github::NoPoster::Never(format!(
+                "the fleet holds no secret github:{login} for the arbiter"
+            ))),
+            Err(_) => Err(github::NoPoster::Later(github::TrackerError::Other {
+                kind: github::OtherKind::NoAnswer,
+                message: "the secret store could not be read".into(),
+            })),
+        }
+    }
+
     pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {
         &self.app_tokens
     }
@@ -451,4 +467,71 @@ pub(super) fn token_mark_in(secrets: &dyn Secrets, login: &str) -> Result<Option
         token.hash(&mut hasher);
         hasher.finish()
     }))
+}
+
+#[cfg(test)]
+mod arbiter {
+    use std::sync::Arc;
+
+    use super::Trackers;
+    use crate::clock::FakeClock;
+    use crate::factory::github::{NoPoster, Poster};
+    use crate::secrets::{Edit, MemorySecrets, Secrets, SecretsError};
+
+    fn trackers(secrets: impl Secrets + 'static) -> Trackers {
+        Trackers::new(Arc::new(secrets), Arc::new(FakeClock::new()))
+    }
+
+    #[test]
+    fn the_arbiter_posts_with_the_fleet_secret_of_its_login() {
+        let secrets = MemorySecrets::default();
+        secrets
+            .set("github:foundry-arbiter", "ghp_arbiter")
+            .unwrap();
+        let poster = trackers(secrets).arbiter_poster("foundry-arbiter").unwrap();
+        assert_eq!(
+            poster,
+            Poster {
+                login: "foundry-arbiter".into(),
+                token: "ghp_arbiter".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_arbiter_login_with_no_secret_never_posts_and_names_the_secret() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github:tomkaczocha", "ghp_other").unwrap();
+        match trackers(secrets).arbiter_poster("foundry-arbiter") {
+            Err(NoPoster::Never(why)) => assert!(why.contains("github:foundry-arbiter"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    struct Unreadable;
+
+    impl Secrets for Unreadable {
+        fn get(&self, _: &str) -> Result<Option<String>, SecretsError> {
+            Err(SecretsError::Unreadable {
+                path: std::path::PathBuf::from("/secret/ghp_leak"),
+            })
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+            unreachable!()
+        }
+        fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_is_a_later_and_quotes_no_error() {
+        match trackers(Unreadable).arbiter_poster("foundry-arbiter") {
+            Err(NoPoster::Later(error)) => {
+                let text = format!("{error:?} {error}");
+                assert!(!text.contains("ghp_leak"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }
