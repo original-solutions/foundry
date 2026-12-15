@@ -1067,10 +1067,10 @@ mod tests {
         let rig = Rig::new(&skills).run();
         let left = four_stalled(&rig, &skills, &tars).await;
         let stalled = (0..skills.len()).find(|n| *n != left).unwrap();
-        let target = [&skills[stalled]];
+        let target = [skills[stalled].digest.clone()];
         let started = Instant::now();
 
-        let ((), freed) = tokio::join!(rig.wait(&target), async {
+        let ((), freed) = tokio::join!(rig.fetcher.wait(&target, started + CALL_LIMIT), async {
             rig.until("the fifth digest starts in the freed slot", |rig| {
                 rig.held(&skills[left]).is_some()
             })
@@ -1080,6 +1080,11 @@ mod tests {
 
         assert!(freed < Duration::from_secs(1), "{freed:?}");
         assert_eq!(rig.held(&skills[left]), Some(tars[left].clone()));
+        assert!(
+            lock(&rig.fetcher.state)
+                .running
+                .contains_key(&skills[stalled].digest)
+        );
         assert_eq!(rig.fake.calls_of(&skills[stalled].digest), 2);
         assert_eq!(rig.held(&skills[stalled]), None);
         let ids: Vec<String> = rig.items().into_iter().map(|item| item.id).collect();
