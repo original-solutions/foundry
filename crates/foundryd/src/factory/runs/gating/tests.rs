@@ -17642,6 +17642,7 @@ mod review_session {
 
                 mod lost_start_answer {
                     use super::*;
+                    use crate::factory::github::NoPoster;
                     use crate::factory::runs::RunReads;
 
                     fn stopped(flow: &mut Flow) -> Ruling {
@@ -17672,6 +17673,34 @@ mod review_session {
                         assert_eq!(rule_on(flow, &ruled), GateStep::Running);
                         assert_eq!(arbiter_calls(flow), 1);
                         assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                    }
+
+                    fn no_poster(flow: &mut Flow, refused: fn() -> NoPoster) {
+                        flow.rig.tracker =
+                            Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+                                .with_poster(Arc::new(|| {
+                                    Ok(Poster {
+                                        login: BOT.into(),
+                                        token: TOKEN.into(),
+                                    })
+                                }))
+                                .with_arbiter_poster(Arc::new(move |_: &str| Err(refused())));
+                    }
+
+                    fn resend(flow: &Flow) -> Result<GateStep, RunError> {
+                        let BuildStep::Ruling(ruled) =
+                            building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
+                        else {
+                            panic!("the build pass did not hand the run to the arbiter");
+                        };
+                        ruling::advance(
+                            &flow.ruled().ctx(),
+                            &flow.run,
+                            &shared(),
+                            &mut open_slots(),
+                            &Alone,
+                            &ruled,
+                        )
                     }
 
                     #[test]
@@ -17727,6 +17756,84 @@ mod review_session {
                         stuck_as(&flow, &step, "arbiter-could-not-rule");
                         assert_eq!(arbiter_calls(&flow), 1);
                         assert_eq!(state_reads(&flow), 1);
+                    }
+
+                    #[test]
+                    fn a_start_sent_again_and_refused_could_not_rule_with_no_ruling_started() {
+                        let mut flow = arbitrated();
+                        started_unanswered(&mut flow);
+                        fleet(&mut flow, 2, &[1], None);
+                        flow.arbiter
+                            .on_start_arbiter(Err(WorkerError::Failed("refused".into())));
+                        let step = pass(&flow);
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert_eq!(arbiter_calls(&flow), 2);
+                        assert_eq!(state_reads(&flow), 0);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                    }
+
+                    #[test]
+                    fn a_start_sent_again_with_no_arbiter_token_could_not_rule_and_sends_nothing() {
+                        let mut flow = arbitrated();
+                        started_unanswered(&mut flow);
+                        fleet(&mut flow, 2, &[1], None);
+                        no_poster(&mut flow, || {
+                            NoPoster::Never("no github secret for the arbiter".into())
+                        });
+                        let step = pass(&flow);
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        assert_eq!(state_reads(&flow), 0);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                    }
+
+                    #[test]
+                    fn a_start_sent_again_whose_token_is_not_ready_yet_is_an_error_and_not_stuck() {
+                        let mut flow = arbitrated();
+                        started_unanswered(&mut flow);
+                        fleet(&mut flow, 2, &[1], None);
+                        no_poster(&mut flow, || {
+                            NoPoster::Later(TrackerError::Timeout {
+                                command: "gh api".into(),
+                                seconds: 30,
+                            })
+                        });
+                        let failed = resend(&flow);
+                        assert!(matches!(failed, Err(RunError::Tracker(_))), "{failed:?}");
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        assert_eq!(flow.rig.sim.labels(), ["factory:building"]);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                    }
+
+                    #[test]
+                    fn a_start_sent_again_whose_findings_are_gone_could_not_rule_and_sends_nothing()
+                    {
+                        let mut flow = arbitrated();
+                        started_unanswered(&mut flow);
+                        fleet(&mut flow, 2, &[1], None);
+                        flow.rig
+                            .ctx()
+                            .write_step(
+                                &flow.run,
+                                &Step::RulingRequested {
+                                    k: 1,
+                                    head: HEAD.into(),
+                                    machine: Target::Machine(machine()).to_string(),
+                                    ids: vec!["F9".into()],
+                                },
+                                &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 1"),
+                            )
+                            .unwrap();
+                        let step = pass(&flow);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(
+                            comment.contains("the disputed findings are not on record"),
+                            "{comment}"
+                        );
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        assert_eq!(state_reads(&flow), 0);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
                     }
 
                     #[test]
