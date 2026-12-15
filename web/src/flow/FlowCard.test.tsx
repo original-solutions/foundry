@@ -389,7 +389,41 @@ describe("copy link buttons", () => {
 
   it("names the head row as the group the buttons show on", () => {
     const card = show(withPr());
-    expect(within(card).getByRole("link", { name: "#42" }).parentElement?.className.split(" ")).toContain("group/head");
+    expect(within(card).getByRole("link", { name: "#42" }).closest("[class~='group/head']")).not.toBeNull();
+  });
+
+  it("lets the head row wrap under a coarse pointer, with a row gap that keeps 40 px boxes on two lines apart, and stays on one line with a fine pointer", () => {
+    const card = show(withPr());
+    const head = within(card).getByRole("link", { name: "#42" }).closest("[class~='group/head']")!;
+    const classes = head.className.split(" ");
+    expect(classes).toContain("pointer-coarse:flex-wrap");
+    expect(classes).toContain("pointer-coarse:gap-y-6");
+    expect(classes).not.toContain("flex-wrap");
+  });
+
+  it("keeps each link and its copy button together when the head row wraps", () => {
+    for (const peek of [false, true]) {
+      const { container, unmount } = render(<Head card={withPr()} projects={projects} peek={peek} />);
+      const head = container.querySelector("[class~='group/head']")!;
+      for (const [name, button] of [["#42", "Copy link to #42"], ["PR #77", "Copy link to PR #77"]]) {
+        const link = within(head as HTMLElement).getByRole("link", { name });
+        const pair = link.parentElement!;
+        expect(pair).not.toBe(head);
+        expect(pair.parentElement).toBe(head);
+        expect(pair.children).toHaveLength(2);
+        expect(link.nextElementSibling).toBe(within(head as HTMLElement).getByRole("button", { name: button }));
+        expect(pair.className.split(" ")).toEqual(expect.arrayContaining(["inline-flex", "items-center", peek ? "gap-2" : "gap-1.5"]));
+      }
+      unmount();
+    }
+  });
+
+  it("lets the gate badge shrink rather than wrap under a coarse pointer", () => {
+    const build = { workspace: view({ id: "w1", name: "fac/42-1" }), machine: studio };
+    const gate = { workspace: view({ id: "w9", name: "fac/42-1-g1" }), machine: studio };
+    const card = show(runCard(liveRun({ step: "building", pr_url: prUrl }), "building", { workspaces: [build, gate], terminals: [], prUrl }));
+    const classes = card.querySelector("[data-gate-workspace]")!.className.split(" ");
+    for (const c of ["ml-auto", "min-w-0", "truncate", "pointer-coarse:basis-0", "pointer-coarse:grow", "pointer-coarse:max-w-fit"]) expect(classes).toContain(c);
   });
 
   it("copies the link's href without picking the card or opening the link", async () => {
