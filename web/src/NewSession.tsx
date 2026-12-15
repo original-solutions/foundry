@@ -11,6 +11,7 @@ import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
 import type { AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
+import { takesStartChoices } from "./machineAccess";
 import { button, useReturnFocus } from "./Modal";
 
 const card = `absolute top-[max(16px,calc(50vh-262px))] inset-x-0 mx-auto z-50 flex w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
@@ -228,8 +229,8 @@ export function NewSession({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
   });
   const chosenModel = model ?? defaults.model;
-  const takesEffort = machine !== undefined && (machine.id === view?.here || fleet?.capabilities[machine.id]?.start_choices === true);
-  const chosenEffort = effort ?? (takesEffort ? fleet?.settings.accounts?.defaults?.effort : undefined);
+  const choosing = machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here);
+  const chosenEffort = effort ?? (choosing ? defaults.effort : undefined);
 
   const signed: Signed[] =
     machine === undefined
@@ -276,7 +277,7 @@ export function NewSession({
             onSubmit={(event) => {
               event.preventDefault();
               if (start.isPending) return;
-              const pick: SessionPick = { model: chosenModel, ...(chosenEffort === undefined ? {} : { effort: chosenEffort }), ...(picked === undefined || gatewayed ? {} : { account: picked.identity }) };
+              const pick: SessionPick = { model: chosenModel, ...(chosenEffort === undefined ? {} : { effort: chosenEffort }), ...(picked === undefined || gatewayed || !choosing ? {} : { account: picked.identity }) };
               sending.current = new AbortController();
               start.mutate(
                 { pick, prompt: promptOf(prompt), files, signal: sending.current.signal },
@@ -322,6 +323,8 @@ export function NewSession({
                 <ModelPicker model={chosenModel} effort={chosenEffort} onModel={setModel} onEffort={setEffort} />
                 {gatewayed ? (
                   <StaticAccount>Gateway</StaticAccount>
+                ) : current && machine && !choosing ? (
+                  <StaticAccount>{`${current.email} (automatic)`}</StaticAccount>
                 ) : current && machine ? (
                   <AccountMenu machine={machine.name} signed={signed} current={current} automatic={picked === undefined} onPick={setAccount} />
                 ) : machine ? (

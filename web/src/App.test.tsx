@@ -1534,7 +1534,7 @@ describe("App", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "New session" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
-    await waitFor(() => expect(calls).toEqual([{ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus" } }]));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus", effort: "high" } }]));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(router.state.location.pathname).toBe("/terminals/t1");
 
