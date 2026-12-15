@@ -158,18 +158,12 @@ describe("CopyLink", () => {
     expect(button.querySelector("svg")?.getAttribute("class")?.split(" ")).toContain("size-3");
   });
 
-  it("always shows under a coarse pointer on the phone layout as a 40 px box with a 14 px glyph, margined to keep the row's height", () => {
+  it("always shows under a coarse pointer at any width as a 40 px box with a 14 px glyph, margined to keep the row's height", () => {
     render(<CopyLink url={LINK} what="#42" />);
     const button = screen.getByRole("button", { name: "Copy link to #42" });
     const classes = button.className.split(" ");
-    for (const c of ["max-md:pointer-coarse:inline-flex", "max-md:pointer-coarse:size-10", "max-md:pointer-coarse:p-0", "max-md:pointer-coarse:-my-[14px]", "items-center", "justify-center"]) expect(classes).toContain(c);
-    expect(button.querySelector("svg")?.getAttribute("class")?.split(" ")).toContain("max-md:pointer-coarse:size-3.5");
-  });
-
-  it("keeps a coarse pointer on a board as wide as a tablet to the fine-pointer rules, where five columns leave no room for 40 px buttons", () => {
-    render(<CopyLink url={LINK} what="#42" />);
-    const button = screen.getByRole("button", { name: "Copy link to #42" });
-    const classes = [...button.className.split(" "), ...(button.querySelector("svg")?.getAttribute("class")?.split(" ") ?? [])];
-    expect(classes.filter((c) => c.startsWith("pointer-coarse:"))).toEqual([]);
+    for (const c of ["pointer-coarse:inline-flex", "pointer-coarse:size-10", "pointer-coarse:p-0", "pointer-coarse:-my-[14px]", "items-center", "justify-center"]) expect(classes).toContain(c);
+    expect(button.querySelector("svg")?.getAttribute("class")?.split(" ")).toContain("pointer-coarse:size-3.5");
+    expect([...classes, ...(button.querySelector("svg")?.getAttribute("class")?.split(" ") ?? [])].filter((c) => c.includes(":pointer-coarse:"))).toEqual([]);
   });
 });
