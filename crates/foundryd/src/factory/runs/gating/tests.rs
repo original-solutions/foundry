@@ -16947,8 +16947,45 @@ mod review_session {
                     }
 
                     #[test]
+                    fn a_ruled_send_back_waits_while_the_view_lags_the_turn_of_the_stop() {
+                        for turn in [Some(1), None] {
+                            let mut flow = arbitrated();
+                            placed(&mut flow);
+                            fleet_with(&mut flow, turn, SessionState::Idle, &[1], None, 0.0);
+                            flow.rig.worker.on_arbiter_read(Ok(RulingRead {
+                                state: RulingState::Done,
+                                result: Some(format!("comment {RULED}\n{STANDS}")),
+                                head: HEAD.into(),
+                                status: Vec::new(),
+                            }));
+                            assert_eq!(
+                                rule_on(&flow, &Ruling::InFlight),
+                                GateStep::NotReady,
+                                "{turn:?}"
+                            );
+                            assert!(
+                                !has_step(&flow.rig, &flow.run, "gate-sending 1 2"),
+                                "{turn:?}"
+                            );
+                            assert!(!has_step(&flow.rig, &flow.run, "turn-read 2"), "{turn:?}");
+                            fleet_with(&mut flow, Some(2), SessionState::Idle, &[1], None, 0.0);
+                            assert_eq!(
+                                rule_on(&flow, &Ruling::InFlight),
+                                sent_back_at(1),
+                                "{turn:?}"
+                            );
+                            assert!(
+                                has_step(&flow.rig, &flow.run, "gate-sending 1 2"),
+                                "{turn:?}"
+                            );
+                            assert!(has_step(&flow.rig, &flow.run, "turn-read 2"), "{turn:?}");
+                        }
+                    }
+
+                    #[test]
                     fn a_ruling_in_flight_sends_back_under_the_turn_of_the_stop_not_the_views() {
-                        for turn in [Some(5), Some(1)] {
+                        {
+                            let turn = Some(5);
                             let mut flow = arbitrated();
                             placed(&mut flow);
                             fleet_with(&mut flow, turn, SessionState::Idle, &[1], None, 0.0);
@@ -16970,7 +17007,11 @@ mod review_session {
                             assert!(has_step(&flow.rig, &flow.run, "turn-read 2"), "{turn:?}");
                             assert!(!has_step(&flow.rig, &flow.run, "turn-read 0"), "{turn:?}");
                             assert!(!has_step(&flow.rig, &flow.run, "turn-read 5"), "{turn:?}");
-                            assert!(!has_step(&flow.rig, &flow.run, "turn-read 1"), "{turn:?}");
+                            assert_eq!(
+                                step_count(&flow.rig, &flow.run, "turn-read 1"),
+                                1,
+                                "{turn:?}"
+                            );
                             assert!(
                                 !has_step(&flow.rig, &flow.run, "gate-sending 1 0"),
                                 "{turn:?}"
