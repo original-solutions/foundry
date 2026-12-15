@@ -329,8 +329,8 @@ function fleet(over: { defaults?: { provider: string; model: string; effort: str
 
 const defaults = { provider: "claude", model: "opus", effort: "high" };
 
-async function openWith(state = fleet({ defaults })) {
-  await renderApp(withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, { state }));
+async function openWith(state = fleet({ defaults }), here?: string) {
+  await renderApp(withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, { state, here }));
   fireEvent.click(await screen.findByRole("button", { name: "New session" }));
   return screen.findByRole("dialog");
 }
@@ -381,7 +381,7 @@ describe("the header", () => {
 });
 
 describe("the model picker", () => {
-  it("reads Provider · model · effort, on the shared default model, with auto for an effort not picked", async () => {
+  it("reads Provider · model · effort, on the shared default model, with auto for an effort not picked on a machine not known to take one", async () => {
     const dialog = await openWith(fleet({ defaults: { provider: "claude", model: "sonnet", effort: "max" } }));
     expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · auto");
     const popover = await picker(dialog);
@@ -461,12 +461,70 @@ describe("the model picker", () => {
     expect(Object.keys(calls[0].body as object)).toEqual(["model"]);
   });
 
-  it("sends the stored default model and no effort when none was picked, so an older machine still starts it", async () => {
+  it("sends the stored default model and no effort when none was picked on a machine not known to take one, so an older machine still starts it", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith(fleet({ defaults: { provider: "claude", model: "sonnet", effort: "low" } }));
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls[0].body).toEqual({ model: "sonnet" });
+    expect(Object.keys(calls[0].body as object)).toEqual(["model"]);
+  });
+});
+
+describe("the stored effort", () => {
+  const stored = { provider: "claude", model: "sonnet", effort: "max" };
+  const taking = (start_choices: boolean) => ({ ...fleet({ defaults: stored }), capabilities: { m1: { machine_settings: true, hosts: true, ...(start_choices ? { start_choices } : {}) } } });
+
+  it("starts on the stored effort when the machine is the one serving the page: the trigger reads it, its radio is checked and the start sends it", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const dialog = await openWith(fleet({ defaults: stored }), "m1");
+    expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · max");
+    const popover = await picker(dialog);
+    expect(popover.getByRole("radio", { name: "max" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).toEqual({ model: "sonnet", effort: "max" });
+  });
+
+  it("starts on the stored effort on another machine whose daemon takes a chosen effort", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const dialog = await openWith(taking(true), "m0");
+    expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · max");
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).toEqual({ model: "sonnet", effort: "max" });
+  });
+
+  it("reads auto and sends no effort on a machine whose daemon does not take one, so it still starts", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const dialog = await openWith(taking(false), "m0");
+    expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · auto");
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).toEqual({ model: "sonnet" });
+  });
+
+  it("sends the effort picked over the stored one", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const dialog = await openWith(fleet({ defaults: stored }), "m1");
+    const popover = await picker(dialog);
+    fireEvent.click(popover.getByRole("radio", { name: "low" }));
+    expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · low");
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).toEqual({ model: "sonnet", effort: "low" });
+  });
+
+  it("reads auto and sends no effort with none stored, even on the serving machine", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const dialog = await openWith(fleet(), "m1");
+    expect(triggerOf(dialog).textContent).toBe("Claude · opus · auto");
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(Object.keys(calls[0].body as object)).toEqual(["model"]);
   });
 });

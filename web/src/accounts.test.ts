@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { EFFORTS } from "./accounts";
+import { dots, EFFORTS, tones, words } from "./accounts";
 
 const daemonAccounts = join(import.meta.dirname, "..", "..", "crates", "foundryd", "src", "api", "accounts.rs");
 
@@ -20,5 +20,17 @@ describe("accounts efforts", () => {
   it("reads the daemon's list however many efforts it has", () => {
     expect(daemonEfforts('const EFFORTS: [&str; 6] = ["min", "low", "medium", "high", "xhigh", "max"];')).toEqual(["min", "low", "medium", "high", "xhigh", "max"]);
     expect(daemonEfforts("const OTHER: [&str; 1] = [\"low\"];")).toBeUndefined();
+  });
+});
+
+describe("account status maps", () => {
+  it("name, dot and tone every status from the accounts module, for the Settings page and New session alike", () => {
+    const statuses = ["ready", "at_limit", "signed_out", "failed", "unknown"];
+    expect(Object.keys(words)).toEqual(statuses);
+    expect(Object.keys(dots)).toEqual(statuses);
+    expect(Object.keys(tones)).toEqual(statuses);
+    expect(words.at_limit).toBe("At limit");
+    expect(dots.ready).toBe("bg-(--set-ok)");
+    expect(tones.signed_out).toBe("text-(--set-err)");
   });
 });

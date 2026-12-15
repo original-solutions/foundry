@@ -662,6 +662,29 @@ mod tests {
         }
     }
 
+    mod start_choices {
+        use super::super::*;
+
+        #[test]
+        fn a_machine_takes_a_chosen_account_or_effort_from_the_accounts_protocol() {
+            assert!(!Capabilities::of(ACCOUNTS_SINCE - 1).start_choices);
+            assert!(Capabilities::of(ACCOUNTS_SINCE).start_choices);
+            assert!(Capabilities::of(PROTOCOL).start_choices);
+        }
+
+        #[test]
+        fn start_choices_is_sent_only_when_taken_and_parses_when_absent() {
+            let older = serde_json::to_value(Capabilities::of(ACCOUNTS_SINCE - 1)).unwrap();
+            assert!(older.get("start_choices").is_none(), "{older}");
+            let newer = serde_json::to_value(Capabilities::of(ACCOUNTS_SINCE)).unwrap();
+            assert_eq!(newer["start_choices"], serde_json::json!(true), "{newer}");
+            let parsed: Capabilities =
+                serde_json::from_value(serde_json::json!({"machine_settings": true, "hosts": true}))
+                    .unwrap();
+            assert!(!parsed.start_choices);
+        }
+    }
+
     #[test]
     fn a_calls_debug_leaves_out_its_body() {
         let call = Call {
