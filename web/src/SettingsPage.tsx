@@ -29,8 +29,9 @@ function Entry({ entry, active, machine, integration }: { entry: NavEntry; activ
         params={{ category: entry.category }}
         activeOptions={{ exact: true }}
         aria-current={active && !deeper ? "page" : undefined}
+        data-open={active || undefined}
         data-testid={testIds[entry.category]}
-        className={`flex flex-col items-start gap-0.5 rounded-md px-2.5 py-2 font-flow leading-[normal] whitespace-nowrap ${active && !deeper ? "bg-(--set-raised)" : "hover:bg-(--set-raised)"}`}
+        className={`flex flex-col items-start gap-0.5 rounded-md px-2.5 py-2 font-flow leading-[normal] whitespace-nowrap ${active && !deeper ? "bg-(--set-raised)" : `hover:bg-(--set-raised)${active ? " max-[719px]:bg-(--set-raised)" : ""}`}`}
       >
         <span className={`w-full text-[13px] ${active && !deeper ? "font-semibold text-(--set-text)" : "font-medium text-(--set-muted)"}`}>{entry.label}</span>
         {entry.summary && (
@@ -49,7 +50,9 @@ function Entry({ entry, active, machine, integration }: { entry: NavEntry; activ
                 aria-current={machine === m.id ? "page" : undefined}
                 className={`flex items-baseline justify-between gap-2 rounded-md px-2.5 py-1 text-xs ${machine === m.id ? "bg-(--set-raised) text-(--set-text)" : "text-(--set-muted) hover:bg-(--set-raised)"}`}
               >
-                <span className="min-w-0 truncate">{m.name}</span>
+                <span title={m.name} className="min-w-0 truncate">
+                  {m.name}
+                </span>
                 {m.chip && <span className={`shrink-0 rounded-full border px-1.5 text-[10px] leading-[14px] ${chipTone[m.chip]}`}>{m.chip}</span>}
               </Link>
             </li>
@@ -102,9 +105,10 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
   const props: PageProps = { state, machines, here, notify };
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
+    nav.current?.querySelector("[data-open]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     const open = nav.current?.querySelectorAll('[aria-current="page"]');
     open?.[open.length - 1]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [category, machine]);
+  }, [category, machine, integration]);
 
   return (
     <div className="flex h-full flex-col bg-(--set-bg) min-[720px]:flex-row">

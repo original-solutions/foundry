@@ -78,6 +78,24 @@ const listed = (name: string) => {
   return found ? within(found).getAllByRole("listitem").map((r) => /[a-z]+@x\.dev/.exec(r.textContent ?? "")?.[0]) : [];
 };
 
+describe("SettingsAccounts on a phone", () => {
+  it("fits a phone's width: the page's margins close, the defaults' pickers and the Claude note wrap under their words, and rows wrap rather than run off the side", async () => {
+    await page([account("mac", "a@x.io")]);
+    const classes = (el: Element) => el.className.split(" ");
+    expect(classes(screen.getByTestId("settings-main"))).toEqual(expect.arrayContaining(["max-md:px-4", "max-md:py-5"]));
+    const provider = screen.getByRole("button", { name: /^Provider/ });
+    const row = provider.closest("div.border-b")!;
+    expect(classes(row)).toEqual(expect.arrayContaining(["max-md:h-auto", "max-md:flex-wrap"]));
+    expect(classes(provider.parentElement!)).toContain("max-md:w-auto");
+    const note = screen.getByText(/Each account is its own Claude Code home/);
+    expect(classes(note)).toEqual(expect.arrayContaining(["max-md:w-full", "max-md:text-left"]));
+    const head = note.closest("div.border-b")!;
+    expect(classes(head)).toEqual(expect.arrayContaining(["max-md:h-auto!", "max-md:flex-wrap"]));
+    expect(classes(note.parentElement!)).toContain("max-md:flex-wrap");
+    expect(classes(rows()[0])).toContain("max-md:flex-wrap");
+  });
+});
+
 describe("SettingsAccounts ordering and grouping", () => {
   it("lists the identities in the shared order, numbered from 1, with any identity missing from the order after them", async () => {
     await page([account("w4", "late@x.dev"), account("w4", "b@x.dev"), account("w5", "a@x.dev")], { shared: order("b@x.dev", "a@x.dev") });
@@ -842,6 +860,39 @@ describe("SettingsAccounts add account", () => {
     expect(radio("name-w5").hasAttribute("disabled")).toBe(false);
     expect(radio("name-vps").hasAttribute("disabled")).toBe(true);
     expect(within(modal()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toEqual([]);
+  });
+
+  it("chooses the fleet's only online machine, and says why Open sign-in terminal waits while none is chosen", async () => {
+    daemon();
+    const client = new QueryClient();
+    const { unmount } = render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{}} onClose={() => {}} machines={[machine("w4"), machine("vps", "offline")]} here="w4" /></QueryClientProvider>));
+    expect(radio("name-w4").getAttribute("aria-checked")).toBe("true");
+    expect(openTerminal().hasAttribute("disabled")).toBe(false);
+    unmount();
+    render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{}} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
+    expect(within(modal()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toEqual([]);
+    expect(openTerminal().getAttribute("title")).toBe("Pick a machine to sign in on");
+  });
+
+  it("keeps its footer inside the dialog, as wide as the dialog less its side padding", async () => {
+    daemon();
+    await shown();
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    const footer = openTerminal().parentElement!;
+    expect(footer.className.split(" ")).toContain("w-[calc(100%-40px)]");
+    expect(footer.className.split(" ")).not.toContain("w-full");
+  });
+
+  it.each(["Cancel", "Escape"])("gives focus back to Add Claude account on %s", async (how) => {
+    daemon();
+    await shown();
+    const add = screen.getByRole("button", { name: "Add Claude account" });
+    add.focus();
+    fireEvent.click(add);
+    if (how === "Cancel") fireEvent.click(within(modal()).getByRole("button", { name: "Cancel" }));
+    else fireEvent.keyDown(document.activeElement ?? modal(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("add-claude-account-modal")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(add));
   });
 
   it("can be opened by itself with a machine chosen", async () => {

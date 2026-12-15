@@ -3,6 +3,7 @@ import { Dialog } from "radix-ui";
 import { useState, type ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
+import { useReturnFocus } from "./Modal";
 import { planName, signInOutcome, startSignIn, type SignInOutcome, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { TerminalPane } from "./TerminalPane";
@@ -32,7 +33,7 @@ function Head() {
 }
 
 function Footer({ children }: { children: ReactNode }) {
-  return <div className="mt-[-0.5px] box-content flex h-[53.5px] w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">{children}</div>;
+  return <div className="mt-[-0.5px] box-content flex h-[53.5px] w-[calc(100%-40px)] shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">{children}</div>;
 }
 
 function Done() {
@@ -76,13 +77,16 @@ function MachineRow({ machine, checked, held, last, onPick }: { machine: Machine
 function Pick({ open, machines, onStarted }: { open: AddAccountOpen; machines: MachineView[]; onStarted: (machine: string, started: SignInStarted) => void }) {
   const held = new Set(open.held ?? []);
   const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && machines.some((m) => m.id === id && m.status === "online");
-  const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : undefined));
+  const online = machines.filter((m) => m.status === "online");
+  const only = held.size === 0 && online.length === 1 ? online[0].id : undefined;
+  const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : only));
+  const focus = useReturnFocus();
   const start = useMutation({
     mutationFn: (machine: string) => startSignIn(machine),
     onSuccess: (started, machine) => onStarted(machine, started),
   });
   return (
-    <Dialog.Content data-testid="add-claude-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`}>
+    <Dialog.Content data-testid="add-claude-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} {...focus}>
       <Head />
       <div className="flex w-full shrink-0 flex-col items-start gap-4 px-5 pt-2.5 pb-5">
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">
@@ -101,7 +105,7 @@ function Pick({ open, machines, onStarted }: { open: AddAccountOpen; machines: M
       </div>
       <Footer>
         <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
-        <button type="button" disabled={!choosable(selected) || start.isPending} onClick={() => selected !== undefined && choosable(selected) && start.mutate(selected)} className={accentButton}>
+        <button type="button" disabled={!choosable(selected) || start.isPending} title={choosable(selected) ? undefined : "Pick a machine to sign in on"} onClick={() => selected !== undefined && choosable(selected) && start.mutate(selected)} className={accentButton}>
           Open sign-in terminal
         </button>
       </Footer>
@@ -116,8 +120,9 @@ interface Running {
 }
 
 function Result({ testId, ok, children }: { testId: string; ok: boolean; children: ReactNode }) {
+  const focus = useReturnFocus();
   return (
-    <Dialog.Content data-testid={testId} aria-describedby={undefined} className={`${card} w-[420px]`}>
+    <Dialog.Content data-testid={testId} aria-describedby={undefined} className={`${card} w-[420px]`} {...focus}>
       <Head />
       <div className="flex w-full shrink-0 items-start gap-2.5 px-5 pt-3 pb-5">
         {ok ? <CheckCircleIcon className="text-(--set-ok)" /> : <AlertCircleIcon className="text-(--set-err)" />}
@@ -160,6 +165,7 @@ function failedAfter(state: { status: string; error: Error | null; errorUpdatedA
 function Signing({ running, name, here }: { running: Running; name: string; here?: string }) {
   const [endedAt, setEndedAt] = useState<number>();
   const ended = endedAt !== undefined;
+  const focus = useReturnFocus();
   const outcome = useQuery({
     queryKey: ["sign-in", running.machine, running.sign_in],
     queryFn: () => signInOutcome(running.machine, running.sign_in),
@@ -184,6 +190,7 @@ function Signing({ running, name, here }: { running: Running; name: string; here
       onEscapeKeyDown={(event) => event.preventDefault()}
       onInteractOutside={(event) => event.preventDefault()}
       className={`${card} w-[720px]`}
+      {...focus}
     >
       <Head />
       <div className="flex w-full shrink-0 flex-col items-start gap-3 px-5 pt-2.5 pb-5">

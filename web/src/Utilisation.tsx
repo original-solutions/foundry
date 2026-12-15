@@ -149,7 +149,7 @@ export function Utilisation({ machines }: { machines: { id: string; name: string
           </div>
           {machines.map((m, i) => (
             <div key={m.id} role="row" aria-label={m.name} className={ROW}>
-              <span role="rowheader" className={`${NAME} truncate font-semibold text-neutral-100`}>
+              <span role="rowheader" title={m.name} className={`${NAME} truncate font-semibold text-neutral-100`}>
                 {m.name}
               </span>
               {results[i].isPending ? <Message>Loading…</Message> : <MachineRow usage={latest[i]} error={results[i].error} chart={chart} atHover={atHover} />}
@@ -242,14 +242,18 @@ function Axis({ span, days, zone }: { span: { from: number; to: number }; days: 
   const marks = ticks(span.from, span.to, days, zone);
   const labels = marks.map((t) => t.label).join("\n");
   const [crowded, setCrowded] = useState(false);
+  const [cramped, setCramped] = useState(false);
+  const [bare, setBare] = useState(false);
   useLayoutEffect(() => {
     const sizes = [...(cell.current?.children ?? [])].map((t) => t.getBoundingClientRect().width);
     setCrowded(width !== undefined && !apart(width, sizes));
+    setCramped(width !== undefined && sizes.length === 5 && !apart(width, [sizes[0], sizes[2], sizes[4]]));
+    setBare(width !== undefined && sizes.length === 5 && !apart(width, [sizes[0], sizes[4]]));
   }, [width, labels]);
   return (
     <span ref={cell} role="cell" data-axis className="relative h-4">
       {marks.map((t) => (
-        <span key={t.x} className={`absolute whitespace-nowrap ${t.x === 0 ? "" : t.x === 100 ? "-translate-x-full" : "-translate-x-1/2"} ${t.x === 25 || t.x === 75 ? `hidden lg:inline ${crowded ? "invisible" : ""}` : ""}`} style={{ left: `${t.x}%` }}>
+        <span key={t.x} className={`absolute whitespace-nowrap ${t.x === 0 ? "" : t.x === 100 ? "-translate-x-full" : "-translate-x-1/2"} ${t.x === 25 || t.x === 75 ? `hidden lg:inline ${crowded ? "invisible" : ""}` : (t.x === 50 && cramped) || (t.x === 0 && bare) ? "invisible" : ""}`} style={{ left: `${t.x}%` }}>
           {t.label}
         </span>
       ))}

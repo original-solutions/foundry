@@ -1604,6 +1604,13 @@ describe("flow board on a phone", () => {
       for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).not.toContain("max-md:hidden");
     });
 
+    it("makes room for those three on a phone's terminal page by dropping Foundry, which leads where Flow does, and closing the gaps", async () => {
+      await showBar("/terminals/t1");
+      expect(screen.getByRole("link", { name: "Foundry" }).className.split(" ")).toContain("max-md:hidden");
+      expect(screen.getByRole("navigation", { name: "Foundry" }).className.split(" ")).toContain("max-md:gap-4");
+      expect(screen.getByRole("banner").className.split(" ")).toContain("max-md:gap-2");
+    });
+
     it("hides Flow, Machines and Settings below md, and keeps Foundry", async () => {
       await showBar();
       for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).toContain("max-md:hidden");
