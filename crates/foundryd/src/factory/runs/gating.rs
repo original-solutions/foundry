@@ -337,6 +337,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -368,6 +369,7 @@ use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
 use crate::factory::worker::{CreateWorkspace, FileRead, Target, WorkerError};
+use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -3293,24 +3295,75 @@ impl Gate<'_, '_> {
     ) -> Result<Result<WorkspaceId, GateStep>, RunError> {
         match self.ctx.create(target, request) {
             Ok(id) => Ok(Ok(id)),
-            Err(RunError::Worker(error)) => {
-                let reason = gate::could_not_run(Some(&error), Duration::ZERO, None)
-                    .unwrap_or_else(|| error.to_string());
-                let (_, log) = self.fresh()?;
-                // A refusal made nothing (P1 answers a workspace it made with its id):
-                // nothing waits to be found, so the gate is left at once.
-                let refused = matches!(error, WorkerError::Failed(_));
-                self.could_not_run_left(
-                    &log,
-                    req.attempt,
-                    req.k,
-                    &reason,
-                    refused.then_some(LEFT_CREATE_REFUSED),
-                )
-                .map(Err)
-            }
+            Err(RunError::Worker(error)) => self.create_refused(req, &error).map(Err),
             Err(error) => Err(error),
         }
+    }
+
+    fn create_refused(&self, req: &Req, error: &WorkerError) -> Result<GateStep, RunError> {
+        let reason = gate::could_not_run(Some(error), Duration::ZERO, None)
+            .unwrap_or_else(|| error.to_string());
+        let (_, log) = self.fresh()?;
+        // A refusal made nothing (P1 answers a workspace it made with its id):
+        // nothing waits to be found, so the gate is left at once.
+        let refused = matches!(error, WorkerError::Failed(_));
+        self.could_not_run_left(
+            &log,
+            req.attempt,
+            req.k,
+            &reason,
+            refused.then_some(LEFT_CREATE_REFUSED),
+        )
+    }
+
+    fn session_workspace(
+        &self,
+        req: &Req,
+        target: Target,
+    ) -> Result<Result<WorkspaceId, WorkerError>, RunError> {
+        let ctx = self.ctx;
+        let name = gate::name(self.run, req.k);
+        let found = ctx
+            .view
+            .workspace_named(ctx.project.id, &name)
+            .map(|record| record.body.id);
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let request = CreateWorkspace {
+                    project: ctx.project.id,
+                    name,
+                    checkout: Checkout::Commit {
+                        sha: req.sha.clone(),
+                    },
+                    setup: Setup::None,
+                    tag: FactoryTag {
+                        project: ctx.project.id,
+                        run: self.run.to_string(),
+                    },
+                    turn_mode: Default::default(),
+                    login: ctx
+                        .view
+                        .protocol(target)
+                        .is_some_and(|speaks| speaks >= CREATE_LOGIN_SINCE)
+                        .then(|| ctx.project.login.clone()),
+                };
+                match ctx.create(target, request) {
+                    Ok(id) => id,
+                    Err(RunError::Worker(error)) => return Ok(Err(error)),
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        self.write(
+            &Step::GateCreated {
+                k: req.k,
+                workspace: id.0.to_string(),
+            },
+            "gate-created",
+            Some(req.attempt),
+        )?;
+        Ok(Ok(id))
     }
 
     fn created(&self, req: &Req, id: WorkspaceId) -> Result<(), RunError> {
