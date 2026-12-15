@@ -4629,6 +4629,83 @@ mod tests {
             clock_to(&cell, t + 31 * MINUTE);
             assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
         }
+
+        #[test]
+        fn a_new_session_launched_mid_streak_starts_without_it() {
+            let (mut rig, run) = built();
+            assert_eq!(fail(&mut rig, &run, 1), BuildStep::Running);
+            assert_eq!(fail(&mut rig, &run, 2), BuildStep::Running);
+            assert_eq!(sends(&rig), vec![retry_sent(1)]);
+            rig.write(&run, launch(Some(BRANCH), None, Some("main")));
+            end_turn(&mut rig, 2, WORKING_MESSAGE);
+            assert_eq!(pass(&rig, &run), BuildStep::Reminded);
+            assert_eq!(sends(&rig), vec![retry_sent(1), reminder_sent(2)]);
+            assert_eq!(fail(&mut rig, &run, 3), BuildStep::Running);
+            assert_eq!(
+                sends(&rig),
+                vec![retry_sent(1), reminder_sent(2), retry_sent(3)]
+            );
+            assert_eq!(
+                retry_steps(&rig, &run),
+                [
+                    "server-error-retry 1 of 12 turn 1",
+                    "server-error-retry 2 of 12 turn 2",
+                    "server-error-retry 1 of 12 turn 3"
+                ]
+            );
+            went_on(&rig, &run);
+        }
+
+        #[test]
+        fn a_wait_ends_when_a_new_session_launches() {
+            let (mut rig, run, cell) = timed_built();
+            rig.config.limits.minutes = 30;
+            clock_to(&cell, 0);
+            assert_eq!(fail(&mut rig, &run, 1), BuildStep::Running);
+            assert_eq!(fail(&mut rig, &run, 2), BuildStep::Running);
+            assert_eq!(sends(&rig), vec![retry_sent(1)]);
+            rig.write(&run, launch(Some(BRANCH), None, Some("main")));
+            clock_to(&cell, 30 * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, 31 * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+
+        #[test]
+        fn a_retry_to_a_session_that_is_gone_goes_stuck_as_gone() {
+            let (mut rig, run) = built();
+            show(&mut rig, SessionState::Idle, 1, 1);
+            rig.worker.on_turn(Ok(failed_turn()));
+            rig.worker.on_send(Err(SendRefused::NoSuchSession));
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert_stuck(&rig, &run, &step, "session-gone", SESSION_GONE, None, None);
+            assert!(!holding(&rig, &run));
+        }
+
+        #[test]
+        fn a_retry_the_worker_refuses_goes_stuck_with_the_refusal_in_its_detail() {
+            for refused in [SendRefused::SecretsUnreadable, SendRefused::BodyWithoutPath] {
+                let (mut rig, run) = built();
+                show(&mut rig, SessionState::Idle, 1, 1);
+                rig.worker.on_turn(Ok(failed_turn()));
+                rig.worker.on_turn(Ok(failed_turn()));
+                let error = refused.to_string();
+                rig.worker.on_send(Err(refused));
+                let step = advance(&rig.ctx(), &run).unwrap();
+                let reason = messages::output_reason(messages::MODEL_REQUEST_FAILED, CUT);
+                let detail = format!("{reason}; Foundry refused the retry: {error}");
+                assert_stuck(
+                    &rig,
+                    &run,
+                    &step,
+                    "session-api-error",
+                    &reason,
+                    Some(&detail),
+                    Some(CUT),
+                );
+                assert!(!holding(&rig, &run), "{error}");
+            }
+        }
     }
 
     // ----- the runner's `timeLimit` -----
