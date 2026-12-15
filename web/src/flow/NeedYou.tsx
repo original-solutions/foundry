@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { SessionState } from "../api";
@@ -115,9 +115,10 @@ export const look = (primary: boolean) => `${BUTTON} ${primary ? "bg-(--flow-acc
 
 const fleetWorkspace = (card: Placed): FlowWorkspace | undefined => card.workspaces.find((w) => w.machine?.workspaces.some((x) => x.id === w.workspace.id) === true);
 
-function useSettle(run: (item: AttentionItem) => Promise<void>) {
+function useSettle(mutationKey: string[], run: (item: AttentionItem) => Promise<void>) {
   const client = useQueryClient();
   return useMutation({
+    mutationKey,
     mutationFn: run,
     onSettled: async () => {
       await Promise.all([client.invalidateQueries({ queryKey: flowAttentionKey }), client.invalidateQueries({ queryKey: ["attention"], exact: true })]);
@@ -187,11 +188,14 @@ function GoesLink({ goes, machine, className, primary }: { goes: Goes; machine: 
 
 export function NeedActions({ card }: { card: Placed }) {
   const { openChanges } = useShell();
-  const settling = useSettle(settle);
-  const retrying = useSettle((item) => retryItem(item.id));
-  const busy = settling.isPending || retrying.isPending;
+  const mutationKey = ["flow-need", card.key];
+  const settling = useSettle(mutationKey, settle);
+  const retrying = useSettle(mutationKey, (item) => retryItem(item.id));
+  const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
+  const last = states.at(-1);
+  const busy = states.some((s) => s.status === "pending");
   const acts = cardActs(card);
-  const failed = retrying.error ?? settling.error;
+  const failed = last?.status === "error" ? last.error : null;
   if (acts.length === 0) return null;
   return (
     <div className="flex flex-col gap-1 pt-1">
