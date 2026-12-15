@@ -15,7 +15,7 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 
 Both are 1440 × 1420. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
-Three more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
+Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
 |------|-------------------|----------------------------|---------------|
@@ -298,7 +298,7 @@ The board can be narrowed to one project, one machine, or both. The filter adds 
 10. **Palette**. `useCommands` adds, in group `Do`, one command `Filter Flow: <project name>` per project in Settings order and one `Filter Flow: <machine name>` per machine in the Slots strip's order. Running one sets that half and navigates to `/`. Running the one that is already chosen turns that half off. While either half is on there is also `Clear Flow filter`, which turns both off. The command for the chosen project or machine shows the hint `On`.
 11. **A card opened from the palette**. A `card` search param naming a card the filter hides turns both halves off and then selects that card.
 
-There is no always-visible filter control. With the filter off, the desktop board looks as it did before the filter, so `## Pixel test` is unchanged.
+There is no always-visible filter control yet. This section, with its opening rule that the filter adds nothing to the page while it is off, describes the board until #1474 builds the control that the filter frames in `## Targets` draw. Until then, with the filter off, the desktop board looks as it did before the filter, so `## Pixel test` is unchanged.
 
 ## Daemon changes
 
