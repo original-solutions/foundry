@@ -55,9 +55,9 @@ export function CopyLink({ url, what }: { url: string; what: string }) {
       aria-label={name}
       title={name}
       onClick={(event) => void copy(event)}
-      className="-my-1 hidden shrink-0 cursor-pointer items-center justify-center rounded p-1 text-(--flow-muted) group-hover/card:inline-flex group-hover/head:inline-flex group-focus-within/head:inline-flex hover:text-(--flow-text) max-md:pointer-coarse:-my-[14px] max-md:pointer-coarse:inline-flex max-md:pointer-coarse:size-10 max-md:pointer-coarse:p-0"
+      className="-my-1 hidden shrink-0 cursor-pointer items-center justify-center rounded p-1 text-(--flow-muted) group-hover/card:inline-flex group-hover/head:inline-flex group-focus-within/head:inline-flex hover:text-(--flow-text) pointer-coarse:-my-[14px] pointer-coarse:inline-flex pointer-coarse:size-10 pointer-coarse:p-0"
     >
-      <svg viewBox="0 0 16 16" className={`size-3 max-md:pointer-coarse:size-3.5${tone}`} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg viewBox="0 0 16 16" className={`size-3 pointer-coarse:size-3.5${tone}`} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         {said === "copied" ? (
           <path d="M3 8.5l3.25 3.25L13 5" />
         ) : (
