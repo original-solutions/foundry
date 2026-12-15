@@ -6845,18 +6845,108 @@ mod gateway_url_source {
     }
 
     #[test]
-    fn an_unreadable_stored_url_refuses_without_its_path() {
-        let missing = stored_gateway(None, Some(&UrlBroken)).unwrap_err();
-        assert_eq!(
-            missing.said,
-            "sessions cannot start: the secret gateway-url could not be read; see the daemon log"
-        );
-        assert!(!missing.said.contains("/data/secrets.json"));
+    fn an_unreadable_stored_url_with_no_install_url_is_no_gateway_and_is_logged() {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        assert!(stored_gateway(None, Some(&UrlBroken)).unwrap().is_none());
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            missing.log.contains("/data/secrets.json"),
-            "{}",
-            missing.log
+            warnings[0].contains("the secret gateway-url cannot be read")
+                && warnings[0].contains("/data/secrets.json"),
+            "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn an_unreadable_store_leaves_the_install_url_in_use() {
+        let gateway = stored_gateway(Some(INSTALL.into()), Some(&UrlBroken))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (gateway.base_url.as_str(), gateway.key.as_str()),
+            (INSTALL, KEY)
+        );
+    }
+
+    struct UrlFails(Arc<dyn Secrets>);
+
+    impl Secrets for UrlFails {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            if name == GATEWAY_URL {
+                return Err(SecretsError::Unreadable {
+                    path: PathBuf::from("/data/secrets.json"),
+                });
+            }
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.0.set(name, value)
+        }
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.0.update(name, edit)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_with_an_unreadable_store_and_no_install_url_runs_on_its_own_login() {
+        let mut f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- print_env: ANTHROPIC_BASE_URL
+- print_env: ANTHROPIC_AUTH_TOKEN
+- wait_input
+",
+        )
+        .await;
+        let asked = super::optional_gateway::own_login(
+            &mut f,
+            None,
+            "printf '{\"loggedIn\": true}'; exit 0",
+        );
+        f.sessions = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            f.sessions.inner.config.clone(),
+        )
+        .with_secrets(Arc::new(UrlFails(f.secrets.clone())));
+
+        let id = f.start().await;
+        let terminal = f.record(id).unwrap().body.terminal;
+        let (snapshot, mut output) = f.terminals.attach(terminal).await.unwrap();
+        let seen = read_until(&snapshot.bytes, &mut output, |seen| {
+            seen.contains("ANTHROPIC_AUTH_TOKEN")
+        })
+        .await;
+        assert!(seen.contains("ANTHROPIC_BASE_URL unset"), "{seen}");
+        assert!(asked.exists(), "auth status was not asked");
+    }
+
+    #[tokio::test]
+    async fn the_store_given_to_sessions_decides_the_login_round() {
+        let mut f = Fixture::new("- wait_input\n").await;
+        let asked = super::optional_gateway::own_login(
+            &mut f,
+            None,
+            "printf '{\"loggedIn\": false}'; exit 0",
+        );
+        let login = f.sessions.login();
+        let count = || {
+            std::fs::read_to_string(&asked)
+                .map(|text| text.lines().count())
+                .unwrap_or(0)
+        };
+
+        login.round().await;
+        assert!(login.logged_out().is_some());
+        assert_eq!(count(), 1);
+
+        f.secrets.set(GATEWAY_URL, STORED).unwrap();
+        login.round().await;
+        assert_eq!(login.logged_out(), None);
+        assert_eq!(count(), 1, "auth status was asked with a stored URL");
     }
 
     #[tokio::test]

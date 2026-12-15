@@ -229,22 +229,23 @@ pub(crate) fn stored_gateway(
     url: Option<String>,
     secrets: Option<&dyn Secrets>,
 ) -> Result<Option<Gateway>, Missing> {
-    let url = match url_from(url, secrets) {
-        Ok(Some((url, _))) => url,
-        Ok(None) => return Ok(None),
-        Err(error) => {
-            return Err(Missing {
-                said: format!(
-                    "sessions cannot start: the secret {GATEWAY_URL} could not be read; see the daemon log"
-                ),
-                log: format!(
-                    "sessions cannot start: the secret {GATEWAY_URL} cannot be read: {error}"
-                ),
-            });
-        }
+    let Some((url, _)) = url_or_none(url, secrets) else {
+        return Ok(None);
     };
     let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
     gateway(Some(url), key)
+}
+
+pub(crate) fn url_or_none(
+    install: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Option<(String, GatewayUrlSource)> {
+    url_from(install, secrets).unwrap_or_else(|error| {
+        tracing::warn!(
+            "the secret {GATEWAY_URL} cannot be read, so no gateway URL is used: {error}"
+        );
+        None
+    })
 }
 
 pub(crate) fn url_from(
@@ -1364,9 +1365,9 @@ impl Inner {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }
 
-    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL` and no stored URL, else the
-    /// URL and key held now, so either stored since the daemon started counts. A missing key, or
-    /// a store that cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
+    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL` and no stored URL readable,
+    /// else the URL and key held now, so either stored since the daemon started counts. A key
+    /// missing or unreadable under a URL is [`SessionError::Refused`] with the text [`gateway`] says.
     async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
         let install = self.config.gateway_url.clone();
         let secrets = self.secrets.get().cloned();

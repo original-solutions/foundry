@@ -1035,8 +1035,8 @@ impl Login {
             return true;
         };
         matches!(
-            tokio::task::spawn_blocking(move || super::url_from(None, Some(&*secrets))).await,
-            Ok(Ok(None))
+            tokio::task::spawn_blocking(move || super::url_or_none(None, Some(&*secrets))).await,
+            Ok(None)
         )
     }
 
@@ -2935,6 +2935,62 @@ mod claude_logged_out {
             after["projects"][&third_key]["hasTrustDialogAccepted"],
             Value::Bool(true)
         );
+    }
+    mod stored_gateway_url {
+        use super::*;
+        use crate::secrets::{Edit, GATEWAY_URL, MemorySecrets, SecretsError};
+
+        const STORED: &str = "http://stored.test/gateway";
+
+        struct UrlFails;
+
+        impl Secrets for UrlFails {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                assert_eq!(name, GATEWAY_URL);
+                Err(SecretsError::Unreadable {
+                    path: PathBuf::from("/data/secrets.json"),
+                })
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+                unreachable!()
+            }
+            fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
+                unreachable!()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_stored_url_stops_the_check_and_a_cleared_one_brings_it_back() {
+            let fake = Fake::new(LOGGED_OUT);
+            let login = fake.login(None);
+            let secrets = Arc::new(MemorySecrets::default());
+            login.set_secrets(secrets.clone());
+
+            login.round().await;
+            assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+            assert_eq!(fake.asked(), 1);
+
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            login.round().await;
+            assert_eq!(fake.asked(), 1, "auth status was asked with a stored URL");
+            assert_eq!(login.logged_out(), None);
+
+            secrets.set(GATEWAY_URL, "").unwrap();
+            login.round().await;
+            assert_eq!(fake.asked(), 2, "auth status was not asked once cleared");
+            assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+        }
+
+        #[tokio::test]
+        async fn a_store_that_cannot_be_read_leaves_the_check_on_its_own_login() {
+            let fake = Fake::new(LOGGED_OUT);
+            let login = fake.login(None);
+            login.set_secrets(Arc::new(UrlFails));
+
+            login.round().await;
+            assert_eq!(fake.asked(), 1);
+            assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+        }
     }
 }
 
