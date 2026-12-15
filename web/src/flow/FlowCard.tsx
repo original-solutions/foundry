@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import { type LiveRun, mergeRun, type Project, type SessionState, type TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
@@ -11,7 +11,7 @@ import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
-import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
@@ -252,10 +252,17 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   );
 }
 
-function MergeActions({ card }: { card: Placed }) {
+export function MergeActions({ card }: { card: Placed }) {
   const [asking, setAsking] = useState(false);
-  const merge = useMutation({ mutationFn: mergeRun });
+  const client = useQueryClient();
   const live = liveOf(card);
+  const mutationKey = ["flow-merge", live?.run ?? card.key];
+  const merge = useMutation({ mutationKey, mutationFn: mergeRun });
+  useForgetRefused(mutationKey);
+  const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
+  const last = states.at(-1);
+  const merged = states.some((s) => s.status === "success");
+  const failed = last?.status === "error" ? last.error : null;
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
   if (card.kind !== "run" || card.column !== "merge" || !live || !inReview(live) || !url || pr === undefined) return null;
@@ -269,23 +276,25 @@ function MergeActions({ card }: { card: Placed }) {
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
         <button
           type="button"
-          disabled={merge.isPending || merge.isSuccess}
+          disabled={merged || last?.status === "pending"}
           onClick={() => {
+            const cache = client.getMutationCache();
+            for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
             merge.reset();
             setAsking(true);
           }}
           className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
         >
           <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
-          {merge.isSuccess ? "Merged" : "Merge"}
+          {merged ? "Merged" : "Merge"}
         </button>
         <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
           Open PR
         </a>
       </div>
-      {merge.isError && (
+      {failed && (
         <p role="alert" className={`text-xs ${TONE.err}`}>
-          {merge.error.message}
+          {failed.message}
         </p>
       )}
       <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title}>
