@@ -3,7 +3,7 @@ import { prNumber } from "./factory";
 import { branchOf, rows, settledUntil, type MachineView, type WorkspaceView } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
 import type { Glyph } from "./labels";
-import type { Project } from "./api";
+import type { FoundIssue, FoundState, Project } from "./api";
 import { agoText } from "./trail";
 
 export interface Command {
@@ -24,7 +24,8 @@ export type Destination =
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
-  | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] };
+  | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
+  | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string };
 
 export interface FlowCards {
   cards: FlowCard[];
@@ -103,12 +104,37 @@ function matches(d: Destination, word: string): boolean {
   return d.words.toLowerCase().includes(word);
 }
 
-export function search(all: Destination[], query: string): Destination[] {
+const KIND: Record<FoundIssue["kind"], string> = { issue: "Issue", pull_request: "Pull request" };
+const STATE: Record<FoundState, string> = { open: "Open", closed: "Closed", merged: "Merged" };
+
+export function foundRows(items: FoundIssue[], projects: Project[]): Destination[] {
+  return items.map((item) => {
+    const project = projects.find((p) => p.id === item.project)?.name ?? item.project;
+    const state = item.kind === "pull_request" && item.state === "open" && item.draft ? "Draft" : STATE[item.state];
+    return { kind: "found", key: `found:${item.project}#${item.number}`, item, title: `#${item.number} ${item.title}`, subtitle: `${project} · ${KIND[item.kind]} · ${state}`, machine: "", words: "" };
+  });
+}
+
+export interface Narrow {
+  found?: Destination[];
+  project?: string;
+  state?: FoundState;
+}
+
+function kept(d: Destination, project?: string, state?: FoundState): boolean {
+  if (d.kind !== "card") return true;
+  return (project === undefined || d.card.project === project) && (state === undefined || state === "open");
+}
+
+export function search(all: Destination[], query: string, { found = [], project, state }: Narrow = {}): Destination[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return all.filter((d) => d.kind !== "card");
-  const found = all.filter((d) => words.every((word) => matches(d, word)));
-  const first = words.some((word) => NUMBER.test(word)) ? ["card", "command"] : ["command"];
-  return [...first.flatMap((kind) => found.filter((d) => d.kind === kind)), ...found.filter((d) => !first.includes(d.kind))];
+  const local = all.filter((d) => kept(d, project, state) && words.every((word) => matches(d, word)));
+  const shown = local.flatMap((d) => (d.kind === "card" ? d.numbers.map((n) => `${d.card.project}#${n}`) : []));
+  const github = found.filter((d) => d.kind !== "found" || !shown.includes(`${d.item.project}#${d.item.number}`));
+  const of = (kind: Destination["kind"]) => local.filter((d) => d.kind === kind);
+  if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...github, ...of("command"), ...local.filter((d) => d.kind !== "card" && d.kind !== "command")];
+  return [...of("command"), ...local.filter((d) => d.kind !== "command"), ...github];
 }
 
 export function newWorkspace(query: string): Destination[] {

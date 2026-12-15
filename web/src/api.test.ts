@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -381,5 +381,27 @@ describe("the skill types", () => {
     const id: SkillId = "k1";
     const skill: Skill = { id, name: "review", description: "d", digest: "0".repeat(64), size: 1, files: 1 };
     expect(skill.id).toBe("k1");
+  });
+});
+
+describe("searchIssues", () => {
+  it("posts the query, and a project and a state only when given, and gives back the items and the skipped projects", async () => {
+    const answer = { items: [{ project: "p1", number: 1485, title: "merged one", url: "https://github.com/o/r/pull/1485", kind: "pull_request", state: "merged" }], skipped: [{ project: "p2", reason: "no GitHub login" }] };
+    const fetched = vi.fn(async () => json(200, answer));
+    vi.stubGlobal("fetch", fetched);
+
+    expect(await searchIssues({ q: "1485" })).toEqual(answer);
+    await searchIssues({ q: "palette", project: "p1", state: "closed" });
+
+    const sent = (fetched.mock.calls as unknown as [string, RequestInit][]).map(([path, init]) => [path, init.method, JSON.parse(String(init.body))]);
+    expect(sent).toEqual([
+      ["/api/issues/search", "POST", { q: "1485" }],
+      ["/api/issues/search", "POST", { q: "palette", project: "p1", state: "closed" }],
+    ]);
+  });
+
+  it("refuses with the coordinator's reason", async () => {
+    answer(json(503, { error: "this machine no longer acts as coordinator" }));
+    await expect(searchIssues({ q: "x1" })).rejects.toMatchObject({ message: "this machine no longer acts as coordinator", status: 503 });
   });
 });
