@@ -254,6 +254,10 @@ pub fn owns(events: &[RunEvent]) -> bool {
     Log::read(events).owned().is_some()
 }
 
+pub fn queued(_events: &[RunEvent], gated: Option<(u32, bool, u64)>) -> Option<(u32, bool, u64)> {
+    gated
+}
+
 pub fn end_on_stop(ctx: &RunContext<'_>, run: &RunId) -> Result<(), RunError> {
     let events = ctx.ledger.read(run)?;
     let log = Log::read(&events);

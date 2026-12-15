@@ -15923,11 +15923,22 @@ mod review_session {
                 }
 
                 fn fleet(flow: &mut Flow, turn: u64, placed: &[u32], gone: Option<Duration>) {
+                    fleet_with(flow, Some(turn), SessionState::Idle, placed, gone, 0.0);
+                }
+
+                fn fleet_with(
+                    flow: &mut Flow,
+                    turn: Option<u64>,
+                    state: SessionState,
+                    placed: &[u32],
+                    gone: Option<Duration>,
+                    load: f64,
+                ) {
                     let held = super::super::super::super::gate_session_in_ci::gate_machine();
                     let view = StoreView::builder()
                         .online(builder())
                         .sample(sample(builder(), 0))
-                        .sample(sample(machine(), 0))
+                        .sample(sample(machine(), 0).with(|s| s.load_per_core = load))
                         .held(builder(), held.clone())
                         .speaks(builder(), REVIEW_SESSION_SINCE)
                         .held(machine(), held)
@@ -15940,16 +15951,18 @@ mod review_session {
                         builder(),
                         session(),
                         workspace(),
-                        SessionState::Idle,
-                    ))
-                    .turn(SessionTurn {
-                        session: session(),
-                        workspace: workspace(),
-                        project: project_id(),
-                        turn,
-                        prompts: turn,
-                        question: false,
-                    });
+                        state,
+                    ));
+                    if let Some(turn) = turn {
+                        view = view.turn(SessionTurn {
+                            session: session(),
+                            workspace: workspace(),
+                            project: project_id(),
+                            turn,
+                            prompts: turn,
+                            question: false,
+                        });
+                    }
                     for k in placed {
                         view = view.workspace(workspace_record(
                             machine(),
@@ -16883,6 +16896,245 @@ mod review_session {
                         assert!(saved.contains("F1"), "{saved}");
                         assert!(!saved.contains("F9"), "{saved}");
                         assert!(!saved.contains("not disputed"), "{saved}");
+                    }
+                }
+
+                mod ruling_turn_queue_and_send {
+                    use super::*;
+                    use crate::factory::github::NoPoster;
+                    use crate::factory::placing::Slots;
+                    use crate::factory::runs::gating::tests::a_failure_owed_to_a_session_that_has_ended as ended;
+                    use crate::factory::runs::resume::{self, ResumeStep};
+
+                    const STANDS: &str = "ruling F1 stands: the case is not covered";
+
+                    fn rule_with(flow: &Flow, ruled: &Ruling, gates_free: u32) -> GateStep {
+                        ruling::advance(
+                            &flow.rig.ctx(),
+                            &flow.run,
+                            &shared(),
+                            &mut Slots {
+                                runs_free: 1,
+                                gates_free,
+                            },
+                            &Alone,
+                            ruled,
+                        )
+                        .unwrap()
+                    }
+
+                    fn stopped(flow: &mut Flow) -> Ruling {
+                        sent_back(flow);
+                        let step = stops(flow, STOP);
+                        let BuildStep::Ruling(ruled @ Ruling::Ask(_)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        ruled
+                    }
+
+                    fn no_arbiter_token(flow: &mut Flow) {
+                        flow.rig.tracker =
+                            Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+                                .with_poster(Arc::new(|| {
+                                    Ok(Poster {
+                                        login: BOT.into(),
+                                        token: TOKEN.into(),
+                                    })
+                                }))
+                                .with_arbiter_poster(Arc::new(|_: &str| {
+                                    Err(NoPoster::Never("no github secret for the arbiter".into()))
+                                }));
+                    }
+
+                    #[test]
+                    fn a_ruling_in_flight_sends_back_under_the_turn_of_the_stop_not_the_views() {
+                        for turn in [Some(5), Some(1)] {
+                            let mut flow = arbitrated();
+                            placed(&mut flow);
+                            fleet_with(&mut flow, turn, SessionState::Idle, &[1], None, 0.0);
+                            flow.rig.worker.on_arbiter_read(Ok(RulingRead {
+                                state: RulingState::Done,
+                                result: Some(format!("comment {RULED}\n{STANDS}")),
+                                head: HEAD.into(),
+                                status: Vec::new(),
+                            }));
+                            assert_eq!(
+                                rule_on(&flow, &Ruling::InFlight),
+                                sent_back_at(1),
+                                "{turn:?}"
+                            );
+                            assert!(
+                                has_step(&flow.rig, &flow.run, "gate-sending 1 2"),
+                                "{turn:?}"
+                            );
+                            assert!(has_step(&flow.rig, &flow.run, "turn-read 2"), "{turn:?}");
+                            assert!(!has_step(&flow.rig, &flow.run, "turn-read 0"), "{turn:?}");
+                            assert!(!has_step(&flow.rig, &flow.run, "turn-read 5"), "{turn:?}");
+                            assert!(!has_step(&flow.rig, &flow.run, "turn-read 1"), "{turn:?}");
+                            assert!(
+                                !has_step(&flow.rig, &flow.run, "gate-sending 1 0"),
+                                "{turn:?}"
+                            );
+                        }
+                    }
+
+                    #[test]
+                    fn a_ruling_in_flight_with_no_turn_in_the_view_never_reads_turn_zero() {
+                        let mut flow = arbitrated();
+                        placed(&mut flow);
+                        fleet_with(&mut flow, None, SessionState::Idle, &[1], None, 0.0);
+                        flow.rig.worker.on_arbiter_read(Ok(RulingRead {
+                            state: RulingState::Done,
+                            result: Some(format!("comment {RULED}\n{STANDS}")),
+                            head: HEAD.into(),
+                            status: Vec::new(),
+                        }));
+                        let _ = ruling::advance(
+                            &flow.rig.ctx(),
+                            &flow.run,
+                            &shared(),
+                            &mut open_slots(),
+                            &Alone,
+                            &Ruling::InFlight,
+                        );
+                        assert!(!has_step(&flow.rig, &flow.run, "turn-read 0"));
+                        assert!(!has_step(&flow.rig, &flow.run, "gate-sending 1 0"));
+                    }
+
+                    #[test]
+                    fn a_stands_ruling_for_a_session_that_has_ended_is_owed_to_its_resume() {
+                        for state in [SessionState::Finished, SessionState::Failed] {
+                            let mut flow = arbitrated();
+                            placed(&mut flow);
+                            fleet_with(&mut flow, Some(2), state, &[1], None, 0.0);
+                            assert_eq!(
+                                ruled(&flow, STANDS),
+                                GateStep::Resuming { attempt: 1 },
+                                "{state:?}"
+                            );
+                            let events = flow.rig.ledger.read(&flow.run).unwrap();
+                            assert!(!ruling::owns(&events), "{state:?}");
+                            assert!(
+                                resume::takes_from_the_gate(&flow.rig.ctx(), &events),
+                                "{state:?}"
+                            );
+                            ended::placed(&mut flow.rig, &flow.run);
+                            assert!(
+                                matches!(
+                                    resume::advance(&flow.rig.ctx(), &flow.run).unwrap(),
+                                    ResumeStep::Started { .. }
+                                ),
+                                "{state:?}"
+                            );
+                            let firsts = ended::firsts(&flow.rig);
+                            assert_eq!(firsts.len(), 1, "{state:?}");
+                            let first = firsts[0].1.body.clone().unwrap_or_default();
+                            assert!(first.contains("The factory arbiter ruled"), "{first}");
+                            assert!(first.contains("the case is not covered"), "{first}");
+                            assert!(
+                                ended::sent_back(&flow.rig, &flow.run).contains(&(1, 0)),
+                                "{state:?}"
+                            );
+                            never_leaks(&flow);
+                        }
+                    }
+
+                    #[test]
+                    fn an_arbiter_with_no_token_could_not_rule_and_makes_nothing() {
+                        let mut flow = arbitrated();
+                        let ruled = stopped(&mut flow);
+                        no_arbiter_token(&mut flow);
+                        let creates = creates_of(&flow.rig).len();
+                        let step = rule_on(&flow, &ruled);
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert_eq!(creates_of(&flow.rig).len(), creates);
+                        assert_eq!(arbiter_calls(&flow), 0);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                    }
+
+                    #[test]
+                    fn a_ruling_with_no_gate_slot_joins_the_gate_queue_and_asks_nothing() {
+                        let mut flow = arbitrated();
+                        let ruled = stopped(&mut flow);
+                        assert_eq!(rule_with(&flow, &ruled, 0), GateStep::Queued);
+                        assert_eq!(rule_with(&flow, &ruled, 0), GateStep::Queued);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "gate-queued 1 review "), 1);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                        assert_eq!(arbiter_calls(&flow), 0);
+                        let events = flow.rig.ledger.read(&flow.run).unwrap();
+                        let queued = ruling::queued(&events, None).expect("the ruling waits");
+                        assert_eq!((queued.0, queued.1), (1, true));
+                    }
+
+                    #[test]
+                    fn a_ruling_refused_as_busy_waits_in_the_gate_queue() {
+                        let mut flow = arbitrated();
+                        let ruled = stopped(&mut flow);
+                        fleet_with(&mut flow, Some(2), SessionState::Idle, &[], None, 2.0);
+                        let GateStep::Waiting { reason } = rule_on(&flow, &ruled) else {
+                            panic!("a busy machine did not keep the ruling waiting");
+                        };
+                        assert!(
+                            reason.starts_with(
+                                "waiting for room, 1 of 1 in the gate queue; no machine can take the arbiter: "
+                            ),
+                            "{reason}"
+                        );
+                        assert_eq!(step_count(&flow.rig, &flow.run, "gate-queued 1 review "), 1);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                        fleet(&mut flow, 2, &[], None);
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "gate-queued 1 review "), 1);
+                        let events = flow.rig.ledger.read(&flow.run).unwrap();
+                        assert_eq!(ruling::queued(&events, None), None);
+                        let gated = crate::factory::runs::gating::queued(&events);
+                        assert!(gated.is_some());
+                        assert_eq!(ruling::queued(&events, gated), None);
+                    }
+
+                    #[test]
+                    fn an_arbiter_start_the_worker_refuses_could_not_rule() {
+                        let mut flow = arbitrated();
+                        let ruled = stopped(&mut flow);
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        flow.rig
+                            .worker
+                            .on_start_arbiter(Err(WorkerError::Failed("refused".into())));
+                        let step = rule_on(&flow, &ruled);
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                    }
+
+                    #[test]
+                    fn an_unanswered_create_is_made_once_more_and_the_arbiter_started_once() {
+                        let mut flow = arbitrated();
+                        let ruled = stopped(&mut flow);
+                        let name = gate::arbiter_name(&flow.run, 1);
+                        let made = |flow: &Flow| {
+                            creates_of(&flow.rig)
+                                .into_iter()
+                                .filter(|request| request.name == name)
+                                .count()
+                        };
+                        flow.rig
+                            .worker
+                            .on_create(Err(WorkerError::Unreachable("down".into())));
+                        assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                        assert_eq!(made(&flow), 1);
+                        assert_eq!(arbiter_calls(&flow), 0);
+                        fleet(&mut flow, 2, &[], None);
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(made(&flow), 2);
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        fleet(&mut flow, 2, &[1], None);
+                        flow.rig
+                            .worker
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(made(&flow), 2);
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested "), 1);
                     }
                 }
             }

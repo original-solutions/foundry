@@ -16087,6 +16087,211 @@ mod a_sent_back_run_whose_gate_session_is_still_open {
     }
 }
 
+mod a_dispute_the_arbiter_rules_on {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::gate;
+    use crate::factory::github::Poster;
+    use foundry_proto::messages::ARBITER_SINCE;
+
+    const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
+    const ARB: &str = "softfac-arbiter";
+    const STOP: &str = "F1 is wrong: the test already covers it.\n\nFACTORY-STOP: stuck";
+    const FINDING: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
+
+    fn arbiter_workspace() -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xa01))
+    }
+
+    fn write(rig: &Rig, run: &RunId, event: Event) {
+        rig.ledger
+            .write(run, &event, &Cause::new(CauseStep::Start, "test"))
+            .unwrap();
+    }
+
+    fn show(rig: &mut Rig, run: &RunId, arbiter: bool) {
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        let mut view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    review: true,
+                    ..Default::default()
+                },
+            )
+            .speaks(builder_machine(), ARBITER_SINCE)
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Idle).at(3),
+            )
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 2,
+                prompts: 2,
+                question: false,
+            });
+        if arbiter {
+            view = view.workspace(workspace_record(
+                builder_machine(),
+                arbiter_workspace(),
+                &gate::arbiter_name(run, 1),
+            ));
+        }
+        rig.view = view.build();
+    }
+
+    fn disputing(rig: &mut Rig) -> RunId {
+        rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: \"{ARB}\"\n");
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_arbiter_poster(Arc::new(|login: &str| {
+                Ok(Poster {
+                    login: login.into(),
+                    token: "ghs_arbiter0123456789abcdefghij".into(),
+                })
+            }));
+        let run = building_with_report(rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        write(
+            rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        let machine = builder_machine();
+        let gate_ws = WorkspaceId(uuid::Uuid::from_u128(0x6a7));
+        for text in [
+            "turn-read 1".to_owned(),
+            format!("gate-session-requested 1 1 {SHA} main {machine} [\"It works.\"]"),
+            format!("gate-created 1 {gate_ws}"),
+            "gate-session-started 1 00000000-0000-0000-0000-0000000006e1".to_owned(),
+            "gate-receipt-passed 1".to_owned(),
+            format!("gate-passed {SHA} 16"),
+            "gate-archived 1".to_owned(),
+            format!("review-session-requested 1 2 {SHA} {machine} {gate_ws}"),
+            "review-session-started 2".to_owned(),
+        ] {
+            write(rig, &run, Event::StepChanged { step: text });
+        }
+        write(
+            rig,
+            &run,
+            Event::GateCleanupFailed {
+                dir: gate::review_name(&run, 2),
+                error: format!(
+                    "commit: {SHA}\nexit: 10\nfinding: {FINDING}\nlast: review-gate: open round 1 score 3/5 head {SHA} open 1/0 comment {COMMENT}\n"
+                ),
+            },
+        );
+        for text in [
+            "gate-ended 2 10".to_owned(),
+            "gate-archived 2".to_owned(),
+            format!("review-saved 2 open 1 3 {SHA} 1 0 0 {COMMENT} F1"),
+            "gate-failing 1 review".to_owned(),
+            "gate-sending 1 1".to_owned(),
+            "send-intent gate-failure 1 1 50".to_owned(),
+            "send-typed gate-failure 1 1".to_owned(),
+        ] {
+            write(rig, &run, Event::StepChanged { step: text });
+        }
+        write(
+            rig,
+            &run,
+            Event::GateSentBack {
+                attempt: 1,
+                run_ordinal: 1,
+            },
+        );
+        show(rig, &run, false);
+        for _ in 0..6 {
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: STOP.into(),
+                question: None,
+                api_error: None,
+            }));
+        }
+        run
+    }
+
+    fn arbiter_starts(rig: &Rig) -> usize {
+        rig.worker
+            .inner
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::StartArbiter { .. }))
+            .count()
+    }
+
+    fn gates_held(book: &Book) -> Option<u32> {
+        book.lock().held.get(&project_id()).map(|held| held.gates)
+    }
+
+    #[test]
+    fn a_pass_on_a_disputed_stop_starts_the_arbiter_and_holds_one_gate_slot() {
+        let mut rig = Rig::new();
+        let run = disputing(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+        assert_eq!(gates_held(&rig.book), Some(1), "{report:?}");
+        let live = rig
+            .status()
+            .runs
+            .into_iter()
+            .find(|live| live.run == run)
+            .expect("the run is live");
+        assert!(live.holds_gate, "{live:?}");
+    }
+
+    #[test]
+    fn a_ruling_in_flight_keeps_its_gate_slot_on_the_next_pass_and_once_seeded() {
+        let mut rig = Rig::new();
+        let run = disputing(&mut rig);
+        rig.pass();
+        show(&mut rig, &run, true);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+        assert_eq!(gates_held(&rig.book), Some(1), "{report:?}");
+        let book = Book::default();
+        seed(&book, &rig.ledger, project_id(), REPO, LOGIN).unwrap();
+        assert_eq!(gates_held(&book), Some(1));
+    }
+
+    #[test]
+    fn a_stop_by_hand_while_the_arbiter_rules_ends_the_arbiter_session() {
+        let mut rig = Rig::new();
+        let run = disputing(&mut rig);
+        rig.pass();
+        assert_eq!(arbiter_starts(&rig), 1);
+        write(
+            &rig,
+            &run,
+            Event::StopRequested {
+                by: "operator".into(),
+            },
+        );
+        show(&mut rig, &run, true);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            rig.worker.inner.calls().contains(&Call::EndSessions {
+                workspace: arbiter_workspace()
+            }),
+            "{report:?}"
+        );
+    }
+}
+
 mod pass_routing_recovery {
     use super::following_a_building_run::building_with_report;
     use super::*;

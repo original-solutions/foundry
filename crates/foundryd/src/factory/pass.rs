@@ -3320,6 +3320,8 @@ pub(crate) mod testing {
                     let merged = state.merged.contains(&n);
                     Ok(json!({
                         "number": n,
+                        "title": format!("Issue {n}"),
+                        "body": "",
                         "isDraft": !merged,
                         "state": if merged { "MERGED" } else { "OPEN" },
                         "headRefName": head,
