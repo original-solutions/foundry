@@ -6461,4 +6461,81 @@ mod at_limit_from_its_hooks {
         .await;
         assert_eq!(held(&f, &record).at_limit, None);
     }
+
+    const WAITS: &str = "- hook: {event: SessionStart}\n- wait_input\n";
+
+    const LIMITED_WITH_AN_AGENT_AT_WORK: &str = r#"{"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"API Error: Request rejected (429)","background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}"#;
+
+    const FAILED_WITH_AN_AGENT_AT_WORK: &str = r#"{"hook_event_name":"StopFailure","error":"server_error","background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}"#;
+
+    const STOPPED_WITH_AN_AGENT_AT_WORK: &str = r#"{"hook_event_name":"Stop","last_assistant_message":"waiting on the agent","background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}"#;
+
+    const LIMITED: &str = r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#;
+
+    async fn started_on_an_account(f: &mut Fixture) -> (AccountRecord, SessionId) {
+        held_login(f, None);
+        served(f).await;
+        let record = account(f, "a@example.com", AccountStatus::Ready);
+        let id = chosen(f, StartChoice::default()).await.unwrap();
+        f.until_state(id, SessionState::Idle).await;
+        (record, id)
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_that_leaves_an_agent_at_work_still_marks_at_limit_and_only_a_stop_clears_it()
+     {
+        let mut f = Fixture::new(WAITS).await;
+        let (record, id) = started_on_an_account(&mut f).await;
+
+        assert_eq!(
+            post(f.url(id), Some(f.token(id)), LIMITED_WITH_AN_AGENT_AT_WORK).await,
+            204
+        );
+        assert_eq!(held(&f, &record).status, AccountStatus::AtLimit);
+        assert_eq!(held(&f, &record).at_limit.map(|by| by.session), Some(id));
+
+        assert_eq!(
+            post(f.url(id), Some(f.token(id)), FAILED_WITH_AN_AGENT_AT_WORK).await,
+            204
+        );
+        assert_eq!(held(&f, &record).status, AccountStatus::AtLimit);
+
+        assert_eq!(
+            post(f.url(id), Some(f.token(id)), STOPPED_WITH_AN_AGENT_AT_WORK).await,
+            204
+        );
+        assert_eq!(held(&f, &record).status, AccountStatus::Ready);
+        assert_eq!(held(&f, &record).at_limit, None);
+    }
+
+    #[tokio::test]
+    async fn an_at_limit_mark_the_store_refuses_at_first_is_written_and_answered_204() {
+        let mut f = Fixture::new(WAITS).await;
+        let (record, id) = started_on_an_account(&mut f).await;
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 2);
+
+        assert_eq!(post(f.url(id), Some(f.token(id)), LIMITED).await, 204);
+
+        assert_eq!(held(&f, &record).status, AccountStatus::AtLimit);
+    }
+
+    #[tokio::test]
+    async fn an_at_limit_mark_the_store_never_takes_is_500_before_the_hook_command_gives_up() {
+        let mut f = Fixture::new(WAITS).await;
+        let (record, id) = started_on_an_account(&mut f).await;
+        let before = held(&f, &record);
+        f.store.lock().unwrap().fail(Op::ApplyFactory, usize::MAX);
+
+        let asked = Instant::now();
+        let answer = tokio::time::timeout(WAIT, post(f.url(id), Some(f.token(id)), LIMITED)).await;
+
+        assert_eq!(answer.expect("an answer"), 500);
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 0);
+        assert_eq!(held(&f, &record), before);
+    }
 }
