@@ -1931,6 +1931,19 @@ fn sending_of(event: &RunEvent) -> Option<u32> {
     }
 }
 
+fn sent_unrecorded(events: &[RunEvent], attempt: u32, ordinal: u32) -> bool {
+    let Some(at) = events.iter().rposition(|event| {
+        step_text(event)
+            .is_some_and(|text| Step::parse(&text) == Step::GateSending { attempt, ordinal })
+    }) else {
+        return false;
+    };
+    !events[at..]
+        .iter()
+        .filter_map(sent_back_of)
+        .any(|sent| sent == attempt)
+}
+
 fn owed(events: &[RunEvent]) -> Option<(usize, u32, Owed)> {
     let interrupted = resume_interruption(events)?;
     let from = events[..interrupted]
@@ -2396,14 +2409,7 @@ impl Gate<'_, '_> {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };
             if state.is_ended() {
-                if turn.is_some_and(|turn| turn > u64::from(owed.run_ordinal)) {
-                    return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
-                }
-                return self.owed_after_a_send(
-                    owed.attempt,
-                    Some(owed.run_ordinal),
-                    Anchor::Failing,
-                );
+                return self.owed_send_to_ended(owed.attempt, owed.run_ordinal, Anchor::Failing);
             }
             if self.builder_out_of_reach(&seen, state)? {
                 return self.owed_after_a_send(owed.attempt, None, Anchor::Failing);

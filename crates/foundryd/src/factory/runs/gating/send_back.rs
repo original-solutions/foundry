@@ -1,9 +1,9 @@
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::{
     Anchor, CONFIG_DIFFERS, Gate, GateStep, Kind, Log, SESSION_ENDED, attempts, can_take_a_message,
-    gone, interrupted_since, resumed,
+    gone, interrupted_since, resumed, sent_unrecorded,
 };
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
@@ -374,6 +374,19 @@ impl Gate<'_, '_> {
         }
     }
 
+    pub(super) fn owed_send_to_ended(
+        &self,
+        attempt: u32,
+        ordinal: u32,
+        anchor: Anchor,
+    ) -> Result<GateStep, RunError> {
+        let turn = self.ctx.view.session_turn(self.session).map(|t| t.turn);
+        if turn.is_some_and(|turn| turn > u64::from(ordinal)) {
+            return self.taken_before_the_end(attempt, ordinal);
+        }
+        self.owed_after_a_send(attempt, Some(ordinal), anchor)
+    }
+
     fn mark_failing(&self, log: &Log, attempt: u32, kind: Kind) -> Result<(), RunError> {
         if log.failing.contains_key(&attempt) {
             return Ok(());
@@ -397,6 +410,11 @@ impl Gate<'_, '_> {
         }
         let state = self.ctx.view.session_state(self.session);
         if let Some(state) = state.filter(|state| state.is_ended()) {
+            if let Some(ordinal) = back.unsent_back(&self.ctx.ledger.read(self.run)?, attempt) {
+                return self
+                    .owed_send_to_ended(attempt, ordinal, back.anchor())
+                    .map(Reach::Done);
+            }
             back.mark(self, &log, attempt)?;
             return self
                 .owed_to_ended(attempt, state, back.anchor())
@@ -507,7 +525,9 @@ impl Gate<'_, '_> {
     }
 
     fn send_ruled(&self, attempt: u32, turn: u64, message: Message) -> Result<GateStep, RunError> {
-        let seen = match self.reach(attempt, Back::Ruling)? {
+        let ordinal = u32::try_from(turn).unwrap_or(u32::MAX);
+        let back = Back::Ruling(ordinal);
+        let seen = match self.reach(attempt, back)? {
             Reach::Done(step) => return Ok(step),
             Reach::Ready(ready) => ready.0,
         };
@@ -515,29 +535,35 @@ impl Gate<'_, '_> {
         if shown.is_none_or(|shown| shown < turn) {
             return Ok(GateStep::NotReady);
         }
-        let ordinal = u32::try_from(turn).unwrap_or(u32::MAX);
-        self.deliver(&seen, attempt, ordinal, message, Back::Ruling)
+        self.deliver(&seen, attempt, ordinal, message, back)
     }
 }
 
 #[derive(Clone, Copy)]
 enum Back {
     Failure(Kind),
-    Ruling,
+    Ruling(u32),
 }
 
 impl Back {
     fn anchor(self) -> Anchor {
         match self {
             Back::Failure(_) => Anchor::Failing,
-            Back::Ruling => Anchor::Ruled,
+            Back::Ruling(_) => Anchor::Ruled,
+        }
+    }
+
+    fn unsent_back(self, events: &[RunEvent], attempt: u32) -> Option<u32> {
+        match self {
+            Back::Failure(_) => None,
+            Back::Ruling(ordinal) => sent_unrecorded(events, attempt, ordinal).then_some(ordinal),
         }
     }
 
     fn mark(self, gate: &Gate<'_, '_>, log: &Log, attempt: u32) -> Result<(), RunError> {
         match self {
             Back::Failure(kind) => gate.mark_failing(log, attempt, kind),
-            Back::Ruling => Ok(()),
+            Back::Ruling(_) => Ok(()),
         }
     }
 }
