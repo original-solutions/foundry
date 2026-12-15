@@ -13,9 +13,9 @@ import { FileNotSent, sendThenStart } from "./launch";
 import { button, useReturnFocus } from "./Modal";
 
 const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
-const scrim = "fixed inset-0 z-50 bg-(--set-scrim)";
+const scrim = "absolute inset-0 z-50 bg-(--set-scrim)";
 const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
-const card = `fixed top-[max(16px,calc(50vh-262px))] left-1/2 z-50 flex w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] -translate-x-1/2 flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
+const card = `absolute top-[max(16px,calc(50vh-262px))] inset-x-0 mx-auto z-50 flex w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 const buttonText = "text-[12px] font-semibold whitespace-nowrap";
 const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
@@ -99,7 +99,7 @@ function ModelRows({ model, onPick }: { model: string; onPick: (model: string) =
         ))}
         {custom ? (
           <div className="flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[3px]">
-            <PencilIcon className="text-(--set-muted)" />
+            <PencilIcon className="text-(--set-dim)" />
             <input
               autoFocus
               aria-label="Custom model"
@@ -137,7 +137,7 @@ function ModelPicker({ model, effort, onModel, onEffort }: { model: string; effo
         {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content data-testid="model-picker-popover" side="bottom" align="start" sideOffset={5} collisionPadding={8} className={`${popover} w-[460px] max-w-[calc(100vw-16px)]`}>
+        <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[460px] max-w-[calc(100vw-16px)]`}>
           <div className="mr-[-0.5px] box-content flex h-[245px] w-[119.5px] shrink-0 flex-col items-start gap-0.5 border-r border-(--set-border) p-1.5">
             <div data-testid="provider" className="flex w-full shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 py-[7px] text-[12px] font-semibold whitespace-nowrap text-(--set-text)">
               {providerLabel("claude")}
@@ -163,7 +163,7 @@ function AccountMenu({ machine, signed, current, automatic, onPick }: { machine:
         <ChevronDownSmallIcon className="text-(--set-muted)" />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content data-testid="account-menu" side="bottom" align="start" sideOffset={5} collisionPadding={8} className={`${popover} w-[340px] max-w-[calc(100vw-16px)] flex-col gap-px p-1.5`}>
+        <Popover.Content data-page-anchored="" data-testid="account-menu" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[340px] max-w-[calc(100vw-16px)] flex-col gap-px p-1.5`}>
           <div className="flex w-full shrink-0 items-start px-2.5 pt-1.5 pb-2">
             <span className="text-[11px] whitespace-nowrap text-(--set-dim)">{`Signed in on ${machine}`}</span>
           </div>

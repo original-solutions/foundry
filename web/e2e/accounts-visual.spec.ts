@@ -19,7 +19,7 @@ interface Guard {
 
 type Theme = "dark" | "light";
 
-type Board = "accounts" | "add-account";
+type Board = "accounts" | "add-account" | "new-session";
 
 interface Target {
   layer: string;
@@ -51,6 +51,11 @@ const PICK: Target = { layer: "Add Claude account Modal", testId: "add-claude-ac
 const SIGNED_IN: Target = { layer: "Signed in Modal", testId: "signed-in-modal" };
 const ALREADY: Target = { layer: "Already signed in Modal", testId: "already-signed-in-modal" };
 
+const DIALOG: Target = { layer: "New Session Dialog", testId: "new-session-dialog" };
+const PICKER: Target = { layer: "Model Picker Popover", testId: "model-picker-popover" };
+const MENU: Target = { layer: "Account Menu", testId: "account-menu" };
+const PROMPT = "Fix the login redirect so people land back on the page they came from after signing in. Add a test for the expired-session case.";
+
 const OUTCOME = `POST /api/machines/${fixture.signIn.machine}/accounts/sign-in/${fixture.signIn.sign_in}`;
 const DUPLICATE: Api = { ...fixture.api, [OUTCOME]: fixture.signIn.duplicate };
 
@@ -68,7 +73,7 @@ function referenceHtml(board: Board, theme: Theme): string {
 }
 
 function referenceAnswer(pathname: string): { body: string | Buffer; contentType: string } | undefined {
-  const page = /^\/(accounts|add-account)-(dark|light)\.html$/.exec(pathname);
+  const page = /^\/(accounts|add-account|new-session)-(dark|light)\.html$/.exec(pathname);
   if (page) return { body: referenceHtml(page[1] as Board, page[2] as Theme), contentType: "text/html; charset=utf-8" };
   const face = FACES.find(([, , file]) => pathname === `/fonts/${file}`);
   if (face) return { body: readFileSync(path.join(fonts, face[2])), contentType: "font/woff2" };
@@ -152,12 +157,20 @@ async function settle(page: Page, guard: Guard) {
 }
 
 function lines(locator: Locator): Promise<string[]> {
-  return locator.evaluate((element) =>
-    (element as HTMLElement).innerText
+  return locator.evaluate((element) => {
+    const swaps = [...element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input")].map((area) => {
+      const stand = document.createElement("div");
+      stand.textContent = area.value || area.placeholder;
+      area.replaceWith(stand);
+      return () => stand.replaceWith(area);
+    });
+    const text = (element as HTMLElement).innerText;
+    for (const restore of swaps) restore();
+    return text
       .split("\n")
       .map((line) => line.replace(/\s+/g, " ").trim())
-      .filter((line) => line !== ""),
-  );
+      .filter((line) => line !== "");
+  });
 }
 
 async function referenceShots(page: Page, guard: Guard, theme: Theme, board: Board = "accounts", targets: Target[] = TARGETS): Promise<Map<Target, Shot>> {
@@ -191,6 +204,37 @@ async function openPick(page: Page, guard: Guard, theme: Theme) {
   await expect(modal.getByRole("radio", { name: "foundry-w5", exact: true })).toHaveAttribute("aria-checked", "true");
   await settle(page, guard);
   return modal;
+}
+
+async function openDialog(page: Page, theme: Theme) {
+  await page.goto(`${appUrl()}/settings/appearance`);
+  await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("dialog", { name: "Jump to" }).waitFor();
+  await page.keyboard.type("fix-login");
+  await page.keyboard.press("Tab");
+  await page.getByRole("option", { name: /^New session in main/ }).click();
+  const dialog = page.getByTestId(DIALOG.testId);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Prompt" }).fill(PROMPT);
+  await page.addStyleTag({ content: TEST_CSS });
+  return dialog;
+}
+
+async function openPicker(page: Page, guard: Guard, theme: Theme) {
+  const dialog = await openDialog(page, theme);
+  await dialog.getByRole("button", { name: "Claude · opus · high" }).click();
+  await expect(page.getByTestId(PICKER.testId)).toBeVisible();
+  await settle(page, guard);
+  return dialog;
+}
+
+async function openMenu(page: Page, guard: Guard, theme: Theme) {
+  const dialog = await openDialog(page, theme);
+  await dialog.getByRole("button", { name: /^Account / }).click();
+  await expect(page.getByTestId(MENU.testId)).toBeVisible();
+  await settle(page, guard);
 }
 
 async function signIn(page: Page, guard: Guard, theme: Theme, result: Target) {
@@ -277,6 +321,43 @@ for (const theme of ["dark", "light"] as const) {
     await compare(page, theme, SIGNED_IN, shots.get(SIGNED_IN)!);
   });
 }
+
+for (const theme of ["dark", "light"] as const) {
+  test(`${theme}: the New session dialog matches the reference`, async ({ page, guard }) => {
+    const shots = await referenceShots(page, guard, theme, "new-session", [DIALOG]);
+    await openPicker(page, guard, theme);
+    await compare(page, theme, DIALOG, shots.get(DIALOG)!);
+  });
+
+  test(`${theme}: the Model picker popover matches the reference`, async ({ page, guard }) => {
+    const shots = await referenceShots(page, guard, theme, "new-session", [PICKER]);
+    await openPicker(page, guard, theme);
+    await compare(page, theme, PICKER, shots.get(PICKER)!);
+  });
+
+  test(`${theme}: the Account menu matches the reference`, async ({ page, guard }) => {
+    const shots = await referenceShots(page, guard, theme, "new-session", [MENU]);
+    await openMenu(page, guard, theme);
+    await compare(page, theme, MENU, shots.get(MENU)!);
+  });
+}
+
+test("negative control: the picker comparison fails with the model options set in the accent colour", async ({ page, guard }) => {
+  const reference = (await referenceShots(page, guard, "dark", "new-session", [PICKER])).get(PICKER)!;
+  const name = snapshotOf("dark", PICKER, reference.png);
+  await openPicker(page, guard, "dark");
+  const element = page.getByTestId(PICKER.testId);
+  await element.getByRole("option").evaluateAll((nodes) => nodes.forEach((node) => {
+    (node as HTMLElement).style.fontWeight = "600";
+    (node as HTMLElement).style.color = "#C8F060";
+  }));
+  await settle(page, guard);
+  const shot = await element.screenshot(SHOT);
+  const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
+  test.info().annotations.push({ type: "diff pixels", description: `picker option restyled: ${count}` });
+  console.log(`negative control, picker option restyled: ${count} diff pixels`);
+  await expect(element, "the picker with a restyled option").not.toHaveScreenshot(name, MATCH);
+});
 
 test.describe("a sign-in the machine already holds", () => {
   test.use({ api: DUPLICATE });
