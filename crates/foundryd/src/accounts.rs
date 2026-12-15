@@ -211,7 +211,7 @@ impl SignIns {
         ];
         argv.extend(self.inner.claude.iter().cloned());
         argv.extend(["auth".to_owned(), "login".to_owned()]);
-        let env = [("CLAUDE_CONFIG_DIR".to_owned(), dir.display().to_string())];
+        let env = [(claude::CONFIG_DIR_VAR.to_owned(), dir.display().to_string())];
         let terminal = match self.inner.terminals.hold(&argv, &env).await {
             Ok(terminal) => terminal,
             Err(error) => {

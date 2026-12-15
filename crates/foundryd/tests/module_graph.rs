@@ -1674,3 +1674,16 @@ mod github_web {
         );
     }
 }
+
+mod claude_config {
+    use super::*;
+
+    #[test]
+    fn only_the_claude_edge_names_claude_codes_config_dir_variable() {
+        assert_eq!(
+            files_with_string("CLAUDE_CONFIG_DIR"),
+            set(&["sessions/claude.rs"]),
+            "name the variable with sessions::claude::CONFIG_DIR_VAR"
+        );
+    }
+}

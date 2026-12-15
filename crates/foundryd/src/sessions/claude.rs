@@ -43,6 +43,8 @@ const EVENTS: [Hook; 8] = [
 /// The events that take a tool matcher.
 const TOOL_EVENTS: [Hook; 2] = [Hook::PreToolUse, Hook::PostToolUse];
 
+pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
+
 /// What Claude Code writes once its screen takes keys: it turns bracketed paste on. The input
 /// box turns it on just after `SessionStart`, but a screen before the session starts, such as
 /// the trust prompt, turns it on too, so the sign counts only with `SessionStart`.
@@ -569,7 +571,7 @@ pub(crate) async fn logged_in(
     let mut command = tokio::process::Command::new(program);
     command.args(args).args(["auth", "status", "--json"]);
     if let Some(dir) = dir {
-        command.env("CLAUDE_CONFIG_DIR", dir);
+        command.env(CONFIG_DIR_VAR, dir);
     }
     let child = command
         .stdin(std::process::Stdio::null())
