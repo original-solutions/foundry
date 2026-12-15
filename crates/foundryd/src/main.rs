@@ -60,13 +60,13 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SecretCommand {
-    /// Store the gateway key (`gateway`), its management key (`gateway-management`), the Vims
-    /// access token (`vims`) or a GitHub token (`github:<login>`), read as one line from stdin,
-    /// or a GitHub App (`github-app:<owner>`), read to the end of stdin: the App ID on the first
+    /// Store the gateway key (`gateway`), its management key (`gateway-management`), the gateway
+    /// URL (`gateway-url`, an http or https URL), the Vims access token (`vims`) or a GitHub
+    /// token (`github:<login>`), read as one line from stdin, or a GitHub App (`github-app:<owner>`), read to the end of stdin: the App ID on the first
     /// line and its PEM private key (`-----BEGIN RSA PRIVATE KEY-----`) after it, as in
     /// `{ echo 5972789; cat key.pem; } | foundryd secret set github-app:original-solutions`.
     Set {
-        /// The secret's name: `gateway`, `gateway-management`, `vims`, `github:<login>` or
+        /// The secret's name: `gateway`, `gateway-management`, `gateway-url`, `vims`, `github:<login>` or
         /// `github-app:<owner>`, where a login, and an owner, is letters, digits and -, at most
         /// 39 characters.
         name: String,

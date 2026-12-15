@@ -178,6 +178,10 @@ pub fn host_token(name: &str) -> Option<HostKind> {
 
 /// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`, a host's
 /// token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
+fn clearable(name: &str) -> bool {
+    name == GATEWAY_URL
+}
+
 fn storable(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
@@ -1208,7 +1212,7 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(),
 }
 
 pub fn clear_value(secrets: &dyn Secrets, name: &str) -> Result<(), StoreError> {
-    if name != GATEWAY_URL {
+    if !clearable(name) {
         return Err(StoreError::NotClearable);
     }
     secrets.set(name, "").map_err(StoreError::Store)
@@ -1257,7 +1261,7 @@ pub fn clear_command(name: &str) -> ExitCode {
         eprintln!("foundryd secret clear: set FOUNDRY_HOME or HOME");
         return ExitCode::FAILURE;
     };
-    let cleared = if name == GATEWAY_URL {
+    let cleared = if clearable(name) {
         for_this_machine(&home)
             .map_err(StoreError::Store)
             .and_then(|secrets| clear_value(&*secrets, name))

@@ -700,4 +700,16 @@ mod gateway_url_clear {
         assert!(out.status.success(), "exit: {:?}", out.status);
         assert!(words(&out.stdout).contains("gateway-url"));
     }
+
+    #[test]
+    fn secret_set_help_names_the_gateway_url() {
+        let out = foundryd(&["secret", "set", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        let help = words(&out.stdout);
+        assert!(
+            help.contains("(`gateway-url`, an http or https URL)"),
+            "help: {help}"
+        );
+        assert!(help.contains("`gateway-url`,"), "help: {help}");
+    }
 }
