@@ -6404,6 +6404,23 @@ mod at_limit_from_its_hooks {
 - wait_input
 ";
 
+    async fn served(f: &mut Fixture) {
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
+            .await
+            .unwrap();
+        let router = f.sessions.router();
+        f.server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+    }
+
     fn held(f: &Fixture, record: &AccountRecord) -> AccountRecord {
         f.store
             .lock()
@@ -6420,9 +6437,9 @@ mod at_limit_from_its_hooks {
      {
         let mut f = Fixture::new(SCRIPT).await;
         held_login(&mut f, None);
+        served(&mut f).await;
         let record = account(&f, "a@example.com", AccountStatus::Ready);
         let id = chosen(&f, StartChoice::default()).await.unwrap();
-        f.until_state(id, SessionState::Idle).await;
 
         f.enter(id).await;
         until("the account to be at limit", || {

@@ -7,9 +7,12 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+use foundry_proto::factory::{AccountRecord, AccountStatus, AtLimit, FactoryBody};
 use foundry_proto::ids::SessionId;
+use foundry_proto::record::SessionAccount;
 
 use super::brief::acts_on;
+use super::claude::live_here;
 use super::state::{Event, Hook, at_rest_after};
 use super::{Backoff, Inner, Live, lock};
 
@@ -64,12 +67,16 @@ pub(super) async fn hook(
         api_error,
         prompted,
     };
-    tokio::spawn(async move { apply(&inner, &live, hook, &said, at_rest).await })
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(session = %session, %error, "hook not recorded");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::spawn(async move {
+        let status = apply(&inner, &live, hook, &said, at_rest).await;
+        mark_account(&inner, &live, hook, said.api_error.as_deref()).await;
+        status
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(session = %session, %error, "hook not recorded");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s or `StopFailure`'s
@@ -218,6 +225,78 @@ async fn apply(
             tracing::warn!(session = %live.id, %error, "hook not recorded; trying again");
         }
         tokio::time::sleep(wait).await;
+    }
+}
+
+const RATE_LIMIT: &str = "rate_limit";
+
+fn limit_by(session: SessionId, name: Option<&str>) -> AtLimit {
+    let name = name.filter(|name| !name.is_empty()).map_or_else(
+        || session.to_string().chars().take(8).collect(),
+        str::to_owned,
+    );
+    AtLimit { session, name }
+}
+
+fn account_after(
+    record: &AccountRecord,
+    on: &SessionAccount,
+    hook: Hook,
+    api_error: Option<&str>,
+    by: &AtLimit,
+) -> Option<AccountRecord> {
+    if record.identity != on.identity {
+        return None;
+    }
+    let after = match hook {
+        Hook::StopFailure if api_error == Some(RATE_LIMIT) => AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(by.clone()),
+            ..record.clone()
+        },
+        Hook::Stop | Hook::StopAwaitingBackground if record.status == AccountStatus::AtLimit => {
+            AccountRecord {
+                status: AccountStatus::Ready,
+                at_limit: None,
+                ..record.clone()
+            }
+        }
+        _ => return None,
+    };
+    (after != *record).then_some(after)
+}
+
+async fn mark_account(inner: &Inner, live: &Live, hook: Hook, api_error: Option<&str>) {
+    if !matches!(
+        hook,
+        Hook::StopFailure | Hook::Stop | Hook::StopAwaitingBackground
+    ) {
+        return;
+    }
+    let (on, by) = {
+        let body = live.body.lock().await;
+        let Some(on) = body.account.clone() else {
+            return;
+        };
+        (on, limit_by(body.id, body.name.as_deref()))
+    };
+    let (me, api_error) = (inner.me, api_error.map(str::to_owned));
+    let written = inner
+        .on_store(move |store| {
+            let owed: Vec<AccountRecord> = store
+                .accounts()?
+                .into_iter()
+                .filter(live_here(me))
+                .filter_map(|record| account_after(&record, &on, hook, api_error.as_deref(), &by))
+                .collect();
+            for record in owed {
+                store.write_own_factory(me, FactoryBody::Account(record))?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = written {
+        tracing::warn!(session = %live.id, %error, "the session's account status could not be written");
     }
 }
 
