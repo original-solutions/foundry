@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::routing::post;
 use bytes::Bytes;
-use foundry_proto::factory::IdentityKey;
+use foundry_proto::factory::{GatewayUrlSource, IdentityKey};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -40,7 +40,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::secrets::{GATEWAY, Secrets, SecretsError};
+use crate::secrets::{GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::skills::Delivery;
 use crate::skills::fetch::Fetcher;
 #[cfg(test)]
@@ -229,11 +229,53 @@ pub(crate) fn stored_gateway(
     url: Option<String>,
     secrets: Option<&dyn Secrets>,
 ) -> Result<Option<Gateway>, Missing> {
-    let Some(url) = gateway_url(url) else {
-        return Ok(None);
+    let url = match url_now(url, secrets) {
+        Ok(Some((url, _))) => url,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            return Err(Missing {
+                said: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} could not be read; see the daemon log"
+                ),
+                log: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} cannot be read: {error}"
+                ),
+            });
+        }
     };
     let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
     gateway(Some(url), key)
+}
+
+pub(crate) fn url_now(
+    install: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
+    url_from(install, secrets).or_else(|error| {
+        let held_none = secrets
+            .and_then(Secrets::last_gateway_url)
+            .is_some_and(|last| gateway_url(last).is_none());
+        if !held_none {
+            return Err(error);
+        }
+        tracing::warn!(
+            "the secret {GATEWAY_URL} cannot be read, and it held no URL when last read, so no gateway URL is used: {error}"
+        );
+        Ok(None)
+    })
+}
+
+pub(crate) fn url_from(
+    install: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
+    if let Some(url) = gateway_url(install) {
+        return Ok(Some((url, GatewayUrlSource::Install)));
+    }
+    let Some(secrets) = secrets else {
+        return Ok(None);
+    };
+    Ok(gateway_url(secrets.get(GATEWAY_URL)?).map(|url| (url, GatewayUrlSource::Stored)))
 }
 
 pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
@@ -390,6 +432,7 @@ impl Sessions {
     /// Only the first store given is kept. With none, a factory start is refused as having no
     /// token.
     pub fn with_secrets(self, secrets: Arc<dyn Secrets>) -> Self {
+        self.inner.login.set_secrets(secrets.clone());
         let _ = self.inner.secrets.set(secrets);
         self
     }
@@ -666,17 +709,26 @@ impl Inner {
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
-        let account = match (&gateway, resume) {
-            (Some(_), _) => None,
+        let (bound, account) = match (&gateway, resume) {
+            (Some(_), _) => (None, None),
+            (
+                None,
+                Some(Resume {
+                    account: Some(bound),
+                    ..
+                }),
+            ) => (Some(bound.clone()), self.login.resume(bound).await?),
             (None, Some(_)) => {
                 self.login.check().await?;
-                None
+                (None, None)
             }
-            (None, None) => {
-                self.login
-                    .choose(choice.account.as_ref(), choice.try_again)
-                    .await?
-            }
+            (None, None) => self
+                .login
+                .choose(choice.account.as_ref(), choice.try_again)
+                .await?
+                .map_or((None, None), |chosen| {
+                    (Some(chosen.account), chosen.config_dir)
+                }),
         };
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {
@@ -830,6 +882,7 @@ impl Inner {
                 conversation: resume.map(|resume| resume.conversation.clone()),
                 transcript: resume.and_then(|resume| resume.transcript.clone()),
                 resumed_from: resume.map(|resume| resume.from),
+                account: bound,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -1329,15 +1382,13 @@ impl Inner {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }
 
-    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL`, else it and the key in the
-    /// secret store now, so a key stored since the daemon started counts. A missing key, or a
-    /// store that cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
+    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL` and no stored URL readable,
+    /// else the URL and key held now, so either stored since the daemon started counts. A key
+    /// missing or unreadable under a URL is [`SessionError::Refused`] with the text [`gateway`] says.
     async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
-        let Some(url) = gateway_url(self.config.gateway_url.clone()) else {
-            return Ok(None);
-        };
+        let install = self.config.gateway_url.clone();
         let secrets = self.secrets.get().cloned();
-        blocking(move || stored_gateway(Some(url), secrets.as_deref()))
+        blocking(move || stored_gateway(install, secrets.as_deref()))
             .await?
             .map_err(|missing| {
                 tracing::warn!("{}", missing.log);
@@ -2410,6 +2461,7 @@ mod adopt_tests {
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         }));
         for record in &records {
@@ -2795,6 +2847,7 @@ mod adopt_tests {
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             store.apply(&session, me).unwrap();

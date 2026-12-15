@@ -6628,6 +6628,7 @@ impl Setup {
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         });
         store.apply(&record, self.me).unwrap();
@@ -7678,6 +7679,7 @@ mod tidy_workspaces {
                     conversation: conversation.map(str::to_owned),
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -8417,6 +8419,7 @@ mod settled_expiry {
                 conversation: Some("conversation-1".into()),
                 transcript: Some("/work/transcript.jsonl".into()),
                 resumed_from: Some(SessionId::random()),
+                account: None,
             }
         }
 
@@ -8743,6 +8746,7 @@ mod widened_archive {
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -9327,6 +9331,7 @@ mod widened_archive {
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             store.apply(&ended, t.setup.me).unwrap();
@@ -11463,6 +11468,42 @@ mod review_session_setup {
         let debug = format!("{start:?}");
         assert!(!debug.contains(REVIEW_TOKEN), "{debug}");
         assert!(debug.contains(POSTER), "{debug}");
+    }
+
+    mod gateway_url {
+        use super::*;
+
+        const STORED: &str = "https://stored.gw.example";
+
+        #[tokio::test]
+        async fn a_review_env_takes_a_stored_url_when_no_install_url_is_set() {
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+            secrets.set(crate::secrets::GATEWAY_URL, STORED).unwrap();
+            let setup = Setup::with_secrets(secrets.clone());
+
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+            assert!(env_has(&env, "ANTHROPIC_BASE_URL", STORED), "{env:?}");
+            assert!(env_has(&env, "ANTHROPIC_AUTH_TOKEN", GATEWAY_KEY));
+
+            secrets.set(crate::secrets::GATEWAY_URL, "").unwrap();
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+            assert!(!env.iter().any(|(key, _)| key.starts_with("ANTHROPIC_")));
+        }
+
+        #[tokio::test]
+        async fn a_review_env_takes_the_install_url_over_a_stored_one() {
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+            secrets.set(crate::secrets::GATEWAY_URL, STORED).unwrap();
+            let mut setup = Setup::with_secrets(secrets);
+            Arc::get_mut(&mut setup.workspaces.inner)
+                .unwrap()
+                .gateway_url = Some("https://gw.example".into());
+
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+            assert!(env_has(&env, "ANTHROPIC_BASE_URL", "https://gw.example"));
+        }
     }
 }
 

@@ -440,6 +440,7 @@ pub(super) fn read_session(
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         },
     })

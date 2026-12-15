@@ -48,8 +48,8 @@ use super::carry::SETTINGS_BODY_LIMIT as BODY_LIMIT;
 use super::{Api, carry, error, parse_id};
 use crate::gateway;
 use crate::secrets::{
-    GATEWAY_MANAGEMENT, GITHUB_DEFAULT, GITHUB_PREFIX, LOGIN_RULE, Secrets, StoreError, is_login,
-    store_value,
+    GATEWAY_MANAGEMENT, GITHUB_DEFAULT, GITHUB_PREFIX, LOGIN_RULE, Secrets, StoreError,
+    clear_value, is_login, store_value,
 };
 
 /// What the routes act on: this machine's id, its secret store and its gateway reader.
@@ -74,6 +74,7 @@ pub(crate) fn bare(api: &Api, reader: Arc<gateway::Reader>) -> Router {
     };
     Router::new()
         .route("/api/machines/{id}/secrets", post(store))
+        .route("/api/machines/{id}/secrets/clear", post(clear))
         .route("/api/machines/{id}/github/default", post(default_login))
         .with_state(Arc::new(held))
 }
@@ -84,6 +85,12 @@ pub(crate) fn bare(api: &Api, reader: Arc<gateway::Reader>) -> Router {
 struct Secret {
     name: String,
     value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Clear {
+    name: String,
 }
 
 /// The body of the default login route.
@@ -160,6 +167,33 @@ async fn store(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Byte
             _ => error(StatusCode::BAD_REQUEST, why.to_string()),
         },
         Err(_) => failed("store it"),
+    }
+}
+
+async fn clear(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Some(answer) = refused(&held, &id, &body) {
+        return answer;
+    }
+    let Ok(Clear { name }) = serde_json::from_slice(&body) else {
+        return unreadable(r#"{"name": "gateway-url"}"#);
+    };
+    if held.reader.install_set() {
+        return error(
+            StatusCode::CONFLICT,
+            "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here".to_owned(),
+        );
+    }
+    let Some(secrets) = held.secrets.clone() else {
+        return failed("be reached");
+    };
+    match tokio::task::spawn_blocking(move || clear_value(&*secrets, &name)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(StoreError::Store(why))) => {
+            tracing::warn!("api: the stored gateway URL could not be cleared: {why}");
+            failed("clear it")
+        }
+        Ok(Err(why)) => error(StatusCode::BAD_REQUEST, why.to_string()),
+        Err(_) => failed("clear it"),
     }
 }
 

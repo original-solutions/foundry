@@ -2410,6 +2410,7 @@ pub(crate) mod testing {
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         }
     }

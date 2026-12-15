@@ -278,7 +278,7 @@ impl UiMessage {
 mod tests {
     use super::*;
     use crate::factory::tests::{records as factory_records, status};
-    use crate::factory::{FactoryBody, FactoryRecord, GatewayKeys, MachineHeld};
+    use crate::factory::{FactoryBody, FactoryRecord, GatewayKeys, GatewayUrlSource, MachineHeld};
     use crate::record::tests::{machine_sample, session, terminal, workspace};
     use crate::settings::tests::settings;
     use crate::settings::{EditId, Outcome, SettingKey, Stamp};
@@ -1031,6 +1031,7 @@ mod tests {
                 gateway: Some(GatewayKeys {
                     key: true,
                     management: false,
+                    url: GatewayUrlSource::None,
                 }),
                 review: false,
             },

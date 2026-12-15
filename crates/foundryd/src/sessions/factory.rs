@@ -5526,6 +5526,7 @@ exec "$agent" "$@""#;
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         };
         for state in [
