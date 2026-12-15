@@ -1396,6 +1396,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         logins: watched.logins.clone(),
         bot: host.bot(owner),
         host: watched.host.as_ref().map(ProjectHost::kind),
+        finishing: BTreeMap::new(),
     }
 }
 
@@ -3145,6 +3146,7 @@ mod tests {
                 logins: vec!["tomkaczocha".into()],
                 bot: Some("original-solutions-foundry[bot]".into()),
                 host: None,
+                finishing: BTreeMap::new(),
             }
         );
         let elsewhere = Watched {
@@ -5446,6 +5448,132 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_vims_pass_of_a_service_given_no_lessons_harvests_nothing() {
             assert!(!harvested(false).await);
+        }
+    }
+
+    mod each_run_on_its_own_host {
+        use foundry_proto::factory::{
+            HostRun, HostRunBody, RunEvent, RunId, TurnMode, VimsRun, VimsWorkspace, WorkspaceRole,
+        };
+        use serde_json::json;
+
+        use super::*;
+        use crate::factory::ledger::events::names::FINISHED;
+        use crate::factory::vims::FakeVims;
+
+        fn put(store: &Mutex<Store>, body: FactoryBody) {
+            let mut store = store.lock().unwrap();
+            let record = FactoryRecord {
+                owner: me(),
+                version: store.own_next_factory_version().unwrap(),
+                body,
+            };
+            store.apply_factory(&record, me()).unwrap();
+        }
+
+        fn run() -> RunId {
+            RunId::new("rawphp/softfac", 8, 1).unwrap()
+        }
+
+        fn host_run(workspaces: Vec<VimsWorkspace>) -> FactoryBody {
+            FactoryBody::HostRun(HostRun {
+                run: run(),
+                generation: 1,
+                body: HostRunBody::Vims(VimsRun {
+                    workspaces,
+                    excused: Vec::new(),
+                    turn_mode: TurnMode::Headless,
+                }),
+            })
+        }
+
+        fn build_workspace() -> VimsWorkspace {
+            serde_json::from_value(json!({
+                "role": WorkspaceRole::Build,
+                "source": "golden:abc",
+                "commit": "1111111111111111111111111111111111111111",
+                "vims_id": "wsp_1",
+            }))
+            .unwrap()
+        }
+
+        fn finished() -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: run(),
+                generation: 1,
+                ts: "2026-12-16T00:00:00Z".into(),
+                ms: 0,
+                event: FINISHED.into(),
+                data: json!({}),
+                cause: None,
+            })
+        }
+
+        async fn vims_read(records: Vec<FactoryBody>) -> bool {
+            let (_dir, store) = open_store();
+            let mut settings = settings_with(&[(1, LOGIN)]);
+            let mut off = vims_host(LOGIN);
+            off.on = false;
+            settings.project_host.insert(project(1), off);
+            store.lock().unwrap().apply_settings(settings).unwrap();
+            for body in records {
+                put(&store, body);
+            }
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let vims = Arc::new(FakeVims::new());
+            *host.vims.lock().unwrap() = Some(vims.clone());
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let watched = vims.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                let mut moved_after = 0;
+                came(|| {
+                    if !watched.calls().is_empty() {
+                        return true;
+                    }
+                    let Some(status) = status_of(&store, project(1)) else {
+                        return false;
+                    };
+                    if status.pass > moved_after {
+                        moved_after = status.pass;
+                        clock.advance(Duration::from_secs(3600));
+                    }
+                    status.pass >= 3
+                });
+                !watched.calls().is_empty()
+            })
+            .await
+            .unwrap();
+            running.abort();
+            read
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_whose_vims_switch_is_off_reads_vims_while_a_vims_run_has_not_ended()
+         {
+            assert!(vims_read(vec![host_run(Vec::new())]).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_whose_vims_switch_is_off_reads_vims_while_a_vims_workspace_is_left()
+         {
+            assert!(vims_read(vec![host_run(vec![build_workspace()]), finished()]).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_with_no_vims_run_left_builds_no_vims_worker() {
+            assert!(!vims_read(Vec::new()).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_whose_vims_runs_ended_with_no_workspace_builds_no_vims_worker() {
+            assert!(!vims_read(vec![host_run(Vec::new()), finished()]).await);
         }
     }
 

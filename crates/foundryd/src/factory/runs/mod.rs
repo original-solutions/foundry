@@ -126,9 +126,14 @@ pub struct RunProject {
     /// this project is placed at the host with no machine asked for, and a claim marker naming
     /// the host's kind is the project's own.
     pub host: Option<foundry_proto::factory::HostKind>,
+    pub finishing: BTreeMap<RunId, foundry_proto::factory::HostKind>,
 }
 
 impl RunProject {
+    pub fn owns_host_claim(&self, kind: foundry_proto::factory::HostKind, run: &RunId) -> bool {
+        self.host == Some(kind) || self.finishing.get(run) == Some(&kind)
+    }
+
     pub fn identity(&self) -> FactoryIdentity {
         let mut logins: Vec<String> = Vec::new();
         for login in std::iter::once(&self.login).chain(&self.logins) {
@@ -2659,6 +2664,7 @@ pub(crate) mod testing {
                     logins: vec![LOGIN.into()],
                     bot: None,
                     host: None,
+                    finishing: BTreeMap::new(),
                 },
                 config: config(),
                 settings: RunSettings {

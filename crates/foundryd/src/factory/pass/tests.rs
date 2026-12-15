@@ -392,6 +392,7 @@ impl Rig {
                 logins: vec![LOGIN.into()],
                 bot: None,
                 host: None,
+                finishing: BTreeMap::new(),
             },
             shared,
             book: Arc::new(Book::default()),
@@ -17079,7 +17080,7 @@ mod a_host_project_s_resume {
             .collect()
     }
 
-    fn interrupted_with_its_resume_owed(rig: &mut Rig) -> RunId {
+    pub(super) fn interrupted_with_its_resume_owed(rig: &mut Rig) -> RunId {
         let run = building_with_report(rig);
         let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
         let session = SessionId(uuid::Uuid::from_u128(0x56));
@@ -17357,6 +17358,162 @@ mod a_host_project_s_resume {
     #[test]
     fn a_claim_moved_off_a_fleet_machine_long_gone_does_not_wait_on_a_silent_or_full_host() {
         a_claim_moved_off_a_fleet_machine_long_gone(false, Some("no room on the host"));
+    }
+}
+
+mod each_run_on_its_own_host {
+    use super::*;
+    use crate::factory::worker::HostPlace;
+
+    fn vims_run_finishing(rig: &mut Rig, issue: u64) -> RunId {
+        let run = RunId::new(REPO, issue, 1).unwrap();
+        rig.project.host = None;
+        rig.project.finishing.insert(run.clone(), HostKind::Vims);
+        run
+    }
+
+    fn create_targets(rig: &Rig) -> Vec<Target> {
+        rig.worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { target, .. } => Some(target),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn building(rig: &Rig, issue: u64) -> RunId {
+        let run = rig.run_in(issue, 1, State::Building);
+        rig.hub.issue(issue, &[State::Building.label()]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        run
+    }
+
+    fn claimed_at_vims(rig: &Rig, issue: u64, attempt: u32) {
+        let run = RunId::new(REPO, issue, attempt).unwrap();
+        rig.hub.issue(issue, &["factory:triage"]);
+        rig.hub
+            .edit(issue, |issue| issue.assignees = vec![LOGIN.into()]);
+        rig.hub.comment_as(
+            issue,
+            LOGIN,
+            &crate::factory::github::claim_comment(&run, &Target::Host(HostKind::Vims)),
+        );
+    }
+
+    #[test]
+    fn a_vims_claim_of_a_run_that_finishes_on_vims_is_not_foreign() {
+        let mut rig = Rig::new();
+        vims_run_finishing(&mut rig, 5);
+        claimed_at_vims(&rig, 5, 1);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(report.foreign, vec![], "{report:?}");
+    }
+
+    #[test]
+    fn a_vims_claim_of_an_attempt_that_is_not_finishing_stays_foreign() {
+        let mut rig = Rig::new();
+        vims_run_finishing(&mut rig, 5);
+        claimed_at_vims(&rig, 5, 2);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            report.foreign,
+            vec![ForeignClaim {
+                issue: 5,
+                title: "Issue 5".into(),
+                state: "triage".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_vims_run_resumes_on_vims_with_the_projects_vims_switch_off() {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        vims_run_finishing(&mut rig, 5);
+        let run = super::a_host_project_s_resume::interrupted_with_its_resume_owed(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Host(HostKind::Vims)],
+            "{run}: {report:?}"
+        );
+        assert!(rig.worker.inner.rooms().is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_ready_issue_is_claimed_on_the_fleet_while_a_vims_run_finishes() {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        vims_run_finishing(&mut rig, 5);
+        building(&rig, 5);
+        rig.hub.ready(6);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![6], "{report:?}");
+        assert!(
+            create_targets(&rig)
+                .iter()
+                .all(|target| matches!(target, Target::Machine(_))),
+            "{:?}",
+            create_targets(&rig)
+        );
+    }
+
+    #[test]
+    fn a_vims_run_shows_its_host_with_the_projects_vims_switch_off() {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        let run = vims_run_finishing(&mut rig, 5);
+        building(&rig, 5);
+        rig.worker.inner.on_host_place(
+            &run,
+            HostPlace {
+                workspace: "fac/5-1".into(),
+                waits_on: None,
+                rested: false,
+                slotless: false,
+                excused: Vec::new(),
+                power: None,
+                workspaces: Vec::new(),
+            },
+        );
+        rig.pass();
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert_eq!(
+            live.host.as_ref().map(|host| host.kind),
+            Some(HostKind::Vims),
+            "{live:?}"
+        );
+    }
+
+    #[test]
+    fn a_fleet_run_of_a_project_on_vims_has_no_place_on_vims() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let run = building(&rig, 5);
+        rig.pass();
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert_eq!(live.host, None, "{live:?}");
     }
 }
 
