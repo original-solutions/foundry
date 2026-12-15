@@ -75,6 +75,11 @@ describe("keyGroups", () => {
     expect(keyGroups.some((g) => g.where === "The workspaces list")).toBe(false);
   });
 
+  it("says ? opens this list only while the keyboard is not in a field or a terminal, since there ? is typed", () => {
+    const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
+    expect(anywhere.keys.find(([keys]) => keys[0] === "?")?.[1]).toBe("This list, while the keyboard is not in a field or a terminal");
+  });
+
   it("lists ⌘, for Settings under Anywhere", () => {
     const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
     expect(anywhere.keys.find(([, what]) => what === "Settings")?.[0].slice(1)).toEqual([","]);

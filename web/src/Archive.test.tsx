@@ -57,7 +57,7 @@ function stub(read: () => Response | Promise<Response>, stop?: () => Response | 
   return calls;
 }
 
-const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.url.endsWith("/changes"));
+const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.url.endsWith("/changes") && !c.url.endsWith("/pr"));
 
 const studio = { id: ME, name: "studio" };
 const attic = { id: OTHER, name: "attic" };
@@ -123,6 +123,22 @@ describe("ArchiveDialog", () => {
     const dialog = await show();
     expect(await within(dialog).findByText("Every change is committed.")).toBeDefined();
     expect(within(dialog).queryByRole("region", { name: "Lost with the worktree" })).toBeNull();
+  });
+
+  it("says before anything is archived that commits are not pushed, in place of every change being committed, and confirms with the danger button", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/workspaces/w1/changes") return json(200, { ...changes, files: [file("src/login.ts", 30, 4)] });
+        if (url === "/api/workspaces/w1/pr") return json(200, { branch: "fix-login", pushed: true, unpushed: 2, pr: null, unreachable: false });
+        throw new Error("unexpected request");
+      }),
+    );
+    const dialog = await show();
+    const kept = await within(dialog).findByRole("region", { name: "Kept on fix-login" });
+    expect(await within(kept).findByText("2 commits not pushed.")).toBeDefined();
+    expect(within(kept).queryByText("Every change is committed.")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Archive" }).className).toBe(dangerButton);
   });
 
   it("says when the branch has no commits since its base", async () => {

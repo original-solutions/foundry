@@ -53,10 +53,10 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
                   }`}
                 >
                   <StateGlyph glyph={row.glyph} />
-                  <span className={`flex min-w-0 shrink-[8] ${list.length < 2 ? "max-md:hidden" : ""} ${fresh ? "font-semibold text-neutral-100" : ""}`}>
+                  <span className={`flex min-w-0 ${list.length < 2 ? "shrink-[8] max-md:hidden" : "shrink"} ${fresh ? "font-semibold text-neutral-100" : ""}`}>
                     <Named name={row.name} title={row.title} />
                   </span>
-                  {(current || fresh) && <StateLabel of={row} className={`max-w-[calc(100%-1.3125rem)] shrink-0 truncate font-medium ${glyphText[row.glyph]}`} />}
+                  {(current || fresh) && <StateLabel of={row} className={`max-w-[calc(100%-1.3125rem)] ${list.length < 2 ? "shrink-0" : "min-w-0 shrink-[8]"} truncate font-medium ${glyphText[row.glyph]}`} />}
                 </Link>
               </TerminalMenu>
             )}

@@ -10,6 +10,7 @@ import { builtByFactory, rows, runStage, type FactoryRun, type MachineView, type
 import { couldNot, plural, quietGlyph, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { Named } from "./Now";
+import { shippingQuery } from "./shippingRead";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 
 export const LOSING = "Archiving now would lose this work";
@@ -74,12 +75,14 @@ export function ArchiveDialog({
   const elsewhere = here !== undefined && machine.id !== here;
   const changes = useQuery({ ...changesQuery(workspace.id), enabled: !leaving && !elsewhere, retry: false });
   const blockers = held ?? null;
+  const shipping = useQuery({ ...shippingQuery(workspace.id), enabled: !leaving && !elsewhere, retry: false });
+  const unpushed = shipping.data?.unpushed ?? 0;
   const lost = changes.data?.files.filter((f) => f.uncommitted) ?? [];
   const terminals = rows(workspace);
   const records = useContext(FleetViewContext)?.state.records ?? [];
   const resumable = records.some((r) => r.kind === "session" && !r.deleted && r.body.workspace === workspace.id && !!r.body.conversation);
   const cuts = terminals.some((r) => cut[r.glyph]);
-  const risky = lost.length > 0 || cuts || blockers !== null;
+  const risky = lost.length > 0 || unpushed > 0 || cuts || blockers !== null;
   const [seen, setSeen] = useState(workspace.factory);
   if (!workspace.statusUnknown && workspace.factory !== seen) setSeen(workspace.factory);
   const known = workspace.statusUnknown ? seen : workspace.factory;
@@ -133,7 +136,11 @@ export function ArchiveDialog({
               {changes.data.commits.length > SHOWN && <li className="text-neutral-500">and {plural(changes.data.commits.length - SHOWN, "older commit")}</li>}
             </ul>
           )}
-          {changes.data && lost.length === 0 && changes.data.files.length > 0 && <p className="mt-1.5 text-xs text-emerald-400">Every change is committed.</p>}
+          {unpushed > 0 ? (
+            <p className="mt-1.5 text-xs text-amber-300">{plural(unpushed, "commit")} not pushed.</p>
+          ) : (
+            changes.data && lost.length === 0 && changes.data.files.length > 0 && <p className="mt-1.5 text-xs text-emerald-400">Every change is committed.</p>
+          )}
         </Part>
 
         {lost.length > 0 && (

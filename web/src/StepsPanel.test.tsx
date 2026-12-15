@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { trailQuery, type Mark } from "./api";
 import { GLANCE_EVERY } from "./changesRead";
 import { buttonShape, pressed } from "./Modal";
+import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { RETRY_EVERY } from "./poll";
 import { STEPS_EVERY, StepsPanel, type StepsOf } from "./StepsPanel";
 import { json, mockFetch, renderApp } from "./test-utils";
@@ -77,10 +78,20 @@ describe("StepsPanel", () => {
     expect(calls).toEqual([]);
   });
 
-  it("closes from its button", async () => {
-    const { onClose, panel } = await opened(session, json(200, { steps: [] }));
-    fireEvent.click(within(panel).getByRole("button", { name: "Close steps" }));
-    expect(onClose).toHaveBeenCalled();
+  it("closes from its button, and gives the keyboard back to the open terminal", async () => {
+    const focus = vi.fn();
+    holdTerminalFocus(focus);
+    try {
+      const { onClose, panel } = await opened(session, json(200, { steps: [] }));
+      const close = within(panel).getByRole("button", { name: "Close steps" });
+      close.focus();
+      fireEvent.click(close);
+      expect(onClose).toHaveBeenCalled();
+      cleanup();
+      await waitFor(() => expect(focus).toHaveBeenCalled());
+    } finally {
+      releaseTerminalFocus(focus);
+    }
   });
 });
 

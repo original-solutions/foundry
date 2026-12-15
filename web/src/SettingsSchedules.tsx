@@ -74,10 +74,18 @@ function Row({
   const name = firstLine(s.prompt);
   const orphan = project === undefined;
   return (
-    <li aria-label={name} className="border-b border-neutral-800 py-3.5">
+    <li
+      aria-label={name}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || busy || choice === "closed") return;
+        event.stopPropagation();
+        setChoice("closed");
+      }}
+      className="border-b border-neutral-800 py-3.5"
+    >
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="truncate text-sm font-medium text-neutral-100" title={name}>
+          <p className="text-sm font-medium text-neutral-100 max-sm:line-clamp-3 sm:truncate" title={name}>
             {name}
           </p>
           <p className="text-xs text-neutral-400">

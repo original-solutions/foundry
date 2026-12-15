@@ -382,6 +382,16 @@ describe("SettingsSchedules run now", () => {
     expect(link.getAttribute("href")).toBe("/terminals/sess1");
   });
 
+  it("closes the run question on Escape", async () => {
+    withFleet(listed(active));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.keyDown(runNow(on)!, { key: "Escape" });
+    expect(within(on).queryByRole("button", { name: "Let Foundry choose" })).toBeNull();
+    expect(runNow(on)).toBeDefined();
+  });
+
   it("says what the started run was warned about after Started", async () => {
     const warning = "laptop is over its limits: load 1.5 over limit 1.0";
     withFleet(listed(active), json(201, { id: "w1", warning }), json(201, { id: "sess1" }));

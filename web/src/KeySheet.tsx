@@ -14,7 +14,7 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
       [[mod, "\\"], "Open a terminal beside this one, or close the split"],
       [[mod, ","], "Settings"],
       [["Esc"], "Close what is on top: a dialog, sheet or card"],
-      [["?"], "This list"],
+      [["?"], "This list, while the keyboard is not in a field or a terminal"],
     ],
   },
   {

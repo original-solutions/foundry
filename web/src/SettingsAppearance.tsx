@@ -29,6 +29,7 @@ export const SettingsAppearance: FC<PageProps> = () => {
             </button>
           ))}
         </div>
+        {theme === "light" && <p className="mt-2 text-xs text-neutral-500">The Flow board and the top bar stay dark in the light theme.</p>}
       </Row>
     </Page>
   );

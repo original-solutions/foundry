@@ -13,12 +13,15 @@ import { DropOverlay, SendingChip } from "./Handoff";
 import { KeyBar } from "./KeyBar";
 import { NextSteps } from "./NextSteps";
 import { useFleetView } from "./FleetView";
-import { rows, settledSessions, settledUntil, type SettledRecord } from "./fleet";
+import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
+import { endOf } from "./ends";
+import { locate, rows, settledSessions, settledUntil, type SettledRecord } from "./fleet";
 import { couldNot, sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
 import { button } from "./Modal";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
+import { glyphText } from "./StateGlyph";
 import { useTerminalActions } from "./TerminalMenu";
 
 const NOT_HERE_AFTER = 10_000;
@@ -51,7 +54,7 @@ type PaneProps = {
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
   const { state, now } = useFleetView();
   const settled = settledSessions(state.records, now).find((s) => s.terminal === props.id);
-  if (settled) return <SettledPane session={settled} flow={props.look === "flow"} />;
+  if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} />;
   return <LivePane {...props} />;
 });
 
@@ -86,12 +89,23 @@ function reasonOf(error: unknown): string {
   return error instanceof ApiError ? error.message : couldNot("resume", error);
 }
 
-function SettledPane({ session, flow }: { session: SettledRecord; flow: boolean }) {
+function SettledPane({ session, flow, active }: { session: SettledRecord; flow: boolean; active: boolean }) {
   const { machines } = useFleetView();
   const { resume, failed } = useResume(session.id, true);
   const ended = sessionEnded(session.state);
   const until = settledUntil(session);
   const unreachable = machines.find((m) => m.id === session.owner)?.status === "offline";
+  const resumeButton = useRef<HTMLButtonElement>(null);
+  const shut = !ended || unreachable || resume.isPending;
+  useEffect(() => {
+    if (flow || !active || shut) return;
+    const focus = () => {
+      if (!touch()) resumeButton.current?.focus();
+    };
+    if (lostFocus()) focus();
+    holdTerminalFocus(focus);
+    return () => releaseTerminalFocus(focus);
+  }, [flow, active, shut]);
   return (
     <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-black"}>
       <div className="m-auto flex max-w-md flex-col items-center gap-1 p-6 text-center">
@@ -99,9 +113,10 @@ function SettledPane({ session, flow }: { session: SettledRecord; flow: boolean 
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
         {ended && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{until === undefined ? "Ended." : `Ended. You can resume it until ${resumeDate.format(until)}.`}</p>}
         <button
+          ref={resumeButton}
           type="button"
           onClick={() => resume.mutate()}
-          disabled={!ended || unreachable || resume.isPending}
+          disabled={shut}
           title={unreachable ? "Its machine is unreachable" : undefined}
           className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed`}
         >
@@ -373,6 +388,8 @@ const LivePane = memo(function LivePane({
   };
   const withFiles = (types: readonly string[] | DOMStringList | undefined) => !!types && Array.from(types).includes("Files");
 
+  const place = status?.ended ? locate(fleetView.machines, id) : undefined;
+  const told = place && endOf(place.glyph) === "clear" ? place : undefined;
   const renaming = actions?.renaming?.terminal === id;
   const takeKeyboard = useEffectEvent(() => {
     if (!renaming && !touch() && !flow) shown.current?.term.focus();
@@ -384,6 +401,15 @@ const LivePane = memo(function LivePane({
     takeKeyboard();
   }, [active, id, flow]);
 
+  useEffect(() => {
+    if (!active || flow) return;
+    const focus = () => {
+      if (!touch()) shown.current?.term.focus();
+    };
+    holdTerminalFocus(focus);
+    return () => releaseTerminalFocus(focus);
+  }, [active, flow]);
+
   const wasRenaming = useRef(false);
   useEffect(() => {
     if (renaming) {
@@ -392,8 +418,7 @@ const LivePane = memo(function LivePane({
     }
     if (!wasRenaming.current) return;
     wasRenaming.current = false;
-    const lost = document.activeElement === null || document.activeElement === document.body;
-    if (active && lost && !touch() && !flow) shown.current?.term.focus();
+    if (active && lostFocus() && !touch() && !flow) shown.current?.term.focus();
   }, [renaming, active, flow]);
 
   return (
@@ -457,7 +482,7 @@ const LivePane = memo(function LivePane({
       )}
       {status && (
         <div className="flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">
-          <span className="min-w-0 flex-1 truncate">{status.text}</span>
+          <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : status.text}</span>
           {status.ended && actions && (
             <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
               Clear
@@ -476,6 +501,10 @@ function wants(event: MouseEvent): boolean {
 
 function openUrl(url: string) {
   window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function lostFocus(): boolean {
+  return document.activeElement === null || document.activeElement === document.body;
 }
 
 function touch(): boolean {

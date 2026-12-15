@@ -26,6 +26,15 @@ describe("SettingsAppearance theme help", () => {
     expect(screen.queryByText(/toggle beside the workspaces list/)).toBeNull();
   });
 
+  it("says the Flow board and the top bar stay dark while the light theme is on, and not while dark is", () => {
+    render(<SettingsAppearance {...pageProps()} />);
+    expect(screen.queryByText("The Flow board and the top bar stay dark in the light theme.")).toBeNull();
+    cleanup();
+    setTheme("light");
+    render(<SettingsAppearance {...pageProps()} />);
+    expect(screen.getByText("The Flow board and the top bar stay dark in the light theme.")).toBeDefined();
+  });
+
   it("follows the theme in use", () => {
     setTheme("light");
     render(<SettingsAppearance {...pageProps()} />);
