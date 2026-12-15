@@ -508,6 +508,27 @@ describe("the stored effort", () => {
     expect(calls[0].body).toEqual({ model: "sonnet" });
   });
 
+  it("offers no effort to pick on a machine whose daemon does not take one, so a click on an Effort radio still starts without one", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const dialog = await openWith(taking(false), "m0");
+    const popover = await picker(dialog);
+    const radios = popover.getAllByRole("radio");
+    expect(radios.map((r) => (r as HTMLButtonElement).disabled)).toEqual([true, true, true, true, true]);
+    fireEvent.click(popover.getByRole("radio", { name: "max" }));
+    expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · auto");
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).toEqual({ model: "sonnet" });
+  });
+
+  it("keeps every Effort radio live on a machine whose daemon takes one", async () => {
+    const dialog = await openWith(taking(true), "m0");
+    const popover = await picker(dialog);
+    expect(popover.getAllByRole("radio").map((r) => (r as HTMLButtonElement).disabled)).toEqual([false, false, false, false, false]);
+  });
+
   it("sends the effort picked over the stored one", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith(fleet({ defaults: stored }), "m1");
