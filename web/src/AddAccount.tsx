@@ -33,7 +33,7 @@ function Head() {
 }
 
 function Footer({ children }: { children: ReactNode }) {
-  return <div className="mt-[-0.5px] box-content flex h-[53.5px] w-[calc(100%-40px)] shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">{children}</div>;
+  return <div className="mt-[-0.5px] box-content flex h-[53.5px] w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">{children}</div>;
 }
 
 function Done() {

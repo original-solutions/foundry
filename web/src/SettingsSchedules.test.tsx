@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schedule } from "./api";
-import { emptyState } from "./fleet";
+import { emptyState, type MachineView } from "./fleet";
 import { SettingsSchedules } from "./SettingsSchedules";
 import { settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
@@ -35,7 +35,7 @@ const pausedOrphan: Entry = { ...orphan, id: "s4", name: "digest", prompt: "Send
 const noContent = () => new Response(null, { status: 204 });
 const listed = (...schedules: Entry[]) => json(200, { schedules });
 
-function Harness() {
+function Harness({ machines = [] }: { machines?: MachineView[] }) {
   const [seq, setSeq] = useState(1);
   const state = { ...emptyState, synced: true, settings: settings({ seq }) };
   return (
@@ -43,7 +43,7 @@ function Harness() {
       <button type="button" onClick={() => setSeq((s) => s + 1)}>
         Settings change
       </button>
-      <SettingsSchedules {...pageProps({ state })} />
+      <SettingsSchedules {...pageProps({ state, machines })} />
     </>
   );
 }
@@ -372,14 +372,46 @@ describe("SettingsSchedules run now", () => {
     expect((calls[1].body as { name: string }).name).toBe("nightly-deps-261207-2005-now");
   });
 
-  it("links the started run's session beside Started, so the run can be opened from here", async () => {
+  const running: MachineView[] = [
+    {
+      id: "me",
+      name: "studio",
+      listed: true,
+      status: "online",
+      sample: null,
+      workspaces: [
+        {
+          id: "w1",
+          name: "bump",
+          branch: "bump",
+          base: "main",
+          project: "demo",
+          projectId: "p1",
+          sessions: [{ id: "sess1", model: "opus", name: "bump", state: "working", terminal: "term9" }],
+          shells: [],
+        },
+      ],
+    },
+  ];
+
+  it("links the started run's terminal beside Started, so the run can be opened from here", async () => {
+    withFleet(listed(active), json(201, { id: "w1" }), json(201, { id: "sess1" }));
+    await renderApp(<Harness machines={running} />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+    const link = await within(row("Bump the deps")).findByRole("link", { name: "Open its session" });
+    expect(link.getAttribute("href")).toBe("/terminals/term9");
+  });
+
+  it("shows no link to the started run until its session is in the fleet", async () => {
     withFleet(listed(active), json(201, { id: "w1" }), json(201, { id: "sess1" }));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
     fireEvent.click(runNow(on)!);
     fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
-    const link = await within(row("Bump the deps")).findByRole("link", { name: "Open its session" });
-    expect(link.getAttribute("href")).toBe("/terminals/sess1");
+    expect((await within(row("Bump the deps")).findByRole("status")).textContent).toBe("Started");
+    expect(within(row("Bump the deps")).queryByRole("link", { name: "Open its session" })).toBeNull();
   });
 
   it("closes the run question on Escape", async () => {

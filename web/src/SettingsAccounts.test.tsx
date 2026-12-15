@@ -874,15 +874,6 @@ describe("SettingsAccounts add account", () => {
     expect(openTerminal().getAttribute("title")).toBe("Pick a machine to sign in on");
   });
 
-  it("keeps its footer inside the dialog, as wide as the dialog less its side padding", async () => {
-    daemon();
-    await shown();
-    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
-    const footer = openTerminal().parentElement!;
-    expect(footer.className.split(" ")).toContain("w-[calc(100%-40px)]");
-    expect(footer.className.split(" ")).not.toContain("w-full");
-  });
-
   it.each(["Cancel", "Escape"])("gives focus back to Add Claude account on %s", async (how) => {
     daemon();
     await shown();

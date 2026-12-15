@@ -10,7 +10,7 @@ import { Launchpad } from "../Launchpad";
 import { MD, useMediaQuery } from "../media";
 import { useFocusBack } from "../Modal";
 import { useShell } from "../pages";
-import { FlowCard, leadOf } from "./FlowCard";
+import { FlowCard, focusCard, leadOf } from "./FlowCard";
 import { FlowBody } from "./FlowBody";
 import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, useFlowFilter } from "./filter";
 import { FlowColumn } from "./FlowColumn";
@@ -56,7 +56,7 @@ function FilterRow({ filter, projects, machines }: { filter: FlowFilter; project
   const focusBack = useFocusBack();
   const clear = () => {
     const board = row.current?.closest("[data-flow]") ?? null;
-    if (!focusBack(row.current)) board?.querySelector<HTMLElement>("article[data-card]")?.focus();
+    if (!focusBack(row.current)) focusCard(board);
     clearFlowFilter();
   };
   return (
@@ -215,7 +215,7 @@ export function FlowPage({
   const closePeek = useCallback(() => {
     const held = document.activeElement;
     if (held instanceof HTMLElement && held.closest("aside") !== null && page.current?.contains(held)) {
-      [...page.current.querySelectorAll<HTMLElement>("article[data-card]")].find((a) => a.dataset.card === chosen)?.focus();
+      focusCard(page.current, chosen);
     }
     setPeekOpen(false);
   }, [chosen]);

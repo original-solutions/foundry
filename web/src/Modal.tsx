@@ -37,6 +37,10 @@ function backFrom(leaving: Node | null) {
     .find((el) => el.isConnected && el !== document.body && !leaving?.contains(el));
 }
 
+export function lostFocus(): boolean {
+  return document.activeElement === null || document.activeElement === document.body;
+}
+
 export function useReturnFocus(skip?: () => boolean) {
   watchFocus();
   return {

@@ -11,7 +11,7 @@ Source: web/src/SettingsSchedules.tsx, web/src/ScheduleFields.tsx, web/src/sched
 - **Empty list**: `No schedules. Choose Repeat in New task to add one.`
 - **Category summary**: the `Schedules` entry in the settings list reads `None`, `1 schedule` or `2 schedules · 1 paused`.
 - **Pause and Resume**: button `Pause <task>` stops the schedule starting runs; it then reads `Resume <task>` and the row shows `Paused`.
-- **Run now**: button `Run now <task>` asks `Do you want to choose the machine to run on or let Foundry choose?` with `Let Foundry choose`, `Choose a machine` and `Cancel`; `Choose a machine` shows combobox `Machine` and button `Run`. The row then says `Started`, with link `Open its session` to the run's session, or `Waiting for a machine with room`. `Escape` closes the question.
+- **Run now**: button `Run now <task>` asks `Do you want to choose the machine to run on or let Foundry choose?` with `Let Foundry choose`, `Choose a machine` and `Cancel`; `Choose a machine` shows combobox `Machine` and button `Run`. The row then says `Started`, with link `Open its session` to the run's terminal once its session is in the fleet, or `Waiting for a machine with room`. `Escape` closes the question.
 - **Remove**: button `Remove <task>` swaps to `Cancel` and `Remove schedule`; confirming deletes the schedule for every machine.
 - **Project removed row**: a schedule whose project is gone shows `project removed` and `—`, with only `Remove`.
 - **Fires on schedule**: at its time the daemon starts one run in a fresh workspace named `<name>-<YYMMDD>-<HHMM>`, and `Last fired` fills in.

@@ -50,6 +50,7 @@ function stub(read: () => Response | Promise<Response>, stop?: () => Response | 
     vi.fn(async (url: string, init: RequestInit = {}) => {
       calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
       if (url === "/api/workspaces/w1/changes") return read();
+      if (url === "/api/workspaces/w1/pr") return json(200, { branch: "fix-login", pushed: true, unpushed: 0, pr: null, unreachable: false });
       if (stop && url.startsWith("/api/factory/runs/") && url.endsWith("/stop")) return stop();
       throw new Error("unexpected request");
     }),
@@ -199,6 +200,31 @@ describe("ArchiveDialog", () => {
       const dialog = await show({ onArchive });
       const kept = within(dialog).getByRole("region", { name: "Kept on fix-login" });
       await waitFor(() => expect(kept.textContent).toMatch(/^Kept on fix-loginCould not read its changes: .+\. Anything not committed is lost with the worktree\.$/));
+      const archive = within(dialog).getByRole("button", { name: "Archive" });
+      expect(archive.className).toBe(dangerButton);
+      fireEvent.click(archive);
+      expect(onArchive).toHaveBeenCalledWith(false);
+    });
+  }
+
+  for (const [what, answer] of [
+    ["a refused read", () => json(500, { error: "git broke" })],
+    ["a read that never arrives", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ] as const) {
+    it(`says it could not check what is not pushed after ${what} of the branch's push state, and offers Archive as the risky choice`, async () => {
+      const onArchive = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (url === "/api/workspaces/w1/changes") return json(200, { ...changes, files: [file("src/login.ts", 30, 4)] });
+          if (url === "/api/workspaces/w1/pr") return answer();
+          throw new Error("unexpected request");
+        }),
+      );
+      const dialog = await show({ onArchive });
+      const kept = within(dialog).getByRole("region", { name: "Kept on fix-login" });
+      expect((await within(kept).findByText(/^Could not check what is not pushed: .+\.$/)).className).toContain("text-amber-300");
+      expect(within(kept).queryByText("Every change is committed.")).toBeNull();
       const archive = within(dialog).getByRole("button", { name: "Archive" });
       expect(archive.className).toBe(dangerButton);
       fireEvent.click(archive);

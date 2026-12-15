@@ -83,7 +83,7 @@ export function ArchiveDialog({
   const records = useContext(FleetViewContext)?.state.records ?? [];
   const resumable = records.some((r) => r.kind === "session" && !r.deleted && r.body.workspace === workspace.id && !!r.body.conversation);
   const cuts = terminals.some((r) => cut[r.glyph]);
-  const risky = lost.length > 0 || unpushed > 0 || cuts || blockers !== null || changes.isError;
+  const risky = lost.length > 0 || unpushed > 0 || cuts || blockers !== null || changes.isError || shipping.isError;
   const [seen, setSeen] = useState(workspace.factory);
   if (!workspace.statusUnknown && workspace.factory !== seen) setSeen(workspace.factory);
   const known = workspace.statusUnknown ? seen : workspace.factory;
@@ -137,7 +137,9 @@ export function ArchiveDialog({
               {changes.data.commits.length > SHOWN && <li className="text-neutral-500">and {plural(changes.data.commits.length - SHOWN, "older commit")}</li>}
             </ul>
           )}
-          {unpushed > 0 ? (
+          {shipping.isError ? (
+            <p className="mt-1.5 text-xs text-amber-300">{couldNot("check what is not pushed", shipping.error)}</p>
+          ) : unpushed > 0 ? (
             <p className="mt-1.5 text-xs text-amber-300">{plural(unpushed, "commit")} not pushed.</p>
           ) : (
             changes.data && lost.length === 0 && changes.data.files.length > 0 && <p className="mt-1.5 text-xs text-emerald-400">Every change is committed.</p>

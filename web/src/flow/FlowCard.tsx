@@ -313,6 +313,13 @@ export function MergeActions({ card }: { card: Placed }) {
 
 const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
 
+export function focusCard(root: ParentNode | null | undefined, key?: string): boolean {
+  const cards = [...(root?.querySelectorAll<HTMLElement>("article[data-card]") ?? [])];
+  const card = key === undefined ? cards[0] : cards.find((a) => a.dataset.card === key);
+  card?.focus();
+  return card !== undefined;
+}
+
 export function FlowCard({
   card,
   now,

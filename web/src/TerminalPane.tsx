@@ -18,7 +18,7 @@ import { endOf } from "./ends";
 import { locate, rows, settledSessions, settledUntil, type SettledRecord } from "./fleet";
 import { couldNot, sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
-import { button } from "./Modal";
+import { button, lostFocus } from "./Modal";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
 import { glyphText } from "./StateGlyph";
@@ -503,9 +503,6 @@ function openUrl(url: string) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-function lostFocus(): boolean {
-  return document.activeElement === null || document.activeElement === document.body;
-}
 
 function touch(): boolean {
   return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;

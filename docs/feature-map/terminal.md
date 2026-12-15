@@ -67,7 +67,7 @@ Preconditions:
 - `Resuming…` shows only while the unsettle call runs; against the fake agent it answers too fast to see.
 - A resumed session starts under its workspace's name: the rename is not carried, so its tab reads `opus` again.
 - Clicking the button `Clear` on the last terminal of a workspace returns the browser to `/`.
-- The Archive dialog reads `N commits not pushed.` under `Kept on <branch>` (in place of `Every change is committed.`) and offers a red `Archive` when the branch has commits it has not pushed.
+- The Archive dialog reads `N commits not pushed.` under `Kept on <branch>` (in place of `Every change is committed.`) and offers a red `Archive` when the branch has commits it has not pushed. When that read fails it reads `Could not check what is not pushed: <reason>.` and `Archive` is red too.
 - Archive from a card with uncommitted files and no running terminal shows only `Archive anyway`; the two-step `Archive` then `Archive anyway` was not seen from `More`.
 - The key bar shows only on a touch screen, so it is not driven here.
 - Steps, Changes and files for another machine need a second machine. `Push`, `Open a PR` and review next steps need GitHub.
