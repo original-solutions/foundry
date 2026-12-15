@@ -379,6 +379,11 @@ mod tests {
             payload
         }
 
+        fn api_error_of(payload: &serde_json::Value) -> Option<String> {
+            let hook = Hook::from_payload(payload).unwrap();
+            Ending::of(hook, payload).and_then(|ending| ending.api_error().map(str::to_owned))
+        }
+
         #[test]
         fn keeps_the_last_message_and_the_error() {
             let payload = failed(Some("rate_limit"));
@@ -386,20 +391,12 @@ mod tests {
                 text_of(Hook::StopFailure, &payload),
                 "API Error: Request rejected (429)"
             );
-            assert_eq!(
-                ending_of(Hook::StopFailure, &payload).api_error.as_deref(),
-                Some("rate_limit")
-            );
+            assert_eq!(api_error_of(&payload).as_deref(), Some("rate_limit"));
         }
 
         #[test]
         fn a_failure_that_names_no_error_is_still_one() {
-            assert_eq!(
-                ending_of(Hook::StopFailure, &failed(None))
-                    .api_error
-                    .as_deref(),
-                Some("unknown")
-            );
+            assert_eq!(api_error_of(&failed(None)).as_deref(), Some("unknown"));
         }
 
         #[test]
@@ -408,15 +405,19 @@ mod tests {
             payload["background_tasks"] =
                 json!([{"id": "a1", "type": "subagent", "status": "running"}]);
             let hook = Hook::from_payload(&payload).unwrap();
-            assert_eq!(ending_of(hook, &payload).api_error, None);
+            assert_eq!(api_error_of(&payload), None);
             assert_eq!(text_of(hook, &payload), "API Error: Request rejected (429)");
         }
 
         #[test]
         fn no_other_hook_has_an_api_error() {
-            let payload = failed(Some("rate_limit"));
-            for hook in [Hook::Stop, Hook::StopAwaitingBackground, Hook::Notification] {
-                assert_eq!(ending_of(hook, &payload).api_error, None, "{hook:?}");
+            for event in ["Stop", "Notification", "UserPromptSubmit"] {
+                let mut payload = failed(Some("rate_limit"));
+                payload["hook_event_name"] = event.into();
+                assert_eq!(api_error_of(&payload), None, "{event}");
+                payload["background_tasks"] =
+                    json!([{"id": "a1", "type": "subagent", "status": "running"}]);
+                assert_eq!(api_error_of(&payload), None, "{event} with an agent at work");
             }
         }
     }
@@ -449,37 +450,59 @@ mod at_limit {
         if at_work {
             payload["background_tasks"] = serde_json::from_str(AT_WORK).unwrap();
         }
-        ending_of(Hook::from_payload(&payload).unwrap(), &payload).turn
+        Ending::of(Hook::from_payload(&payload).unwrap(), &payload).and_then(|ending| ending.turn())
     }
 
     #[test]
-    fn one_read_of_a_rate_limit_with_an_agent_at_work_is_a_rate_limited_turn_and_no_api_error() {
+    fn a_rate_limit_with_an_agent_at_work_is_one_failure_that_marks_the_account_and_holds_its_api_error_while_the_agent_works()
+     {
         let mut payload = json!({"hook_event_name": "StopFailure", "error": "rate_limit"});
         payload["background_tasks"] = serde_json::from_str(AT_WORK).unwrap();
         let hook = Hook::from_payload(&payload).unwrap();
+        let ending = Ending::of(hook, &payload).unwrap();
 
         assert_eq!(hook, Hook::StopAwaitingBackground);
         assert_eq!(
-            ending_of(hook, &payload),
-            Ending {
-                api_error: None,
-                turn: Some(TurnEnd::RateLimited),
+            ending,
+            Ending::Failed {
+                error: RATE_LIMIT.to_owned(),
+                agent_at_work: true,
             }
         );
+        assert_eq!(ending.turn(), Some(TurnEnd::RateLimited));
+        assert_eq!(ending.api_error(), None);
     }
 
     #[test]
-    fn one_read_of_a_rate_limit_with_nothing_at_work_is_a_rate_limited_turn_and_its_api_error() {
+    fn a_rate_limit_with_nothing_at_work_is_one_failure_that_marks_the_account_and_is_its_api_error()
+    {
         let payload = json!({"hook_event_name": "StopFailure", "error": "rate_limit"});
         let hook = Hook::from_payload(&payload).unwrap();
+        let ending = Ending::of(hook, &payload).unwrap();
 
         assert_eq!(
-            ending_of(hook, &payload),
-            Ending {
-                api_error: Some(RATE_LIMIT.to_owned()),
-                turn: Some(TurnEnd::RateLimited),
+            ending,
+            Ending::Failed {
+                error: RATE_LIMIT.to_owned(),
+                agent_at_work: false,
             }
         );
+        assert_eq!(ending.turn(), Some(TurnEnd::RateLimited));
+        assert_eq!(ending.api_error(), Some(RATE_LIMIT));
+    }
+
+    #[test]
+    fn a_stop_is_one_completed_ending_with_no_api_error_with_or_without_an_agent_at_work() {
+        for at_work in [false, true] {
+            let mut payload = json!({"hook_event_name": "Stop", "error": "rate_limit"});
+            if at_work {
+                payload["background_tasks"] = serde_json::from_str(AT_WORK).unwrap();
+            }
+            let ending = Ending::of(Hook::from_payload(&payload).unwrap(), &payload).unwrap();
+
+            assert_eq!(ending, Ending::Completed, "{at_work}");
+            assert_eq!(ending.api_error(), None, "{at_work}");
+        }
     }
 
     #[test]
