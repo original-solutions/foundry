@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReactNode } from "react";
@@ -352,6 +352,68 @@ describe("flow card manual pull request", () => {
     const card = show(manual({ prReadFailed: true }));
     expect(within(card).getByText("PR read failed").className).toContain("text-(--flow-warn)");
     expect(within(card).queryByText(/^PR #/)).toBeNull();
+  });
+});
+
+describe("copy link buttons", () => {
+  const prUrl = "https://github.com/o/r/pull/77";
+  const withPr = () => runCard(liveRun({ title: "Fix login", pr_url: prUrl }), "merge", { prUrl });
+
+  it("follows the issue link and the pull request link of a run card, each the link's next sibling", () => {
+    const card = show(withPr());
+    const issue = within(card).getByRole("link", { name: "#42" });
+    const pr = within(card).getByRole("link", { name: "PR #77" });
+    expect(issue.nextElementSibling).toBe(within(card).getByRole("button", { name: "Copy link to #42" }));
+    expect(pr.nextElementSibling).toBe(within(card).getByRole("button", { name: "Copy link to PR #77" }));
+    expect(within(card).getAllByRole("link").map((l) => l.textContent)).toEqual(["#42", "PR #77"]);
+  });
+
+  it("puts no button after an issue number shown as plain text", () => {
+    const local = projects.map((p) => ({ ...p, repo: "https://gitlab.com/o/r" }));
+    const card = show(placed({ workspaces: [{ workspace: view({ branch: "t3/1262" }), machine: studio }] }), { projects: local });
+    expect(within(card).getByText("#1262").tagName).toBe("SPAN");
+    expect(within(card).queryByRole("button", { name: /link to/ })).toBeNull();
+  });
+
+  it("leaves an alert card's head without one", async () => {
+    const one = { id: "i1", kind: "factory_stuck", machine: ME, machine_name: "foundry-studio", project: "p0", what: "Stuck: why", todo: "look", terminal: null, issue_url: "https://github.com/o/r/issues/42", pr_url: prUrl };
+    const card = await showNeed(placed({ key: "a1", kind: "alert", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", prUrl, items: [one] }));
+    expect(within(card).queryByRole("button", { name: /link to/ })).toBeNull();
+  });
+
+  it("gives the peek's head the same buttons", () => {
+    render(<Head card={withPr()} projects={projects} peek />);
+    expect(screen.getByRole("link", { name: "#42" }).nextElementSibling).toBe(screen.getByRole("button", { name: "Copy link to #42" }));
+    expect(screen.getByRole("link", { name: "PR #77" }).nextElementSibling).toBe(screen.getByRole("button", { name: "Copy link to PR #77" }));
+  });
+
+  it("names the head row as the group the buttons show on", () => {
+    const card = show(withPr());
+    expect(within(card).getByRole("link", { name: "#42" }).parentElement?.className.split(" ")).toContain("group/head");
+  });
+
+  it("copies the link's href without picking the card or opening the link", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const onPick = vi.fn();
+    const opened = vi.fn((event: Event) => event.preventDefault());
+    render(
+      <QueryClientProvider client={client()}>
+        <FlowCard card={withPr()} now={NOW} projects={projects} machines={[studio]} typical={undefined} onPick={onPick} />
+      </QueryClientProvider>,
+    );
+    for (const link of screen.getAllByRole("link")) link.addEventListener("click", opened);
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Copy link to PR #77" }));
+      });
+      expect(writeText).toHaveBeenCalledWith(prUrl);
+      expect(screen.getByRole("button", { name: "Copied link to PR #77" })).toBeDefined();
+      expect(onPick).not.toHaveBeenCalled();
+      expect(opened).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
