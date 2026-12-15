@@ -672,6 +672,8 @@ pub enum Refusal {
     NoAccount,
     Gone,
     Changed,
+    Disabled,
+    Removed,
 }
 
 impl Refusal {
@@ -683,6 +685,8 @@ impl Refusal {
             Self::NoAccount => "no_account",
             Self::Gone => "account_gone",
             Self::Changed => "account_changed",
+            Self::Disabled => "account_disabled",
+            Self::Removed => "account_removed",
         }
     }
 
@@ -703,6 +707,12 @@ impl Refusal {
             ),
             Self::Changed => format!(
                 "{email} is no longer the account signed in at this session's directory on {machine}. Sign in again from Settings › AI accounts, or start a new session."
+            ),
+            Self::Disabled => format!(
+                "{email} is disabled in Settings › AI accounts. Enable it to resume this session on {machine}, or start a new session."
+            ),
+            Self::Removed => format!(
+                "{email} is no longer an account on {machine}. Start a new session to use another account."
             ),
         }
     }
@@ -734,13 +744,10 @@ fn chosen<'a>(
     pick: Option<&IdentityKey>,
 ) -> Option<&'a AccountRecord> {
     let held = settings.accounts.providers.get(&Provider::Claude);
-    let barred = |identity: &IdentityKey| {
-        held.is_some_and(|held| held.disabled.contains(identity) || held.removed.contains(identity))
-    };
     let mut usable: Vec<&AccountRecord> = records
         .iter()
         .filter(|record| live_here(me)(record))
-        .filter(|record| !barred(&record.identity))
+        .filter(|record| barred(settings, &record.identity).is_none())
         .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .collect();
     let place = |record: &&AccountRecord| {
@@ -749,6 +756,26 @@ fn chosen<'a>(
     };
     usable.sort_by_key(place);
     usable.first().copied()
+}
+
+fn seen(answer: &Answer, identity: &IdentityKey, another: Refusal) -> Result<(), Refusal> {
+    match answer {
+        Ok(Ok(sign_in)) if sign_in.identity == *identity => Ok(()),
+        Ok(Ok(_)) => Err(another),
+        Err(LoggedOut::NotLoggedIn) => Err(Refusal::SignedOut),
+        Ok(Err(_)) | Err(LoggedOut::Unchecked) => Err(Refusal::Failed),
+    }
+}
+
+fn barred(settings: &SharedSettings, identity: &IdentityKey) -> Option<Refusal> {
+    let held = settings.accounts.providers.get(&Provider::Claude)?;
+    if held.removed.contains(identity) {
+        Some(Refusal::Removed)
+    } else if held.disabled.contains(identity) {
+        Some(Refusal::Disabled)
+    } else {
+        None
+    }
 }
 
 fn judged(status: AccountStatus, try_again: bool) -> Result<(), Refusal> {
@@ -781,11 +808,16 @@ struct Held {
 
 impl Held {
     fn at_default(&self) -> impl Fn(&AccountRecord) -> bool + use<> {
+        let is_default = self.is_default_dir();
+        move |record| record.default_login && is_default(&record.directory)
+    }
+
+    fn is_default_dir(&self) -> impl Fn(&str) -> bool + use<> {
         let dir = self
             .default_dir
             .as_ref()
             .map(|dir| dir.display().to_string());
-        move |record| record.default_login && dir.as_deref() == Some(record.directory.as_str())
+        move |directory| dir.as_deref() == Some(directory)
     }
 
     async fn read(&self) -> Result<(Vec<AccountRecord>, SharedSettings), SessionError> {
@@ -956,13 +988,6 @@ pub struct Bound {
     pub config_dir: Option<PathBuf>,
 }
 
-fn email_of(identity: &IdentityKey) -> &str {
-    identity
-        .as_str()
-        .split_once('/')
-        .map_or(identity.as_str(), |(_, email)| email)
-}
-
 async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
     match tokio::fs::metadata(dir).await {
         Ok(_) => Ok(true),
@@ -1062,11 +1087,7 @@ impl Login {
         } else {
             logged_in(&self.claude, Some(Path::new(&candidate.directory))).await
         };
-        let seen = match &answer {
-            Ok(Ok(sign_in)) if sign_in.identity == candidate.identity => Ok(()),
-            Ok(Ok(_)) | Err(LoggedOut::NotLoggedIn) => Err(Refusal::SignedOut),
-            Ok(Err(_)) | Err(LoggedOut::Unchecked) => Err(Refusal::Failed),
-        };
+        let seen = seen(&answer, &candidate.identity, Refusal::SignedOut);
         if at_default {
             held.default_answer(answer).await;
         } else {
@@ -1099,33 +1120,32 @@ impl Login {
         };
         let me = held.me;
         let (records, settings) = held.read().await?;
-        let refused = |refusal: Refusal| {
-            refusal.refused(email_of(&account.identity), &machine_name(&settings, me))
-        };
+        let there = records
+            .iter()
+            .filter(|record| live_here(me)(record))
+            .find(|record| record.directory == account.directory);
+        let email = there
+            .filter(|record| record.identity == account.identity)
+            .map_or(account.identity.email(), |record| record.email.as_str());
+        let refused = |refusal: Refusal| refusal.refused(email, &machine_name(&settings, me));
+        if let Some(refusal) = barred(&settings, &account.identity) {
+            return Err(refused(refusal));
+        }
         let dir = PathBuf::from(&account.directory);
-        let at_default = held
-            .default_dir
-            .as_ref()
-            .is_some_and(|default| default.display().to_string() == account.directory);
+        let at_default = held.is_default_dir()(&account.directory);
         if !at_default && !directory_there(&dir).await? {
             return Err(refused(Refusal::Gone));
+        }
+        if !at_default && there.is_none() {
+            return Err(refused(Refusal::Removed));
         }
         let answer = if at_default {
             self.ask().await
         } else {
             logged_in(&self.claude, Some(&dir)).await
         };
-        let seen = match &answer {
-            Ok(Ok(sign_in)) if sign_in.identity == account.identity => Ok(()),
-            Ok(Ok(_)) => Err(Refusal::Changed),
-            Err(LoggedOut::NotLoggedIn) => Err(Refusal::SignedOut),
-            Ok(Err(_)) | Err(LoggedOut::Unchecked) => Err(Refusal::Failed),
-        };
-        let there = records
-            .iter()
-            .filter(|record| live_here(me)(record))
-            .find(|record| record.directory == account.directory)
-            .map(|record| record.id);
+        let seen = seen(&answer, &account.identity, Refusal::Changed);
+        let there = there.map(|record| record.id);
         if at_default {
             held.default_answer(answer).await;
         } else if let Some(id) = there {

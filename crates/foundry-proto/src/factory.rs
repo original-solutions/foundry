@@ -709,6 +709,12 @@ impl IdentityKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn email(&self) -> &str {
+        self.0
+            .split_once('/')
+            .map_or(self.as_str(), |(_, email)| email)
+    }
 }
 
 impl fmt::Display for IdentityKey {
