@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
-use foundry_proto::messages::CREATE_LOGIN_SINCE;
+use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE};
 use foundry_proto::settings::SharedSettings;
 
 use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
@@ -729,7 +729,12 @@ impl Arbiter<'_, '_> {
             }
             return self.launch(seen, ask.k, target, &ask.head, findings);
         };
-        if !log.started.contains(&ask.k) {
+        let resends = self
+            .ctx
+            .view
+            .protocol(target)
+            .is_some_and(|since| since >= RULING_RESEND_SINCE);
+        if resends && !log.started.contains(&ask.k) {
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
                 return self.not_on_record();

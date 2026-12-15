@@ -278,7 +278,11 @@ async fn held(worktree: &Path, head: &str, run: &str) -> bool {
         .is_ok_and(|found| found.file_type().is_file());
     plain
         && tokio::fs::read_to_string(&path).await.is_ok_and(|text| {
-            names_head(&text, head) && text.lines().nth(1) == Some(&*format!("run {run}"))
+            names_head(&text, head)
+                && text
+                    .lines()
+                    .nth(1)
+                    .is_none_or(|line| line == format!("run {run}") || !line.starts_with("run "))
         })
 }
 
