@@ -77,9 +77,15 @@ const NOTICE: Target = { layer: "Signed out Notice", testId: "signed-out-notice"
 const AT_LIMIT = new Answer(503, { error: "alex.personal@gmail.com hit its usage limit on foundry-w4. Try again, or pick another account.", reason: "account_at_limit" });
 const SIGNED_OUT = new Answer(503, { error: "ci@acme.dev is signed out on foundry-w5. Sign in again from Settings › AI accounts, or pick another account.", reason: "account_signed_out" });
 const REFUSED_AT_LIMIT: Api = { ...fixture.api, [`POST /api/workspaces/${MAIN_WORKSPACE}/sessions`]: AT_LIMIT };
-const REFUSED_SIGNED_OUT: Api = { ...fixture.api, [`POST /api/workspaces/${CI_WORKSPACE}/sessions`]: SIGNED_OUT };
+const REFUSED_SIGNED_OUT: Api = {
+  ...fixture.api,
+  [`POST /api/workspaces/${CI_WORKSPACE}/sessions`]: SIGNED_OUT,
+  [`POST /api/workspaces/${CI_WORKSPACE}/pr`]: { branch: "ci", pushed: true, unpushed: 0, pr: null, unreachable: false },
+  [`POST /api/workspaces/${CI_WORKSPACE}/changes`]: { base: "main", commits: [], files: [] },
+};
 const WITH_CI: Snapshot = {
   ...fixture.snapshot,
+  capabilities: { [W5]: { machine_settings: true, hosts: true, start_choices: true } },
   records: [
     ...fixture.snapshot.records,
     { kind: "workspace", owner: W5, version: 21, deleted: false, body: { id: CI_WORKSPACE, project: "a25c26ea-1811-5562-97c2-aa8a948769b8", name: "ci", branch: "ci", base: "main", setup: null } },
@@ -276,7 +282,7 @@ async function refuse(page: Page, guard: Guard, theme: Theme, email: string, not
   await dialog.getByRole("button", { name: /^Account / }).click();
   await page.getByTestId(MENU.testId).getByRole("menuitemradio", { name: new RegExp(email.replace(/[.@]/g, "\\$&")) }).click();
   await expect(page.getByTestId(MENU.testId)).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Start", exact: true }).click();
+  await dialog.getByRole("button", { name: "Start session", exact: true }).click();
   await expect(page.getByTestId(notice)).toBeVisible();
   await settle(page, guard);
   return dialog;
