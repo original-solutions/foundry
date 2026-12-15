@@ -8,6 +8,7 @@ import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
+import { CopyLink } from "./CopyLink";
 import { GithubMark, LucideLoader } from "./icons";
 import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
@@ -228,20 +229,26 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   if (alert) return <AlertHead item={alert} projectChip={chip} />;
   const gate = card.kind === "run" ? newestGate(card.workspaces)?.workspace.name : undefined;
   return (
-    <div className={`flex items-center leading-[normal] ${peek ? "gap-2" : "gap-1.5"}`}>
+    <div className={`group/head flex items-center leading-[normal] ${peek ? "gap-2" : "gap-1.5"}`}>
       {chip}
       {issue &&
         (issue.url ? (
-          <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
-            #{issue.issue}
-          </a>
+          <>
+            <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
+              #{issue.issue}
+            </a>
+            <CopyLink url={issue.url} what={`#${issue.issue}`} />
+          </>
         ) : (
           <span className={`font-flow-mono ${size} text-(--flow-muted)`}>#{issue.issue}</span>
         ))}
       {pr !== undefined && card.prUrl && (
-        <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
-          PR #{pr}
-        </a>
+        <>
+          <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
+            PR #{pr}
+          </a>
+          <CopyLink url={card.prUrl} what={`PR #${pr}`} />
+        </>
       )}
       {gate !== undefined && (
         <span data-gate-workspace title={`Gate workspace ${gate}`} className="ml-auto min-w-0 truncate rounded bg-(--flow-raised) px-1 font-flow-mono text-[10px] text-(--flow-muted)">
