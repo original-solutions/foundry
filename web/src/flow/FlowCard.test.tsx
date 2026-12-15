@@ -11,9 +11,11 @@ import type { MachineView, SessionView, WorkspaceView } from "../fleet";
 import { menu, TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
-import { fakeDaemon, renderApp } from "../test-utils";
+import { fakeDaemon, json, renderApp } from "../test-utils";
+import { button, primaryButton } from "../Modal";
 import { FlowCard, Head, leadOf } from "./FlowCard";
 import { clearFlowFilter, setFlowFilter } from "./filter";
+import { look } from "./NeedYou";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
 const NOW = 1_800_000_000_000;
@@ -906,6 +908,71 @@ describe("flow card activity row", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.flow-activity-spin \{ animation: none; \} \}/);
     expect(css.match(/animation:/g)).toHaveLength(2);
     expect(css.match(/@keyframes/g)).toHaveLength(1);
+  });
+});
+
+describe("flow card merge", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const ready = (extra: Partial<LiveRun> = {}) =>
+    runCard(liveRun({ run: "o__r__42__1", title: "Fix login", step: "pr-open", pr_url: PR, ...extra }), "merge", { prUrl: PR });
+  const mergeButton = (card: HTMLElement) => within(card).getByRole("button", { name: "Merge" });
+
+  it("shows Merge in ok and a secondary Open PR on a run card at pr-open in Ready for merge", () => {
+    const card = show(ready());
+    const merge = mergeButton(card);
+    for (const look of ["bg-(--flow-ok)", "text-(--flow-on-accent)", "h-[26px]", "max-md:h-10", "max-md:flex-1"]) expect(merge.className).toContain(look);
+    expect(merge.querySelector("svg")).not.toBeNull();
+    const open = within(card).getByRole("link", { name: "Open PR" });
+    expect(open.getAttribute("href")).toBe(PR);
+    expect(open.getAttribute("target")).toBe("_blank");
+    for (const look of ["h-[26px]", "max-md:h-10"]) expect(open.className).toContain(look);
+    expect(open.className).toBe(look(false));
+  });
+
+  it.each([
+    ["a manual card in Ready for merge", placed({ column: "merge", workspaces: [{ workspace: view({ branch: "fac/1270-1" }), machine: studio }], prUrl: PR })],
+    ["a run card that is not at pr-open", runCard(liveRun({ run: "o__r__42__1", step: "building", pr_url: PR }), "merge", { prUrl: PR })],
+    ["a run card at pr-open in Gate", runCard(liveRun({ run: "o__r__42__1", step: "pr-open", pr_url: PR }), "gate", { prUrl: PR })],
+  ] as [string, Placed][])("shows neither Merge nor Open PR on %s", (_name, placed) => {
+    const card = show(placed);
+    expect(within(card).queryByRole("button", { name: "Merge" })).toBeNull();
+    expect(within(card).queryByRole("link", { name: "Open PR" })).toBeNull();
+  });
+
+  it("asks before it merges, and sends nothing until the dialog's Merge is pressed", async () => {
+    const daemon = fakeDaemon({}, json(200, { merged: true }));
+    fireEvent.click(mergeButton(show(ready())));
+    const dialog = screen.getByRole("dialog", { name: "Merge PR #7?" });
+    expect(within(dialog).getByText("Fix login")).toBeDefined();
+    expect(within(dialog).getByRole("button", { name: "Cancel" }).className).toBe(button);
+    expect(within(dialog).getByRole("button", { name: "Merge" }).className).toBe(primaryButton);
+    expect(daemon.calls).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(daemon.calls).toEqual([]);
+  });
+
+  it("posts the merge once the dialog's Merge is pressed, then reads Merged and cannot be pressed again", async () => {
+    const daemon = fakeDaemon({}, json(200, { merged: true }));
+    const card = show(ready());
+    fireEvent.click(mergeButton(card));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    const merged = await within(card).findByRole("button", { name: "Merged" });
+    expect((merged as HTMLButtonElement).disabled).toBe(true);
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/factory/runs/o__r__42__1/merge"]]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows a refused merge on the card in err, and Merge can be pressed again", async () => {
+    const daemon = fakeDaemon({}, json(409, { error: "the gate has not passed on this pull request's head" }));
+    const card = show(ready());
+    fireEvent.click(mergeButton(card));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    const alert = await within(card).findByRole("alert");
+    expect(alert.textContent).toContain("the gate has not passed on this pull request's head");
+    expect(alert.className).toContain("text-(--flow-err)");
+    expect((mergeButton(card) as HTMLButtonElement).disabled).toBe(false);
+    expect(daemon.calls).toHaveLength(1);
   });
 });
 

@@ -1,15 +1,17 @@
+import { useMutation } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
-import type { LiveRun, Project, SessionState, TerminalState } from "../api";
+import { type LiveRun, mergeRun, type Project, type SessionState, type TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
-import { branchIssue, gateWorkspace, issueUrl, prNumber } from "../factory";
+import { branchIssue, gateWorkspace, inReview, issueUrl, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
-import { GithubMark, LucideLoader } from "./icons";
-import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { button, Modal, primaryButton } from "../Modal";
+import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
+import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, newestGate } from "./place";
 
@@ -252,6 +254,56 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   );
 }
 
+function MergeActions({ card }: { card: Placed }) {
+  const [asking, setAsking] = useState(false);
+  const merge = useMutation({ mutationFn: mergeRun });
+  const live = liveOf(card);
+  const url = live?.pr_url ?? card.prUrl;
+  const pr = prNumber(url);
+  if (card.kind !== "run" || card.column !== "merge" || !live || !inReview(live) || !url || pr === undefined) return null;
+  const title = titleOf(card);
+  const confirm = () => {
+    setAsking(false);
+    merge.mutate(live.run);
+  };
+  return (
+    <div className="flex flex-col gap-1 pt-1">
+      <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
+        <button
+          type="button"
+          disabled={merge.isPending || merge.isSuccess}
+          onClick={() => {
+            merge.reset();
+            setAsking(true);
+          }}
+          className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
+        >
+          <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
+          {merge.isSuccess ? "Merged" : "Merge"}
+        </button>
+        <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
+          Open PR
+        </a>
+      </div>
+      {merge.isError && (
+        <p role="alert" className={`text-xs ${TONE.err}`}>
+          {merge.error.message}
+        </p>
+      )}
+      <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title}>
+        <div className="mt-3 flex justify-end gap-2">
+          <button type="button" onClick={() => setAsking(false)} className={button}>
+            Cancel
+          </button>
+          <button type="button" onClick={confirm} className={primaryButton}>
+            Merge
+          </button>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
 const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
 
 export function FlowCard({
@@ -333,6 +385,7 @@ export function FlowCard({
           <Meta card={card} machines={machines} />
           <Progress card={card} typical={typical} />
           {card.column === "need" && <NeedActions card={card} />}
+          <MergeActions card={card} />
           {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
           <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
         </article>

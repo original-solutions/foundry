@@ -207,3 +207,23 @@ foundryd engineer 96, no blocking items. Its N1 was taken: all 3 Gate runs in th
 ## Result
 
 Accepted: Pixel-parity QA 95, foundryd engineer 96, Fleet operator 95. No blocking items left.
+
+## Reference change, 2026-12-15 (#1469)
+
+Issue #1469 puts `Merge` and `Open PR` on Ready for merge run cards at `md` and wider, and the desktop references did not draw them, so the pixel test failed on both frames (finding f8 on #1521).
+
+The owner approved this on 2026-12-15, as a one-off exception to the rule that a reference change lands in its own pull request before the build that needs it: the two desktop frames were re-exported with the new row on #1521's branch. A references-only pull request would fail the pixel test against today's app, and the app change fails it against today's references, so the two can only pass together. The approval is recorded on the issue: the recommendation in [#1469 (comment)](https://github.com/original-solutions/foundry/issues/1469#issuecomment-7717279719) and the owner's yes in [#1469 (comment)](https://github.com/original-solutions/foundry/issues/1469#issuecomment-7718209353).
+
+Before that, #1521 hand-edited `pipeline-v1.html`, `peek-v1.html` and both PNGs to match the app (`9563c214`). `404180ec` reverted the hand edit, and the files below replace it.
+
+### Frame changes (re-exported)
+
+- In `Flow · Pipeline v1 (dark)` and `Flow · Card peek v1 (dark)`, the three Ready for merge cards end with an `Actions` row: `Merge Button` (`flow-ok` fill, `flow-on-accent` text, a 14 px lucide `git-merge` icon) and `Open PR Button` (`flow-raised` fill, `flow-text`). Both are 26 px tall with 10 px side padding and radius 5, 6 px apart, with 4 px above the row, as the Need you actions are.
+- Both frames stay 1440 × 1420, since the Ready for merge column has room for the taller cards.
+
+### Files changed, against `main`
+
+- `pipeline-v1.html` and `peek-v1.html`: each gains the three `Actions` rows and loses no line.
+- `pipeline-v1.png`: re-rendered with the three rows.
+- `peek-v1.png`: unchanged, because the drawer covers that column. The hand edit in `9563c214` had changed it; the revert put it back.
+- The `git-merge` icon: pen.dev exports it as one filled path in a `0 0 14 14` viewBox, the icon's own size, not as lucide's stroked paths in `0 0 24 24`. Nobody rescaled it by hand. `web/src/flow/icons.test.tsx` lists `git-merge` among the desktop icons and, like the 12 px `loader`, under `RESIZED`, where `LucideGitMerge` stands in for the 14 px path the `git-merge icon` layer draws in `#0e0f11`.

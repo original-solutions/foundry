@@ -36,9 +36,9 @@
 //! from another machine: it runs here, where a handler refuses what this machine does not own, and
 //! is never carried on. Any other request runs here.
 //!
-//! Six Factory view routes are taken from a peer too, and carried by their own handlers, never
+//! Seven Factory view routes are taken from a peer too, and carried by their own handlers, never
 //! by this layer ([`super::factory::view_router`], [`super::attention`], [`super::projects`]):
-//! `POST /api/factory/runs/{id}/stop`, to the machine believed to hold the run's lease, and to
+//! `POST /api/factory/runs/{id}/stop` and `.../merge`, to the machine believed to hold the run's lease, and to
 //! the acting coordinator `POST /api/projects/{id}/factory` when it must fill in its default
 //! login, `POST /api/projects/{id}/host`, which writes the host's login, and, as they need the
 //! project's login, `POST /api/attention/run_stuck:{run}/retry` and a project's factory config
@@ -259,7 +259,7 @@ fn target(path: &str) -> Option<Target> {
         ["terminals", id, "tail"] => {
             Some(Target::Worker(Worker::Tail(TerminalId(id.parse().ok()?))))
         }
-        ["factory", "runs", run, "stop"] => {
+        ["factory", "runs", run, "stop" | "merge"] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
         }
@@ -807,6 +807,7 @@ mod tests {
         let project = uuid::Uuid::new_v4();
         for path in [
             "/api/factory/runs/rawphp__softfac__8__1/stop".to_owned(),
+            "/api/factory/runs/rawphp__softfac__8__1/merge".to_owned(),
             format!("/api/projects/{project}/factory"),
             format!("/api/projects/{project}/host"),
             "/api/factory/room".to_owned(),
@@ -817,6 +818,7 @@ mod tests {
         }
         for path in [
             "/api/factory/runs/not-a-run/stop".to_owned(),
+            "/api/factory/runs/not-a-run/merge".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1".to_owned(),
             "/api/projects/not-an-id/factory".to_owned(),
             "/api/projects/not-an-id/host".to_owned(),

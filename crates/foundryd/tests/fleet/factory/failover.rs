@@ -763,6 +763,7 @@ async fn rig_machine(
             secrets: held,
             leases,
             relay: None,
+            github: None,
         }))
         .merge(api::attention::router(attention.clone(), peers.clone()));
     let placing = api.clone();

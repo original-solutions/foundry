@@ -182,7 +182,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -259,6 +259,7 @@ pub enum Op {
     EnsureLabels,
     MarkPrReady,
     MarkPrDraft,
+    MergePullRequest,
     PutFile,
     OpenPullRequest,
     PostComment,
@@ -282,6 +283,7 @@ impl Op {
             | Op::EnsureLabels
             | Op::MarkPrReady
             | Op::MarkPrDraft
+            | Op::MergePullRequest
             | Op::PutFile
             | Op::OpenPullRequest
             | Op::PostComment
@@ -1366,6 +1368,30 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str) -> Result<(), TrackerError> {
+        self.write(Op::MergePullRequest, format!("{pr} {sha}"), repo, |at| {
+            let pull = &mut at.pull_mut(pr)?.pull;
+            if pull.merged {
+                return Ok(());
+            }
+            if !pull.open {
+                return Err(TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: "the pull request is closed".into(),
+                });
+            }
+            if !pull.head_sha.eq_ignore_ascii_case(sha) {
+                return Err(TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: "Head branch was modified. Review and try the merge again.".into(),
+                });
+            }
+            pull.merged = true;
+            pull.open = false;
+            Ok(())
+        })
+    }
+
     fn put_file(
         &self,
         repo: &str,
@@ -1704,7 +1730,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -2536,7 +2562,7 @@ mod fake_github_typed_calls {
         let misfiled: Vec<Op> = sorted!(
             writes:
                 SetState, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
-                EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, PutFile,
+                EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
@@ -2852,5 +2878,55 @@ mod fake_github_typed_calls {
             hub.comments(REPO, 6),
             ["first".to_owned(), format!("second\n\n{MARKER}")]
         );
+    }
+}
+
+#[cfg(test)]
+mod merge_from_the_board {
+    use std::sync::Arc;
+
+    use super::{FakeGitHub, FakePull, Op};
+    use crate::factory::github::{OtherKind, Tracker, TrackerError};
+
+    const REPO: &str = "o/r";
+    const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn hub() -> FakeGitHub {
+        let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
+        hub.add_repo(REPO, "main");
+        hub.put_pull(REPO, FakePull::new(7, "fac/6-1", HEAD));
+        hub
+    }
+
+    #[test]
+    fn a_merge_at_the_head_merges_the_pull_request_and_is_recorded_with_its_commit() {
+        let hub = hub();
+        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
+        let pull = hub.pull_request(REPO, 7).unwrap().unwrap();
+        assert!(pull.merged);
+        assert!(!pull.open);
+        assert_eq!(hub.writes(), [(Op::MergePullRequest, format!("7 {HEAD}"))]);
+    }
+
+    #[test]
+    fn a_merge_of_a_pull_request_already_merged_is_done() {
+        let hub = hub();
+        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
+        hub.merge_pull_request(REPO, 7, HEAD).unwrap();
+        assert!(hub.pull_request(REPO, 7).unwrap().unwrap().merged);
+    }
+
+    #[test]
+    fn a_merge_pinned_to_a_commit_that_is_not_the_head_is_refused_and_merges_nothing() {
+        let hub = hub();
+        let error = hub.merge_pull_request(REPO, 7, OTHER).unwrap_err();
+        assert!(
+            matches!(&error, TrackerError::Other { kind: OtherKind::Failed, message } if message.contains("Head branch was modified")),
+            "{error:?}"
+        );
+        let pull = hub.pull_request(REPO, 7).unwrap().unwrap();
+        assert!(!pull.merged);
+        assert!(pull.open);
     }
 }

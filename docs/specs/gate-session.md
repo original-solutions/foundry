@@ -48,7 +48,7 @@ In, only when `review_gate` is on:
 
 Out:
 
-- Closing the issue. Ready means the pull request is marked ready and the label moves to `factory:pr-open`. A person merges it or closes the issue.
+- Closing the issue. Ready means the pull request is marked ready and the label moves to `factory:pr-open`. A person merges it, on GitHub or from the Flow board, or closes the issue. The factory never merges unasked: no factory path sends the merge call, and the Flow board sends it on a person's confirmed press of `Merge` on the run's card (`flow-board.md`). The route checks the run, not who calls it, so the confirm dialog guards only the board's press.
 - A second review after `pr-open`. `babysit-prs` still reads the posted round.
 - Settles by the factory or by any session. P2b R2 stands.
 - The gate session, or the review session, on a Vims host.
