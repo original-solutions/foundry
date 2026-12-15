@@ -124,7 +124,7 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
             {c.hint && <span className="text-neutral-300">{c.hint}</span>}
             {c.keys && (
               <span>
-                From anywhere: <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-300">{c.keys}</kbd>
+                Shortcut: <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-300">{c.keys}</kbd>
               </span>
             )}
           </p>
