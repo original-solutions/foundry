@@ -1218,17 +1218,20 @@ fn one_pass<H: Host>(
     // A pass reads which unfinished runs were claimed at a host and the project's host runs from
     // the store first, the lock let go before Vims is called: the store's lock is the whole
     // daemon's. A project with a run on a host then reads Vims once, and its worker calls it.
-    let claimed = match pass::run_hosts(ledger, &watched.repo) {
-        Ok(claimed) => claimed,
-        Err(error) => {
-            return Err((
-                poll,
-                format!("the hosts the runs were claimed at could not be read: {error}"),
-            ));
-        }
+    let (claimed, read) = {
+        let store = lock(&shared.store);
+        let claimed = match pass::run_hosts(&store, &watched.repo) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                return Err((
+                    poll,
+                    format!("the hosts the runs were claimed at could not be read: {error}"),
+                ));
+            }
+        };
+        (claimed, store.host_runs(&watched.repo))
     };
     let needs_runs = watched.host.is_some() || claimed.values().any(Option::is_some);
-    let read = lock(&shared.store).host_runs(&watched.repo);
     let runs = match read {
         Ok(runs) => runs,
         Err(error) if !needs_runs => {

@@ -1059,14 +1059,18 @@ impl Known {
 }
 
 pub fn run_hosts(
-    ledger: &Ledger,
+    store: &Store,
     repo: &str,
 ) -> Result<BTreeMap<RunId, Option<HostKind>>, StoreError> {
-    Ok(known_of(ledger, repo)?
+    let finished = store.runs_with_event(repo, names::FINISHED)?;
+    let claims = store.first_event_text(repo, names::CLAIMED, "machine")?;
+    Ok(store
+        .runs_of(repo)?
         .into_iter()
-        .map(|k| {
-            let host = k.host();
-            (k.info.id, host)
+        .filter(|run| !finished.contains(run))
+        .map(|run| {
+            let machine = claims.get(&run).cloned().flatten();
+            (run, Target::claimed_host(machine.as_deref()))
         })
         .collect())
 }

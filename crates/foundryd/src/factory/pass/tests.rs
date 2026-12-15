@@ -17704,7 +17704,7 @@ mod each_run_on_its_own_host {
         let on_fleet = rig.run_in(7, 1, State::Building);
         let ids_and_claims = 3 + 3;
         let before = Store::run_rows_read();
-        let hosts = run_hosts(&rig.ledger, REPO).unwrap();
+        let hosts = run_hosts(&rig.store.lock().unwrap(), REPO).unwrap();
         assert_eq!(Store::run_rows_read() - before, ids_and_claims);
         assert_eq!(
             hosts,
