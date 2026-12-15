@@ -17698,7 +17698,7 @@ mod review_session {
 
                     #[test]
                     fn an_unanswered_start_waits_and_could_not_rule_naming_the_machine_once_it_is_gone()
-                    {
+                     {
                         let mut flow = arbitrated();
                         started_unanswered(&mut flow);
                         fleet(&mut flow, 2, &[1], Some(Duration::from_secs(1)));
@@ -17731,7 +17731,7 @@ mod review_session {
 
                     #[test]
                     fn a_factory_restarted_before_the_accepted_step_starts_again_and_one_ruling_results()
-                    {
+                     {
                         let mut flow = arbitrated();
                         started_unanswered(&mut flow);
                         flow.rig.reads = Arc::new(Mutex::new(RunReads::default()));

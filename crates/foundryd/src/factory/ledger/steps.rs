@@ -252,6 +252,9 @@ pub enum Step {
     RulingUnseen {
         k: u32,
     },
+    RulingStarted {
+        k: u32,
+    },
     RulingGateRequested {
         attempt: u32,
         k: u32,
@@ -1033,6 +1036,9 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-unseen", Some(rest)) => Some(Step::RulingUnseen {
             k: canonical(rest)?,
         }),
+        ("ruling-started", Some(rest)) => Some(Step::RulingStarted {
+            k: canonical(rest)?,
+        }),
         ("ruling-gate-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [attempt, k, head, target, from] = part[..] else {
@@ -1361,6 +1367,7 @@ impl fmt::Display for Step {
                 write!(f, "ruling-saved {k} {comment} {json}")
             }
             Step::RulingUnseen { k } => write!(f, "ruling-unseen {k}"),
+            Step::RulingStarted { k } => write!(f, "ruling-started {k}"),
             Step::RulingGateRequested {
                 attempt,
                 k,
@@ -1648,6 +1655,7 @@ mod tests {
                 Step::RulingRequested { .. } => "RulingRequested",
                 Step::RulingSaved { .. } => "RulingSaved",
                 Step::RulingUnseen { .. } => "RulingUnseen",
+                Step::RulingStarted { .. } => "RulingStarted",
                 Step::RulingGateRequested { .. } => "RulingGateRequested",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
