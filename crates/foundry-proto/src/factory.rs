@@ -4686,6 +4686,18 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn the_identity_key_gives_back_its_email() {
+            assert_eq!(
+                IdentityKey::new(ORG, "tom@example.com").email(),
+                "tom@example.com"
+            );
+            assert_eq!(
+                IdentityKey::new(ORG, "a/b@example.com").email(),
+                "a/b@example.com"
+            );
+        }
+
+        #[test]
         fn a_claude_ai_login_reads_as_its_org_email_and_plan() {
             let sign_in = signed_in(&measured(""));
             assert_eq!(sign_in.identity, IdentityKey::new(ORG, "tom@example.com"));
