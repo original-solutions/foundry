@@ -59,10 +59,12 @@ pub(super) async fn hook(
     };
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
-    let Ending {
-        api_error,
-        turn: ended,
-    } = ending_of(hook, &payload);
+    let ending = Ending::of(hook, &payload);
+    let api_error = ending
+        .as_ref()
+        .and_then(Ending::api_error)
+        .map(str::to_owned);
+    let ended = ending.as_ref().and_then(Ending::turn);
     let at_rest = at_rest_after(hook, &payload);
     let prompted = prompted_of(hook, &payload);
     let said = Said {
@@ -134,21 +136,41 @@ fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Ending {
-    api_error: Option<String>,
-    turn: Option<TurnEnd>,
+enum Ending {
+    Completed,
+    Failed { error: String, agent_at_work: bool },
 }
 
-fn ending_of(hook: Hook, payload: &serde_json::Value) -> Ending {
-    let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
-    let error = text("error");
-    let turn = match text("hook_event_name").map(Hook::from_name) {
-        Some(Hook::StopFailure) if error == Some(RATE_LIMIT) => Some(TurnEnd::RateLimited),
-        Some(Hook::Stop) => Some(TurnEnd::Completed),
-        _ => None,
-    };
-    let api_error = (hook == Hook::StopFailure).then(|| error.unwrap_or("unknown").to_owned());
-    Ending { api_error, turn }
+impl Ending {
+    fn of(hook: Hook, payload: &serde_json::Value) -> Option<Self> {
+        let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
+        match Hook::from_name(text("hook_event_name")?) {
+            Hook::Stop => Some(Self::Completed),
+            Hook::StopFailure => Some(Self::Failed {
+                error: text("error").unwrap_or("unknown").to_owned(),
+                agent_at_work: hook == Hook::StopAwaitingBackground,
+            }),
+            _ => None,
+        }
+    }
+
+    fn turn(&self) -> Option<TurnEnd> {
+        match self {
+            Self::Completed => Some(TurnEnd::Completed),
+            Self::Failed { error, .. } if error == RATE_LIMIT => Some(TurnEnd::RateLimited),
+            Self::Failed { .. } => None,
+        }
+    }
+
+    fn api_error(&self) -> Option<&str> {
+        match self {
+            Self::Failed {
+                error,
+                agent_at_work: false,
+            } => Some(error),
+            _ => None,
+        }
+    }
 }
 
 /// What a `PermissionRequest` asks about, one fact a line: `Tool:` and the tool's name, then
@@ -417,7 +439,11 @@ mod tests {
                 assert_eq!(api_error_of(&payload), None, "{event}");
                 payload["background_tasks"] =
                     json!([{"id": "a1", "type": "subagent", "status": "running"}]);
-                assert_eq!(api_error_of(&payload), None, "{event} with an agent at work");
+                assert_eq!(
+                    api_error_of(&payload),
+                    None,
+                    "{event} with an agent at work"
+                );
             }
         }
     }
@@ -475,7 +501,7 @@ mod at_limit {
 
     #[test]
     fn a_rate_limit_with_nothing_at_work_is_one_failure_that_marks_the_account_and_is_its_api_error()
-    {
+     {
         let payload = json!({"hook_event_name": "StopFailure", "error": "rate_limit"});
         let hook = Hook::from_payload(&payload).unwrap();
         let ending = Ending::of(hook, &payload).unwrap();
