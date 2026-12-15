@@ -30,6 +30,7 @@ const HIDDEN: &str = "***";
 pub(crate) struct Files {
     base: String,
     head: String,
+    run: String,
     body: String,
 }
 
@@ -233,6 +234,9 @@ async fn write_new(worktree: &Path, path: &str, bytes: &[u8]) -> Result<(), Stri
 
 pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
     plain_factory(worktree).await?;
+    if held(worktree, &files.head, &files.run).await {
+        return Ok(());
+    }
     remove_stale(worktree, RESULT_PATH).await?;
     remove_stale(worktree, RESULT_WRITING).await?;
     let patch = diff(worktree, &files.base, &files.head).await?;
@@ -265,6 +269,21 @@ async fn diff(worktree: &Path, base: &str, head: &str) -> Result<Vec<u8>, String
         Some(Ok(out)) if out.status.success() => Ok(out.stdout),
         Some(Ok(_)) => Err("the patch's git diff failed".to_owned()),
     }
+}
+
+async fn held(worktree: &Path, head: &str, run: &str) -> bool {
+    let path = worktree.join(RESULT_PATH);
+    let plain = tokio::fs::symlink_metadata(&path)
+        .await
+        .is_ok_and(|found| found.file_type().is_file());
+    plain
+        && tokio::fs::read_to_string(&path).await.is_ok_and(|text| {
+            names_head(&text, head) && text.lines().nth(1) == Some(&*format!("run {run}"))
+        })
+}
+
+fn first_lines(head: &str, run: &str) -> String {
+    format!("head {head}\nrun {run}\n")
 }
 
 pub(crate) fn names_head(result: &str, head: &str) -> bool {
@@ -486,11 +505,17 @@ impl Job {
                 if self.stopped() {
                     return false;
                 }
-                let result = format!("head {}\nfailed files-not-written\n", self.start.head);
+                let result = format!(
+                    "{}failed files-not-written\n",
+                    first_lines(&self.start.head, &self.start.run)
+                );
                 return self.record(&worktree, &result).await;
             }
         };
-        let mut result = format!("head {}\n", self.start.head);
+        if held(&worktree, &self.start.head, &self.start.run).await {
+            return true;
+        }
+        let mut result = first_lines(&self.start.head, &self.start.run);
         let ended = self
             .rule(workspace, &worktree, &run, k, &ids, &mut result)
             .await;
@@ -526,6 +551,7 @@ impl Job {
         Files {
             base: self.start.base.clone(),
             head: self.start.head.clone(),
+            run: self.start.run.clone(),
             body: ruling::body(&Request {
                 issue,
                 issue_body: &issue_body,
@@ -1136,7 +1162,7 @@ mod tests {
             assert_eq!(
                 result,
                 format!(
-                    "head {}\nruling f1 wrong: b is used by a\nruling f6 stands: a has no test\ncomment https://github.com/rawphp/softfac/pull/12#issuecomment-1\n",
+                    "head {}\nrun 9-1-a1\nruling f1 wrong: b is used by a\nruling f6 stands: a has no test\ncomment https://github.com/rawphp/softfac/pull/12#issuecomment-1\n",
                     rig.repo.head
                 )
             );
@@ -1170,7 +1196,7 @@ mod tests {
             assert_eq!(
                 result,
                 format!(
-                    "head {}\nruling f1 wrong: b is used by a\nruling f6 unsure: a product call\n",
+                    "head {}\nrun 9-1-a1\nruling f1 wrong: b is used by a\nruling f6 unsure: a product call\n",
                     rig.repo.head
                 )
             );
@@ -1225,7 +1251,10 @@ mod tests {
 
                 assert_eq!(
                     result,
-                    format!("head {}\nfailed no-last-message\n", rig.repo.head)
+                    format!(
+                        "head {}\nrun 9-1-a1\nfailed no-last-message\n",
+                        rig.repo.head
+                    )
                 );
                 assert_eq!(rig.posts(), 0);
                 assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
@@ -1241,7 +1270,7 @@ mod tests {
 
             assert_eq!(
                 result,
-                format!("head {}\nfailed timed-out\n", rig.repo.head)
+                format!("head {}\nrun 9-1-a1\nfailed timed-out\n", rig.repo.head)
             );
             assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
             assert_eq!(rig.posts(), 0);
@@ -1260,7 +1289,7 @@ mod tests {
 
             assert_eq!(
                 result,
-                format!("head {}\nfailed token-missing\n", rig.repo.head)
+                format!("head {}\nrun 9-1-a1\nfailed token-missing\n", rig.repo.head)
             );
             assert_eq!(rig.host.starts(), 0);
             assert_eq!(rig.gh_log(), "");
@@ -1274,7 +1303,10 @@ mod tests {
 
             assert_eq!(
                 result,
-                format!("head {}\nfailed session-not-started\n", rig.repo.head)
+                format!(
+                    "head {}\nrun 9-1-a1\nfailed session-not-started\n",
+                    rig.repo.head
+                )
             );
             assert_eq!(rig.posts(), 0);
         }
@@ -1290,7 +1322,7 @@ mod tests {
             assert_eq!(
                 result,
                 format!(
-                    "head {}\nruling f1 wrong: b is used by a\nruling f6 wrong: a is tested in t.rs\nfailed comment-refused\n",
+                    "head {}\nrun 9-1-a1\nruling f1 wrong: b is used by a\nruling f6 wrong: a is tested in t.rs\nfailed comment-refused\n",
                     rig.repo.head
                 )
             );
@@ -1458,7 +1490,10 @@ mod tests {
 
             assert_eq!(
                 result,
-                format!("head {}\nfailed files-not-written\n", rig.repo.head)
+                format!(
+                    "head {}\nrun 9-1-a1\nfailed files-not-written\n",
+                    rig.repo.head
+                )
             );
             assert_eq!(rig.host.starts(), 0);
             assert_eq!(rig.gh_log(), "");
@@ -1556,7 +1591,7 @@ mod tests {
             assert_eq!(rig.posts(), 0);
             assert_eq!(
                 rig.file(RESULT_PATH),
-                format!("head {}\nfailed timed-out\n", rig.repo.head)
+                format!("head {}\nrun 9-1-a2\nfailed timed-out\n", rig.repo.head)
             );
             assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
         }
@@ -1623,7 +1658,7 @@ mod tests {
             assert_eq!(
                 result,
                 format!(
-                    "head {}\nruling f1 wrong: b is used by a\nruling f6 wrong: a is tested in t.rs\ncomment {URL}\n",
+                    "head {}\nrun 9-1-a1\nruling f1 wrong: b is used by a\nruling f6 wrong: a is tested in t.rs\ncomment {URL}\n",
                     rig.repo.head
                 )
             );
