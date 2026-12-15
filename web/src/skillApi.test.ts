@@ -23,6 +23,11 @@ describe("uploadSkill", () => {
     expect(init!.body).toBe(tar);
   });
 
+  it("says the daemon could not be reached when the upload never gets there, in place of the browser's own words", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await expect(uploadSkill(new Uint8Array(1))).rejects.toThrow(`Can't reach the daemon at ${location.host}. Check your connection, then try again.`);
+  });
+
   it("throws the daemon's message and status when it does not answer 201", async () => {
     answer(json(422, { error: "SKILL.md's frontmatter has no name" }));
     const error = await uploadSkill(new Uint8Array(1)).catch((e: unknown) => e);

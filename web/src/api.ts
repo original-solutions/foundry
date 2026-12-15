@@ -181,7 +181,7 @@ export function cannotFetch(error: unknown): boolean {
 
 export const unreachable = (): string => `Can't reach the daemon at ${location.host}. Check your connection, then try again.`;
 
-async function reach(path: string, init?: RequestInit): Promise<Response> {
+export async function reach(path: string, init?: RequestInit): Promise<Response> {
   try {
     return await (init === undefined ? fetch(path) : fetch(path, init));
   } catch (error) {
@@ -390,7 +390,7 @@ export async function installUpdate(machine: string, tag: string): Promise<{ sta
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), INSTALL_WAIT_MS);
   try {
-    const response = await fetch(`/api/machines/${machine}/update`, {
+    const response = await reach(`/api/machines/${machine}/update`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ tag }),

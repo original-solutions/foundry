@@ -81,7 +81,7 @@ const noShell: ShellValue = {
   notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
 };
 
-async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: () => void; shell?: Partial<ShellValue> } = {}) {
+async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: (held: boolean) => void; shell?: Partial<ShellValue> } = {}) {
   const onClose = opts.onClose ?? vi.fn();
   const shown = await renderApp(
     withFleet(
@@ -132,6 +132,20 @@ describe("flow peek header", () => {
     for (const c of ["font-flow", "text-[20px]", "font-semibold"]) expect(title.className).toContain(c);
     fireEvent.click(within(drawer).getByRole("button", { name: "Close peek" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("says on close whether the keyboard was inside it, so the board knows whether to take the keyboard back", async () => {
+    const onClose = vi.fn();
+    const { drawer } = await peek(placed(), { onClose });
+    const close = within(drawer).getByRole("button", { name: "Close peek" });
+    close.focus();
+    fireEvent.click(close);
+    expect(onClose).toHaveBeenLastCalledWith(true);
+    const outside = document.body.appendChild(document.createElement("button"));
+    outside.focus();
+    fireEvent.click(close);
+    expect(onClose).toHaveBeenLastCalledWith(false);
+    outside.remove();
   });
 
   it("closes on Esc pressed inside it and keeps the key from the terminal", async () => {

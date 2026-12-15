@@ -81,10 +81,10 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 
 vi.mock("./FlowPeek", () => ({
-  FlowPeek: ({ card, onClose }: { card: { key: string }; onClose: () => void }) => (
+  FlowPeek: ({ card, onClose }: { card: { key: string }; onClose: (held: boolean) => void }) => (
     <aside aria-label="Peek">
       <span>{card.key}</span>
-      <button type="button" onClick={onClose}>
+      <button type="button" onClick={(event) => onClose(event.currentTarget.parentElement!.contains(document.activeElement))}>
         Close peek
       </button>
     </aside>

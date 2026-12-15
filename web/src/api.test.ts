@@ -265,6 +265,11 @@ describe("installUpdate", () => {
     expect(fetch).toHaveBeenCalledWith("/api/machines/machine-2/update", expect.objectContaining({ method: "POST", body: JSON.stringify({ tag: "v0.9.1" }) }));
   });
 
+  it("says the daemon could not be reached when the install never gets there, in place of the browser's own words", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await expect(installUpdate("machine-2", "v0.9.1")).rejects.toThrow(`Can't reach the daemon at ${location.host}. Check your connection, then try again.`);
+  });
+
   it("stops waiting after a minute with no answer, so the call reads as sent with no answer", async () => {
     vi.useFakeTimers();
     try {

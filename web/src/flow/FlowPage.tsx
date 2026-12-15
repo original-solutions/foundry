@@ -218,13 +218,13 @@ export function FlowPage({
     holdBoardFocus(focus);
     return () => releaseBoardFocus(focus);
   }, []);
-  const closePeek = useCallback(() => {
-    const held = document.activeElement;
-    if (held instanceof HTMLElement && held.closest("aside") !== null && page.current?.contains(held)) {
-      focusCard(page.current, chosen);
-    }
-    setPeekOpen(false);
-  }, [chosen]);
+  const closePeek = useCallback(
+    (held: boolean) => {
+      if (held) focusCard(page.current, chosen);
+      setPeekOpen(false);
+    },
+    [chosen],
+  );
   const column = (id: Column, cards = board.columns[id]) => {
     const look = LOOK[id];
     return (
