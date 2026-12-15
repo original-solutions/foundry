@@ -7,6 +7,7 @@ import type { MachineView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import { FlowCard } from "./FlowCard";
 import { FlowPeek } from "./FlowPeek";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
@@ -659,5 +660,72 @@ describe("flow peek need you and merge", () => {
     for (const name of ["Merge", "Retry", "Changes", "Dismiss", "Close terminal"]) expect(within(drawer).queryByRole("button", { name })).toBeNull();
     expect(within(drawer).queryByRole("link", { name: "Open PR" })).toBeNull();
     expect(within(drawer).queryByRole("link", { name: "Open" })).toBeNull();
+  });
+});
+
+describe("flow peek and card share their actions", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
+
+  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
+
+  const stuck = (): Placed => placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, items: [stuckItem], workspaces: [], terminals: [], lead: undefined });
+
+  const ready = () => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR }, "merge", { prUrl: PR });
+
+  async function both(card: Placed) {
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />
+          <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />
+        </Shell.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    return { board: screen.getByRole("article"), drawer: screen.getByRole("complementary") };
+  }
+
+  it("reads Merged and is disabled on the card once the peek has merged, so the card cannot post the merge again", async () => {
+    const daemon = fakeDaemon(CHANGES, json(200, { merged: true }));
+    const { board, drawer } = await both(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    await within(drawer).findByRole("button", { name: "Merged" });
+    const onCard = await within(board).findByRole("button", { name: "Merged" });
+    expect((onCard as HTMLButtonElement).disabled).toBe(true);
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/factory/runs/o__r__42__1/merge"]]);
+  });
+
+  it("shows a merge the peek was refused on the card as well", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "the gate has not passed on this pull request's head" }));
+    const { board, drawer } = await both(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    await within(drawer).findByRole("alert");
+    expect((await within(board).findByRole("alert")).textContent).toContain("the gate has not passed on this pull request's head");
+  });
+
+  it("clears a refused merge from both when Merge is pressed again", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "the gate has not passed on this pull request's head" }));
+    const { board, drawer } = await both(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    await within(board).findByRole("alert");
+    fireEvent.click(within(board).getByRole("button", { name: "Merge" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("disables the card's Retry while the peek's retry is in flight, and shows a refused retry on both", async () => {
+    let refuse: (r: Response) => void = () => {};
+    fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (refuse = done)) });
+    const { board, drawer } = await both(stuck());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect((within(board).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+    act(() => refuse(json(409, { error: "the run already moved on" })));
+    expect((await within(board).findByRole("alert")).textContent).toBe("the run already moved on");
+    expect(within(drawer).getByRole("alert").textContent).toBe("the run already moved on");
+    expect((within(board).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
   });
 });
