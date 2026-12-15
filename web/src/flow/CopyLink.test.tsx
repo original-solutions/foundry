@@ -85,6 +85,23 @@ describe("CopyLink", () => {
     expect(row.querySelector("textarea")).toBeNull();
   });
 
+  it("gives focus back to the button before it removes the fallback textarea, while focus inside the row still shows the button", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    stubExecCommand(() => {
+      document.querySelector("textarea")?.focus();
+      return true;
+    });
+    const focused: (Element | null)[] = [];
+    const remove = vi.spyOn(HTMLTextAreaElement.prototype, "remove").mockImplementation(function (this: HTMLTextAreaElement) {
+      focused.push(document.activeElement);
+      Element.prototype.remove.call(this);
+    });
+    render(<CopyLink url={LINK} what="#42" />);
+    await press("Copy link to #42");
+    remove.mockRestore();
+    expect(focused).toEqual([screen.getByRole("button", { name: "Copied link to #42" })]);
+  });
+
   it("restarts the 1.5 seconds when it is pressed again", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
