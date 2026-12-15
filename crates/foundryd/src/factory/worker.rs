@@ -1197,9 +1197,6 @@ struct FakeState {
     start_review: VecDeque<Result<(), WorkerError>>,
     review_starts: Vec<ReviewStart>,
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
-    start_arbiter: VecDeque<Result<(), WorkerError>>,
-    arbiter_starts: Vec<RulingStart>,
-    arbiter_state: VecDeque<Result<RulingRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
@@ -1307,20 +1304,6 @@ impl FakeWorker {
 
     pub fn on_review_read(&self, answer: Result<ReviewRead, WorkerError>) -> &Self {
         self.lock().review_state.push_back(answer);
-        self
-    }
-
-    pub fn on_start_arbiter(&self, answer: Result<(), WorkerError>) -> &Self {
-        self.lock().start_arbiter.push_back(answer);
-        self
-    }
-
-    pub fn arbiter_starts(&self) -> Vec<RulingStart> {
-        self.lock().arbiter_starts.clone()
-    }
-
-    pub fn on_arbiter_read(&self, answer: Result<RulingRead, WorkerError>) -> &Self {
-        self.lock().arbiter_state.push_back(answer);
         self
     }
 
@@ -1588,14 +1571,12 @@ impl Worker for FakeWorker {
     }
 
     fn start_arbiter(&self, workspace: WorkspaceId, start: RulingStart) -> Result<(), WorkerError> {
-        let mut state = self.lock();
-        state.calls.push(Call::StartArbiter {
+        self.lock().calls.push(Call::StartArbiter {
             workspace,
-            run: start.run.clone(),
-            head: start.head.clone(),
+            run: start.run,
+            head: start.head,
         });
-        state.arbiter_starts.push(start);
-        state.start_arbiter.pop_front().unwrap_or(Ok(()))
+        Ok(())
     }
 
     fn arbiter_state(
@@ -1603,15 +1584,11 @@ impl Worker for FakeWorker {
         workspace: WorkspaceId,
         commit: &str,
     ) -> Result<RulingRead, WorkerError> {
-        let mut state = self.lock();
-        state.calls.push(Call::ArbiterState {
+        self.lock().calls.push(Call::ArbiterState {
             workspace,
             commit: commit.to_owned(),
         });
-        state
-            .arbiter_state
-            .pop_front()
-            .unwrap_or(Ok(RulingRead::from(RulingState::Running)))
+        Ok(RulingRead::from(RulingState::Running))
     }
 
     fn send(
