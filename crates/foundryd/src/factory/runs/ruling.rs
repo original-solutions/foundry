@@ -4,26 +4,21 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::SharedSettings;
-use foundry_proto::state::SessionState;
 
 use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
 use super::gating::{GateStep, UNSEEN_PASSES};
-use super::progress::{Seen, read_progress, step_text};
+use super::progress::{Seen, read_progress, resume_interrupted, step_text};
 use super::round::stuck_step;
-use super::{
-    ActionPayload, RunContext, RunError, SendPayload, Stop, apply_actions, go_stuck, progress_from,
-    recorded_reason, session_id,
-};
+use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason, session_id};
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
 use crate::factory::gate;
 use crate::factory::github::NoPoster;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
+use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::result_line::{self, SAID_STUCK, SessionResult};
-use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
-use crate::factory::messages::{self, SESSION_GONE, prepare_session_text};
+use crate::factory::messages::{self, prepare_session_text};
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
-use crate::factory::review;
 use crate::factory::worker::{
     CreateWorkspace, RulingRead, RulingStart, RulingState, Target, WorkerError,
 };
@@ -88,11 +83,11 @@ struct Ask {
     head: String,
     machine: String,
     ids: Vec<String>,
+    turn: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
 struct Review {
-    k: u32,
     head: String,
     ids: Vec<String>,
 }
@@ -106,18 +101,36 @@ struct Log {
     review: Option<Review>,
     sending: Option<(u32, u32)>,
     review_failing: BTreeSet<u32>,
-    tails: BTreeMap<String, String>,
+    queued: Option<(u32, u64)>,
+    last_queued: Option<(u32, u64)>,
+}
+
+const QUEUED_LABEL: &str = "ruling";
+
+fn cause_label(event: &RunEvent) -> Option<&str> {
+    event
+        .cause
+        .as_ref()
+        .and_then(|cause| cause.get("label"))
+        .and_then(serde_json::Value::as_str)
+}
+
+fn asked_turn(event: &RunEvent) -> Option<u64> {
+    cause_label(event)?.strip_prefix("turn ")?.parse().ok()
 }
 
 impl Log {
     fn read(events: &[RunEvent]) -> Log {
         let mut log = Log::default();
         for event in events {
-            if event.event == names::GATE_CLEANUP_FAILED {
-                if let Some(Event::GateCleanupFailed { dir, error }) =
-                    Event::from_parts(&event.event, &event.data)
+            if resume_interrupted(event) {
+                log.queued = None;
+                if log
+                    .asks
+                    .last()
+                    .is_some_and(|ask| log.saved.contains_key(&ask.k))
                 {
-                    log.tails.insert(dir, error);
+                    log.read_after_ask = true;
                 }
                 continue;
             }
@@ -136,8 +149,10 @@ impl Log {
                         head,
                         machine,
                         ids,
+                        turn: asked_turn(event),
                     });
                     log.read_after_ask = false;
+                    log.queued = None;
                 }
                 Step::RulingSaved {
                     k,
@@ -145,11 +160,21 @@ impl Log {
                     rulings,
                 } => {
                     log.saved.insert(k, (comment, rulings));
+                    log.queued = None;
+                }
+                Step::GateQueued { attempt, ms, .. }
+                    if cause_label(event) == Some(QUEUED_LABEL) =>
+                {
+                    log.queued = Some((attempt, ms));
+                    log.last_queued = Some((attempt, ms));
                 }
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
-                Step::TurnRead { .. } => log.read_after_ask = true,
-                Step::ReviewSaved { k, head, ids, .. } => {
-                    log.review = Some(Review { k, head, ids });
+                Step::TurnRead { .. } => {
+                    log.read_after_ask = true;
+                    log.queued = None;
+                }
+                Step::ReviewSaved { head, ids, .. } => {
+                    log.review = Some(Review { head, ids });
                 }
                 Step::GateSending { attempt, ordinal } => log.sending = Some((attempt, ordinal)),
                 Step::GateFailing { attempt, kind } if kind == "review" => {
@@ -175,49 +200,6 @@ impl Log {
             .flat_map(|(_, rulings)| rulings.iter().map(to_ruling))
             .collect()
     }
-
-    fn findings(
-        &self,
-        ctx: &RunContext<'_>,
-        run: &RunId,
-        ids: &[String],
-    ) -> Result<Vec<String>, RunError> {
-        let Some(review) = &self.review else {
-            return Ok(Vec::new());
-        };
-        let Some(tail) = self
-            .tails
-            .get(&gate::name(run, review.k))
-            .or_else(|| self.tails.get(&gate::review_name(run, review.k)))
-        else {
-            return Ok(Vec::new());
-        };
-        let text = review_text(ctx, tail)?;
-        let findings = review::parse(text.as_bytes())
-            .map(|file| file.findings)
-            .unwrap_or_default();
-        Ok(findings
-            .into_iter()
-            .filter(|line| {
-                arbiter::Finding::parse(line).is_some_and(|finding| ids.contains(&finding.id))
-            })
-            .collect())
-    }
-}
-
-fn review_text(ctx: &RunContext<'_>, tail: &str) -> Result<String, RunError> {
-    let hidden = ctx.hide(tail);
-    if hidden == crate::secrets::HIDDEN_UNREADABLE && tail != hidden {
-        return Err(RunError::Invalid(
-            "the ruling waits: the secret store could not be read".into(),
-        ));
-    }
-    let start = if hidden.starts_with("commit: ") {
-        Some(0)
-    } else {
-        hidden.rfind("\ncommit: ").map(|at| at + 1)
-    };
-    Ok(start.map_or_else(String::new, |at| hidden[at..].to_owned()))
 }
 
 fn to_ruling(ruling: &StepRuling) -> arbiter::Ruling {
@@ -254,8 +236,103 @@ pub fn owns(events: &[RunEvent]) -> bool {
     Log::read(events).owned().is_some()
 }
 
-pub fn queued(_events: &[RunEvent], gated: Option<(u32, bool, u64)>) -> Option<(u32, bool, u64)> {
-    gated
+pub fn queued(events: &[RunEvent], gated: Option<(u32, bool, u64)>) -> Option<(u32, bool, u64)> {
+    let log = Log::read(events);
+    if let Some((attempt, ms)) = log.queued {
+        return Some((attempt, true, ms));
+    }
+    match (gated, log.last_queued) {
+        (Some((attempt, true, ms)), Some(last)) if last == (attempt, ms) => None,
+        _ => gated,
+    }
+}
+
+pub fn holds_slot(events: &[RunEvent]) -> bool {
+    let log = Log::read(events);
+    log.owned()
+        .is_some_and(|ask| !log.saved.contains_key(&ask.k))
+}
+
+fn step_of(event: &RunEvent) -> Option<Step> {
+    step_text(event).map(|text| Step::parse(&text))
+}
+
+fn sends_back(rulings: &[StepRuling]) -> bool {
+    let rulings: Vec<arbiter::Ruling> = rulings.iter().map(to_ruling).collect();
+    matches!(arbiter::end(&rulings), arbiter::End::SendBack)
+}
+
+fn owed(events: &[RunEvent]) -> Option<(usize, u32, u32)> {
+    let interrupted = events.iter().rposition(resume_interrupted)?;
+    let from = events[..interrupted]
+        .iter()
+        .rposition(|event| event.event == names::SESSION_LAUNCHED)
+        .map_or(0, |at| at + 1);
+    let (saved, k) = (from..interrupted)
+        .rev()
+        .find_map(|at| match step_of(&events[at]) {
+            Some(Step::RulingSaved { k, rulings, .. }) if sends_back(&rulings) => Some((at, k)),
+            _ => None,
+        })?;
+    let attempt = events[..saved]
+        .iter()
+        .rev()
+        .find_map(|event| match step_of(event) {
+            Some(Step::GateSending { attempt, .. }) => Some(attempt),
+            _ => None,
+        })?;
+    let sent = events[saved..interrupted].iter().any(|event| {
+        event.event == names::GATE_SENT_BACK
+            && matches!(
+                Event::from_parts(&event.event, &event.data),
+                Some(Event::GateSentBack { attempt: sent, .. }) if sent == attempt
+            )
+    });
+    (!sent).then_some((interrupted, attempt, k))
+}
+
+pub(super) fn owed_attempt(events: &[RunEvent]) -> Option<(usize, u32)> {
+    owed(events).map(|(at, attempt, _)| (at, attempt))
+}
+
+pub(super) fn owed_message(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<messages::Message>, RunError> {
+    let Some((_, _, k)) = owed(events) else {
+        return Ok(None);
+    };
+    let log = Log::read(events);
+    let (Some(ask), Some((comment, rulings))) = (
+        log.asks.iter().rev().find(|ask| ask.k == k),
+        log.saved.get(&k),
+    ) else {
+        return Ok(None);
+    };
+    let rulings: Vec<arbiter::Ruling> = rulings.iter().map(to_ruling).collect();
+    let findings = disputed_findings(ctx, run, &ask.ids)?;
+    Ok(Some(messages::arbiter_ruled(
+        &ask.head,
+        comment.as_deref().unwrap_or_default(),
+        &findings,
+        &rulings,
+        BODY_PATH,
+    )))
+}
+
+fn disputed_findings(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    ids: &[String],
+) -> Result<Vec<String>, RunError> {
+    Ok(ctx
+        .saved_review_findings(run)?
+        .into_iter()
+        .filter(|line| {
+            arbiter::Finding::parse(line).is_some_and(|finding| ids.contains(&finding.id))
+        })
+        .collect())
 }
 
 pub fn end_on_stop(ctx: &RunContext<'_>, run: &RunId) -> Result<(), RunError> {
@@ -353,9 +430,13 @@ pub fn advance(
     };
     let session = session_id(&thread)?;
     let log = Log::read(&events);
-    let turn = match ruling {
-        Ruling::Ask(asked) => asked.turn,
-        Ruling::InFlight => ctx.view.session_turn(session).map_or(0, |turn| turn.turn),
+    let owned = log.owned().cloned();
+    let turn = match (&owned, ruling) {
+        (Some(ask), _) => ask.turn.ok_or_else(|| {
+            RunError::Invalid("the turn the ruling was asked for is not on record".into())
+        })?,
+        (None, Ruling::Ask(asked)) => asked.turn,
+        (None, Ruling::InFlight) => return Ok(GateStep::NotReady),
     };
     let arbiter = Arbiter {
         ctx,
@@ -365,7 +446,7 @@ pub fn advance(
         pr: last.pr,
         url: last.url,
     };
-    match (log.owned().cloned(), ruling) {
+    match (owned, ruling) {
         (Some(ask), _) => arbiter.owned(&seen, &log, &ask),
         (None, Ruling::Ask(asked)) => arbiter.ask(&seen, &log, shared, slots, room, &asked.ids),
         (None, Ruling::InFlight) => Ok(GateStep::NotReady),
@@ -388,6 +469,44 @@ impl Arbiter<'_, '_> {
 
     fn write(&self, step: &Step, reason: &str) -> Result<(), RunError> {
         self.ctx.write_step(self.run, step, &self.cause(reason))
+    }
+
+    fn findings(&self, ids: &[String]) -> Result<Vec<String>, RunError> {
+        disputed_findings(self.ctx, self.run, ids)
+    }
+
+    fn queue(
+        &self,
+        log: &Log,
+        room: &dyn placing::GateRoom,
+        has_room: bool,
+    ) -> Result<placing::InLine, RunError> {
+        let attempt = log.sending.map_or(0, |(attempt, _)| attempt);
+        let since = log.queued.map(|(_, ms)| ms);
+        let line = room.wait(placing::GateWait {
+            run: self.run,
+            attempt,
+            need: placing::Need::Arbiter,
+            room: has_room,
+            login: &self.ctx.project.login,
+            since,
+            now: self.ctx.ledger.now_ms(),
+        });
+        if since.is_none() {
+            self.ctx.write_step(
+                self.run,
+                &Step::GateQueued {
+                    attempt,
+                    review: true,
+                    ms: line.since,
+                },
+                &self
+                    .cause("gate-queued")
+                    .label(QUEUED_LABEL)
+                    .attempt(attempt),
+            )?;
+        }
+        Ok(line)
     }
 
     fn message(&self) -> Result<String, RunError> {
@@ -451,7 +570,7 @@ impl Arbiter<'_, '_> {
         if ids.is_empty() {
             return Ok(GateStep::NotReady);
         }
-        let findings = log.findings(self.ctx, self.run, ids)?;
+        let findings = self.findings(ids)?;
         if findings.is_empty() {
             let said = self.said()?;
             let stop = Stop {
@@ -471,6 +590,7 @@ impl Arbiter<'_, '_> {
             Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
         }
         if slots.gates_free == 0 {
+            self.queue(log, room, false)?;
             return Ok(GateStep::Queued);
         }
         let k = log.next_k();
@@ -484,9 +604,12 @@ impl Arbiter<'_, '_> {
         ) {
             Ok(machine) => Target::Machine(machine),
             Err(refused) if refused.busy => {
+                let line = self.queue(log, room, true)?;
                 return Ok(GateStep::Waiting {
                     reason: format!(
-                        "waiting for room; no machine can take the arbiter: {}",
+                        "waiting for room, {} of {} in the gate queue; no machine can take the arbiter: {}",
+                        line.place,
+                        line.of,
                         refused.reasons.join("; ")
                     ),
                 });
@@ -494,14 +617,17 @@ impl Arbiter<'_, '_> {
             Err(_) => return self.could_not_rule(&Failure::NoMachine, None),
         };
         slots.gates_free -= 1;
-        self.write(
+        self.ctx.write_step(
+            self.run,
             &Step::RulingRequested {
                 k,
                 head: pull.head_sha.clone(),
                 machine: target.to_string(),
                 ids: ids.to_vec(),
             },
-            "ruling-requested",
+            &self
+                .cause("ruling-requested")
+                .label(&format!("turn {}", self.turn)),
         )?;
         self.launch(seen, k, target, &pull.head_sha, findings)
     }
@@ -582,7 +708,7 @@ impl Arbiter<'_, '_> {
             .parse()
             .map_err(|_| RunError::Invalid("the ruling's machine is not on record".into()))?;
         let Some(workspace) = self.workspace(ask.k) else {
-            let findings = log.findings(self.ctx, self.run, &ask.ids)?;
+            let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
                 let said = self.said()?;
                 let stop = Stop {
@@ -753,7 +879,7 @@ impl Arbiter<'_, '_> {
             }
             arbiter::End::SendBack => {
                 self.archive(ask.k)?;
-                let findings = log.findings(self.ctx, self.run, &ask.ids)?;
+                let findings = self.findings(&ask.ids)?;
                 let message = messages::arbiter_ruled(
                     &ask.head,
                     comment.unwrap_or_default(),
@@ -761,7 +887,18 @@ impl Arbiter<'_, '_> {
                     rulings,
                     BODY_PATH,
                 );
-                self.send_back(log, message)
+                let Some((attempt, _)) = log.sending else {
+                    return Err(RunError::Invalid(
+                        "the review send-back is not on record".into(),
+                    ));
+                };
+                let step = self
+                    .ctx
+                    .send_ruling_back(self.run, attempt, self.turn, message)?;
+                if matches!(step, GateStep::SentBack { .. }) {
+                    self.write(&Step::TurnRead { n: self.turn }, "turn-read")?;
+                }
+                Ok(step)
             }
             arbiter::End::Gate => {
                 self.archive(ask.k)?;
@@ -790,53 +927,6 @@ impl Arbiter<'_, '_> {
                 Ok(GateStep::NotReady)
             }
         }
-    }
-
-    fn send_back(&self, log: &Log, message: messages::Message) -> Result<GateStep, RunError> {
-        let Some(state) = self.ctx.view.session_state(self.session) else {
-            return self.stuck("session-gone", Stop::new(SESSION_GONE));
-        };
-        if state != SessionState::Idle {
-            return Ok(GateStep::NotReady);
-        }
-        let Some((attempt, _)) = log.sending else {
-            return Err(RunError::Invalid(
-                "the review send-back is not on record".into(),
-            ));
-        };
-        let ordinal = u32::try_from(self.turn).unwrap_or(u32::MAX);
-        if log.sending != Some((attempt, ordinal)) {
-            self.ctx.write_step(
-                self.run,
-                &Step::GateSending { attempt, ordinal },
-                &self.cause("gate-sending").attempt(attempt),
-            )?;
-        }
-        let seen = self.ctx.seen(self.run)?;
-        let mut at = progress_from(self.run, CauseStep::Gate, &seen, State::Building);
-        let (_, actions) = transition(
-            State::Building,
-            &LifecycleEvent::GateFailed {
-                output: message.body.clone().unwrap_or_default(),
-            },
-        )?;
-        apply_actions(
-            self.ctx,
-            self.run.issue(),
-            &mut at,
-            &actions,
-            &self.cause("gate-failed"),
-            &ActionPayload {
-                send: Some(SendPayload {
-                    message,
-                    attempt,
-                    run_ordinal: ordinal,
-                }),
-                ..ActionPayload::default()
-            },
-        )?;
-        self.write(&Step::TurnRead { n: self.turn }, "turn-read")?;
-        Ok(GateStep::SentBack { attempt })
     }
 }
 

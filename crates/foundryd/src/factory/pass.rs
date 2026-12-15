@@ -1064,7 +1064,7 @@ pub fn seed(
         .iter()
         .filter(|k| k.info.state == Some(State::Building))
         .filter_map(|k| {
-            let (attempt, review, ms) = gating::queued(&k.events)?;
+            let (attempt, review, ms) = ruling::queued(&k.events, gating::queued(&k.events))?;
             Some(Waited {
                 run: k.info.id.clone(),
                 attempt,
@@ -1198,7 +1198,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             gates: count(
                 known
                     .iter()
-                    .filter(|k| gating::gate_holds_slot(&k.events))
+                    .filter(|k| gating::gate_holds_slot(&k.events) || ruling::holds_slot(&k.events))
                     .count(),
             ),
             placing: known
@@ -2445,7 +2445,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions,
                         // A run whose create the host refused holds no slot, as `holding` counts.
                         holds_slot: holds_run_slot(&k.info, place.as_ref()),
-                        holds_gate: gating::gate_holds_slot(&k.events),
+                        holds_gate: gating::gate_holds_slot(&k.events)
+                            || ruling::holds_slot(&k.events),
                         relaunching: relaunching(&k.seen, &k.events),
                         host,
                         gating: state == Some(State::Building) && k.seen.pr_reported,

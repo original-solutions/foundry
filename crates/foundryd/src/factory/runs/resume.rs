@@ -304,6 +304,7 @@ use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
     note_step, run_base, setup_failed, stuck_step, unreachable_long,
 };
+use super::ruling;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, progress_from, recorded_decision,
@@ -1082,7 +1083,7 @@ fn sent_back_owed(
 }
 
 fn gate_failure_unsent_back(events: &[RunEvent]) -> Option<u32> {
-    let (at, attempt) = gating::owed_attempt(events)?;
+    let (at, attempt) = gating::owed_attempt(events).or_else(|| ruling::owed_attempt(events))?;
     let sent = events[at..].iter().any(|event| {
         event.event == names::GATE_SENT_BACK
             && matches!(
@@ -1838,7 +1839,11 @@ fn launch_message(
     };
     let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);
-    Ok(match gating::owed_failure(ctx, run, events, room)? {
+    let owed = match gating::owed_failure(ctx, run, events, room)? {
+        Some(failure) => Some(failure),
+        None => ruling::owed_message(ctx, run, events)?,
+    };
+    Ok(match owed {
         Some(failure) => messages::with_gate_failure(launch, failure),
         None => launch,
     })
