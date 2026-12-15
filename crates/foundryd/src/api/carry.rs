@@ -61,6 +61,7 @@ use axum::http::{Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::ACCOUNTS_SINCE;
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
@@ -317,6 +318,14 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
+    let body = if starts(parts.uri.path()) && older(api.peers.protocols().get(&owner).copied()) {
+        if chooses(parts.uri.path(), &body) {
+            return older_for_choice(&machine_name(&api, owner).await);
+        }
+        unchosen_left_out(body)
+    } else {
+        body
+    };
     let warning = if create {
         match api.placements.warning(&api, owner).await {
             Ok(warning) => warning,
@@ -333,6 +342,64 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         Ok(answer) => answered(warned(answer, warning)),
         Err(refused) => not_carried(&refused),
     }
+}
+
+fn starts(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/workspaces/")
+            .map(|rest| rest.split('/').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "sessions"])
+    )
+}
+
+fn chooses(path: &str, body: &[u8]) -> bool {
+    if !starts(path) {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(body) else {
+        return false;
+    };
+    let set = |name: &str| fields.get(name).is_some_and(|value| !value.is_null());
+    set("account")
+        || set("effort")
+        || fields.get("try_again") == Some(&serde_json::Value::Bool(true))
+}
+
+fn older(speaks: Option<u16>) -> bool {
+    speaks.is_some_and(|speak| speak < ACCOUNTS_SINCE)
+}
+
+fn older_for_choice(name: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "{name} runs an older Foundry, which cannot start a session on a chosen account, try again at a limit or set its effort: start it without them, or update {name}"
+        ),
+    )
+}
+
+fn unchosen_left_out(body: Bytes) -> Bytes {
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_slice(&body) else {
+        return body;
+    };
+    for name in ["account", "effort"] {
+        if fields.get(name).is_some_and(serde_json::Value::is_null) {
+            fields.remove(name);
+        }
+    }
+    if fields.get("try_again") == Some(&serde_json::Value::Bool(false)) {
+        fields.remove("try_again");
+    }
+    serde_json::to_vec(&fields).map_or(body, Bytes::from)
+}
+
+async fn machine_name(api: &Api, machine: MachineId) -> String {
+    on_store(&api.store, |store| store.settings())
+        .await
+        .ok()
+        .and_then(|settings| crate::sessions::claude::listed_name(&settings, machine))
+        .unwrap_or_else(|| machine.to_string())
 }
 
 /// `answer` with `warning` beside its fields, when it is a `201` with a JSON object.
@@ -947,6 +1014,89 @@ mod tests {
         }
     }
 
+    mod account_choice {
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+
+        use super::*;
+
+        async fn said(response: Response) -> (u16, serde_json::Value) {
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        }
+
+        #[test]
+        fn a_start_chooses_only_when_it_names_an_account_asks_to_try_again_or_sets_an_effort() {
+            let id = uuid::Uuid::new_v4();
+            let start = format!("/api/workspaces/{id}/sessions");
+            for body in [
+                r#"{"account":{"org":"o","email":"a@example.com"}}"#,
+                r#"{"try_again":true}"#,
+                r#"{"effort":"high"}"#,
+                r#"{"prompt":"go","effort":"low","account":null}"#,
+            ] {
+                assert!(chooses(&start, body.as_bytes()), "{body}");
+            }
+            for body in [
+                "",
+                "{}",
+                "not json",
+                r#"{"prompt":"go","model":"m"}"#,
+                r#"{"account":null,"try_again":false,"effort":null}"#,
+            ] {
+                assert!(!chooses(&start, body.as_bytes()), "{body}");
+            }
+            for other in [
+                format!("/api/workspaces/{id}/shells"),
+                format!("/api/workspaces/{id}/archive"),
+                format!("/api/sessions/{id}/resume"),
+            ] {
+                assert!(!chooses(&other, br#"{"effort":"high"}"#), "{other}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_choice_for_a_machine_below_accounts_since_is_503_naming_it() {
+            let (status, body) = said(older_for_choice("trilogy-vps")).await;
+            assert_eq!(status, 503);
+            let error = body["error"].as_str().unwrap();
+            assert!(error.starts_with("trilogy-vps "), "{error}");
+            assert!(error.contains("older Foundry"), "{error}");
+        }
+
+        #[test]
+        fn only_a_machine_linked_below_accounts_since_is_older() {
+            assert!(older(Some(ACCOUNTS_SINCE - 1)));
+            assert!(!older(Some(ACCOUNTS_SINCE)));
+            assert!(!older(Some(ACCOUNTS_SINCE + 1)));
+            assert!(!older(None));
+        }
+
+        #[test]
+        fn a_start_for_an_older_machine_leaves_out_choice_fields_that_choose_nothing() {
+            for (body, sent) in [
+                (
+                    r#"{"prompt":"go","account":null,"try_again":false,"effort":null}"#,
+                    serde_json::json!({ "prompt": "go" }),
+                ),
+                (r#"{"try_again":false}"#, serde_json::json!({})),
+                (
+                    r#"{"model":"m","prompt":"go"}"#,
+                    serde_json::json!({ "model": "m", "prompt": "go" }),
+                ),
+            ] {
+                let left = unchosen_left_out(Bytes::from(body));
+                let left: serde_json::Value = serde_json::from_slice(&left).unwrap();
+                assert_eq!(left, sent, "{body}");
+            }
+            for body in ["", "not json", "[1]"] {
+                assert_eq!(unchosen_left_out(Bytes::from(body)), body, "{body}");
+            }
+        }
+    }
+
     mod relay {
         use std::collections::BTreeMap;
         use std::net::SocketAddr;
@@ -979,17 +1129,26 @@ mod tests {
         const WAIT: Duration = Duration::from_secs(20);
 
         #[derive(Default)]
-        struct Net(Mutex<BTreeMap<MachineId, Peers>>);
+        struct Net(
+            Mutex<BTreeMap<MachineId, Peers>>,
+            Mutex<BTreeMap<MachineId, tokio::sync::mpsc::UnboundedSender<Conn>>>,
+        );
 
         struct NetDial(Arc<Net>);
 
         impl Dialer for NetDial {
             fn dial(&self, peer: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
                 let target = self.0.0.lock().unwrap().get(&peer.id).cloned();
+                let fake = self.0.1.lock().unwrap().get(&peer.id).cloned();
                 Box::pin(async move {
-                    let target = target.ok_or_else(|| std::io::Error::other("no such machine"))?;
                     let (ours, theirs) = Conn::pair();
-                    tokio::spawn(async move { target.accept(theirs).await });
+                    if let Some(target) = target {
+                        tokio::spawn(async move { target.accept(theirs).await });
+                    } else {
+                        let fake = fake.ok_or_else(|| std::io::Error::other("no such machine"))?;
+                        fake.send(theirs)
+                            .map_err(|_| std::io::Error::other("no such machine"))?;
+                    }
                     Ok(ours)
                 })
             }
@@ -1072,6 +1231,7 @@ mod tests {
                 .route("/api/sessions/{id}/resume", post(answer.clone()))
                 .route("/api/sessions/{id}/take-over", post(answer.clone()))
                 .route("/api/sessions/{id}/hand-back", post(answer.clone()))
+                .route("/api/workspaces/{id}/sessions", post(answer.clone()))
                 .route("/api/workspaces/{id}/archive", post(answer))
                 .layer(axum::middleware::from_fn_with_state(api, carry));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1337,6 +1497,218 @@ mod tests {
                 let (status, body) = post_to(&calling, &path).await;
                 assert_eq!(status, 202, "{path}: {body}");
                 assert_eq!(body["ran_on"], calling.me.to_string(), "{path}");
+            }
+        }
+
+        mod account_choice {
+            use foundry_proto::messages::{ACCOUNTS_SINCE, PeerMessage};
+
+            use super::*;
+
+            fn older_owner(
+                net: &Arc<Net>,
+                owner: MachineId,
+                settings: SharedSettings,
+            ) -> Arc<Mutex<Vec<serde_json::Value>>> {
+                let (dialed, mut conns) = tokio::sync::mpsc::unbounded_channel::<Conn>();
+                net.1.lock().unwrap().insert(owner, dialed);
+                let heard = Arc::new(Mutex::new(Vec::new()));
+                let hearing = heard.clone();
+                tokio::spawn(async move {
+                    while let Some(conn) = conns.recv().await {
+                        tokio::spawn(answer_as_older(
+                            conn,
+                            owner,
+                            settings.clone(),
+                            hearing.clone(),
+                        ));
+                    }
+                });
+                heard
+            }
+
+            async fn answer_as_older(
+                conn: Conn,
+                owner: MachineId,
+                settings: SharedSettings,
+                heard: Arc<Mutex<Vec<serde_json::Value>>>,
+            ) {
+                let protocol = ACCOUNTS_SINCE - 1;
+                let Conn { send, mut recv } = conn;
+                let Some(first) = recv.recv().await else {
+                    return;
+                };
+                let replies = match serde_json::from_str::<PeerMessage>(&first) {
+                    Ok(PeerMessage::Hello { .. }) => [
+                        PeerMessage::Hello {
+                            protocol,
+                            machine: owner,
+                            versions: BTreeMap::new(),
+                            factory_versions: BTreeMap::new(),
+                        },
+                        PeerMessage::Records {
+                            protocol,
+                            records: Vec::new(),
+                        },
+                        PeerMessage::Settings {
+                            protocol,
+                            settings: Box::new(settings),
+                        },
+                    ]
+                    .iter()
+                    .map(|message| serde_json::to_string(message).unwrap())
+                    .collect(),
+                    Ok(PeerMessage::Call { call, .. }) => {
+                        let body: serde_json::Value =
+                            serde_json::from_slice(&call.body.bytes()).unwrap_or_default();
+                        heard.lock().unwrap().push(body.clone());
+                        let known = body.as_object().is_some_and(|fields| {
+                            fields.keys().all(|key| key == "model" || key == "prompt")
+                        });
+                        let (status, answer) = if known {
+                            (202, serde_json::json!({ "ran_on": owner }))
+                        } else {
+                            (422, serde_json::json!({ "error": "unknown field" }))
+                        };
+                        vec![
+                            serde_json::json!({
+                                "type": "answer",
+                                "status": status,
+                                "body": Hex::of(answer.to_string().as_bytes()),
+                                "version": 0,
+                            })
+                            .to_string(),
+                        ]
+                    }
+                    _ => return,
+                };
+                for reply in replies {
+                    if send.send(reply).await.is_err() {
+                        return;
+                    }
+                }
+                while recv.recv().await.is_some() {}
+            }
+
+            async fn older_pair() -> (Machine1, MachineId, Arc<Mutex<Vec<serde_json::Value>>>) {
+                let (caller, owner) = (MachineId::random(), MachineId::random());
+                let settings = SharedSettings {
+                    seq: 1,
+                    machines: [(caller, "mac"), (owner, "vps")]
+                        .into_iter()
+                        .map(|(id, name)| Machine {
+                            id,
+                            name: name.into(),
+                            address: "100.64.0.9".into(),
+                            key: foundry_proto::hex::Hex::default(),
+                        })
+                        .collect(),
+                    priority: vec![caller, owner],
+                    ..SharedSettings::default()
+                };
+                let net = Arc::new(Net::default());
+                let heard = older_owner(&net, owner, settings.clone());
+                let calling = machine(caller, &settings, &net).await;
+                let deadline = tokio::time::Instant::now() + WAIT;
+                while calling.peers.protocols().get(&owner) != Some(&(ACCOUNTS_SINCE - 1)) {
+                    assert!(tokio::time::Instant::now() < deadline, "not linked");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                (calling, owner, heard)
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_start_with_a_choice_is_refused_naming_an_owner_below_accounts_since_and_never_sent()
+             {
+                let (calling, owner, heard) = older_pair().await;
+                let workspace = manual(owner);
+                let id = workspace.workspace;
+                hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                for body in [
+                    r#"{"account":{"org":"o","email":"a@example.com"}}"#,
+                    r#"{"try_again":true}"#,
+                    r#"{"prompt":"go","effort":"high"}"#,
+                ] {
+                    let (status, answer) =
+                        start_on(&calling, &format!("/api/workspaces/{id}/sessions"), body).await;
+                    assert_eq!(status, 503, "{body}: {answer}");
+                    let error = answer["error"].as_str().unwrap();
+                    assert!(error.starts_with("vps runs an older Foundry"), "{error}");
+                }
+                assert!(heard.lock().unwrap().is_empty(), "a choice was sent");
+                assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_start_without_a_choice_reaches_an_owner_below_accounts_since_with_no_empty_choice_fields()
+             {
+                let (calling, owner, heard) = older_pair().await;
+                let workspace = manual(owner);
+                let id = workspace.workspace;
+                hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                for body in [
+                    r#"{"prompt":"go"}"#,
+                    r#"{"prompt":"go","account":null,"try_again":false,"effort":null}"#,
+                    r#"{"try_again":false}"#,
+                ] {
+                    let (status, answer) =
+                        start_on(&calling, &format!("/api/workspaces/{id}/sessions"), body).await;
+                    assert_eq!(status, 202, "{body}: {answer}");
+                    assert_eq!(answer["ran_on"], owner.to_string(), "{body}");
+                }
+                assert_eq!(
+                    *heard.lock().unwrap(),
+                    vec![
+                        serde_json::json!({ "prompt": "go" }),
+                        serde_json::json!({ "prompt": "go" }),
+                        serde_json::json!({}),
+                    ]
+                );
+                assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
+
+            async fn start_on(
+                machine: &Machine1,
+                path: &str,
+                body: &str,
+            ) -> (u16, serde_json::Value) {
+                let mut stream = tokio::net::TcpStream::connect(machine.addr).await.unwrap();
+                let request = format!(
+                    "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    machine.addr,
+                    body.len()
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+                    .await
+                    .expect("answered in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+                (status, serde_json::from_str(body).unwrap_or_default())
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_start_with_or_without_a_choice_is_carried_to_an_owner_that_speaks_accounts()
+            {
+                let (calling, owner, owning) = pair(true).await;
+                let owning = owning.unwrap();
+                let workspace = manual(owner);
+                let id = workspace.workspace;
+                hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                for body in [
+                    r#"{"prompt":"go"}"#,
+                    r#"{"account":{"org":"o","email":"a@example.com"},"try_again":true,"effort":"high"}"#,
+                ] {
+                    let (status, answer) =
+                        start_on(&calling, &format!("/api/workspaces/{id}/sessions"), body).await;
+                    assert_eq!(status, 202, "{body}: {answer}");
+                    assert_eq!(answer["ran_on"], owner.to_string(), "{body}");
+                }
+                assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
+                assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
             }
         }
 

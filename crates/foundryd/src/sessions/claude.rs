@@ -632,6 +632,105 @@ pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
     move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    SignedOut,
+    AtLimit,
+    Failed,
+    NoAccount,
+}
+
+impl Refusal {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::SignedOut => "account_signed_out",
+            Self::AtLimit => "account_at_limit",
+            Self::Failed => "account_failed",
+            Self::NoAccount => "no_account",
+        }
+    }
+
+    pub fn sentence(self, email: &str, machine: &str) -> String {
+        match self {
+            Self::SignedOut => format!(
+                "{email} is signed out on {machine}. Sign in again from Settings › AI accounts, or pick another account."
+            ),
+            Self::AtLimit => format!(
+                "{email} hit its usage limit on {machine}. Try again, or pick another account."
+            ),
+            Self::Failed => {
+                format!("{email} could not be checked on {machine}; see the daemon log.")
+            }
+            Self::NoAccount => format!("No Claude account is signed in on {machine}."),
+        }
+    }
+
+    pub fn refused(self, email: &str, machine: &str) -> SessionError {
+        SessionError::Account {
+            reason: self.reason(),
+            said: self.sentence(email, machine),
+        }
+    }
+}
+
+pub(crate) fn machine_name(settings: &SharedSettings, me: MachineId) -> String {
+    listed_name(settings, me).unwrap_or_else(|| "this machine".to_owned())
+}
+
+pub(crate) fn listed_name(settings: &SharedSettings, machine: MachineId) -> Option<String> {
+    settings
+        .machines
+        .iter()
+        .find(|listed| listed.id == machine && !listed.name.is_empty())
+        .map(|listed| listed.name.clone())
+}
+
+fn chosen<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    me: MachineId,
+    pick: Option<&IdentityKey>,
+) -> Option<&'a AccountRecord> {
+    let held = settings.accounts.providers.get(&Provider::Claude);
+    let barred = |identity: &IdentityKey| {
+        held.is_some_and(|held| held.disabled.contains(identity) || held.removed.contains(identity))
+    };
+    let mut usable: Vec<&AccountRecord> = records
+        .iter()
+        .filter(|record| live_here(me)(record))
+        .filter(|record| !barred(&record.identity))
+        .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
+        .collect();
+    let place = |record: &&AccountRecord| {
+        let at = held.and_then(|held| held.order.iter().position(|key| *key == record.identity));
+        (at.is_none(), at, record.identity.clone())
+    };
+    usable.sort_by_key(place);
+    usable.first().copied()
+}
+
+fn judged(status: AccountStatus, try_again: bool) -> Result<(), Refusal> {
+    match status {
+        AccountStatus::Ready => Ok(()),
+        AccountStatus::AtLimit if try_again => Ok(()),
+        AccountStatus::AtLimit => Err(Refusal::AtLimit),
+        AccountStatus::SignedOut => Err(Refusal::SignedOut),
+        AccountStatus::Failed | AccountStatus::Unknown => Err(Refusal::Failed),
+    }
+}
+
+pub(crate) fn rule<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    me: MachineId,
+    pick: Option<&IdentityKey>,
+    try_again: bool,
+) -> Result<&'a AccountRecord, (Refusal, String)> {
+    let record = chosen(records, settings, me, pick).ok_or((Refusal::NoAccount, String::new()))?;
+    judged(record.status, try_again).map_err(|refusal| (refusal, record.email.clone()))?;
+    Ok(record)
+}
+
 struct Held {
     me: MachineId,
     store: Arc<Mutex<Store>>,
@@ -645,6 +744,13 @@ impl Held {
             .as_ref()
             .map(|dir| dir.display().to_string());
         move |record| record.default_login && dir.as_deref() == Some(record.directory.as_str())
+    }
+
+    async fn read(&self) -> Result<(Vec<AccountRecord>, SharedSettings), SessionError> {
+        Ok(on_store(&self.store, |store| {
+            Ok::<_, StoreError>((store.accounts()?, store.settings()?))
+        })
+        .await?)
     }
 
     async fn directories(&self) -> Vec<(AccountId, PathBuf)> {
@@ -833,6 +939,66 @@ impl Login {
             .await
             .map(|_| ())
             .map_err(|out| SessionError::Refused(out.said().to_owned()))
+    }
+
+    pub async fn choose(
+        &self,
+        pick: Option<&IdentityKey>,
+        try_again: bool,
+    ) -> Result<Option<PathBuf>, SessionError> {
+        let Some(held) = self.held.get() else {
+            return self.check().await.map(|()| None);
+        };
+        let me = held.me;
+        let (records, settings) = held.read().await?;
+        let mut candidate = chosen(&records, &settings, me, pick).cloned();
+        let mut no_identity = false;
+        if candidate.is_none() && pick.is_none() {
+            let answer = self.ask().await;
+            no_identity = matches!(answer, Ok(Err(_)));
+            held.default_answer(answer).await;
+            let (records, settings) = held.read().await?;
+            candidate = chosen(&records, &settings, me, None).cloned();
+        }
+        let machine = machine_name(&settings, me);
+        let Some(candidate) = candidate else {
+            if no_identity {
+                return Ok(None);
+            }
+            return Err(Refusal::NoAccount.refused("", &machine));
+        };
+        let refused = |refusal: Refusal| refusal.refused(&candidate.email, &machine);
+        let at_default = held.at_default()(&candidate);
+        let answer = if at_default {
+            self.ask().await
+        } else {
+            logged_in(&self.claude, Some(Path::new(&candidate.directory))).await
+        };
+        let seen = match &answer {
+            Ok(Ok(sign_in)) if sign_in.identity == candidate.identity => Ok(()),
+            Ok(Ok(_)) | Err(LoggedOut::NotLoggedIn) => Err(Refusal::SignedOut),
+            Ok(Err(_)) | Err(LoggedOut::Unchecked) => Err(Refusal::Failed),
+        };
+        if at_default {
+            held.default_answer(answer).await;
+        } else {
+            held.settle(candidate.id, answer).await;
+        }
+        seen.map_err(refused)?;
+        let (records, settings) = held.read().await?;
+        match rule(
+            &records,
+            &settings,
+            me,
+            Some(&candidate.identity),
+            try_again,
+        ) {
+            Ok(record) if record.id == candidate.id => {
+                Ok((!at_default).then(|| PathBuf::from(&candidate.directory)))
+            }
+            Ok(_) | Err((Refusal::NoAccount, _)) => Err(refused(Refusal::SignedOut)),
+            Err((refusal, _)) => Err(refused(refusal)),
+        }
     }
 
     pub(crate) async fn round(&self) {
@@ -3377,5 +3543,584 @@ mod account_checks {
             assert_eq!(rig.record(record.id), at_limit);
             assert_eq!(rig.version(), written);
         }
+    }
+
+    mod choosing_at_start {
+        use super::*;
+
+        fn refusal(error: SessionError) -> (&'static str, String) {
+            match error {
+                SessionError::Account { reason, said } => (reason, said),
+                other => panic!("not an account refusal: {other}"),
+            }
+        }
+
+        fn ordered(rig: &Rig, emails: &[&str]) {
+            let mut store = rig.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.accounts
+                .providers
+                .entry(Provider::Claude)
+                .or_default()
+                .order = emails.iter().map(|email| identity(email)).collect();
+            store.apply_settings(held).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_ready_account_starts_in_its_directory_after_a_check_there_alone() {
+            let rig = Rig::new(None);
+            let record = rig.account("a@example.com", AccountStatus::Ready);
+            rig.answer(
+                Path::new(&record.directory),
+                Some(&signed_in("a@example.com")),
+            );
+            rig.write(&record);
+
+            let got = rig.login.choose(None, false).await.unwrap();
+
+            assert_eq!(got, Some(PathBuf::from(&record.directory)));
+            assert_eq!(
+                rig.asked(),
+                [
+                    format!("start {}", record.directory),
+                    format!("end {}", record.directory)
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn the_default_login_starts_with_no_directory_and_is_listed_first_time() {
+            let rig = Rig::new(None);
+            rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
+
+            let got = rig.login.choose(None, false).await.unwrap();
+
+            assert_eq!(got, None);
+            let records = rig.records();
+            assert_eq!(records.len(), 1);
+            assert!(records[0].default_login);
+            assert_eq!(records[0].status, AccountStatus::Ready);
+        }
+
+        #[tokio::test]
+        async fn a_default_login_by_token_with_no_identity_starts_there_with_no_directory() {
+            let rig = Rig::new(None);
+            rig.answer(
+                &rig.default_location(),
+                Some(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#),
+            );
+
+            let got = rig.login.choose(None, false).await.unwrap();
+
+            assert_eq!(got, None);
+            assert!(rig.records().is_empty(), "{:?}", rig.records());
+        }
+
+        #[tokio::test]
+        async fn a_pick_on_a_machine_signed_in_by_token_alone_is_refused_as_no_account() {
+            let rig = Rig::new(None);
+            rig.answer(
+                &rig.default_location(),
+                Some(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#),
+            );
+
+            let (reason, _) = refusal(
+                rig.login
+                    .choose(Some(&identity("a@example.com")), false)
+                    .await
+                    .unwrap_err(),
+            );
+
+            assert_eq!(reason, "no_account");
+        }
+
+        #[tokio::test]
+        async fn no_account_and_no_default_login_is_refused_as_no_account() {
+            let rig = Rig::new(None);
+
+            let (reason, said) = refusal(rig.login.choose(None, false).await.unwrap_err());
+
+            assert_eq!(reason, "no_account");
+            assert_eq!(said, "No Claude account is signed in on this machine.");
+        }
+
+        #[tokio::test]
+        async fn a_ready_record_whose_check_says_logged_out_is_refused_and_marked_signed_out() {
+            let rig = Rig::new(None);
+            let record = rig.account("a@example.com", AccountStatus::Ready);
+            rig.write(&record);
+
+            let (reason, said) = refusal(rig.login.choose(None, false).await.unwrap_err());
+
+            assert_eq!(reason, "account_signed_out");
+            assert_eq!(
+                said,
+                "a@example.com is signed out on this machine. Sign in again from Settings › AI accounts, or pick another account."
+            );
+            assert_eq!(rig.record(record.id).status, AccountStatus::SignedOut);
+        }
+
+        #[tokio::test]
+        async fn a_directory_now_holding_another_identity_is_refused_as_signed_out() {
+            let rig = Rig::new(None);
+            let record = rig.account("a@example.com", AccountStatus::Ready);
+            rig.answer(
+                Path::new(&record.directory),
+                Some(&signed_in("b@example.com")),
+            );
+            rig.write(&record);
+
+            let (reason, _) = refusal(rig.login.choose(None, false).await.unwrap_err());
+
+            assert_eq!(reason, "account_signed_out");
+        }
+
+        #[tokio::test]
+        async fn an_unreadable_check_is_refused_as_failed_and_keeps_the_status() {
+            let rig = Rig::new(None);
+            let record = rig.account("a@example.com", AccountStatus::Ready);
+            rig.answer(Path::new(&record.directory), Some("not json"));
+            rig.write(&record);
+            let before = rig.version();
+
+            let (reason, said) = refusal(rig.login.choose(None, false).await.unwrap_err());
+
+            assert_eq!(reason, "account_failed");
+            assert_eq!(
+                said,
+                "a@example.com could not be checked on this machine; see the daemon log."
+            );
+            assert_eq!(rig.record(record.id).status, AccountStatus::Ready);
+            assert_eq!(rig.version(), before);
+        }
+
+        #[tokio::test]
+        async fn a_signed_out_record_whose_check_now_says_signed_in_starts_and_is_ready() {
+            let rig = Rig::new(None);
+            let record = rig.account("a@example.com", AccountStatus::SignedOut);
+            rig.answer(
+                Path::new(&record.directory),
+                Some(&signed_in("a@example.com")),
+            );
+            rig.write(&record);
+
+            let got = rig.login.choose(None, false).await.unwrap();
+
+            assert_eq!(got, Some(PathBuf::from(&record.directory)));
+            assert_eq!(rig.record(record.id).status, AccountStatus::Ready);
+        }
+
+        #[tokio::test]
+        async fn the_first_at_limit_and_the_second_ready_is_refused_and_never_checks_the_second() {
+            let rig = Rig::new(None);
+            let first = rig.account("a@example.com", AccountStatus::AtLimit);
+            let second = rig.account("b@example.com", AccountStatus::Ready);
+            for (record, email) in [(&first, "a@example.com"), (&second, "b@example.com")] {
+                rig.answer(Path::new(&record.directory), Some(&signed_in(email)));
+                rig.write(record);
+            }
+            ordered(&rig, &["a@example.com", "b@example.com"]);
+
+            let (reason, said) = refusal(rig.login.choose(None, false).await.unwrap_err());
+
+            assert_eq!(reason, "account_at_limit");
+            assert_eq!(
+                said,
+                "a@example.com hit its usage limit on this machine. Try again, or pick another account."
+            );
+            assert!(
+                rig.asked()
+                    .iter()
+                    .all(|line| !line.contains(&second.directory)),
+                "{:?}",
+                rig.asked()
+            );
+        }
+
+        #[tokio::test]
+        async fn try_again_starts_one_session_at_limit_and_leaves_it_at_limit() {
+            let rig = Rig::new(None);
+            let record = rig.account("a@example.com", AccountStatus::AtLimit);
+            rig.answer(
+                Path::new(&record.directory),
+                Some(&signed_in("a@example.com")),
+            );
+            rig.write(&record);
+
+            let got = rig.login.choose(None, true).await.unwrap();
+
+            assert_eq!(got, Some(PathBuf::from(&record.directory)));
+            assert_eq!(rig.record(record.id).status, AccountStatus::AtLimit);
+            let again = rig.login.choose(None, false).await.unwrap_err();
+            assert_eq!(refusal(again).0, "account_at_limit");
+        }
+
+        #[tokio::test]
+        async fn try_again_on_a_directory_that_is_logged_out_is_still_refused() {
+            let rig = Rig::new(None);
+            let record = rig.account("a@example.com", AccountStatus::AtLimit);
+            rig.write(&record);
+
+            let (reason, _) = refusal(rig.login.choose(None, true).await.unwrap_err());
+
+            assert_eq!(reason, "account_signed_out");
+        }
+
+        #[tokio::test]
+        async fn a_pick_starts_on_the_picked_identity_past_an_earlier_one() {
+            let rig = Rig::new(None);
+            let first = rig.account("a@example.com", AccountStatus::SignedOut);
+            let second = rig.account("b@example.com", AccountStatus::Ready);
+            rig.answer(
+                Path::new(&second.directory),
+                Some(&signed_in("b@example.com")),
+            );
+            rig.write(&first);
+            rig.write(&second);
+            ordered(&rig, &["a@example.com", "b@example.com"]);
+
+            let got = rig
+                .login
+                .choose(Some(&identity("b@example.com")), false)
+                .await
+                .unwrap();
+
+            assert_eq!(got, Some(PathBuf::from(&second.directory)));
+        }
+
+        #[tokio::test]
+        async fn a_pick_held_nowhere_here_is_refused_as_no_account_without_listing_the_default() {
+            let rig = Rig::new(None);
+            rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
+
+            let (reason, _) = refusal(
+                rig.login
+                    .choose(Some(&identity("b@example.com")), false)
+                    .await
+                    .unwrap_err(),
+            );
+
+            assert_eq!(reason, "no_account");
+        }
+    }
+}
+
+#[cfg(test)]
+mod account_at_start {
+    use foundry_proto::factory::{AccountRecord, AccountStatus, IdentityKey, Plan, Provider};
+    use foundry_proto::ids::{AccountId, MachineId};
+    use foundry_proto::settings::{Machine, SharedSettings};
+
+    use super::*;
+
+    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000003";
+    const STATUSES: [AccountStatus; 5] = [
+        AccountStatus::Ready,
+        AccountStatus::SignedOut,
+        AccountStatus::AtLimit,
+        AccountStatus::Failed,
+        AccountStatus::Unknown,
+    ];
+
+    fn identity(email: &str) -> IdentityKey {
+        IdentityKey::new(ORG, email)
+    }
+
+    fn record(owner: MachineId, email: &str, status: AccountStatus) -> AccountRecord {
+        AccountRecord {
+            id: AccountId::random(),
+            owner,
+            provider: Provider::Claude,
+            identity: identity(email),
+            email: email.into(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{email}"),
+            default_login: false,
+            status,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    fn settings(me: MachineId, order: &[&str]) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings.machines.push(Machine {
+            id: me,
+            name: "studio".into(),
+            address: String::new(),
+            key: Default::default(),
+        });
+        settings
+            .accounts
+            .providers
+            .entry(Provider::Claude)
+            .or_default()
+            .order = order.iter().map(|email| identity(email)).collect();
+        settings
+    }
+
+    fn held(settings: &mut SharedSettings) -> &mut foundry_proto::settings::ProviderAccounts {
+        settings
+            .accounts
+            .providers
+            .entry(Provider::Claude)
+            .or_default()
+    }
+
+    const JUDGED: [(AccountStatus, bool, Result<(), Refusal>); 10] = [
+        (AccountStatus::Ready, false, Ok(())),
+        (AccountStatus::Ready, true, Ok(())),
+        (AccountStatus::AtLimit, false, Err(Refusal::AtLimit)),
+        (AccountStatus::AtLimit, true, Ok(())),
+        (AccountStatus::SignedOut, false, Err(Refusal::SignedOut)),
+        (AccountStatus::SignedOut, true, Err(Refusal::SignedOut)),
+        (AccountStatus::Failed, false, Err(Refusal::Failed)),
+        (AccountStatus::Failed, true, Err(Refusal::Failed)),
+        (AccountStatus::Unknown, false, Err(Refusal::Failed)),
+        (AccountStatus::Unknown, true, Err(Refusal::Failed)),
+    ];
+
+    fn judged_as(status: AccountStatus, try_again: bool) -> Result<(), Refusal> {
+        JUDGED
+            .iter()
+            .find(|(listed, again, _)| *listed == status && *again == try_again)
+            .map(|(_, _, judged)| *judged)
+            .unwrap_or_else(|| panic!("{status:?} try {try_again} is not in the table"))
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum First {
+        Held,
+        Disabled,
+        Removed,
+        RecordRemoved,
+        Absent,
+        OnAnotherMachine,
+        AnotherProvider,
+    }
+
+    #[test]
+    fn the_rule_over_every_pick_state_status_and_try_again() {
+        let me = MachineId::random();
+        let cases = [
+            First::Held,
+            First::Disabled,
+            First::Removed,
+            First::RecordRemoved,
+            First::Absent,
+            First::OnAnotherMachine,
+            First::AnotherProvider,
+        ];
+        for first in cases {
+            for status in STATUSES {
+                for picked in [false, true] {
+                    for try_again in [false, true] {
+                        let mut settings = settings(me, &["a@example.com", "b@example.com"]);
+                        let mut a = record(me, "a@example.com", status);
+                        let b = record(me, "b@example.com", AccountStatus::Ready);
+                        match first {
+                            First::Held | First::Absent => {}
+                            First::Disabled => {
+                                held(&mut settings)
+                                    .disabled
+                                    .insert(identity("a@example.com"));
+                            }
+                            First::Removed => {
+                                held(&mut settings)
+                                    .removed
+                                    .insert(identity("a@example.com"));
+                            }
+                            First::RecordRemoved => a.removed = true,
+                            First::OnAnotherMachine => a.owner = MachineId::random(),
+                            First::AnotherProvider => a.provider = Provider::Unknown,
+                        }
+                        let records = match first {
+                            First::Absent => vec![b.clone()],
+                            _ => vec![a.clone(), b.clone()],
+                        };
+                        let pick = picked.then(|| identity("a@example.com"));
+
+                        let got = rule(&records, &settings, me, pick.as_ref(), try_again)
+                            .map(|record| record.id);
+
+                        let case = format!("{first:?} {status:?} picked {picked} try {try_again}");
+                        match (first, picked) {
+                            (First::Held, _) => match judged_as(status, try_again) {
+                                Ok(()) => assert_eq!(got, Ok(a.id), "{case}"),
+                                Err(refusal) => {
+                                    assert_eq!(got, Err((refusal, a.email.clone())), "{case}")
+                                }
+                            },
+                            (_, false) => assert_eq!(got, Ok(b.id), "{case}"),
+                            (_, true) => {
+                                assert_eq!(got, Err((Refusal::NoAccount, String::new())), "{case}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_identity_at_limit_and_the_second_ready_is_refused_not_moved() {
+        let me = MachineId::random();
+        let settings = settings(me, &["a@example.com", "b@example.com"]);
+        let records = [
+            record(me, "a@example.com", AccountStatus::AtLimit),
+            record(me, "b@example.com", AccountStatus::Ready),
+        ];
+
+        assert_eq!(
+            rule(&records, &settings, me, None, false).map(|record| record.id),
+            Err((Refusal::AtLimit, "a@example.com".to_owned()))
+        );
+        assert_eq!(
+            rule(&records, &settings, me, None, true).map(|record| record.id),
+            Ok(records[0].id)
+        );
+    }
+
+    #[test]
+    fn a_signed_out_or_failed_first_identity_is_never_skipped() {
+        let me = MachineId::random();
+        let settings = settings(me, &["a@example.com", "b@example.com"]);
+        for (status, refusal) in [
+            (AccountStatus::SignedOut, Refusal::SignedOut),
+            (AccountStatus::Failed, Refusal::Failed),
+        ] {
+            let records = [
+                record(me, "a@example.com", status),
+                record(me, "b@example.com", AccountStatus::Ready),
+            ];
+            for try_again in [false, true] {
+                assert_eq!(
+                    rule(&records, &settings, me, None, try_again).map(|record| record.id),
+                    Err((refusal, "a@example.com".to_owned())),
+                    "{status:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_shared_order_decides_and_the_order_of_the_records_does_not() {
+        let me = MachineId::random();
+        let records = [
+            record(me, "a@example.com", AccountStatus::Ready),
+            record(me, "b@example.com", AccountStatus::Ready),
+        ];
+
+        let got = rule(
+            &records,
+            &settings(me, &["b@example.com", "a@example.com"]),
+            me,
+            None,
+            false,
+        );
+
+        assert_eq!(got.map(|record| record.id), Ok(records[1].id));
+    }
+
+    #[test]
+    fn identities_held_here_but_not_yet_in_the_order_come_after_it_by_their_key() {
+        let me = MachineId::random();
+        let records = [
+            record(me, "c@example.com", AccountStatus::Ready),
+            record(me, "b@example.com", AccountStatus::SignedOut),
+            record(me, "a@example.com", AccountStatus::Ready),
+        ];
+
+        let ordered = rule(&records, &settings(me, &["c@example.com"]), me, None, false);
+        let unordered = rule(&records, &settings(me, &[]), me, None, false);
+
+        assert_eq!(ordered.map(|record| record.id), Ok(records[0].id));
+        assert_eq!(unordered.map(|record| record.id), Ok(records[2].id));
+    }
+
+    #[test]
+    fn a_machine_holding_no_usable_identity_has_no_account() {
+        let me = MachineId::random();
+        let mut removed = record(me, "a@example.com", AccountStatus::Ready);
+        removed.removed = true;
+        for records in [
+            vec![],
+            vec![removed],
+            vec![record(
+                MachineId::random(),
+                "b@example.com",
+                AccountStatus::Ready,
+            )],
+        ] {
+            assert_eq!(
+                rule(
+                    &records,
+                    &settings(me, &["a@example.com", "b@example.com"]),
+                    me,
+                    None,
+                    false
+                )
+                .map(|record| record.id),
+                Err((Refusal::NoAccount, String::new()))
+            );
+        }
+    }
+
+    #[test]
+    fn each_refusal_has_its_reason_and_its_sentence() {
+        let cases = [
+            (
+                Refusal::SignedOut,
+                "account_signed_out",
+                "a@example.com is signed out on studio. Sign in again from Settings › AI accounts, or pick another account.",
+            ),
+            (
+                Refusal::AtLimit,
+                "account_at_limit",
+                "a@example.com hit its usage limit on studio. Try again, or pick another account.",
+            ),
+            (
+                Refusal::Failed,
+                "account_failed",
+                "a@example.com could not be checked on studio; see the daemon log.",
+            ),
+            (
+                Refusal::NoAccount,
+                "no_account",
+                "No Claude account is signed in on studio.",
+            ),
+        ];
+        for (refusal, reason, sentence) in cases {
+            let SessionError::Account { reason: got, said } =
+                refusal.refused("a@example.com", "studio")
+            else {
+                panic!("{refusal:?}");
+            };
+            assert_eq!((got, said.as_str()), (reason, sentence));
+        }
+    }
+
+    #[test]
+    fn the_machine_is_named_as_the_settings_name_it() {
+        let me = MachineId::random();
+
+        assert_eq!(machine_name(&settings(me, &[]), me), "studio");
+        assert_eq!(machine_name(&SharedSettings::default(), me), "this machine");
+    }
+
+    #[test]
+    fn a_machine_listed_with_a_name_is_named_and_one_unlisted_or_blank_is_not() {
+        let me = MachineId::random();
+        let mut blank = settings(me, &[]);
+        blank.machines[0].name.clear();
+
+        assert_eq!(
+            listed_name(&settings(me, &[]), me).as_deref(),
+            Some("studio")
+        );
+        assert_eq!(listed_name(&settings(me, &[]), MachineId::random()), None);
+        assert_eq!(listed_name(&blank, me), None);
+        assert_eq!(machine_name(&blank, me), "this machine");
     }
 }

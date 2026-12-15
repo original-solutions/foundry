@@ -140,7 +140,9 @@ impl IntoResponse for ApiError {
             Self::Session(e) => (
                 match e {
                     SessionError::Terminal(e) => terminal_status(e),
-                    SessionError::Refused(_) => StatusCode::SERVICE_UNAVAILABLE,
+                    SessionError::Refused(_) | SessionError::Account { .. } => {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 },
                 e.to_string(),
@@ -165,6 +167,11 @@ impl IntoResponse for ApiError {
             }) => (
                 status,
                 Json(serde_json::json!({ "error": message, "reason": "git_fetch" })),
+            )
+                .into_response(),
+            Self::Session(SessionError::Account { reason, .. }) => (
+                status,
+                Json(serde_json::json!({ "error": message, "reason": reason })),
             )
                 .into_response(),
             Self::MayHaveRun(..) => (
@@ -203,5 +210,49 @@ pub(crate) fn edit_status(error: &CoordinatorError) -> StatusCode {
         CoordinatorError::Unwritable(_) | CoordinatorError::Store(_) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
+    }
+}
+
+#[cfg(test)]
+mod account_refusal {
+    use super::*;
+
+    async fn answered(error: ApiError) -> (StatusCode, serde_json::Value) {
+        let response = error.into_response();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_start_refused_for_its_account_is_503_with_the_sentence_and_the_reason() {
+        for reason in [
+            "account_signed_out",
+            "account_at_limit",
+            "account_failed",
+            "no_account",
+        ] {
+            let said = format!("said for {reason}");
+            let (status, body) = answered(ApiError::Session(SessionError::Account {
+                reason,
+                said: said.clone(),
+            }))
+            .await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{reason}");
+            assert_eq!(
+                body,
+                serde_json::json!({ "error": said, "reason": reason }),
+                "{reason}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plain_refusal_still_has_no_reason() {
+        let (status, body) = answered(ApiError::Session(SessionError::Refused("no".into()))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, serde_json::json!({ "error": "no" }));
     }
 }
