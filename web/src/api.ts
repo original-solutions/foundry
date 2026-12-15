@@ -10,6 +10,7 @@ import type {
   GatewayKeys,
   HeldUp as HeldUpFields,
   HostSession,
+  IdentityKey,
   HostSettings,
   HostWorkspace,
   Lesson,
@@ -286,8 +287,20 @@ export async function cancelPlacement(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-export async function startSession(workspace: string, model: string, prompt?: string): Promise<string> {
-  const { status, json } = await post(`/api/workspaces/${workspace}/sessions`, prompt === undefined ? { model } : { model, prompt });
+export interface SessionPick {
+  model: string;
+  effort?: string;
+  account?: IdentityKey;
+}
+
+export async function startSession(workspace: string, pick: SessionPick, prompt?: string): Promise<string> {
+  const body = {
+    model: pick.model,
+    ...(pick.effort === undefined ? {} : { effort: pick.effort }),
+    ...(pick.account === undefined ? {} : { account: pick.account }),
+    ...(prompt === undefined ? {} : { prompt }),
+  };
+  const { status, json } = await post(`/api/workspaces/${workspace}/sessions`, body);
   if (status !== 201) throw refused(status, json);
   return String(json.id);
 }

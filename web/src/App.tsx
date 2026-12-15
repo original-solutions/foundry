@@ -20,7 +20,7 @@ import { usePanes } from "./panes";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
-import { locate, needsYouIn, terminalRunning } from "./fleet";
+import { locate, needsYouIn, terminalRunning, type MachineView } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
 import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
@@ -294,7 +294,7 @@ function Layout() {
                 )}
                 <Toasts news={news} machines={machines} here={here} onScreen={pair ? [pair.left, pair.right] : terminalId ? [terminalId] : []} covered={notify.notify.away ? caughtUp : []} onOpen={show} />
               </div>
-              {sessionIn && <NewSession key={sessionIn.id} workspace={sessionIn.id} name={sessionIn.name} onClose={() => setSessionIn(undefined)} onStarted={land} />}
+              {sessionIn && <NewSessionIn id={sessionIn.id} machines={machines} onClose={() => setSessionIn(undefined)} onStarted={land} />}
             </div>
           </TerminalActions>
         </SplitEnded.Provider>
@@ -304,15 +304,22 @@ function Layout() {
   );
 }
 
+function NewSessionIn({ id, machines, onClose, onStarted }: { id: string; machines: MachineView[]; onClose: () => void; onStarted: (session: string) => void }) {
+  const machine = machines.find((m) => m.workspaces.some((w) => w.id === id));
+  const workspace = machine?.workspaces.find((w) => w.id === id);
+  if (!machine || !workspace) return null;
+  return <NewSession key={id} workspace={id} project={workspace.project} branch={workspace.branch} machine={{ id: machine.id, name: machine.name }} onClose={onClose} onStarted={onStarted} />;
+}
+
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
   notFoundComponent: FlowRoute,
   component: () => (
-    <ComposerDraftsProvider>
-      <FleetViewProvider>
+    <FleetViewProvider>
+      <ComposerDraftsProvider>
         <Layout />
-      </FleetViewProvider>
-    </ComposerDraftsProvider>
+      </ComposerDraftsProvider>
+    </FleetViewProvider>
   ),
 });
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: FlowRoute });
