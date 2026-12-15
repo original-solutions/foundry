@@ -1188,7 +1188,9 @@ fn is_web_url(value: &str) -> bool {
     else {
         return false;
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
     !host.is_empty() && !value.contains(char::is_whitespace)
 }
 
@@ -4244,6 +4246,9 @@ mod gateway_url {
             "http:/gw.test",
             "file:///etc/passwd",
             "javascript:alert(1)",
+            "http://@",
+            "https://:443",
+            "http://user@:8080/v1",
         ] {
             let error = store_value(&secrets, GATEWAY_URL, url).unwrap_err();
             assert!(matches!(error, StoreError::NotUrl), "{url}: {error:?}");
