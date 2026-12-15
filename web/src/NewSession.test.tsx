@@ -329,11 +329,13 @@ function fleet(over: { defaults?: { provider: string; model: string; effort: str
 
 const defaults = { provider: "claude", model: "opus", effort: "high" };
 
-async function openWith(state = fleet({ defaults }), here?: string) {
+async function openServed(state = fleet({ defaults }), here?: string) {
   await renderApp(withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, { state, here }));
   fireEvent.click(await screen.findByRole("button", { name: "New session" }));
   return screen.findByRole("dialog");
 }
+
+const openWith = openServed;
 
 const triggerOf = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: /^Claude · / });
 
@@ -519,17 +521,19 @@ describe("the stored effort", () => {
     expect(calls[0].body).toEqual({ model: "sonnet", effort: "low" });
   });
 
-  it("reads auto and sends no effort with none stored, even on the serving machine", async () => {
+  it("starts on the default effort Settings shows, high, with none stored, on a machine that takes a chosen effort", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith(fleet(), "m1");
-    expect(triggerOf(dialog).textContent).toBe("Claude · opus · auto");
+    expect(triggerOf(dialog).textContent).toBe("Claude · opus · high");
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(Object.keys(calls[0].body as object)).toEqual(["model"]);
+    expect(calls[0].body).toEqual({ model: "opus", effort: "high" });
   });
 });
 
 describe("the account line", () => {
+  const openWith = (state = fleet({ defaults })) => openServed(state, "m1");
+
   it("reads the first enabled identity signed in on the machine, as automatic", async () => {
     const dialog = await openWith();
     const line = within(dialog).getByRole("button", { name: /^Account/ });
@@ -565,7 +569,7 @@ describe("the account line", () => {
     expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex.personal@gmail.com");
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(calls[0].body).toEqual({ model: "opus", account: "acme/alex.personal@gmail.com" });
+    expect(calls[0].body).toEqual({ model: "opus", effort: "high", account: "acme/alex.personal@gmail.com" });
   });
 
   it("does not send the automatic account", async () => {
@@ -596,6 +600,23 @@ describe("the account line", () => {
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls[0].body).not.toHaveProperty("account");
+  });
+
+  it("reads the automatic account as plain text, offers no menu and sends no account on a machine whose daemon does not take a chosen account", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const state = { ...fleet({ defaults }), capabilities: { m1: { machine_settings: true, hosts: true } } };
+    const dialog = await openServed(state, "m0");
+    expect(within(dialog).queryByRole("button", { name: /^Account/ })).toBeNull();
+    expect(within(dialog).getByText("Account").parentElement?.textContent).toBe("Accountalex@acme.dev (automatic)");
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).toEqual({ model: "opus" });
+  });
+
+  it("is still a menu on another machine whose daemon takes a chosen account", async () => {
+    const state = { ...fleet({ defaults }), capabilities: { m1: { machine_settings: true, hosts: true, start_choices: true } } };
+    const dialog = await openServed(state, "m0");
+    expect(within(dialog).getByRole("button", { name: /^Account/ })).toBeDefined();
   });
 
   it("is still a choice when the gateway url is none", async () => {
