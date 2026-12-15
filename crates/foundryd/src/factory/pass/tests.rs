@@ -17679,6 +17679,38 @@ mod each_run_on_its_own_host {
             "{idle}"
         );
     }
+
+    #[test]
+    fn the_hosts_the_unfinished_runs_were_claimed_at_are_read_without_a_run_s_events() {
+        let mut rig = Rig::new();
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        let on_vims = rig.run_in(5, 1, State::Building);
+        let ended = rig.run_in(6, 1, State::Building);
+        rig.ledger
+            .write(
+                &ended,
+                &Event::Finished {
+                    outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        rig.claimed_at = None;
+        let on_fleet = rig.run_in(7, 1, State::Building);
+        let ids_and_claims = 3 + 3;
+        let before = Store::run_rows_read();
+        let hosts = run_hosts(&rig.ledger, REPO).unwrap();
+        assert_eq!(Store::run_rows_read() - before, ids_and_claims);
+        assert_eq!(
+            hosts,
+            BTreeMap::from([(on_vims, Some(HostKind::Vims)), (on_fleet, None)])
+        );
+    }
 }
 
 mod run_notes_and_gate_detail {
