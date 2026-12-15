@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, Session};
+use foundry_proto::record::{AnyRecord, Record, Session, SessionAccount};
 
 use super::expiry::{cleared, past_window, settled};
 use super::{
@@ -25,6 +25,7 @@ pub struct Resume {
     pub folder: Option<String>,
     pub conversation: String,
     pub transcript: Option<String>,
+    pub account: Option<SessionAccount>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,6 +122,7 @@ impl Sessions {
             folder: old.folder.clone(),
             conversation,
             transcript: old.transcript.clone(),
+            account: old.account.clone(),
         })
         .await?;
         self.hand_over(old, found.terminal_there).await?;

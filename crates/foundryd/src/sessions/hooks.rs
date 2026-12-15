@@ -7,9 +7,12 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+use foundry_proto::factory::AtLimit;
 use foundry_proto::ids::SessionId;
+use tokio::time::Instant;
 
 use super::brief::acts_on;
+use super::claude::TurnEnd;
 use super::state::{Event, Hook, at_rest_after};
 use super::{Backoff, Inner, Live, lock};
 
@@ -56,7 +59,12 @@ pub(super) async fn hook(
     };
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
-    let api_error = api_error_of(hook, &payload);
+    let ending = Ending::of(hook, &payload);
+    let api_error = ending
+        .as_ref()
+        .and_then(Ending::api_error)
+        .map(str::to_owned);
+    let ended = ending.as_ref().and_then(Ending::turn);
     let at_rest = at_rest_after(hook, &payload);
     let prompted = prompted_of(hook, &payload);
     let said = Said {
@@ -64,12 +72,21 @@ pub(super) async fn hook(
         api_error,
         prompted,
     };
-    tokio::spawn(async move { apply(&inner, &live, hook, &said, at_rest).await })
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(session = %session, %error, "hook not recorded");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::spawn(async move {
+        let give_up_at = Instant::now() + KEEP_TRYING_FOR;
+        let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
+        match ended {
+            Some(end) if status == StatusCode::NO_CONTENT => {
+                mark_account(&inner, &live, end, give_up_at).await
+            }
+            _ => status,
+        }
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(session = %session, %error, "hook not recorded");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s or `StopFailure`'s
@@ -118,12 +135,42 @@ fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
     })
 }
 
-fn api_error_of(hook: Hook, payload: &serde_json::Value) -> Option<String> {
-    if hook != Hook::StopFailure {
-        return None;
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    Completed,
+    Failed { error: String, agent_at_work: bool },
+}
+
+impl Ending {
+    fn of(hook: Hook, payload: &serde_json::Value) -> Option<Self> {
+        let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
+        match Hook::from_name(text("hook_event_name")?) {
+            Hook::Stop => Some(Self::Completed),
+            Hook::StopFailure => Some(Self::Failed {
+                error: text("error").unwrap_or("unknown").to_owned(),
+                agent_at_work: hook == Hook::StopAwaitingBackground,
+            }),
+            _ => None,
+        }
     }
-    let error = payload.get("error").and_then(|error| error.as_str());
-    Some(error.unwrap_or("unknown").to_owned())
+
+    fn turn(&self) -> Option<TurnEnd> {
+        match self {
+            Self::Completed => Some(TurnEnd::Completed),
+            Self::Failed { error, .. } if error == RATE_LIMIT => Some(TurnEnd::RateLimited),
+            Self::Failed { .. } => None,
+        }
+    }
+
+    fn api_error(&self) -> Option<&str> {
+        match self {
+            Self::Failed {
+                error,
+                agent_at_work: false,
+            } => Some(error),
+            _ => None,
+        }
+    }
 }
 
 /// What a `PermissionRequest` asks about, one fact a line: `Tool:` and the tool's name, then
@@ -176,8 +223,8 @@ async fn apply(
     hook: Hook,
     said: &Said,
     at_rest: Option<bool>,
+    give_up_at: Instant,
 ) -> StatusCode {
-    let give_up_at = tokio::time::Instant::now() + KEEP_TRYING_FOR;
     let mut backoff = Backoff::new();
     let mut prepared = false;
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
@@ -209,15 +256,57 @@ async fn apply(
             Ok(_) => return StatusCode::NO_CONTENT,
             Err(error) => error,
         };
-        let wait = backoff.next_wait();
-        if tokio::time::Instant::now() + wait >= give_up_at {
-            tracing::error!(session = %live.id, %error, "hook not recorded");
+        if !again(&mut backoff, give_up_at, live.id, &error).await {
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
-        if backoff.first_failure() {
-            tracing::warn!(session = %live.id, %error, "hook not recorded; trying again");
+    }
+}
+
+async fn again(
+    backoff: &mut Backoff,
+    give_up_at: Instant,
+    session: SessionId,
+    error: &super::SessionError,
+) -> bool {
+    let wait = backoff.next_wait();
+    if Instant::now() + wait >= give_up_at {
+        tracing::error!(session = %session, %error, "hook not recorded");
+        return false;
+    }
+    if backoff.first_failure() {
+        tracing::warn!(session = %session, %error, "hook not recorded; trying again");
+    }
+    tokio::time::sleep(wait).await;
+    true
+}
+
+const RATE_LIMIT: &str = "rate_limit";
+
+fn limit_by(session: SessionId, name: Option<&str>) -> AtLimit {
+    let name = name.filter(|name| !name.is_empty()).map_or_else(
+        || session.to_string().chars().take(8).collect(),
+        str::to_owned,
+    );
+    AtLimit { session, name }
+}
+
+async fn mark_account(inner: &Inner, live: &Live, end: TurnEnd, give_up_at: Instant) -> StatusCode {
+    let (on, by) = {
+        let body = live.body.lock().await;
+        let Some(on) = body.account.clone() else {
+            return StatusCode::NO_CONTENT;
+        };
+        (on, limit_by(body.id, body.name.as_deref()))
+    };
+    let mut backoff = Backoff::new();
+    loop {
+        let error = match inner.login.turn_ended(&on, end, &by).await {
+            Ok(()) => return StatusCode::NO_CONTENT,
+            Err(error) => error,
+        };
+        if !again(&mut backoff, give_up_at, live.id, &error).await {
+            return StatusCode::INTERNAL_SERVER_ERROR;
         }
-        tokio::time::sleep(wait).await;
     }
 }
 
@@ -312,6 +401,11 @@ mod tests {
             payload
         }
 
+        fn api_error_of(payload: &serde_json::Value) -> Option<String> {
+            let hook = Hook::from_payload(payload).unwrap();
+            Ending::of(hook, payload).and_then(|ending| ending.api_error().map(str::to_owned))
+        }
+
         #[test]
         fn keeps_the_last_message_and_the_error() {
             let payload = failed(Some("rate_limit"));
@@ -319,18 +413,12 @@ mod tests {
                 text_of(Hook::StopFailure, &payload),
                 "API Error: Request rejected (429)"
             );
-            assert_eq!(
-                api_error_of(Hook::StopFailure, &payload).as_deref(),
-                Some("rate_limit")
-            );
+            assert_eq!(api_error_of(&payload).as_deref(), Some("rate_limit"));
         }
 
         #[test]
         fn a_failure_that_names_no_error_is_still_one() {
-            assert_eq!(
-                api_error_of(Hook::StopFailure, &failed(None)).as_deref(),
-                Some("unknown")
-            );
+            assert_eq!(api_error_of(&failed(None)).as_deref(), Some("unknown"));
         }
 
         #[test]
@@ -339,15 +427,23 @@ mod tests {
             payload["background_tasks"] =
                 json!([{"id": "a1", "type": "subagent", "status": "running"}]);
             let hook = Hook::from_payload(&payload).unwrap();
-            assert_eq!(api_error_of(hook, &payload), None);
+            assert_eq!(api_error_of(&payload), None);
             assert_eq!(text_of(hook, &payload), "API Error: Request rejected (429)");
         }
 
         #[test]
         fn no_other_hook_has_an_api_error() {
-            let payload = failed(Some("rate_limit"));
-            for hook in [Hook::Stop, Hook::StopAwaitingBackground, Hook::Notification] {
-                assert_eq!(api_error_of(hook, &payload), None, "{hook:?}");
+            for event in ["Stop", "Notification", "UserPromptSubmit"] {
+                let mut payload = failed(Some("rate_limit"));
+                payload["hook_event_name"] = event.into();
+                assert_eq!(api_error_of(&payload), None, "{event}");
+                payload["background_tasks"] =
+                    json!([{"id": "a1", "type": "subagent", "status": "running"}]);
+                assert_eq!(
+                    api_error_of(&payload),
+                    None,
+                    "{event} with an agent at work"
+                );
             }
         }
     }
@@ -360,5 +456,146 @@ mod tests {
         assert!(!ct_eq(b"Bearer abc", b"Bearer ab"));
         assert!(!ct_eq(b"Bearer ab", b"Bearer abc"));
         assert!(!ct_eq(b"a", b""));
+    }
+}
+
+#[cfg(test)]
+mod at_limit {
+    use foundry_proto::ids::SessionId;
+    use serde_json::json;
+
+    use super::*;
+
+    const AT_WORK: &str = r#"[{"id": "a1", "type": "subagent", "status": "running"}]"#;
+
+    fn ended(event: &str, error: Option<&str>, at_work: bool) -> Option<TurnEnd> {
+        let mut payload = json!({"hook_event_name": event, "last_assistant_message": "x"});
+        if let Some(error) = error {
+            payload["error"] = error.into();
+        }
+        if at_work {
+            payload["background_tasks"] = serde_json::from_str(AT_WORK).unwrap();
+        }
+        Ending::of(Hook::from_payload(&payload).unwrap(), &payload).and_then(|ending| ending.turn())
+    }
+
+    #[test]
+    fn a_rate_limit_with_an_agent_at_work_is_one_failure_that_marks_the_account_and_holds_its_api_error_while_the_agent_works()
+     {
+        let mut payload = json!({"hook_event_name": "StopFailure", "error": "rate_limit"});
+        payload["background_tasks"] = serde_json::from_str(AT_WORK).unwrap();
+        let hook = Hook::from_payload(&payload).unwrap();
+        let ending = Ending::of(hook, &payload).unwrap();
+
+        assert_eq!(hook, Hook::StopAwaitingBackground);
+        assert_eq!(
+            ending,
+            Ending::Failed {
+                error: RATE_LIMIT.to_owned(),
+                agent_at_work: true,
+            }
+        );
+        assert_eq!(ending.turn(), Some(TurnEnd::RateLimited));
+        assert_eq!(ending.api_error(), None);
+    }
+
+    #[test]
+    fn a_rate_limit_with_nothing_at_work_is_one_failure_that_marks_the_account_and_is_its_api_error()
+     {
+        let payload = json!({"hook_event_name": "StopFailure", "error": "rate_limit"});
+        let hook = Hook::from_payload(&payload).unwrap();
+        let ending = Ending::of(hook, &payload).unwrap();
+
+        assert_eq!(
+            ending,
+            Ending::Failed {
+                error: RATE_LIMIT.to_owned(),
+                agent_at_work: false,
+            }
+        );
+        assert_eq!(ending.turn(), Some(TurnEnd::RateLimited));
+        assert_eq!(ending.api_error(), Some(RATE_LIMIT));
+    }
+
+    #[test]
+    fn a_stop_is_one_completed_ending_with_no_api_error_with_or_without_an_agent_at_work() {
+        for at_work in [false, true] {
+            let mut payload = json!({"hook_event_name": "Stop", "error": "rate_limit"});
+            if at_work {
+                payload["background_tasks"] = serde_json::from_str(AT_WORK).unwrap();
+            }
+            let ending = Ending::of(Hook::from_payload(&payload).unwrap(), &payload).unwrap();
+
+            assert_eq!(ending, Ending::Completed, "{at_work}");
+            assert_eq!(ending.api_error(), None, "{at_work}");
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_stop_failure_is_a_rate_limited_turn_with_or_without_an_agent_at_work() {
+        for at_work in [false, true] {
+            assert_eq!(
+                ended("StopFailure", Some("rate_limit"), at_work),
+                Some(TurnEnd::RateLimited),
+                "{at_work}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_stop_failure_ends_no_turn_with_or_without_an_agent_at_work() {
+        for error in [
+            None,
+            Some("unknown"),
+            Some("server_error"),
+            Some("authentication_failed"),
+            Some("rate_limited"),
+        ] {
+            for at_work in [false, true] {
+                assert_eq!(
+                    ended("StopFailure", error, at_work),
+                    None,
+                    "{error:?} {at_work}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_is_a_completed_turn_with_or_without_an_agent_at_work() {
+        for at_work in [false, true] {
+            assert_eq!(
+                ended("Stop", None, at_work),
+                Some(TurnEnd::Completed),
+                "{at_work}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prompt_or_tool_hook_ends_no_turn() {
+        for event in [
+            "UserPromptSubmit",
+            "PreToolUse",
+            "SessionStart",
+            "Notification",
+        ] {
+            assert_eq!(ended(event, Some("rate_limit"), false), None, "{event}");
+        }
+    }
+
+    #[test]
+    fn the_session_is_named_by_its_name_or_else_its_short_id() {
+        let id = SessionId::random();
+
+        assert_eq!(
+            limit_by(id, Some("fix-login-redirect")),
+            AtLimit {
+                session: id,
+                name: "fix-login-redirect".into()
+            }
+        );
+        assert_eq!(limit_by(id, None).name, id.to_string()[..8]);
+        assert_eq!(limit_by(id, Some("")).name, id.to_string()[..8]);
     }
 }

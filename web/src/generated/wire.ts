@@ -134,7 +134,9 @@ export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name:
 
 export type ScheduleId = string;
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, };
+
+export type SessionAccount = { identity: IdentityKey, directory: string, };
 
 export type SessionDefaults = { provider: string, model: string, effort: string, };
 

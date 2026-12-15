@@ -12,10 +12,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AccountStatus, AuthStatus, AuthStatusError, FactoryBody, IdentityKey, Provider,
-    SignIn, read_auth_status,
+    AccountRecord, AccountStatus, AtLimit, AuthStatus, AuthStatusError, FactoryBody, IdentityKey,
+    Provider, SignIn, read_auth_status,
 };
 use foundry_proto::ids::{AccountId, MachineId};
+use foundry_proto::record::SessionAccount;
 use foundry_proto::settings::SharedSettings;
 use serde_json::{Map, Value, json};
 
@@ -633,11 +634,46 @@ pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    RateLimited,
+    Completed,
+}
+
+fn after_turn(
+    record: &AccountRecord,
+    on: &SessionAccount,
+    end: TurnEnd,
+    by: &AtLimit,
+) -> Option<AccountRecord> {
+    if record.identity != on.identity {
+        return None;
+    }
+    let after = match end {
+        TurnEnd::RateLimited => AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(by.clone()),
+            ..record.clone()
+        },
+        TurnEnd::Completed if record.status == AccountStatus::AtLimit => AccountRecord {
+            status: AccountStatus::Ready,
+            at_limit: None,
+            ..record.clone()
+        },
+        TurnEnd::Completed => return None,
+    };
+    (after != *record).then_some(after)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     SignedOut,
     AtLimit,
     Failed,
     NoAccount,
+    Gone,
+    Changed,
+    Disabled,
+    Removed,
 }
 
 impl Refusal {
@@ -647,6 +683,10 @@ impl Refusal {
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::NoAccount => "no_account",
+            Self::Gone => "account_gone",
+            Self::Changed => "account_changed",
+            Self::Disabled => "account_disabled",
+            Self::Removed => "account_removed",
         }
     }
 
@@ -662,6 +702,18 @@ impl Refusal {
                 format!("{email} could not be checked on {machine}; see the daemon log.")
             }
             Self::NoAccount => format!("No Claude account is signed in on {machine}."),
+            Self::Gone => format!(
+                "{email} is no longer signed in on {machine}: its sign-in directory is gone. Start a new session to use another account."
+            ),
+            Self::Changed => format!(
+                "{email} is no longer the account signed in at this session's directory on {machine}. Sign in again from Settings › AI accounts, or start a new session."
+            ),
+            Self::Disabled => format!(
+                "{email} is disabled in Settings › AI accounts. Enable it to resume this session on {machine}, or start a new session."
+            ),
+            Self::Removed => format!(
+                "{email} is no longer an account on {machine}. Start a new session to use another account."
+            ),
         }
     }
 
@@ -692,13 +744,10 @@ fn chosen<'a>(
     pick: Option<&IdentityKey>,
 ) -> Option<&'a AccountRecord> {
     let held = settings.accounts.providers.get(&Provider::Claude);
-    let barred = |identity: &IdentityKey| {
-        held.is_some_and(|held| held.disabled.contains(identity) || held.removed.contains(identity))
-    };
     let mut usable: Vec<&AccountRecord> = records
         .iter()
         .filter(|record| live_here(me)(record))
-        .filter(|record| !barred(&record.identity))
+        .filter(|record| barred(settings, &record.identity).is_none())
         .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .collect();
     let place = |record: &&AccountRecord| {
@@ -707,6 +756,26 @@ fn chosen<'a>(
     };
     usable.sort_by_key(place);
     usable.first().copied()
+}
+
+fn seen(answer: &Answer, identity: &IdentityKey, another: Refusal) -> Result<(), Refusal> {
+    match answer {
+        Ok(Ok(sign_in)) if sign_in.identity == *identity => Ok(()),
+        Ok(Ok(_)) => Err(another),
+        Err(LoggedOut::NotLoggedIn) => Err(Refusal::SignedOut),
+        Ok(Err(_)) | Err(LoggedOut::Unchecked) => Err(Refusal::Failed),
+    }
+}
+
+fn barred(settings: &SharedSettings, identity: &IdentityKey) -> Option<Refusal> {
+    let held = settings.accounts.providers.get(&Provider::Claude)?;
+    if held.removed.contains(identity) {
+        Some(Refusal::Removed)
+    } else if held.disabled.contains(identity) {
+        Some(Refusal::Disabled)
+    } else {
+        None
+    }
 }
 
 fn judged(status: AccountStatus, try_again: bool) -> Result<(), Refusal> {
@@ -739,11 +808,16 @@ struct Held {
 
 impl Held {
     fn at_default(&self) -> impl Fn(&AccountRecord) -> bool + use<> {
+        let is_default = self.is_default_dir();
+        move |record| record.default_login && is_default(&record.directory)
+    }
+
+    fn is_default_dir(&self) -> impl Fn(&str) -> bool + use<> {
         let dir = self
             .default_dir
             .as_ref()
             .map(|dir| dir.display().to_string());
-        move |record| record.default_login && dir.as_deref() == Some(record.directory.as_str())
+        move |directory| dir.as_deref() == Some(directory)
     }
 
     async fn read(&self) -> Result<(Vec<AccountRecord>, SharedSettings), SessionError> {
@@ -860,6 +934,28 @@ impl Held {
         }
     }
 
+    async fn turn_ended(
+        &self,
+        on: SessionAccount,
+        end: TurnEnd,
+        by: AtLimit,
+    ) -> Result<(), StoreError> {
+        let me = self.me;
+        on_store(&self.store, move |store| {
+            let owed: Vec<AccountRecord> = store
+                .accounts()?
+                .into_iter()
+                .filter(live_here(me))
+                .filter_map(|record| after_turn(&record, &on, end, &by))
+                .collect();
+            for record in owed {
+                store.write_own_factory(me, FactoryBody::Account(record))?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     async fn removals(&self) {
         let me = self.me;
         let marked = on_store(&self.store, move |store| -> Result<(), StoreError> {
@@ -883,6 +979,23 @@ impl Held {
         if let Err(error) = marked {
             tracing::warn!(%error, "the removed accounts could not be marked; trying again at the next change");
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bound {
+    pub account: SessionAccount,
+    pub config_dir: Option<PathBuf>,
+}
+
+async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
+    match tokio::fs::metadata(dir).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(SessionError::Io {
+            what: format!("{}: read the account's sign-in directory", dir.display()),
+            source,
+        }),
     }
 }
 
@@ -945,7 +1058,7 @@ impl Login {
         &self,
         pick: Option<&IdentityKey>,
         try_again: bool,
-    ) -> Result<Option<PathBuf>, SessionError> {
+    ) -> Result<Option<Bound>, SessionError> {
         let Some(held) = self.held.get() else {
             return self.check().await.map(|()| None);
         };
@@ -974,11 +1087,7 @@ impl Login {
         } else {
             logged_in(&self.claude, Some(Path::new(&candidate.directory))).await
         };
-        let seen = match &answer {
-            Ok(Ok(sign_in)) if sign_in.identity == candidate.identity => Ok(()),
-            Ok(Ok(_)) | Err(LoggedOut::NotLoggedIn) => Err(Refusal::SignedOut),
-            Ok(Err(_)) | Err(LoggedOut::Unchecked) => Err(Refusal::Failed),
-        };
+        let seen = seen(&answer, &candidate.identity, Refusal::SignedOut);
         if at_default {
             held.default_answer(answer).await;
         } else {
@@ -993,12 +1102,57 @@ impl Login {
             Some(&candidate.identity),
             try_again,
         ) {
-            Ok(record) if record.id == candidate.id => {
-                Ok((!at_default).then(|| PathBuf::from(&candidate.directory)))
-            }
+            Ok(record) if record.id == candidate.id => Ok(Some(Bound {
+                config_dir: (!at_default).then(|| PathBuf::from(&candidate.directory)),
+                account: SessionAccount {
+                    identity: candidate.identity.clone(),
+                    directory: candidate.directory.clone(),
+                },
+            })),
             Ok(_) | Err((Refusal::NoAccount, _)) => Err(refused(Refusal::SignedOut)),
             Err((refusal, _)) => Err(refused(refusal)),
         }
+    }
+
+    pub async fn resume(&self, account: &SessionAccount) -> Result<Option<PathBuf>, SessionError> {
+        let Some(held) = self.held.get() else {
+            return self.check().await.map(|()| None);
+        };
+        let me = held.me;
+        let (records, settings) = held.read().await?;
+        let there = records
+            .iter()
+            .filter(|record| live_here(me)(record))
+            .find(|record| record.directory == account.directory);
+        let email = there
+            .filter(|record| record.identity == account.identity)
+            .map_or(account.identity.email(), |record| record.email.as_str());
+        let refused = |refusal: Refusal| refusal.refused(email, &machine_name(&settings, me));
+        if let Some(refusal) = barred(&settings, &account.identity) {
+            return Err(refused(refusal));
+        }
+        let dir = PathBuf::from(&account.directory);
+        let at_default = held.is_default_dir()(&account.directory);
+        if !at_default && !directory_there(&dir).await? {
+            return Err(refused(Refusal::Gone));
+        }
+        if !at_default && there.is_none() {
+            return Err(refused(Refusal::Removed));
+        }
+        let answer = if at_default {
+            self.ask().await
+        } else {
+            logged_in(&self.claude, Some(&dir)).await
+        };
+        let seen = seen(&answer, &account.identity, Refusal::Changed);
+        let there = there.map(|record| record.id);
+        if at_default {
+            held.default_answer(answer).await;
+        } else if let Some(id) = there {
+            held.settle(id, answer).await;
+        }
+        seen.map_err(refused)?;
+        Ok((!at_default).then_some(dir))
     }
 
     pub(crate) async fn round(&self) {
@@ -1015,6 +1169,18 @@ impl Login {
             let answer = logged_in(&self.claude, Some(&dir)).await;
             held.settle(id, answer).await;
         }
+    }
+
+    pub(crate) async fn turn_ended(
+        &self,
+        on: &SessionAccount,
+        end: TurnEnd,
+        by: &AtLimit,
+    ) -> Result<(), SessionError> {
+        let Some(held) = self.held.get() else {
+            return Ok(());
+        };
+        Ok(held.turn_ended(on.clone(), end, by.clone()).await?)
     }
 
     pub(crate) async fn removals(&self) {
@@ -3577,7 +3743,12 @@ mod account_checks {
             );
             rig.write(&record);
 
-            let got = rig.login.choose(None, false).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, false)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, Some(PathBuf::from(&record.directory)));
             assert_eq!(
@@ -3594,7 +3765,12 @@ mod account_checks {
             let rig = Rig::new(None);
             rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
 
-            let got = rig.login.choose(None, false).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, false)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, None);
             let records = rig.records();
@@ -3611,7 +3787,12 @@ mod account_checks {
                 Some(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#),
             );
 
-            let got = rig.login.choose(None, false).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, false)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, None);
             assert!(rig.records().is_empty(), "{:?}", rig.records());
@@ -3705,7 +3886,12 @@ mod account_checks {
             );
             rig.write(&record);
 
-            let got = rig.login.choose(None, false).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, false)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, Some(PathBuf::from(&record.directory)));
             assert_eq!(rig.record(record.id).status, AccountStatus::Ready);
@@ -3748,7 +3934,12 @@ mod account_checks {
             );
             rig.write(&record);
 
-            let got = rig.login.choose(None, true).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, true)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, Some(PathBuf::from(&record.directory)));
             assert_eq!(rig.record(record.id).status, AccountStatus::AtLimit);
@@ -3784,7 +3975,8 @@ mod account_checks {
                 .login
                 .choose(Some(&identity("b@example.com")), false)
                 .await
-                .unwrap();
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, Some(PathBuf::from(&second.directory)));
         }
@@ -4122,5 +4314,123 @@ mod account_at_start {
         assert_eq!(listed_name(&settings(me, &[]), MachineId::random()), None);
         assert_eq!(listed_name(&blank, me), None);
         assert_eq!(machine_name(&blank, me), "this machine");
+    }
+}
+
+#[cfg(test)]
+mod after_a_turn {
+    use foundry_proto::factory::{AccountRecord, AccountStatus, AtLimit, IdentityKey, Plan};
+    use foundry_proto::ids::{AccountId, MachineId, SessionId};
+    use foundry_proto::record::SessionAccount;
+
+    use super::*;
+
+    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000004";
+
+    fn record(email: &str, status: AccountStatus) -> AccountRecord {
+        AccountRecord {
+            id: AccountId::random(),
+            owner: MachineId::random(),
+            provider: Provider::Claude,
+            identity: IdentityKey::new(ORG, email),
+            email: email.into(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{email}"),
+            default_login: false,
+            status,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    fn at_limit(email: &str) -> AccountRecord {
+        AccountRecord {
+            status: AccountStatus::AtLimit,
+            at_limit: Some(by()),
+            ..record(email, AccountStatus::Ready)
+        }
+    }
+
+    fn on(record: &AccountRecord) -> SessionAccount {
+        SessionAccount {
+            identity: record.identity.clone(),
+            directory: record.directory.clone(),
+        }
+    }
+
+    fn by() -> AtLimit {
+        AtLimit {
+            session: SessionId::random(),
+            name: "fix-login-redirect".into(),
+        }
+    }
+
+    #[test]
+    fn a_rate_limited_turn_marks_the_account_at_limit_naming_the_session() {
+        let ready = record("a@example.com", AccountStatus::Ready);
+        let by = by();
+
+        assert_eq!(
+            after_turn(&ready, &on(&ready), TurnEnd::RateLimited, &by),
+            Some(AccountRecord {
+                status: AccountStatus::AtLimit,
+                at_limit: Some(by),
+                ..ready
+            })
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_on_an_account_already_at_limit_names_the_latest_session() {
+        let held = at_limit("a@example.com");
+        let second = by();
+
+        let after = after_turn(&held, &on(&held), TurnEnd::RateLimited, &second);
+
+        assert_eq!(after.and_then(|after| after.at_limit), Some(second));
+    }
+
+    #[test]
+    fn a_completed_turn_clears_at_limit() {
+        let held = at_limit("a@example.com");
+
+        assert_eq!(
+            after_turn(&held, &on(&held), TurnEnd::Completed, &by()),
+            Some(AccountRecord {
+                status: AccountStatus::Ready,
+                at_limit: None,
+                ..held.clone()
+            })
+        );
+    }
+
+    #[test]
+    fn a_completed_turn_on_an_account_not_at_limit_writes_nothing() {
+        for status in [
+            AccountStatus::Ready,
+            AccountStatus::SignedOut,
+            AccountStatus::Failed,
+        ] {
+            let held = record("a@example.com", status);
+
+            assert_eq!(
+                after_turn(&held, &on(&held), TurnEnd::Completed, &by()),
+                None,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_on_another_account_neither_marks_nor_clears_this_one() {
+        let ready = record("a@example.com", AccountStatus::Ready);
+        let held = at_limit("a@example.com");
+        let other = on(&record("b@example.com", AccountStatus::Ready));
+
+        assert_eq!(
+            after_turn(&ready, &other, TurnEnd::RateLimited, &by()),
+            None
+        );
+        assert_eq!(after_turn(&held, &other, TurnEnd::Completed, &by()), None);
     }
 }

@@ -202,6 +202,7 @@ mod tests {
                             conversation: Some("conversation-1".into()),
                             transcript: None,
                             resumed_from: None,
+                            account: None,
                         },
                     })
                 })

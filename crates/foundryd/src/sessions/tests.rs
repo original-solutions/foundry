@@ -3998,6 +3998,7 @@ mod unsettle {
             conversation: Some("conv-a".into()),
             transcript: Some(transcript(f)),
             resumed_from: None,
+            account: None,
         }
     }
 
@@ -5754,8 +5755,8 @@ mod start_on_an_account {
 
     use super::*;
 
-    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000004";
-    const SCRIPT: &str = "
+    pub(super) const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000004";
+    pub(super) const SCRIPT: &str = "
 - hook: {event: SessionStart}
 - print_env: CLAUDE_CONFIG_DIR
 - print_env: ANTHROPIC_BASE_URL
@@ -5764,18 +5765,18 @@ mod start_on_an_account {
 - wait_input
 ";
 
-    fn signed_in(email: &str) -> String {
+    pub(super) fn signed_in(email: &str) -> String {
         format!(
             r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","subscriptionType":"max"}}"#
         )
     }
 
-    struct Held {
-        asked: PathBuf,
-        default: PathBuf,
+    pub(super) struct Held {
+        pub(super) asked: PathBuf,
+        pub(super) default: PathBuf,
     }
 
-    fn held_login(f: &mut Fixture, gateway_url: Option<&str>) -> Held {
+    pub(super) fn held_login(f: &mut Fixture, gateway_url: Option<&str>) -> Held {
         let asked = f.data.path().join("auth-asked");
         let default = f.data.path().join("default-login");
         std::fs::create_dir_all(&default).unwrap();
@@ -5826,7 +5827,7 @@ mod start_on_an_account {
         Held { asked, default }
     }
 
-    fn account(f: &Fixture, email: &str, status: AccountStatus) -> AccountRecord {
+    pub(super) fn account(f: &Fixture, email: &str, status: AccountStatus) -> AccountRecord {
         let id = AccountId::random();
         let directory = f.data.path().join("accounts").join(id.to_string());
         std::fs::create_dir_all(&directory).unwrap();
@@ -5852,7 +5853,10 @@ mod start_on_an_account {
         record
     }
 
-    async fn chosen(f: &Fixture, choice: StartChoice) -> Result<SessionId, SessionError> {
+    pub(super) async fn chosen(
+        f: &Fixture,
+        choice: StartChoice,
+    ) -> Result<SessionId, SessionError> {
         f.sessions
             .start_chosen(
                 WorkspaceId::random(),
@@ -5864,7 +5868,7 @@ mod start_on_an_account {
             .await
     }
 
-    async fn seen(f: &Fixture, id: SessionId) -> String {
+    pub(super) async fn seen(f: &Fixture, id: SessionId) -> String {
         let terminal = f.record(id).unwrap().body.terminal;
         let (snapshot, mut output) = f.terminals.attach(terminal).await.unwrap();
         read_until(&snapshot.bytes, &mut output, |seen| {
@@ -6089,5 +6093,646 @@ mod start_on_an_account {
         assert!(!format!("{records:?}").contains(&token));
         assert!(!format!("{:?}", f.record(id)).contains(&token));
         assert!(!logged.text().contains(&token));
+    }
+}
+
+mod resume_on_its_account {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use foundry_proto::factory::{
+        AccountRecord, AccountStatus, FactoryBody, IdentityKey, Provider,
+    };
+    use foundry_proto::ids::TerminalId;
+    use foundry_proto::record::SessionAccount;
+
+    use super::start_on_an_account::{
+        Held, ORG, SCRIPT, account, chosen, held_login, seen, signed_in,
+    };
+    use super::*;
+
+    fn now_ms() -> u64 {
+        u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    }
+
+    fn bound(identity: &IdentityKey, directory: &str) -> Option<SessionAccount> {
+        Some(SessionAccount {
+            identity: identity.clone(),
+            directory: directory.to_owned(),
+        })
+    }
+
+    fn settled(f: &Fixture, account: Option<SessionAccount>) -> SessionId {
+        let transcript = f.data.path().join("conv-a.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let body = Session {
+            id: SessionId::random(),
+            workspace: WorkspaceId::random(),
+            terminal: TerminalId::random(),
+            model: "old-model".into(),
+            state: SessionState::Finished,
+            name: Some("kept".into()),
+            since: Some(now_ms()),
+            folder: Some(f.worktree.path().to_string_lossy().into_owned()),
+            conversation: Some("conv-a".into()),
+            transcript: Some(transcript.to_string_lossy().into_owned()),
+            resumed_from: None,
+            account,
+        };
+        let id = body.id;
+        let mut store = f.store.lock().unwrap();
+        let record = Record {
+            owner: f.me,
+            version: store.own_next_version().unwrap(),
+            deleted: false,
+            body,
+        };
+        store.apply(&AnyRecord::Session(record), f.me).unwrap();
+        id
+    }
+
+    async fn resumed(f: &Fixture, old: SessionId) -> Result<Unsettled, SessionError> {
+        let worktree = f.worktree.path().to_path_buf();
+        f.sessions
+            .unsettle(old, no_restore, |resume| async move {
+                f.sessions.start_resumed(&worktree, &resume).await
+            })
+            .await
+    }
+
+    async fn no_restore(
+        _: WorkspaceId,
+        _: Option<String>,
+    ) -> Result<Result<(), String>, SessionError> {
+        panic!("nothing is restored");
+    }
+
+    fn replacement(f: &Fixture, old: SessionId) -> Option<Record<Session>> {
+        f.store
+            .lock()
+            .unwrap()
+            .sessions_of(f.me)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.body.resumed_from == Some(old))
+    }
+
+    fn put_first(f: &Fixture, identity: &IdentityKey) {
+        let mut store = f.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        settings
+            .accounts
+            .providers
+            .entry(Provider::Claude)
+            .or_default()
+            .order = vec![identity.clone()];
+        store.apply_settings(settings).unwrap();
+    }
+
+    fn asked(held: &Held) -> String {
+        std::fs::read_to_string(&held.asked).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_account_records_its_identity_and_directory() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+
+        let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+        assert_eq!(
+            f.record(id).unwrap().body.account,
+            bound(&record.identity, &record.directory)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_default_login_start_records_the_default_location_and_sets_no_directory() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        std::fs::write(held.default.join("status.json"), signed_in("d@example.com")).unwrap();
+
+        let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+        assert_eq!(
+            f.record(id).unwrap().body.account,
+            bound(
+                &IdentityKey::new(ORG, "d@example.com"),
+                &held.default.display().to_string()
+            )
+        );
+        let seen = seen(&f, id).await;
+        assert!(seen.contains("CLAUDE_CONFIG_DIR unset"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_gateway_start_records_no_account() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, Some("http://127.0.0.1:9/gateway"));
+        account(&f, "a@example.com", AccountStatus::Ready);
+
+        let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+        assert_eq!(f.record(id).unwrap().body.account, None);
+    }
+
+    #[tokio::test]
+    async fn a_resume_runs_on_the_recorded_directory_whatever_the_order_now_picks() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        let first = account(&f, "a@example.com", AccountStatus::Ready);
+        let other = account(&f, "b@example.com", AccountStatus::Ready);
+        put_first(&f, &other.identity);
+        let old = settled(&f, bound(&first.identity, &first.directory));
+
+        let outcome = resumed(&f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = replacement(&f, old).unwrap();
+        assert_eq!(new.body.account, bound(&first.identity, &first.directory));
+        let seen = seen(&f, new.body.id).await;
+        assert!(
+            seen.contains(&format!("CLAUDE_CONFIG_DIR={}", first.directory)),
+            "{seen}"
+        );
+        assert!(asked(&held).contains(&first.directory));
+        assert!(!asked(&held).contains(&other.directory));
+    }
+
+    #[tokio::test]
+    async fn a_resume_on_the_default_location_sets_no_directory() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        std::fs::write(held.default.join("status.json"), signed_in("d@example.com")).unwrap();
+        let identity = IdentityKey::new(ORG, "d@example.com");
+        let default = held.default.display().to_string();
+        let old = settled(&f, bound(&identity, &default));
+
+        let outcome = resumed(&f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = replacement(&f, old).unwrap();
+        assert_eq!(new.body.account, bound(&identity, &default));
+        let seen = seen(&f, new.body.id).await;
+        assert!(seen.contains("CLAUDE_CONFIG_DIR unset"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_resume_whose_directory_is_gone_is_refused_naming_the_email_and_machine() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        account(&f, "b@example.com", AccountStatus::Ready);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        std::fs::remove_dir_all(&record.directory).unwrap();
+
+        let error = resumed(&f, old).await.unwrap_err();
+
+        let SessionError::Account { reason, said } = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(reason, "account_gone");
+        assert!(said.starts_with("a@example.com "), "{said}");
+        assert!(said.contains(" on this machine"), "{said}");
+        assert_eq!(replacement(&f, old), None);
+        assert!(!f.record(old).unwrap().deleted);
+    }
+
+    #[tokio::test]
+    async fn a_resume_whose_directory_now_holds_another_identity_is_refused_naming_the_email_and_machine()
+     {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        std::fs::write(
+            Path::new(&record.directory).join("status.json"),
+            signed_in("b@example.com"),
+        )
+        .unwrap();
+
+        let error = resumed(&f, old).await.unwrap_err();
+
+        let SessionError::Account { reason, said } = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(reason, "account_changed");
+        assert!(said.starts_with("a@example.com "), "{said}");
+        assert!(said.contains(" on this machine"), "{said}");
+        assert!(!said.contains("b@example.com"), "{said}");
+        assert_eq!(replacement(&f, old), None);
+        assert!(asked(&held).contains(&record.directory));
+    }
+
+    #[tokio::test]
+    async fn a_resume_refusal_names_the_machine_by_its_listed_name() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        {
+            let mut store = f.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.machines.push(Machine {
+                id: f.me,
+                name: "studio".into(),
+                address: String::new(),
+                key: foundry_proto::hex::Hex::default(),
+            });
+            store.apply_settings(settings).unwrap();
+        }
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        std::fs::remove_dir_all(&record.directory).unwrap();
+
+        let error = resumed(&f, old).await.unwrap_err();
+
+        let SessionError::Account { said, .. } = error else {
+            panic!("{error:?}");
+        };
+        assert!(said.contains(" on studio"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_recorded_account_resumes_as_today() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        std::fs::write(held.default.join("status.json"), signed_in("d@example.com")).unwrap();
+        let other = account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, None);
+
+        let outcome = resumed(&f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = replacement(&f, old).unwrap();
+        assert_eq!(new.body.account, None);
+        let seen = seen(&f, new.body.id).await;
+        assert!(seen.contains("CLAUDE_CONFIG_DIR unset"), "{seen}");
+        assert!(!asked(&held).contains(&other.directory));
+    }
+
+    fn bar(f: &Fixture, identity: &IdentityKey, removed: bool) {
+        let mut store = f.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        let held = settings
+            .accounts
+            .providers
+            .entry(Provider::Claude)
+            .or_default();
+        if removed {
+            held.removed.insert(identity.clone());
+        } else {
+            held.disabled.insert(identity.clone());
+        }
+        store.apply_settings(settings).unwrap();
+    }
+
+    fn stored(f: &Fixture, record: &AccountRecord) -> AccountRecord {
+        f.store
+            .lock()
+            .unwrap()
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|held| held.id == record.id)
+            .unwrap()
+    }
+
+    async fn refused(f: &Fixture, old: SessionId) -> (&'static str, String) {
+        let error = resumed(f, old).await.unwrap_err();
+        let SessionError::Account { reason, said } = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(replacement(f, old), None);
+        assert!(!f.record(old).unwrap().deleted);
+        (reason, said)
+    }
+
+    #[tokio::test]
+    async fn a_resume_on_a_disabled_account_is_refused_naming_the_email_and_machine() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        bar(&f, &record.identity, false);
+
+        let (reason, said) = refused(&f, old).await;
+
+        assert_eq!(reason, "account_disabled");
+        assert!(said.starts_with("a@example.com "), "{said}");
+        assert!(said.contains(" on this machine"), "{said}");
+        assert!(!asked(&held).contains(&record.directory));
+    }
+
+    #[tokio::test]
+    async fn a_resume_on_a_removed_account_is_refused_naming_the_email_and_machine() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        bar(&f, &record.identity, true);
+
+        let (reason, said) = refused(&f, old).await;
+
+        assert_eq!(reason, "account_removed");
+        assert!(said.starts_with("a@example.com "), "{said}");
+        assert!(said.contains(" on this machine"), "{said}");
+        assert!(!asked(&held).contains(&record.directory));
+    }
+
+    #[tokio::test]
+    async fn a_resume_whose_directory_no_live_account_holds_is_refused_as_removed() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        f.store
+            .lock()
+            .unwrap()
+            .write_own_factory(
+                f.me,
+                FactoryBody::Account(AccountRecord {
+                    removed: true,
+                    ..record.clone()
+                }),
+            )
+            .unwrap();
+
+        let (reason, said) = refused(&f, old).await;
+
+        assert_eq!(reason, "account_removed");
+        assert!(said.starts_with("a@example.com "), "{said}");
+        assert!(!asked(&held).contains(&record.directory));
+    }
+
+    #[tokio::test]
+    async fn a_resume_whose_directory_is_signed_out_is_refused_and_marks_the_account_signed_out() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        std::fs::remove_file(Path::new(&record.directory).join("status.json")).unwrap();
+
+        let (reason, said) = refused(&f, old).await;
+
+        assert_eq!(reason, "account_signed_out");
+        assert!(said.starts_with("a@example.com "), "{said}");
+        assert!(said.contains(" on this machine"), "{said}");
+        assert!(asked(&held).contains(&record.directory));
+        assert_eq!(stored(&f, &record).status, AccountStatus::SignedOut);
+    }
+
+    #[tokio::test]
+    async fn a_resume_whose_check_cannot_be_read_is_refused_and_leaves_the_status_as_it_was() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        std::fs::write(
+            Path::new(&record.directory).join("status.json"),
+            r#"{"loggedIn":true,"authMethod":"claude.ai"}"#,
+        )
+        .unwrap();
+
+        let (reason, said) = refused(&f, old).await;
+
+        assert_eq!(reason, "account_failed");
+        assert!(said.starts_with("a@example.com "), "{said}");
+        assert!(said.contains(" on this machine"), "{said}");
+        assert!(asked(&held).contains(&record.directory));
+        assert_eq!(stored(&f, &record), record);
+    }
+
+    #[tokio::test]
+    async fn a_gateway_resume_of_a_session_bound_to_an_account_records_no_account() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, Some("http://127.0.0.1:9/gateway"));
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+
+        let outcome = resumed(&f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = replacement(&f, old).unwrap();
+        assert_eq!(new.body.account, None);
+        let seen = seen(&f, new.body.id).await;
+        assert!(seen.contains("CLAUDE_CONFIG_DIR unset"), "{seen}");
+        assert!(!asked(&held).contains(&record.directory));
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_recorded_account_is_refused_as_today_when_logged_out() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, None);
+        account(&f, "a@example.com", AccountStatus::Ready);
+        let old = settled(&f, None);
+
+        let error = resumed(&f, old).await.unwrap_err();
+
+        assert!(matches!(error, SessionError::Refused(_)), "{error:?}");
+        assert_eq!(replacement(&f, old), None);
+    }
+}
+
+mod at_limit_from_its_hooks {
+    use foundry_proto::factory::{
+        AccountRecord, AccountStatus, AtLimit, FactoryBody, FactoryRecord,
+    };
+    use foundry_proto::ids::AccountId;
+
+    use crate::store::Applied;
+
+    use super::start_on_an_account::{account, chosen, held_login};
+    use super::*;
+
+    const SCRIPT: &str = "
+- hook: {event: SessionStart}
+- wait_input
+- hook: {event: StopFailure, error: rate_limit}
+- wait_input
+- hook: {event: Stop, background_tasks: []}
+- wait_input
+";
+
+    async fn served(f: &mut Fixture) {
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
+            .await
+            .unwrap();
+        let router = f.sessions.router();
+        f.server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+    }
+
+    fn held(f: &Fixture, record: &AccountRecord) -> AccountRecord {
+        f.store
+            .lock()
+            .unwrap()
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|held| held.id == record.id)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_marks_the_sessions_account_at_limit_and_its_next_completed_turn_clears_it()
+     {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, None);
+        served(&mut f).await;
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+        f.enter(id).await;
+        until("the account to be at limit", || {
+            held(&f, &record).status == AccountStatus::AtLimit
+        })
+        .await;
+        assert_eq!(
+            held(&f, &record).at_limit,
+            Some(AtLimit {
+                session: id,
+                name: id.to_string()[..8].to_owned()
+            })
+        );
+
+        f.enter(id).await;
+        until("the account to be ready", || {
+            held(&f, &record).status == AccountStatus::Ready
+        })
+        .await;
+        assert_eq!(held(&f, &record).at_limit, None);
+    }
+
+    const WAITS: &str = "- hook: {event: SessionStart}\n- wait_input\n";
+
+    const LIMITED_WITH_AN_AGENT_AT_WORK: &str = r#"{"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"API Error: Request rejected (429)","background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}"#;
+
+    const FAILED_WITH_AN_AGENT_AT_WORK: &str = r#"{"hook_event_name":"StopFailure","error":"server_error","background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}"#;
+
+    const STOPPED_WITH_AN_AGENT_AT_WORK: &str = r#"{"hook_event_name":"Stop","last_assistant_message":"waiting on the agent","background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}"#;
+
+    const LIMITED: &str = r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#;
+
+    async fn started_on_an_account(f: &mut Fixture) -> (AccountRecord, SessionId) {
+        held_login(f, None);
+        served(f).await;
+        let record = account(f, "a@example.com", AccountStatus::Ready);
+        let id = chosen(f, StartChoice::default()).await.unwrap();
+        f.until_state(id, SessionState::Idle).await;
+        (record, id)
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_that_leaves_an_agent_at_work_still_marks_at_limit_and_only_a_stop_clears_it()
+     {
+        let mut f = Fixture::new(WAITS).await;
+        let (record, id) = started_on_an_account(&mut f).await;
+
+        assert_eq!(
+            post(f.url(id), Some(f.token(id)), LIMITED_WITH_AN_AGENT_AT_WORK).await,
+            204
+        );
+        assert_eq!(held(&f, &record).status, AccountStatus::AtLimit);
+        assert_eq!(held(&f, &record).at_limit.map(|by| by.session), Some(id));
+
+        assert_eq!(
+            post(f.url(id), Some(f.token(id)), FAILED_WITH_AN_AGENT_AT_WORK).await,
+            204
+        );
+        assert_eq!(held(&f, &record).status, AccountStatus::AtLimit);
+
+        assert_eq!(
+            post(f.url(id), Some(f.token(id)), STOPPED_WITH_AN_AGENT_AT_WORK).await,
+            204
+        );
+        assert_eq!(held(&f, &record).status, AccountStatus::Ready);
+        assert_eq!(held(&f, &record).at_limit, None);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_leaves_a_peers_record_and_a_removed_record_of_the_same_identity_alone() {
+        let mut f = Fixture::new(WAITS).await;
+        let (record, id) = started_on_an_account(&mut f).await;
+        let peer = MachineId::random();
+        let peers = AccountRecord {
+            id: AccountId::random(),
+            owner: peer,
+            ..record.clone()
+        };
+        let removed = AccountRecord {
+            id: AccountId::random(),
+            removed: true,
+            ..record.clone()
+        };
+        {
+            let mut store = f.store.lock().unwrap();
+            let applied = store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: peer,
+                        version: 1,
+                        body: FactoryBody::Account(peers.clone()),
+                    },
+                    peer,
+                )
+                .unwrap();
+            assert_eq!(applied, Applied::Stored);
+            store
+                .write_own_factory(f.me, FactoryBody::Account(removed.clone()))
+                .unwrap();
+        }
+
+        assert_eq!(post(f.url(id), Some(f.token(id)), LIMITED).await, 204);
+
+        assert_eq!(held(&f, &record).status, AccountStatus::AtLimit);
+        assert_eq!(held(&f, &peers), peers);
+        assert_eq!(held(&f, &removed), removed);
+    }
+
+    #[tokio::test]
+    async fn an_at_limit_mark_the_store_refuses_at_first_is_written_and_answered_204() {
+        let mut f = Fixture::new(WAITS).await;
+        let (record, id) = started_on_an_account(&mut f).await;
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 2);
+
+        assert_eq!(post(f.url(id), Some(f.token(id)), LIMITED).await, 204);
+
+        assert_eq!(held(&f, &record).status, AccountStatus::AtLimit);
+    }
+
+    #[tokio::test]
+    async fn an_at_limit_mark_the_store_never_takes_is_500_before_the_hook_command_gives_up() {
+        let mut f = Fixture::new(WAITS).await;
+        let (record, id) = started_on_an_account(&mut f).await;
+        let before = held(&f, &record);
+        f.store.lock().unwrap().fail(Op::ApplyFactory, usize::MAX);
+
+        let asked = Instant::now();
+        let answer = tokio::time::timeout(WAIT, post(f.url(id), Some(f.token(id)), LIMITED)).await;
+
+        assert_eq!(answer.expect("an answer"), 500);
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 0);
+        assert_eq!(held(&f, &record), before);
     }
 }

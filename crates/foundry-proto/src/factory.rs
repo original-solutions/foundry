@@ -709,6 +709,12 @@ impl IdentityKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn email(&self) -> &str {
+        self.0
+            .split_once('/')
+            .map_or(self.as_str(), |(_, email)| email)
+    }
 }
 
 impl fmt::Display for IdentityKey {
@@ -4683,6 +4689,18 @@ pub(crate) mod tests {
             );
             assert_round_trip(&key);
             assert_ne!(key, IdentityKey::new("other-org", "tom@example.com"));
+        }
+
+        #[test]
+        fn the_identity_key_gives_back_its_email() {
+            assert_eq!(
+                IdentityKey::new(ORG, "tom@example.com").email(),
+                "tom@example.com"
+            );
+            assert_eq!(
+                IdentityKey::new(ORG, "a/b@example.com").email(),
+                "a/b@example.com"
+            );
         }
 
         #[test]

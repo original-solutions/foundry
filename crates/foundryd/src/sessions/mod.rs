@@ -666,17 +666,26 @@ impl Inner {
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
-        let account = match (&gateway, resume) {
-            (Some(_), _) => None,
+        let (bound, account) = match (&gateway, resume) {
+            (Some(_), _) => (None, None),
+            (
+                None,
+                Some(Resume {
+                    account: Some(bound),
+                    ..
+                }),
+            ) => (Some(bound.clone()), self.login.resume(bound).await?),
             (None, Some(_)) => {
                 self.login.check().await?;
-                None
+                (None, None)
             }
-            (None, None) => {
-                self.login
-                    .choose(choice.account.as_ref(), choice.try_again)
-                    .await?
-            }
+            (None, None) => self
+                .login
+                .choose(choice.account.as_ref(), choice.try_again)
+                .await?
+                .map_or((None, None), |chosen| {
+                    (Some(chosen.account), chosen.config_dir)
+                }),
         };
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {
@@ -830,6 +839,7 @@ impl Inner {
                 conversation: resume.map(|resume| resume.conversation.clone()),
                 transcript: resume.and_then(|resume| resume.transcript.clone()),
                 resumed_from: resume.map(|resume| resume.from),
+                account: bound,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -2410,6 +2420,7 @@ mod adopt_tests {
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         }));
         for record in &records {
@@ -2795,6 +2806,7 @@ mod adopt_tests {
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             store.apply(&session, me).unwrap();

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::factory::IdentityKey;
 use crate::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
 use crate::units::Bytes;
@@ -72,6 +73,16 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub resumed_from: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub account: Option<SessionAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct SessionAccount {
+    pub identity: IdentityKey,
+    pub directory: String,
 }
 
 impl Record<Session> {
@@ -278,6 +289,7 @@ pub(crate) mod tests {
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         }
     }
@@ -446,6 +458,63 @@ pub(crate) mod tests {
             for key in ["folder", "conversation", "transcript", "resumed_from"] {
                 assert!(json.get(key).is_none(), "{key}");
             }
+        }
+    }
+
+    mod session_account {
+        use super::*;
+        use crate::factory::IdentityKey;
+
+        fn bound() -> Record<Session> {
+            let mut record = session();
+            record.body.account = Some(SessionAccount {
+                identity: IdentityKey::new("4c1f0e1a-0000-4000-8000-000000000004", "a@example.com"),
+                directory: "/home/tom/.local/share/foundry/accounts/7".into(),
+            });
+            record
+        }
+
+        #[test]
+        fn a_session_with_its_account_round_trips_with_the_identity_key_and_directory() {
+            let record = bound();
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert_eq!(
+                json["account"],
+                serde_json::json!({
+                    "identity": "4c1f0e1a-0000-4000-8000-000000000004/a@example.com",
+                    "directory": "/home/tom/.local/share/foundry/accounts/7",
+                })
+            );
+        }
+
+        #[test]
+        fn a_session_written_before_the_account_reads_with_none() {
+            let json = serde_json::json!({
+                "id": SessionId::random(),
+                "workspace": WorkspaceId::random(),
+                "terminal": TerminalId::random(),
+                "model": "claude-opus-5-5",
+                "state": "working",
+                "name": null,
+                "since": null,
+            });
+            let older: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(older.account, None);
+        }
+
+        #[test]
+        fn a_session_with_no_account_writes_no_account_key() {
+            let json = serde_json::to_value(session().body).unwrap();
+            assert!(json.get("account").is_none());
+        }
+
+        #[test]
+        fn a_session_from_a_later_build_with_more_account_fields_still_reads() {
+            let mut json = serde_json::to_value(bound().body).unwrap();
+            json["account"]["later"] = serde_json::json!(true);
+            let read: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(read.account, bound().body.account);
         }
     }
 
@@ -625,6 +694,7 @@ pub(crate) mod tests {
                         conversation: None,
                         transcript: None,
                         resumed_from: None,
+                        account: None,
                     },
                 }),
             ),
