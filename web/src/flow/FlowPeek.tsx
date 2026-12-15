@@ -6,6 +6,7 @@ import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { stepStage } from "../factory";
 import { branchOf } from "../fleet";
+import { plural } from "../labels";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { useNow } from "../StepsPanel";
@@ -150,7 +151,7 @@ function Changes({ workspace }: { workspace: string }) {
     <dl className="flex w-full flex-col pt-1.5 leading-[normal]">
       <div className="flex items-start gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
         <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">Changes</dt>
-        <dd className="font-flow-mono text-[11px] text-(--flow-text)">{`+${sum.added} −${sum.removed} · ${sum.files} files`}</dd>
+        <dd className="font-flow-mono text-[11px] text-(--flow-text)">{`+${sum.added} −${sum.removed} · ${plural(sum.files, "file")}`}</dd>
       </div>
     </dl>
   );
@@ -208,7 +209,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
             <h3 className="text-[14px] font-semibold text-(--flow-text)">Workspace</h3>
             {first && (
               <span className="min-w-0 truncate font-flow-mono text-[11px] text-(--flow-dim)">
-                {[`${card.terminals.length} sessions`, first.machine?.name, branchOf(first.workspace)].filter(Boolean).join(" · ")}
+                {[plural(card.terminals.length, "session"), first.machine?.name, branchOf(first.workspace)].filter(Boolean).join(" · ")}
               </span>
             )}
           </div>

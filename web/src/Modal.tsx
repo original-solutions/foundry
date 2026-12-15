@@ -48,6 +48,7 @@ export function Modal({
   description,
   wide,
   onOpenAutoFocus,
+  onEscapeKeyDown,
   children,
 }: {
   open: boolean;
@@ -57,6 +58,7 @@ export function Modal({
   description: ReactNode;
   wide?: boolean;
   onOpenAutoFocus?: (event: Event) => void;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
   children: ReactNode;
 }) {
   const focus = useReturnFocus();
@@ -72,6 +74,7 @@ export function Modal({
         <Dialog.Content
           {...(trigger === undefined ? focus : {})}
           onOpenAutoFocus={onOpenAutoFocus}
+          onEscapeKeyDown={onEscapeKeyDown}
           className={`fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-1.5rem)] overflow-y-auto ${wide ? "w-[min(32rem,calc(100vw-1.5rem))] rounded-xl border border-neutral-700/70 p-5" : "w-96 rounded p-4"} -translate-x-1/2 -translate-y-1/2 bg-neutral-900 text-sm text-neutral-100 shadow-xl`}>
           <Dialog.Title className="font-semibold">{title}</Dialog.Title>
           <Dialog.Description className="mt-1 text-neutral-400">{description}</Dialog.Description>

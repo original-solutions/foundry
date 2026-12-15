@@ -345,6 +345,12 @@ describe("slots strip", () => {
     expect(groups.map((g) => g.querySelectorAll("[data-slot-bar]").length)).toEqual([2, 0, 1, 0]);
     expect(within(groups[1]).getByText("offline").className).toContain("text-(--flow-dim)");
     expect(within(groups[2]).getByText("paused").className).toContain("text-(--flow-dim)");
+    expect(groups.map((g) => g.getAttribute("title"))).toEqual([
+      "foundry-w1",
+      "trilogy-mac is offline",
+      "personal is paused for the factory: it holds no GitHub login. Tasks you start still run here.",
+      "foundry-ci-box is paused: its session limit is 0.",
+    ]);
   });
 
   it("adds a vims group for a project on Vims, counting its runs on a host that hold a slot", async () => {

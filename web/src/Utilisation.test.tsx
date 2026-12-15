@@ -240,7 +240,7 @@ describe("Utilisation", () => {
     stub((id) => (id === "m2" ? Promise.reject(new TypeError("Failed to fetch")) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
     const row = await screen.findByRole("row", { name: "laptop" });
-    expect(within(row).getByText("Usage could not be loaded: Failed to fetch")).toBeDefined();
+    expect(within(row).getByText(`Usage could not be loaded: Can't reach the daemon at ${location.host}. Check your connection, then try again.`)).toBeDefined();
     expect(screen.getByText("1 of 2 machines")).toBeDefined();
   });
 

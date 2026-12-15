@@ -344,9 +344,17 @@ describe("closeTerminal", () => {
     expect((error as ApiError).status).toBe(503);
   });
 
-  it("refuses when the close never reaches the daemon", async () => {
+  it("says the daemon could not be reached when the close never gets there, in place of the browser's own words", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
-    await expect(closeTerminal("t1")).rejects.toThrow("Failed to fetch");
+    const error = await closeTerminal("t1").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error).not.toBeInstanceOf(ApiError);
+    expect((error as Error).message).toBe(`Can't reach the daemon at ${location.host}. Check your connection, then try again.`);
+  });
+
+  it("says the same when a read never gets there", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Load failed"))));
+    await expect(listMachines()).rejects.toThrow(`Can't reach the daemon at ${location.host}. Check your connection, then try again.`);
   });
 });
 

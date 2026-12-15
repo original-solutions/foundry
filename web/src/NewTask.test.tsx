@@ -54,6 +54,15 @@ describe("NewTask", () => {
     expect(created).toHaveBeenCalledWith("s9");
   });
 
+  it("starts on Cmd+Enter from the other fields too, since the hint beside Start promises it", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Harness onCreated={() => {}} />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Add search to the board." } });
+    fireEvent.keyDown(within(dialog).getByLabelText("Base"), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(calls).toHaveLength(2));
+  });
+
   describe("what it keeps", () => {
     function TwoWays() {
       const [shown, setShown] = useState(false);

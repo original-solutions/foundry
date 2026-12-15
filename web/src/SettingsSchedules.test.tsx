@@ -372,6 +372,16 @@ describe("SettingsSchedules run now", () => {
     expect((calls[1].body as { name: string }).name).toBe("nightly-deps-261207-2005-now");
   });
 
+  it("links the started run's session beside Started, so the run can be opened from here", async () => {
+    withFleet(listed(active), json(201, { id: "w1" }), json(201, { id: "sess1" }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+    const link = await within(row("Bump the deps")).findByRole("link", { name: "Open its session" });
+    expect(link.getAttribute("href")).toBe("/terminals/sess1");
+  });
+
   it("says what the started run was warned about after Started", async () => {
     const warning = "laptop is over its limits: load 1.5 over limit 1.0";
     withFleet(listed(active), json(201, { id: "w1", warning }), json(201, { id: "sess1" }));

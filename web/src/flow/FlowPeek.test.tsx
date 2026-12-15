@@ -272,6 +272,12 @@ describe("flow peek workspace", () => {
     expect((live.parentElement?.querySelector("[data-dot]") as HTMLElement).className).toContain("bg-(--flow-ok)");
   });
 
+  it("says 1 session for a workspace with one terminal", async () => {
+    const lead = sessionRow("working");
+    const { drawer } = await peek(placed({ terminals: [lead], lead }));
+    expect(within(drawer).getByText("1 session · foundry-studio · login-fix")).toBeDefined();
+  });
+
   it("leaves the machine out of the workspace line when it is not known", async () => {
     const { drawer } = await peek(placed({ workspaces: [{ workspace: view(), machine: undefined }] }));
     expect(within(drawer).getByText("2 sessions · login-fix")).toBeDefined();
@@ -447,6 +453,12 @@ describe("flow peek changes", () => {
     await peek(placed());
     await waitFor(() => expect(screen.getByText("+12 −3 · 2 files")).toBeDefined());
     expect(daemon.reads.some((r) => r.url === "/api/workspaces/w1/changes")).toBe(true);
+  });
+
+  it("says 1 file when one file changed", async () => {
+    fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { ...changes, files: changes.files.slice(0, 1) }) });
+    await peek(placed());
+    await waitFor(() => expect(screen.getByText("+10 −3 · 1 file")).toBeDefined());
   });
 
   it("reads nothing and shows nothing for a workspace on another machine", async () => {

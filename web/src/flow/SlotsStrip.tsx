@@ -89,9 +89,17 @@ export function SlotsStrip({
       <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5 max-md:hidden">
         {machines.map((m) => {
           const off = m.status === "offline";
-          const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || m.limits?.max_sessions === 0);
+          const limited = m.limits?.max_sessions === 0;
+          const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || limited);
+          const why = off
+            ? `${m.name} is offline`
+            : !stopped
+              ? m.name
+              : limited
+                ? `${m.name} is paused: its session limit is 0.`
+                : `${m.name} is paused for the factory: it holds no GitHub login. Tasks you start still run here.`;
           return (
-            <li key={m.id} className="flex items-center gap-1.25" title={m.name}>
+            <li key={m.id} className="flex items-center gap-1.25" title={why}>
               <button
                 type="button"
                 aria-label={`Filter by ${m.name}`}

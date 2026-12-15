@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { listMachines, type Placing } from "./api";
 import { makeWorkspace, whereOf } from "./launch";
@@ -187,9 +188,14 @@ function Row({
         </p>
       )}
       {run.isSuccess && (
-        <p role="status" className="mt-1 text-xs text-neutral-400">
-          {run.data.session === null ? "Waiting for a machine with room" : run.data.warning ? `Started. ${run.data.warning}` : "Started"}
-        </p>
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-neutral-400">
+          <p role="status">{run.data.session === null ? "Waiting for a machine with room" : run.data.warning ? `Started. ${run.data.warning}` : "Started"}</p>
+          {run.data.session !== null && (
+            <Link to="/terminals/$terminalId" params={{ terminalId: run.data.session }} className="text-sky-300 hover:underline">
+              Open its session
+            </Link>
+          )}
+        </div>
       )}
       {error && (
         <p role="alert" className="mt-1 text-xs text-red-400">

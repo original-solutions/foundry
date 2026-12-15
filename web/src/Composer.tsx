@@ -260,6 +260,11 @@ export function Composer({
           event.preventDefault();
           submit();
         }}
+        onKeyDown={(event) => {
+          if (event.defaultPrevented || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          event.preventDefault();
+          submit();
+        }}
         className="space-y-3"
       >
         <div className="rounded-2xl border bg-neutral-900 focus-within:border-neutral-400 border-neutral-700 shadow-2xl shadow-black/30">
