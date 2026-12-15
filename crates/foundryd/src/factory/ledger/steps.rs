@@ -439,6 +439,7 @@ pub enum Step {
     },
     ServerErrorRetry {
         k: u32,
+        of: u32,
         n: u64,
     },
     AgentDiedResumed {
@@ -568,11 +569,11 @@ fn parse_gate(text: &str) -> Option<Step> {
             let (k, rest) = rest.split_once(" of ")?;
             let (of, n) = rest.split_once(" turn ")?;
             let k: u32 = canonical(k)?;
-            (canonical::<u32>(of)? == SERVER_ERROR_RETRIES
-                && (1..=SERVER_ERROR_RETRIES).contains(&k))
-            .then_some(())?;
+            let of: u32 = canonical(of)?;
+            (1..=of).contains(&k).then_some(())?;
             Some(Step::ServerErrorRetry {
                 k,
+                of,
                 n: canonical(n)?,
             })
         }
@@ -1498,11 +1499,8 @@ impl fmt::Display for Step {
             Step::ResultLineReminded => f.write_str("result-line-reminded"),
             Step::InterruptionSent { resumes } => write!(f, "interruption-sent {resumes}"),
             Step::RateLimitedSent { run_ordinal } => write!(f, "rate-limited-sent {run_ordinal}"),
-            Step::ServerErrorRetry { k, n } => {
-                write!(
-                    f,
-                    "server-error-retry {k} of {SERVER_ERROR_RETRIES} turn {n}"
-                )
+            Step::ServerErrorRetry { k, of, n } => {
+                write!(f, "server-error-retry {k} of {of} turn {n}")
             }
             Step::AgentDiedResumed { k } => write!(f, "agent-died-resumed {k}"),
             Step::ForwardWait { k } => write!(f, "forward-wait {k}"),
@@ -1800,7 +1798,7 @@ mod tests {
                 Step::ResultLineReminded,
                 Step::InterruptionSent { resumes: 1 },
                 Step::RateLimitedSent { run_ordinal: 2 },
-                Step::ServerErrorRetry { k: 2, n: 5 },
+                Step::ServerErrorRetry { k: 2, of: 12, n: 5 },
                 Step::AgentDiedResumed { k: 2 },
                 Step::ForwardWait { k: 2 },
                 Step::ForwardWaitCancelled { k: 2 },

@@ -650,8 +650,12 @@ pub const TIME_LIMIT: &str = "the run passed its time limit";
 
 pub const MODEL_REQUEST_FAILED: &str = "the build session's model request failed";
 
-pub const MODEL_REQUEST_FAILED_AFTER_RETRIES: &str =
-    "the build session's model request failed after 12 retries";
+pub fn model_request_failed_after_retries() -> String {
+    format!(
+        "{MODEL_REQUEST_FAILED} after {} retries",
+        super::ledger::steps::SERVER_ERROR_RETRIES
+    )
+}
 
 /// How long a session may do nothing before a time-limit stop says it looked idle.
 const IDLE_MS: u64 = 15 * 60_000;
@@ -2132,7 +2136,7 @@ mod tests {
         #[test]
         fn the_reason_after_every_retry_failed_names_the_twelve_retries() {
             assert_eq!(
-                MODEL_REQUEST_FAILED_AFTER_RETRIES,
+                model_request_failed_after_retries(),
                 "the build session's model request failed after 12 retries"
             );
         }

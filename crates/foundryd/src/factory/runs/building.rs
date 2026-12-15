@@ -463,7 +463,9 @@ fn server_error_streak(events: &[RunEvent]) -> Option<ServerErrorRetry> {
             continue;
         };
         match steps::Step::parse(&text) {
-            steps::Step::ServerErrorRetry { k, n } if last.is_none_or(|last| last.turn != n) => {
+            steps::Step::ServerErrorRetry { k, n, .. }
+                if last.is_none_or(|last| last.turn != n) =>
+            {
                 last = Some(ServerErrorRetry {
                     k,
                     turn: n,
@@ -477,7 +479,7 @@ fn server_error_streak(events: &[RunEvent]) -> Option<ServerErrorRetry> {
     last
 }
 
-fn server_error_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
+pub(crate) fn server_error_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
     let mut waits = Vec::new();
     let mut open: Option<(u64, u64)> = None;
     for event in events {
@@ -923,7 +925,7 @@ impl Step<'_, '_> {
         if k > steps::SERVER_ERROR_RETRIES {
             let stop = Stop {
                 reason: messages::output_reason(
-                    messages::MODEL_REQUEST_FAILED_AFTER_RETRIES,
+                    &messages::model_request_failed_after_retries(),
                     message,
                 ),
                 session_text: prepared(message),
@@ -934,7 +936,11 @@ impl Step<'_, '_> {
         let failed_ms = self.ctx.ledger.now_ms();
         self.ctx.write_step(
             self.run,
-            &steps::Step::ServerErrorRetry { k, n: turn.turn },
+            &steps::Step::ServerErrorRetry {
+                k,
+                of: steps::SERVER_ERROR_RETRIES,
+                n: turn.turn,
+            },
             &self.cause("server-error-retry"),
         )?;
         self.send_server_error_retry(
