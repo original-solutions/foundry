@@ -449,6 +449,63 @@ pub(crate) mod tests {
         }
     }
 
+    mod session_account {
+        use super::*;
+        use crate::factory::IdentityKey;
+
+        fn bound() -> Record<Session> {
+            let mut record = session();
+            record.body.account = Some(SessionAccount {
+                identity: IdentityKey::new("4c1f0e1a-0000-4000-8000-000000000004", "a@example.com"),
+                directory: "/home/tom/.local/share/foundry/accounts/7".into(),
+            });
+            record
+        }
+
+        #[test]
+        fn a_session_with_its_account_round_trips_with_the_identity_key_and_directory() {
+            let record = bound();
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert_eq!(
+                json["account"],
+                serde_json::json!({
+                    "identity": "4c1f0e1a-0000-4000-8000-000000000004/a@example.com",
+                    "directory": "/home/tom/.local/share/foundry/accounts/7",
+                })
+            );
+        }
+
+        #[test]
+        fn a_session_written_before_the_account_reads_with_none() {
+            let json = serde_json::json!({
+                "id": SessionId::random(),
+                "workspace": WorkspaceId::random(),
+                "terminal": TerminalId::random(),
+                "model": "claude-opus-5-5",
+                "state": "working",
+                "name": null,
+                "since": null,
+            });
+            let older: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(older.account, None);
+        }
+
+        #[test]
+        fn a_session_with_no_account_writes_no_account_key() {
+            let json = serde_json::to_value(session().body).unwrap();
+            assert!(json.get("account").is_none());
+        }
+
+        #[test]
+        fn a_session_from_a_later_build_with_more_account_fields_still_reads() {
+            let mut json = serde_json::to_value(bound().body).unwrap();
+            json["account"]["later"] = serde_json::json!(true);
+            let read: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(read.account, bound().body.account);
+        }
+    }
+
     #[test]
     fn a_samples_byte_counts_are_bare_numbers_on_the_wire() {
         let text = r#"{"load_per_core":0.5,"free_memory":1,"free_disk":2,"sessions":3,"update_refused":null,"version":null,"update_ready":null}"#;
