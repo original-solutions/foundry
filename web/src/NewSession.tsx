@@ -1,10 +1,10 @@
 import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu, Popover } from "radix-ui";
-import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, PencilIcon, SearchIcon } from "./accountIcons";
+import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, PencilIcon, SearchIcon, TriangleAlertIcon } from "./accountIcons";
 import { dots, EFFORTS, groupAccounts, MODELS, providerLabel, sessionDefaults, tones, words } from "./accounts";
-import { accentButton, DialogHead, outlined, plainButton, scrim, shadow } from "./AddAccount";
-import type { SessionPick } from "./api";
+import { accentButton, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, type AddAccountOpen } from "./AddAccount";
+import { ApiError, type SessionPick } from "./api";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
 import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
@@ -150,9 +150,25 @@ function ModelPicker({ model, effort, takesEffort, onModel, onEffort }: { model:
   );
 }
 
-function AccountMenu({ machine, signed, current, automatic, onPick }: { machine: string; signed: Signed[]; current: Signed; automatic: boolean; onPick: (identity: IdentityKey) => void }) {
+function AccountMenu({
+  machine,
+  signed,
+  current,
+  automatic,
+  open,
+  onOpenChange,
+  onPick,
+}: {
+  machine: string;
+  signed: Signed[];
+  current: Signed;
+  automatic: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onPick: (identity: IdentityKey) => void;
+}) {
   return (
-    <DropdownMenu.Root modal={false}>
+    <DropdownMenu.Root modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger className="flex w-fit shrink-0 items-center gap-1.5 pt-0.5">
         <span className="text-[12px] whitespace-nowrap text-(--set-dim)">Account</span>
         <span className="text-[12px] font-medium whitespace-nowrap text-(--set-text)">{automatic ? `${current.email} (automatic)` : current.email}</span>
@@ -183,6 +199,50 @@ function AccountMenu({ machine, signed, current, automatic, onPick }: { machine:
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
+  );
+}
+
+type Refusal = "account_at_limit" | "account_signed_out" | "account_failed" | "no_account";
+
+const REFUSALS: readonly Refusal[] = ["account_at_limit", "account_signed_out", "account_failed", "no_account"];
+
+function refusalOf(error: unknown): { reason: Refusal; message: string } | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  const reason = REFUSALS.find((r) => r === error.reason);
+  return reason ? { reason, message: error.message } : undefined;
+}
+
+const action = "text-[12px] font-semibold whitespace-nowrap disabled:opacity-50";
+
+function RefusedNotice({ reason, message, onTryAgain, onSignIn, onPick }: { reason: Refusal; message: string; onTryAgain: () => void; onSignIn?: () => void; onPick?: () => void }) {
+  const atLimit = reason === "account_at_limit";
+  const signedOut = reason === "account_signed_out";
+  const testId = atLimit ? "usage-limit-notice" : signedOut ? "signed-out-notice" : "account-refused-notice";
+  const tone = atLimit ? "text-(--set-warn)" : "text-(--set-err)";
+  return (
+    <div data-testid={testId} className={`flex w-full shrink-0 items-start gap-2.5 rounded-lg bg-(--set-raised) px-3 py-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${atLimit ? "outline-(--set-warn)" : "outline-(--set-err)"}`}>
+      {signedOut ? <LogOutIcon className={tone} /> : <TriangleAlertIcon className={tone} />}
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <p role="alert" className="w-full text-[13px] leading-[19px] text-(--set-text)">
+          {message}
+        </p>
+        <div className="flex w-fit shrink-0 items-start gap-3.5">
+          {atLimit && (
+            <button type="button" onClick={onTryAgain} className={`${action} ${tone}`}>
+              Try again
+            </button>
+          )}
+          {signedOut && (
+            <button type="button" onClick={onSignIn} disabled={onSignIn === undefined} className={`${action} ${tone}`}>
+              Sign in again
+            </button>
+          )}
+          <button type="button" onClick={onPick} disabled={onPick === undefined} className={`${action} text-(--set-muted)`}>
+            Pick another account
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -224,6 +284,8 @@ export function NewSession({
   const [model, setModel] = useState<string>();
   const [effort, setEffort] = useState<string>();
   const [account, setAccount] = useState<IdentityKey>();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [signingIn, setSigningIn] = useState<AddAccountOpen>();
   const sending = useRef<AbortController>(null);
   const focus = useReturnFocus();
   const start = useMutation({
@@ -244,6 +306,8 @@ export function NewSession({
   const gatewayed = gateway === "stored" || gateway === "install";
   const picked = signed.find((s) => s.identity === account);
   const current = picked ?? signed[0];
+  const menu = !gatewayed && current !== undefined && machine !== undefined && choosing;
+  const refusal = refusalOf(start.error);
 
   const change = (next: boolean) => {
     sending.current?.abort();
@@ -256,6 +320,31 @@ export function NewSession({
       setEffort(undefined);
       setAccount(undefined);
     } else onClose?.();
+    setMenuOpen(false);
+    setSigningIn(undefined);
+    start.reset();
+  };
+  const send = (tryAgain: boolean) => {
+    if (start.isPending) return;
+    const pick: SessionPick = {
+      model: chosenModel,
+      ...(chosenEffort === undefined ? {} : { effort: chosenEffort }),
+      ...(picked === undefined || gatewayed || !choosing ? {} : { account: picked.identity }),
+      ...(tryAgain ? { try_again: true } : {}),
+    };
+    sending.current = new AbortController();
+    start.mutate(
+      { pick, prompt: promptOf(prompt), files, signal: sending.current.signal },
+      {
+        onSuccess: (session) => {
+          onStarted?.(session);
+          change(false);
+        },
+      },
+    );
+  };
+  const pickAccount = (identity: IdentityKey) => {
+    setAccount(identity);
     start.reset();
   };
   const attach = (added: File[]) => {
@@ -277,18 +366,7 @@ export function NewSession({
             className="flex w-full min-h-0 flex-col items-start"
             onSubmit={(event) => {
               event.preventDefault();
-              if (start.isPending) return;
-              const pick: SessionPick = { model: chosenModel, ...(chosenEffort === undefined ? {} : { effort: chosenEffort }), ...(picked === undefined || gatewayed || !choosing ? {} : { account: picked.identity }) };
-              sending.current = new AbortController();
-              start.mutate(
-                { pick, prompt: promptOf(prompt), files, signal: sending.current.signal },
-                {
-                  onSuccess: (session) => {
-                    onStarted?.(session);
-                    change(false);
-                  },
-                },
-              );
+              send(false);
             }}
           >
             <div className="flex w-full min-h-0 flex-col items-start gap-4 overflow-y-auto px-5 pt-3 pb-5">
@@ -327,12 +405,20 @@ export function NewSession({
                 ) : current && machine && !choosing ? (
                   <StaticAccount>{`${current.email} (automatic)`}</StaticAccount>
                 ) : current && machine ? (
-                  <AccountMenu machine={machine.name} signed={signed} current={current} automatic={picked === undefined} onPick={setAccount} />
+                  <AccountMenu machine={machine.name} signed={signed} current={current} automatic={picked === undefined} open={menuOpen} onOpenChange={setMenuOpen} onPick={pickAccount} />
                 ) : machine ? (
                   <StaticAccount>{`None signed in on ${machine.name}`}</StaticAccount>
                 ) : null}
               </Field>
-              {start.isError && (
+              {refusal ? (
+                <RefusedNotice
+                  reason={refusal.reason}
+                  message={refusal.message}
+                  onTryAgain={() => send(true)}
+                  onSignIn={machine ? () => setSigningIn({ selected: machine.id }) : undefined}
+                  onPick={menu ? () => setMenuOpen(true) : undefined}
+                />
+              ) : start.isError && (
                 <p role="alert" className="text-[12px] text-(--set-err)">
                   {start.error instanceof FileNotSent ? `${start.error.message}. The session did not start.` : couldNot(`start a session in ${name ?? project}`, start.error)}
                 </p>
@@ -345,6 +431,7 @@ export function NewSession({
               </button>
             </div>
           </form>
+          <AddClaudeAccount open={signingIn} onClose={() => setSigningIn(undefined)} machines={view?.machines ?? []} here={view?.here} />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
