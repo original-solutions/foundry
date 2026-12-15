@@ -396,12 +396,12 @@ describe("the model picker", () => {
     expect(triggerOf(await screen.findByRole("dialog")).textContent).toBe("Claude · opus · auto");
   });
 
-  it("shows the effort picked on the trigger and checks it", async () => {
-    const dialog = await openWith();
+  it("shows the effort picked on the trigger and checks it, on a machine that takes one", async () => {
+    const dialog = await openWith(fleet({ defaults }), "m1");
     const popover = await picker(dialog);
-    fireEvent.click(popover.getByRole("radio", { name: "high" }));
-    expect(triggerOf(dialog).textContent).toBe("Claude · opus · high");
-    expect(popover.getByRole("radio", { name: "high" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(popover.getByRole("radio", { name: "low" }));
+    expect(triggerOf(dialog).textContent).toBe("Claude · opus · low");
+    expect(popover.getByRole("radio", { name: "low" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("opens with only the Claude rail item, the catalogue, search, a custom row and the efforts", async () => {
@@ -440,9 +440,9 @@ describe("the model picker", () => {
     expect(calls[0].body).toEqual({ model: "claude-opus-4-1" });
   });
 
-  it("sends the model and effort picked", async () => {
+  it("sends the model and effort picked, on a machine that takes one", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
-    const dialog = await openWith();
+    const dialog = await openWith(fleet({ defaults }), "m1");
     const popover = await picker(dialog);
     fireEvent.click(popover.getByRole("button", { name: "haiku" }));
     fireEvent.click(popover.getByRole("radio", { name: "xhigh" }));

@@ -38,7 +38,7 @@ function Field({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Efforts({ value, onPick }: { value?: string; onPick: (effort: string) => void }) {
+function Efforts({ value, takes, onPick }: { value?: string; takes: boolean; onPick: (effort: string) => void }) {
   return (
     <div className="mt-[-0.5px] box-content flex h-[73.5px] w-[340px] shrink-0 flex-col items-start gap-2 border-t border-(--set-border) px-3 pt-2.5 pb-3">
       <span className="text-[11px] whitespace-nowrap text-(--set-dim)">Effort</span>
@@ -49,8 +49,9 @@ function Efforts({ value, onPick }: { value?: string; onPick: (effort: string) =
             type="button"
             role="radio"
             aria-checked={effort === value}
+            disabled={!takes}
             onClick={() => onPick(effort)}
-            className={`flex w-fit shrink-0 items-start rounded-md px-2.5 py-[5px] text-[12px] whitespace-nowrap ${effort === value ? "bg-(--set-card) font-semibold text-(--set-text)" : "text-(--set-muted)"}`}
+            className={`flex w-fit shrink-0 items-start rounded-md px-2.5 py-[5px] text-[12px] whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${effort === value ? "bg-(--set-card) font-semibold text-(--set-text)" : "text-(--set-muted)"}`}
           >
             {effort}
           </button>
@@ -122,7 +123,7 @@ function ModelRows({ model, onPick }: { model: string; onPick: (model: string) =
   );
 }
 
-function ModelPicker({ model, effort, onModel, onEffort }: { model: string; effort?: string; onModel: (model: string) => void; onEffort: (effort: string) => void }) {
+function ModelPicker({ model, effort, takesEffort, onModel, onEffort }: { model: string; effort?: string; takesEffort: boolean; onModel: (model: string) => void; onEffort: (effort: string) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -141,7 +142,7 @@ function ModelPicker({ model, effort, onModel, onEffort }: { model: string; effo
           </div>
           <div className="flex min-w-0 flex-1 flex-col items-start">
             <ModelRows model={model} onPick={onModel} />
-            <Efforts value={effort} onPick={onEffort} />
+            <Efforts value={effort} takes={takesEffort} onPick={onEffort} />
           </div>
         </Popover.Content>
       </Popover.Portal>
@@ -230,7 +231,7 @@ export function NewSession({
   });
   const chosenModel = model ?? defaults.model;
   const choosing = machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here);
-  const chosenEffort = effort ?? (choosing ? defaults.effort : undefined);
+  const chosenEffort = choosing ? (effort ?? defaults.effort) : undefined;
 
   const signed: Signed[] =
     machine === undefined
@@ -320,7 +321,7 @@ export function NewSession({
                 ))}
               </FirstPrompt>
               <Field title="Model">
-                <ModelPicker model={chosenModel} effort={chosenEffort} onModel={setModel} onEffort={setEffort} />
+                <ModelPicker model={chosenModel} effort={chosenEffort} takesEffort={choosing} onModel={setModel} onEffort={setEffort} />
                 {gatewayed ? (
                   <StaticAccount>Gateway</StaticAccount>
                 ) : current && machine && !choosing ? (
