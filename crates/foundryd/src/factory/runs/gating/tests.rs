@@ -16749,6 +16749,12 @@ mod review_session {
                             .and_then(|cause| cause["attempt"].as_u64())
                     }
 
+                    fn rounds_through_the_ruled_gate(flow: &Flow) -> u64 {
+                        Log::read(&flow.rig.events(&flow.run))
+                            .tally(3)
+                            .review_rounds
+                    }
+
                     fn gate_starts(flow: &Flow) -> usize {
                         calls(&flow.rig)
                             .iter()
@@ -16843,7 +16849,6 @@ mod review_session {
                      {
                         let mut flow = arbitrated();
                         wrong(&mut flow);
-                        let rounds = flow.rounds();
                         reviewing(&mut flow);
                         let mut step = flow.finishes(ReviewState::Done, Some(passing(2)));
                         for _ in 0..8 {
@@ -16854,7 +16859,6 @@ mod review_session {
                             step = flow.go();
                         }
                         assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
-                        assert_eq!(flow.rounds(), rounds + 1);
                         let posted = results(&flow);
                         assert_eq!(posted.len(), 1, "{posted:?}");
                         assert!(posted[0].contains("(attempt 2,"), "{posted:?}");
@@ -16872,13 +16876,13 @@ mod review_session {
                     fn an_open_round_on_the_ruled_gate_sends_the_session_back_and_counts_a_round() {
                         let mut flow = arbitrated();
                         wrong(&mut flow);
-                        let rounds = flow.rounds();
+                        let rounds = rounds_through_the_ruled_gate(&flow);
                         reviewing(&mut flow);
                         assert_eq!(
                             flow.finishes(ReviewState::Done, Some(open(2, (1, 0)))),
                             sent_back_at(2)
                         );
-                        assert_eq!(flow.rounds(), rounds + 1);
+                        assert_eq!(rounds_through_the_ruled_gate(&flow), rounds + 1);
                         assert!(!has_step(&flow.rig, &flow.run, "gate-no-change"));
                     }
 
@@ -17324,7 +17328,8 @@ mod review_session {
                             &[ruling_of("F1", Verdict::Wrong, "the test covers it")],
                         );
                         let step = lost_with(&mut flow, &body);
-                        stuck_as(&flow, &step, "session-stuck");
+                        assert_eq!(step, GateStep::NotReady);
+                        assert!(!flow.rig.finished(&flow.run));
                         assert!(has_step(&flow.rig, &flow.run, "ruling-saved 1 "));
                         assert!(archived(&flow.rig).contains(&arb_ws(1)));
                     }

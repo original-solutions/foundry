@@ -15,7 +15,7 @@ use crate::factory::gate;
 use crate::factory::github::NoPoster;
 use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::lifecycle::State;
-use crate::factory::lifecycle::result_line::{self, SAID_STUCK, SessionResult};
+use crate::factory::lifecycle::result_line::{self, SessionResult};
 use crate::factory::messages::{self, prepare_session_text};
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
@@ -25,7 +25,6 @@ use crate::factory::worker::{
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
-const STUCK_CODE: &str = "session-stuck";
 const NOT_ON_RECORD: &str =
     "The factory arbiter could not rule: the disputed findings are not on record.";
 const UNSURE_REASON: &str =
@@ -88,7 +87,6 @@ struct Ask {
 
 #[derive(Clone, Debug)]
 struct Review {
-    head: String,
     ids: Vec<String>,
 }
 
@@ -173,8 +171,8 @@ impl Log {
                     log.read_after_ask = true;
                     log.queued = None;
                 }
-                Step::ReviewSaved { head, ids, .. } => {
-                    log.review = Some(Review { head, ids });
+                Step::ReviewSaved { ids, .. } => {
+                    log.review = Some(Review { ids });
                 }
                 Step::GateSending { attempt, ordinal } => log.sending = Some((attempt, ordinal)),
                 Step::GateFailing { attempt, kind } if kind == "review" => {
@@ -874,19 +872,6 @@ impl Arbiter<'_, '_> {
             }
             arbiter::End::Gate => {
                 self.archive(ask.k)?;
-                let moved = log
-                    .review
-                    .as_ref()
-                    .is_some_and(|review| !review.head.eq_ignore_ascii_case(&ask.head));
-                if !moved {
-                    let said = self.said()?;
-                    let stop = Stop {
-                        reason: SAID_STUCK.into(),
-                        session_text: said.as_deref().and_then(prepared),
-                        ..Stop::default()
-                    };
-                    return self.stuck(STUCK_CODE, stop);
-                }
                 self.ctx.record(
                     self.run,
                     Event::PrOpened {

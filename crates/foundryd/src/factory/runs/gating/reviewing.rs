@@ -3,9 +3,11 @@ use super::{
     Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
     session_shown,
 };
+use std::time::Duration;
+
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::WorkspaceId;
-use foundry_proto::messages::REVIEW_SESSION_SINCE;
+use foundry_proto::messages::{CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
 
 use crate::factory::gate;
 use crate::factory::gate_spend;
@@ -18,10 +20,10 @@ use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
+    CreateWorkspace, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::BODY_PATH;
-use crate::workspaces::{ReviewSetup, review_result};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, review_result};
 
 fn words(stuck: Stuck) -> &'static str {
     match stuck {
@@ -197,6 +199,59 @@ impl Gate<'_, '_> {
         self.review_in_session(pass, turn, gate_req, &log)
     }
 
+    fn create_ruled(&self, req: &Req) -> Result<Result<String, String>, RunError> {
+        let ctx = self.ctx;
+        let name = gate::name(self.run, req.k);
+        let found = ctx
+            .view
+            .workspace_named(ctx.project.id, &name)
+            .map(|record| record.body.id);
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let target: Target = req.machine.parse().map_err(|_| {
+                    RunError::Invalid(format!("the gate's machine {:?}", req.machine))
+                })?;
+                let request = CreateWorkspace {
+                    project: ctx.project.id,
+                    name,
+                    checkout: Checkout::Commit {
+                        sha: req.sha.clone(),
+                    },
+                    setup: Setup::None,
+                    tag: FactoryTag {
+                        project: ctx.project.id,
+                        run: self.run.to_string(),
+                    },
+                    turn_mode: Default::default(),
+                    login: ctx
+                        .view
+                        .protocol(target)
+                        .is_some_and(|speaks| speaks >= CREATE_LOGIN_SINCE)
+                        .then(|| ctx.project.login.clone()),
+                };
+                match ctx.create(target, request) {
+                    Ok(id) => id,
+                    Err(RunError::Worker(error)) => {
+                        return Ok(Err(gate::could_not_run(Some(&error), Duration::ZERO, None)
+                            .unwrap_or_else(|| error.to_string())));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        let workspace = id.0.to_string();
+        self.write(
+            &Step::GateCreated {
+                k: req.k,
+                workspace: workspace.clone(),
+            },
+            "gate-created",
+            Some(req.attempt),
+        )?;
+        Ok(Ok(workspace))
+    }
+
     pub(super) fn end_left_rounds(&self, log: &Log) -> Result<bool, RunError> {
         let mut wrote = false;
         for req in log
@@ -262,7 +317,25 @@ impl Gate<'_, '_> {
             }
             let (_, now) = self.fresh()?;
             let k = now.max_k + 1;
-            let Some(workspace) = gate_req.created.clone() else {
+            let created = match gate_req.created.clone() {
+                None if now.ruled_from.contains_key(&attempt) => {
+                    match self.create_ruled(gate_req)? {
+                        Ok(workspace) => Some(workspace),
+                        Err(reason) => {
+                            return self.could_not_run_as(
+                                ReqKind::Review,
+                                &now,
+                                attempt,
+                                k,
+                                &reason,
+                                None,
+                            );
+                        }
+                    }
+                }
+                created => created,
+            };
+            let Some(workspace) = created else {
                 return self.could_not_run_as(
                     ReqKind::Review,
                     &now,
