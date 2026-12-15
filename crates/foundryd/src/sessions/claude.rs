@@ -674,11 +674,15 @@ impl Refusal {
 }
 
 pub(crate) fn machine_name(settings: &SharedSettings, me: MachineId) -> String {
+    listed_name(settings, me).unwrap_or_else(|| "this machine".to_owned())
+}
+
+pub(crate) fn listed_name(settings: &SharedSettings, machine: MachineId) -> Option<String> {
     settings
         .machines
         .iter()
-        .find(|machine| machine.id == me && !machine.name.is_empty())
-        .map_or_else(|| "this machine".to_owned(), |machine| machine.name.clone())
+        .find(|listed| listed.id == machine && !listed.name.is_empty())
+        .map(|listed| listed.name.clone())
 }
 
 fn chosen<'a>(
@@ -4111,7 +4115,10 @@ mod account_at_start {
         let mut blank = settings(me, &[]);
         blank.machines[0].name.clear();
 
-        assert_eq!(listed_name(&settings(me, &[]), me).as_deref(), Some("studio"));
+        assert_eq!(
+            listed_name(&settings(me, &[]), me).as_deref(),
+            Some("studio")
+        );
         assert_eq!(listed_name(&settings(me, &[]), MachineId::random()), None);
         assert_eq!(listed_name(&blank, me), None);
         assert_eq!(machine_name(&blank, me), "this machine");

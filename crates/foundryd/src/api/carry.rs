@@ -398,13 +398,7 @@ async fn machine_name(api: &Api, machine: MachineId) -> String {
     on_store(&api.store, |store| store.settings())
         .await
         .ok()
-        .and_then(|settings| {
-            settings
-                .machines
-                .into_iter()
-                .find(|listed| listed.id == machine)
-                .map(|listed| listed.name)
-        })
+        .and_then(|settings| crate::sessions::claude::listed_name(&settings, machine))
         .unwrap_or_else(|| machine.to_string())
 }
 

@@ -484,15 +484,8 @@ impl Sessions {
         model: &str,
         prompt: Option<&str>,
     ) -> Result<SessionId, SessionError> {
-        let inner = self.inner.clone();
-        let (worktree, model) = (worktree.to_path_buf(), model.to_string());
-        let prompt = prompt.and_then(first_prompt);
-        tokio::spawn(async move {
-            inner
-                .start(workspace, &worktree, &model, prompt.as_deref(), None)
-                .await
-        })
-        .await?
+        self.start_chosen(workspace, worktree, model, prompt, &PLAIN)
+            .await
     }
 
     pub async fn start_resumed(
