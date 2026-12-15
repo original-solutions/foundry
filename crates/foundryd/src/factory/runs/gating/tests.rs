@@ -16099,7 +16099,10 @@ mod review_session {
                 }
 
                 fn arbitrated() -> Flow {
-                    let mut flow = Flow::ci();
+                    arbitrated_on(Flow::ci())
+                }
+
+                fn arbitrated_on(mut flow: Flow) -> Flow {
                     flow.rig.config.arbiter = Some(ARB.into());
                     flow.rig.tracker =
                         Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
@@ -16870,6 +16873,16 @@ mod review_session {
                             "{posted:?}"
                         );
                         assert!(!has_step(&flow.rig, &flow.run, "gate-no-change"));
+                        assert!(!has_step(&flow.rig, &flow.run, "checks-rereading "));
+                        let reads: Vec<_> = flow
+                            .rig
+                            .events(&flow.run)
+                            .into_iter()
+                            .filter_map(|event| event.cause)
+                            .filter(|cause| cause["reason"] == "required-checks-read")
+                            .filter(|cause| cause["attempt"] == 2)
+                            .collect();
+                        assert!(reads.is_empty(), "{reads:?}");
                     }
 
                     #[test]
@@ -16985,6 +16998,283 @@ mod review_session {
                         flow.go();
                         assert!(has_step(&flow.rig, &flow.run, "gate-session-requested 2 "));
                         assert!(!has_step(&flow.rig, &flow.run, "ruling-gate-requested "));
+                    }
+
+                    fn no_ruled_gate(flow: &Flow) {
+                        assert!(
+                            !has_step(&flow.rig, &flow.run, "ruling-gate-requested "),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                    }
+
+                    fn passes(flow: &mut Flow) -> GateStep {
+                        let mut step = flow.finishes(ReviewState::Done, Some(passing(2)));
+                        for _ in 0..8 {
+                            if matches!(step, GateStep::Passed { .. }) {
+                                break;
+                            }
+                            flow.show(SessionState::Finished);
+                            step = flow.go();
+                        }
+                        step
+                    }
+
+                    fn go_with_gates(flow: &Flow, gates_free: u32) -> GateStep {
+                        advance(
+                            &flow.rig.ctx(),
+                            &flow.run,
+                            &shared(),
+                            &mut Slots {
+                                runs_free: 1,
+                                gates_free,
+                            },
+                            &Alone,
+                        )
+                        .unwrap()
+                    }
+
+                    #[test]
+                    fn a_later_send_back_after_an_all_wrong_ruling_on_a_pushed_head_gets_no_ruled_gate()
+                     {
+                        let mut flow = arbitrated();
+                        let ruled_head = asked_on_a_pushed_head(&mut flow);
+                        assert_eq!(
+                            ruled_on(&flow, &ruled_head, "ruling F1 wrong: the test covers it"),
+                            GateStep::NotReady
+                        );
+                        view_at(
+                            &mut flow.rig,
+                            &flow.run,
+                            SessionState::Working,
+                            None,
+                            None,
+                            2,
+                        );
+                        flow.go();
+                        assert_eq!(gated_on(&mut flow, 2, &ruled_head), GateStep::Running);
+                        flow.head = ruled_head.clone();
+                        flow.turn = 2;
+                        flow.show(SessionState::Working);
+                        flow.show(SessionState::Idle);
+                        flow.rig
+                            .worker
+                            .on_factory_file(Ok(receipt_on(PASSING, &ruled_head)));
+                        flow.go();
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("gate-receipt-passed {}", flow.gate)
+                        ));
+                        begin(&mut flow);
+                        assert_eq!(
+                            flow.finishes(ReviewState::Done, Some(open(2, (1, 0)))),
+                            sent_back_at(2)
+                        );
+                        reported_again(&mut flow.rig, &flow.run, &flow.hub, 3);
+                        fleet(&mut flow, 3, &[], None);
+                        for _ in 0..4 {
+                            flow.go();
+                        }
+                        no_ruled_gate(&flow);
+                        assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run "));
+                        assert_eq!(steps_like(&flow, "gate-passed ").len(), 2);
+                    }
+
+                    #[test]
+                    fn a_push_after_an_all_wrong_ruling_on_the_gated_head_gets_a_setup_gate_on_the_new_head()
+                     {
+                        let mut flow = arbitrated();
+                        wrong(&mut flow);
+                        let new_head = pushed(&flow.hub, 9);
+                        assert_eq!(gated_on(&mut flow, 2, &new_head), GateStep::Running);
+                        no_ruled_gate(&flow);
+                        flow.go();
+                        assert!(has_step(&flow.rig, &flow.run, "gate-session-requested 2 "));
+                        no_ruled_gate(&flow);
+                    }
+
+                    #[test]
+                    fn a_closed_pull_request_after_an_all_wrong_ruling_gets_no_ruled_gate() {
+                        let mut flow = arbitrated();
+                        wrong(&mut flow);
+                        flow.hub.set_state("CLOSED");
+                        for _ in 0..3 {
+                            flow.go();
+                        }
+                        no_ruled_gate(&flow);
+                    }
+
+                    #[test]
+                    fn a_passing_review_of_a_ruled_gate_after_a_local_gate_posts_the_local_form() {
+                        let mut flow = arbitrated_on(Flow::local());
+                        wrong(&mut flow);
+                        reviewing(&mut flow);
+                        let step = passes(&mut flow);
+                        assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+                        let posted = results(&flow);
+                        assert_eq!(posted.len(), 1, "{posted:?}");
+                        assert!(posted[0].contains("(attempt 2,"), "{posted:?}");
+                        assert!(posted[0].contains("fresh checkout"), "{posted:?}");
+                        assert!(!posted[0].contains("GitHub Actions"), "{posted:?}");
+                        let commands: Vec<String> = flow
+                            .rig
+                            .config
+                            .provision
+                            .iter()
+                            .chain(&flow.rig.config.gate)
+                            .cloned()
+                            .collect();
+                        assert!(!commands.is_empty());
+                        for command in commands {
+                            assert!(posted[0].contains(&command), "{command} {posted:?}");
+                        }
+                    }
+
+                    #[test]
+                    fn a_full_gate_lane_queues_the_ruled_gate_and_writes_the_pair_once_a_slot_frees()
+                     {
+                        let mut flow = arbitrated();
+                        wrong(&mut flow);
+                        assert_eq!(go_with_gates(&flow, 0), GateStep::Queued);
+                        assert_eq!(go_with_gates(&flow, 0), GateStep::Queued);
+                        no_ruled_gate(&flow);
+                        assert_eq!(steps_like(&flow, "gate-queued 2 ").len(), 1);
+                        assert_eq!(go_with_gates(&flow, 1), GateStep::Running);
+                        assert_eq!(steps_like(&flow, "ruling-gate-requested ").len(), 1);
+                        assert_eq!(gate_passed_attempt(&flow), Some(2));
+                        let events = flow.rig.ledger.read(&flow.run).unwrap();
+                        assert_eq!(crate::factory::runs::gating::queued(&events), None);
+                    }
+
+                    #[test]
+                    fn a_busy_fleet_keeps_the_ruled_gate_waiting_for_room() {
+                        let mut flow = arbitrated();
+                        wrong(&mut flow);
+                        let mut settings = shared();
+                        settings.limits.insert(
+                            builder(),
+                            MachineLimits {
+                                max_sessions: 4,
+                                max_load_per_core: 1.0,
+                                min_free_disk: Bytes(10_000_000_000),
+                            },
+                        );
+                        let mut view = StoreView::builder()
+                            .online(builder())
+                            .online(machine())
+                            .sample(sample(builder(), 0).with(|s| s.load_per_core = 2.0))
+                            .sample(sample(machine(), 0).with(|s| s.load_per_core = 2.0));
+                        let held =
+                            super::super::super::super::super::gate_session_in_ci::gate_machine();
+                        view = view
+                            .held(builder(), held.clone())
+                            .speaks(builder(), REVIEW_SESSION_SINCE)
+                            .held(machine(), held)
+                            .speaks(machine(), ARBITER_SINCE)
+                            .session(session_record(
+                                builder(),
+                                session(),
+                                workspace(),
+                                SessionState::Idle,
+                            ))
+                            .turn(SessionTurn {
+                                session: session(),
+                                workspace: workspace(),
+                                project: project_id(),
+                                turn: 2,
+                                prompts: 2,
+                                question: false,
+                            });
+                        flow.rig.view = view.build();
+                        let step = advance(
+                            &flow.rig.ctx(),
+                            &flow.run,
+                            &settings,
+                            &mut open_slots(),
+                            &Alone,
+                        )
+                        .unwrap();
+                        let GateStep::Waiting { reason } = step else {
+                            panic!("{step:?} {:?}", flow.rig.steps(&flow.run));
+                        };
+                        assert!(
+                            reason.starts_with(
+                                "waiting for room, 1 of 1 in the gate queue; no machine can take the gate: "
+                            ),
+                            "{reason}"
+                        );
+                        no_ruled_gate(&flow);
+                        assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run "));
+                        assert!(!has_step(&flow.rig, &flow.run, "gate-could-not-run "));
+                    }
+
+                    #[test]
+                    fn no_machine_for_the_ruled_gate_sticks_as_a_review_that_could_not_run() {
+                        let mut flow = arbitrated();
+                        wrong(&mut flow);
+                        let mut step = GateStep::NotReady;
+                        for _ in 0..60 {
+                            flow.rig.view = StoreView::builder()
+                                .online(builder())
+                                .sample(sample(builder(), 0))
+                                .session(session_record(
+                                    builder(),
+                                    session(),
+                                    workspace(),
+                                    SessionState::Idle,
+                                ))
+                                .turn(SessionTurn {
+                                    session: session(),
+                                    workspace: workspace(),
+                                    project: project_id(),
+                                    turn: 2,
+                                    prompts: 2,
+                                    question: false,
+                                })
+                                .build();
+                            step = flow.go();
+                            if matches!(step, GateStep::Stuck { .. }) {
+                                break;
+                            }
+                        }
+                        let steps = flow.rig.steps(&flow.run);
+                        assert!(matches!(step, GateStep::Stuck { .. }), "{steps:?}");
+                        assert_eq!(
+                            stuck_code(&flow.rig, &flow.run),
+                            "review-could-not-run",
+                            "{steps:?}"
+                        );
+                        assert!(has_step(&flow.rig, &flow.run, "review-could-not-run 2 "));
+                        assert!(!has_step(&flow.rig, &flow.run, "gate-could-not-run "));
+                        no_ruled_gate(&flow);
+                    }
+
+                    #[test]
+                    fn a_ruled_gate_workspace_made_before_a_restart_is_found_and_not_made_again() {
+                        let mut flow = arbitrated();
+                        wrong(&mut flow);
+                        assert_eq!(flow.go(), GateStep::Running);
+                        let made = creates_of(&flow.rig).len();
+                        view_at(
+                            &mut flow.rig,
+                            &flow.run,
+                            SessionState::Idle,
+                            Some((3, SessionState::Idle)),
+                            None,
+                            2,
+                        );
+                        requested(&mut flow);
+                        assert_eq!(creates_of(&flow.rig).len(), made);
+                        assert!(
+                            has_step(
+                                &flow.rig,
+                                &flow.run,
+                                &format!("gate-created 3 {}", gate_ws(3).0)
+                            ),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
                     }
                 }
 
