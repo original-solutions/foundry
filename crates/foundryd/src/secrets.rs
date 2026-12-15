@@ -176,12 +176,12 @@ pub fn host_token(name: &str) -> Option<HostKind> {
     (name == VIMS).then_some(HostKind::Vims)
 }
 
-/// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`, a host's
-/// token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
 fn clearable(name: &str) -> bool {
     name == GATEWAY_URL
 }
 
+/// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`,
+/// `gateway-url`, a host's token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
 fn storable(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
