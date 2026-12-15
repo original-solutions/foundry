@@ -1383,6 +1383,29 @@ impl MachineHeld {
 pub struct GatewayKeys {
     pub key: bool,
     pub management: bool,
+    #[serde(default, skip_serializing_if = "GatewayUrlSource::is_none")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<GatewayUrlSource>")
+    )]
+    pub url: GatewayUrlSource,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayUrlSource {
+    Stored,
+    Install,
+    #[default]
+    #[serde(other)]
+    None,
+}
+
+impl GatewayUrlSource {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2249,6 +2272,7 @@ pub(crate) mod tests {
             gateway: Some(GatewayKeys {
                 key: true,
                 management: false,
+                url: GatewayUrlSource::Stored,
             }),
             review: true,
         }
@@ -2712,6 +2736,45 @@ pub(crate) mod tests {
     fn a_held_record_with_a_default_and_gateway_keys_round_trips() {
         assert_round_trip(&held());
         assert_round_trip(&MachineHeld::default());
+    }
+
+    mod gateway_url_source {
+        use super::*;
+
+        #[test]
+        fn keys_written_before_the_url_parse_as_none_and_none_is_left_out() {
+            let keys: GatewayKeys =
+                serde_json::from_str(r#"{"key":true,"management":false}"#).unwrap();
+            assert_eq!(keys.url, GatewayUrlSource::None);
+            let json = serde_json::to_value(GatewayKeys::default()).unwrap();
+            assert!(json.get("url").is_none(), "{json}");
+        }
+
+        #[test]
+        fn stored_and_install_are_written_under_their_names_and_round_trip() {
+            for (url, name) in [
+                (GatewayUrlSource::Stored, "stored"),
+                (GatewayUrlSource::Install, "install"),
+            ] {
+                let keys = GatewayKeys {
+                    key: true,
+                    management: false,
+                    url,
+                };
+                assert_eq!(serde_json::to_value(keys).unwrap()["url"], name);
+                assert_round_trip(&keys);
+            }
+            let none: GatewayKeys =
+                serde_json::from_str(r#"{"key":false,"management":false,"url":"none"}"#).unwrap();
+            assert_eq!(none.url, GatewayUrlSource::None);
+        }
+
+        #[test]
+        fn a_source_from_a_later_build_parses_as_none() {
+            let keys: GatewayKeys =
+                serde_json::from_str(r#"{"key":true,"management":true,"url":"later"}"#).unwrap();
+            assert_eq!(keys.url, GatewayUrlSource::None);
+        }
     }
 
     mod held_review {

@@ -21,6 +21,7 @@ use foundry_proto::settings::SharedSettings;
 use serde_json::{Map, Value, json};
 
 use crate::file_stamp::FileStamp;
+use crate::secrets::Secrets;
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 
@@ -1001,7 +1002,8 @@ async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
 
 pub struct Login {
     claude: Vec<String>,
-    own_login: bool,
+    install: Option<String>,
+    secrets: OnceLock<Arc<dyn Secrets>>,
     every: Duration,
     began: AtomicU64,
     last: Mutex<(u64, Option<LoggedOut>)>,
@@ -1012,12 +1014,30 @@ impl Login {
     pub fn new(claude: Vec<String>, gateway_url: Option<String>) -> Self {
         Self {
             claude,
-            own_login: super::gateway_url(gateway_url).is_none(),
+            install: super::gateway_url(gateway_url),
+            secrets: OnceLock::new(),
             every: LOGIN_EVERY,
             began: AtomicU64::new(0),
             last: Mutex::new((0, None)),
             held: OnceLock::new(),
         }
+    }
+
+    pub fn set_secrets(&self, secrets: Arc<dyn Secrets>) {
+        let _ = self.secrets.set(secrets);
+    }
+
+    async fn own_login(&self) -> bool {
+        if self.install.is_some() {
+            return false;
+        }
+        let Some(secrets) = self.secrets.get().cloned() else {
+            return true;
+        };
+        matches!(
+            tokio::task::spawn_blocking(move || super::url_now(None, Some(&*secrets))).await,
+            Ok(Ok(None))
+        )
     }
 
     pub fn hold(&self, me: MachineId, store: Arc<Mutex<Store>>, default_dir: Option<PathBuf>) {
@@ -1156,11 +1176,13 @@ impl Login {
     }
 
     pub(crate) async fn round(&self) {
-        if self.own_login {
+        if self.own_login().await {
             let answer = self.ask().await;
             if let Some(held) = self.held.get() {
                 held.default_answer(answer).await;
             }
+        } else {
+            self.last.lock().unwrap_or_else(PoisonError::into_inner).1 = None;
         }
         let Some(held) = self.held.get() else {
             return;
@@ -1190,7 +1212,7 @@ impl Login {
     }
 
     pub async fn run(self: Arc<Self>) {
-        if !self.own_login && self.held.get().is_none() {
+        if self.install.is_some() && self.held.get().is_none() {
             return std::future::pending().await;
         }
         let mut changes = self.held.get().map(|held| {
@@ -2913,6 +2935,81 @@ mod claude_logged_out {
             after["projects"][&third_key]["hasTrustDialogAccepted"],
             Value::Bool(true)
         );
+    }
+    mod stored_gateway_url {
+        use super::*;
+        use crate::secrets::{Edit, GATEWAY_URL, MemorySecrets, SecretsError};
+
+        const STORED: &str = "http://stored.test/gateway";
+
+        struct UrlFails(Option<Option<&'static str>>);
+
+        impl Secrets for UrlFails {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                assert_eq!(name, GATEWAY_URL);
+                Err(SecretsError::Unreadable {
+                    path: PathBuf::from("/data/secrets.json"),
+                })
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+                unreachable!()
+            }
+            fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
+                unreachable!()
+            }
+            fn last_gateway_url(&self) -> Option<Option<String>> {
+                self.0.map(|last| last.map(str::to_owned))
+            }
+        }
+
+        #[tokio::test]
+        async fn a_stored_url_stops_the_check_and_a_cleared_one_brings_it_back() {
+            let fake = Fake::new(LOGGED_OUT);
+            let login = fake.login(None);
+            let secrets = Arc::new(MemorySecrets::default());
+            login.set_secrets(secrets.clone());
+
+            login.round().await;
+            assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+            assert_eq!(fake.asked(), 1);
+
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            login.round().await;
+            assert_eq!(fake.asked(), 1, "auth status was asked with a stored URL");
+            assert_eq!(login.logged_out(), None);
+
+            secrets.set(GATEWAY_URL, "").unwrap();
+            login.round().await;
+            assert_eq!(fake.asked(), 2, "auth status was not asked once cleared");
+            assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+        }
+
+        #[tokio::test]
+        async fn a_store_that_cannot_be_read_and_last_held_no_url_leaves_the_check_on_its_own_login()
+         {
+            for last in [None, Some("")] {
+                let fake = Fake::new(LOGGED_OUT);
+                let login = fake.login(None);
+                login.set_secrets(Arc::new(UrlFails(Some(last))));
+
+                login.round().await;
+                assert_eq!(fake.asked(), 1);
+                assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_store_that_cannot_be_read_and_last_held_a_url_or_was_never_read_asks_nothing() {
+            for last in [Some(Some(STORED)), None] {
+                let fake = Fake::new(LOGGED_OUT);
+                let login = fake.login(None);
+                login.set_secrets(Arc::new(UrlFails(last)));
+
+                login.round().await;
+                assert_eq!(fake.asked(), 0, "auth status was asked");
+                assert_eq!(login.logged_out(), None);
+            }
+        }
     }
 }
 
