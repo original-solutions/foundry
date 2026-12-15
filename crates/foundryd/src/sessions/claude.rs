@@ -16,6 +16,7 @@ use foundry_proto::factory::{
     SignIn, read_auth_status,
 };
 use foundry_proto::ids::{AccountId, MachineId};
+use foundry_proto::record::SessionAccount;
 use foundry_proto::settings::SharedSettings;
 use serde_json::{Map, Value, json};
 
@@ -638,6 +639,8 @@ pub enum Refusal {
     AtLimit,
     Failed,
     NoAccount,
+    Gone,
+    Changed,
 }
 
 impl Refusal {
@@ -647,6 +650,8 @@ impl Refusal {
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::NoAccount => "no_account",
+            Self::Gone => "account_gone",
+            Self::Changed => "account_changed",
         }
     }
 
@@ -662,6 +667,12 @@ impl Refusal {
                 format!("{email} could not be checked on {machine}; see the daemon log.")
             }
             Self::NoAccount => format!("No Claude account is signed in on {machine}."),
+            Self::Gone => format!(
+                "{email} is no longer signed in on {machine}: its sign-in directory is gone. Start a new session to use another account."
+            ),
+            Self::Changed => format!(
+                "{email} is no longer the account signed in at this session's directory on {machine}. Sign in again from Settings › AI accounts, or start a new session."
+            ),
         }
     }
 
@@ -886,6 +897,30 @@ impl Held {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bound {
+    pub account: SessionAccount,
+    pub config_dir: Option<PathBuf>,
+}
+
+fn email_of(identity: &IdentityKey) -> &str {
+    identity
+        .as_str()
+        .split_once('/')
+        .map_or(identity.as_str(), |(_, email)| email)
+}
+
+async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
+    match tokio::fs::metadata(dir).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(SessionError::Io {
+            what: format!("{}: read the account's sign-in directory", dir.display()),
+            source,
+        }),
+    }
+}
+
 pub struct Login {
     claude: Vec<String>,
     own_login: bool,
@@ -945,7 +980,7 @@ impl Login {
         &self,
         pick: Option<&IdentityKey>,
         try_again: bool,
-    ) -> Result<Option<PathBuf>, SessionError> {
+    ) -> Result<Option<Bound>, SessionError> {
         let Some(held) = self.held.get() else {
             return self.check().await.map(|()| None);
         };
@@ -993,12 +1028,58 @@ impl Login {
             Some(&candidate.identity),
             try_again,
         ) {
-            Ok(record) if record.id == candidate.id => {
-                Ok((!at_default).then(|| PathBuf::from(&candidate.directory)))
-            }
+            Ok(record) if record.id == candidate.id => Ok(Some(Bound {
+                config_dir: (!at_default).then(|| PathBuf::from(&candidate.directory)),
+                account: SessionAccount {
+                    identity: candidate.identity.clone(),
+                    directory: candidate.directory.clone(),
+                },
+            })),
             Ok(_) | Err((Refusal::NoAccount, _)) => Err(refused(Refusal::SignedOut)),
             Err((refusal, _)) => Err(refused(refusal)),
         }
+    }
+
+    pub async fn resume(&self, account: &SessionAccount) -> Result<Option<PathBuf>, SessionError> {
+        let Some(held) = self.held.get() else {
+            return self.check().await.map(|()| None);
+        };
+        let me = held.me;
+        let (records, settings) = held.read().await?;
+        let refused = |refusal: Refusal| {
+            refusal.refused(email_of(&account.identity), &machine_name(&settings, me))
+        };
+        let dir = PathBuf::from(&account.directory);
+        let at_default = held
+            .default_dir
+            .as_ref()
+            .is_some_and(|default| default.display().to_string() == account.directory);
+        if !at_default && !directory_there(&dir).await? {
+            return Err(refused(Refusal::Gone));
+        }
+        let answer = if at_default {
+            self.ask().await
+        } else {
+            logged_in(&self.claude, Some(&dir)).await
+        };
+        let seen = match &answer {
+            Ok(Ok(sign_in)) if sign_in.identity == account.identity => Ok(()),
+            Ok(Ok(_)) => Err(Refusal::Changed),
+            Err(LoggedOut::NotLoggedIn) => Err(Refusal::SignedOut),
+            Ok(Err(_)) | Err(LoggedOut::Unchecked) => Err(Refusal::Failed),
+        };
+        let there = records
+            .iter()
+            .filter(|record| live_here(me)(record))
+            .find(|record| record.directory == account.directory)
+            .map(|record| record.id);
+        if at_default {
+            held.default_answer(answer).await;
+        } else if let Some(id) = there {
+            held.settle(id, answer).await;
+        }
+        seen.map_err(refused)?;
+        Ok((!at_default).then_some(dir))
     }
 
     pub(crate) async fn round(&self) {
@@ -3577,7 +3658,12 @@ mod account_checks {
             );
             rig.write(&record);
 
-            let got = rig.login.choose(None, false).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, false)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, Some(PathBuf::from(&record.directory)));
             assert_eq!(
@@ -3594,7 +3680,12 @@ mod account_checks {
             let rig = Rig::new(None);
             rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
 
-            let got = rig.login.choose(None, false).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, false)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, None);
             let records = rig.records();
@@ -3611,7 +3702,12 @@ mod account_checks {
                 Some(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#),
             );
 
-            let got = rig.login.choose(None, false).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, false)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, None);
             assert!(rig.records().is_empty(), "{:?}", rig.records());
@@ -3705,7 +3801,12 @@ mod account_checks {
             );
             rig.write(&record);
 
-            let got = rig.login.choose(None, false).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, false)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, Some(PathBuf::from(&record.directory)));
             assert_eq!(rig.record(record.id).status, AccountStatus::Ready);
@@ -3748,7 +3849,12 @@ mod account_checks {
             );
             rig.write(&record);
 
-            let got = rig.login.choose(None, true).await.unwrap();
+            let got = rig
+                .login
+                .choose(None, true)
+                .await
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, Some(PathBuf::from(&record.directory)));
             assert_eq!(rig.record(record.id).status, AccountStatus::AtLimit);
@@ -3784,7 +3890,8 @@ mod account_checks {
                 .login
                 .choose(Some(&identity("b@example.com")), false)
                 .await
-                .unwrap();
+                .unwrap()
+                .and_then(|bound| bound.config_dir);
 
             assert_eq!(got, Some(PathBuf::from(&second.directory)));
         }
