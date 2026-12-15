@@ -48,8 +48,8 @@ use super::carry::SETTINGS_BODY_LIMIT as BODY_LIMIT;
 use super::{Api, carry, error, parse_id};
 use crate::gateway;
 use crate::secrets::{
-    GATEWAY_MANAGEMENT, GATEWAY_URL, GITHUB_DEFAULT, GITHUB_PREFIX, LOGIN_RULE, Secrets,
-    StoreError, is_login, store_value,
+    GATEWAY_MANAGEMENT, GITHUB_DEFAULT, GITHUB_PREFIX, LOGIN_RULE, Secrets, StoreError,
+    clear_value, is_login, store_value,
 };
 
 /// What the routes act on: this machine's id, its secret store and its gateway reader.
@@ -177,12 +177,6 @@ async fn clear(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Byte
     let Ok(Clear { name }) = serde_json::from_slice(&body) else {
         return unreadable(r#"{"name": "gateway-url"}"#);
     };
-    if name != GATEWAY_URL {
-        return error(
-            StatusCode::BAD_REQUEST,
-            format!("only {GATEWAY_URL} can be cleared"),
-        );
-    }
     if held.reader.install_set() {
         return error(
             StatusCode::CONFLICT,
@@ -192,12 +186,13 @@ async fn clear(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Byte
     let Some(secrets) = held.secrets.clone() else {
         return failed("be reached");
     };
-    match tokio::task::spawn_blocking(move || secrets.set(GATEWAY_URL, "")).await {
+    match tokio::task::spawn_blocking(move || clear_value(&*secrets, &name)).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(why)) => {
+        Ok(Err(StoreError::Store(why))) => {
             tracing::warn!("api: the stored gateway URL could not be cleared: {why}");
             failed("clear it")
         }
+        Ok(Err(why)) => error(StatusCode::BAD_REQUEST, why.to_string()),
         Err(_) => failed("clear it"),
     }
 }

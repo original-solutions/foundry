@@ -380,15 +380,12 @@ impl Reader {
     }
 
     fn read_url(&self) -> Option<String> {
-        let read = match &self.install {
-            Some(install) => Some(install.clone()),
-            None => match crate::sessions::url_from(None, Some(&*self.secrets)) {
-                Ok(stored) => stored.map(|(url, _)| url),
-                Err(error) => {
-                    tracing::warn!("gateway: the secret gateway-url cannot be read: {error}");
-                    return self.url();
-                }
-            },
+        let read = match crate::sessions::url_from(self.install.clone(), Some(&*self.secrets)) {
+            Ok(read) => read.map(|(url, _)| url),
+            Err(error) => {
+                tracing::warn!("gateway: the secret gateway-url cannot be read: {error}");
+                return self.url();
+            }
         };
         let mut url = self.url.lock().unwrap_or_else(PoisonError::into_inner);
         if *url != read {

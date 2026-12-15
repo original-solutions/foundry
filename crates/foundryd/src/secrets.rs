@@ -1147,6 +1147,8 @@ pub enum StoreError {
     Control,
     #[error("a gateway-url value is an http or https URL on one line")]
     NotUrl,
+    #[error("only {GATEWAY_URL} can be cleared")]
+    NotClearable,
     /// The store failed; the cause names the store, never the value.
     #[error("the secret store could not store it")]
     Store(#[source] SecretsError),
@@ -1178,6 +1180,13 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(),
         return Err(StoreError::NotUrl);
     }
     secrets.set(name, value).map_err(StoreError::Store)
+}
+
+pub fn clear_value(secrets: &dyn Secrets, name: &str) -> Result<(), StoreError> {
+    if name != GATEWAY_URL {
+        return Err(StoreError::NotClearable);
+    }
+    secrets.set(name, "").map_err(StoreError::Store)
 }
 
 fn is_web_url(value: &str) -> bool {
@@ -4211,6 +4220,21 @@ mod tests {
 #[cfg(test)]
 mod gateway_url {
     use super::*;
+
+    #[test]
+    fn a_clear_empties_the_gateway_url_and_refuses_any_other_name() {
+        let secrets = MemorySecrets::default();
+        secrets.set(GATEWAY_URL, "http://gw.test").unwrap();
+        secrets.set(GATEWAY, "sk-kept").unwrap();
+        for name in [GATEWAY, "github:octocat", "nope"] {
+            let refused = clear_value(&secrets, name).unwrap_err();
+            assert!(matches!(refused, StoreError::NotClearable), "{name}");
+            assert_eq!(refused.to_string(), "only gateway-url can be cleared");
+        }
+        assert_eq!(secrets.get(GATEWAY).unwrap().as_deref(), Some("sk-kept"));
+        clear_value(&secrets, GATEWAY_URL).unwrap();
+        assert_eq!(secrets.get(GATEWAY_URL).unwrap().as_deref(), Some(""));
+    }
 
     #[test]
     fn a_gateway_url_is_a_name_to_store_and_is_not_hidden() {
