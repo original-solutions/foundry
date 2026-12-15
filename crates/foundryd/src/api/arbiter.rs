@@ -1778,6 +1778,25 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn a_result_an_earlier_build_wrote_with_no_run_line_is_kept_and_not_ruled_again()
+            {
+                let rig = rig(Script::EndsWith(wrong_both()));
+                std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();
+                let finished = format!(
+                    "head {}\nruling f1 wrong: b is used by a\nruling f6 wrong: a is tested in t.rs\ncomment {URL}\n",
+                    rig.repo.head
+                );
+                std::fs::write(rig.repo.path.join(RESULT_PATH), &finished).unwrap();
+
+                let result = rig.run(rig.start()).await;
+
+                assert_eq!(result, finished);
+                assert_eq!(rig.host.starts(), 0);
+                assert_eq!(rig.posts(), 0);
+                assert_eq!(rig.gh_log(), "");
+            }
+
+            #[tokio::test]
             async fn a_failed_result_for_the_run_and_head_is_kept_and_not_ruled_again() {
                 let rig = rig(Script::EndsWith(wrong_both()));
                 std::fs::create_dir_all(rig.repo.path.join(".factory")).unwrap();

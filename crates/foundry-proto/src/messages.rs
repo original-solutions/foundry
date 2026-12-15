@@ -658,7 +658,18 @@ mod tests {
         #[test]
         fn an_issue_search_needs_the_protocol_after_re_adds_and_this_build_speaks_it() {
             assert_eq!(ISSUE_SEARCH_SINCE, RE_ADDS_SINCE + 1);
-            assert_eq!(PROTOCOL, ISSUE_SEARCH_SINCE);
+            const { assert!(PROTOCOL >= ISSUE_SEARCH_SINCE) };
+        }
+    }
+
+    mod ruling_resend {
+        use super::super::*;
+
+        #[test]
+        fn an_arbiter_start_sent_again_needs_the_protocol_after_issue_search_and_this_build_speaks_it()
+         {
+            assert_eq!(RULING_RESEND_SINCE, ISSUE_SEARCH_SINCE + 1);
+            assert_eq!(PROTOCOL, RULING_RESEND_SINCE);
         }
     }
 

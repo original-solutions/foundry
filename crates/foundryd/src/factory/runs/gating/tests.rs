@@ -16086,7 +16086,7 @@ mod review_session {
                 use crate::factory::runs::ruling::{self, Asked, Ruling};
                 use crate::factory::worker::{RulingRead, RulingState};
                 use crate::sessions::turns::TurnText;
-                use foundry_proto::messages::{ARBITER_SINCE, REVIEW_SESSION_SINCE};
+                use foundry_proto::messages::{REVIEW_SESSION_SINCE, RULING_RESEND_SINCE};
 
                 const ARB: &str = "softfac-arbiter";
                 const ARB_TOKEN: &str = "ghs_arbiter0123456789abcdefghij";
@@ -16142,6 +16142,29 @@ mod review_session {
                     load: f64,
                     builder_away: Option<Duration>,
                 ) {
+                    fleet_speaking(
+                        flow,
+                        turn,
+                        state,
+                        placed,
+                        gone,
+                        load,
+                        builder_away,
+                        RULING_RESEND_SINCE,
+                    );
+                }
+
+                #[allow(clippy::too_many_arguments)]
+                fn fleet_speaking(
+                    flow: &mut Flow,
+                    turn: Option<u64>,
+                    state: SessionState,
+                    placed: &[u32],
+                    gone: Option<Duration>,
+                    load: f64,
+                    builder_away: Option<Duration>,
+                    arbiter_speaks: u16,
+                ) {
                     let held = super::super::super::super::gate_session_in_ci::gate_machine();
                     let view = match builder_away {
                         Some(span) => StoreView::builder().unreachable(builder(), span),
@@ -16153,7 +16176,7 @@ mod review_session {
                         .held(builder(), held.clone())
                         .speaks(builder(), REVIEW_SESSION_SINCE)
                         .held(machine(), held)
-                        .speaks(machine(), ARBITER_SINCE);
+                        .speaks(machine(), arbiter_speaks);
                     let mut view = match gone {
                         Some(span) => view.unreachable(machine(), span),
                         None => view.online(machine()),
@@ -17723,6 +17746,29 @@ mod review_session {
                         assert_eq!(arbiter_calls(&flow), 2);
                         assert_eq!(state_reads(&flow), 1);
                         never_leaks(&flow);
+                    }
+
+                    #[test]
+                    fn an_unanswered_start_on_a_machine_before_the_resend_protocol_is_read_and_not_sent_again()
+                     {
+                        let mut flow = arbitrated();
+                        started_unanswered(&mut flow);
+                        fleet_speaking(
+                            &mut flow,
+                            Some(2),
+                            SessionState::Idle,
+                            &[1],
+                            None,
+                            0.0,
+                            None,
+                            RULING_RESEND_SINCE - 1,
+                        );
+                        flow.arbiter
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        assert_eq!(state_reads(&flow), 1);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
                     }
 
                     #[test]
