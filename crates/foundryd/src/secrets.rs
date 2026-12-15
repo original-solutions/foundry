@@ -1252,6 +1252,34 @@ pub fn set_command(name: &str) -> ExitCode {
     }
 }
 
+pub fn clear_command(name: &str) -> ExitCode {
+    let Some(home) = crate::home::home() else {
+        eprintln!("foundryd secret clear: set FOUNDRY_HOME or HOME");
+        return ExitCode::FAILURE;
+    };
+    let cleared = if name == GATEWAY_URL {
+        for_this_machine(&home)
+            .map_err(StoreError::Store)
+            .and_then(|secrets| clear_value(&*secrets, name))
+    } else {
+        Err(StoreError::NotClearable)
+    };
+    match cleared {
+        Ok(()) => {
+            println!("foundryd secret clear {name}: cleared; no restart is needed");
+            ExitCode::SUCCESS
+        }
+        Err(StoreError::Store(why)) => {
+            eprintln!("foundryd secret clear: {why}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("foundryd secret clear: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// What `secret set` prints once `name` is stored: the gateway's management key is read by the
 /// next gateway check, and every other secret, a GitHub token or App and the Vims token among
 /// them, at each use, so it needs no restart.

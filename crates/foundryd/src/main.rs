@@ -71,6 +71,13 @@ enum SecretCommand {
         /// 39 characters.
         name: String,
     },
+    #[command(
+        about = "Clear the stored gateway URL (`gateway-url`), so sessions on this machine use FOUNDRY_GATEWAY_URL when it is set and Claude Code's own login when it is not"
+    )]
+    Clear {
+        #[arg(help = "The secret's name: only `gateway-url` can be cleared")]
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -103,6 +110,9 @@ fn main() -> ExitCode {
         Command::Secret {
             command: SecretCommand::Set { name },
         } => secrets::set_command(&name),
+        Command::Secret {
+            command: SecretCommand::Clear { name },
+        } => secrets::clear_command(&name),
         Command::Github {
             command: GithubCommand::Default { login },
         } => secrets::github_default_command(&login),

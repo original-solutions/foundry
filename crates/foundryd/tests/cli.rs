@@ -638,3 +638,66 @@ fn install_doc_names_only_commands_foundryd_help_lists() {
         }
     }
 }
+
+mod gateway_url_clear {
+    use super::*;
+
+    fn store(home: &tempfile::TempDir, name: &str, value: &str) {
+        FileSecrets::new(home.path().join("secrets.json"))
+            .set(name, value)
+            .unwrap();
+    }
+
+    #[test]
+    fn secret_clear_gateway_url_empties_it_keeps_the_rest_and_never_prints_it() {
+        let home = tempfile::tempdir().unwrap();
+        store(&home, "gateway-url", "http://gw.test:4000");
+        store(&home, "gateway", "sk-kept");
+
+        let out = isolated(&["secret", "clear", "gateway-url"], &home)
+            .output()
+            .expect("foundryd runs");
+
+        assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stdout.contains("gw.test") && !stderr.contains("gw.test"));
+        assert_eq!(
+            stdout,
+            "foundryd secret clear gateway-url: cleared; no restart is needed\n"
+        );
+        assert_eq!(held(&home, "gateway-url").as_deref(), Some(""));
+        assert_eq!(held(&home, "gateway").as_deref(), Some("sk-kept"));
+    }
+
+    #[test]
+    fn secret_clear_of_any_other_name_exits_1_and_clears_nothing() {
+        for name in ["gateway", "gateway-management", "vims", "github:octocat"] {
+            let home = tempfile::tempdir().unwrap();
+            store(&home, name, "sk-kept");
+
+            let out = isolated(&["secret", "clear", name], &home)
+                .output()
+                .expect("foundryd runs");
+
+            assert_eq!(out.status.code(), Some(1), "{name}: {:?}", out.status);
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                "foundryd secret clear: only gateway-url can be cleared\n",
+                "{name}"
+            );
+            assert_eq!(held(&home, name).as_deref(), Some("sk-kept"), "{name}");
+        }
+    }
+
+    #[test]
+    fn secret_help_names_the_clear() {
+        let out = foundryd(&["secret", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        let help = words(&out.stdout);
+        assert!(help.contains("clear"), "help: {help}");
+        let out = foundryd(&["secret", "clear", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        assert!(words(&out.stdout).contains("gateway-url"));
+    }
+}
