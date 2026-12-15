@@ -6542,7 +6542,12 @@ mod resume_on_its_account {
 }
 
 mod at_limit_from_its_hooks {
-    use foundry_proto::factory::{AccountRecord, AccountStatus, AtLimit};
+    use foundry_proto::factory::{
+        AccountRecord, AccountStatus, AtLimit, FactoryBody, FactoryRecord,
+    };
+    use foundry_proto::ids::AccountId;
+
+    use crate::store::Applied;
 
     use super::start_on_an_account::{account, chosen, held_login};
     use super::*;
@@ -6658,6 +6663,46 @@ mod at_limit_from_its_hooks {
         );
         assert_eq!(held(&f, &record).status, AccountStatus::Ready);
         assert_eq!(held(&f, &record).at_limit, None);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_leaves_a_peers_record_and_a_removed_record_of_the_same_identity_alone() {
+        let mut f = Fixture::new(WAITS).await;
+        let (record, id) = started_on_an_account(&mut f).await;
+        let peer = MachineId::random();
+        let peers = AccountRecord {
+            id: AccountId::random(),
+            owner: peer,
+            ..record.clone()
+        };
+        let removed = AccountRecord {
+            id: AccountId::random(),
+            removed: true,
+            ..record.clone()
+        };
+        {
+            let mut store = f.store.lock().unwrap();
+            let applied = store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: peer,
+                        version: 1,
+                        body: FactoryBody::Account(peers.clone()),
+                    },
+                    peer,
+                )
+                .unwrap();
+            assert_eq!(applied, Applied::Stored);
+            store
+                .write_own_factory(f.me, FactoryBody::Account(removed.clone()))
+                .unwrap();
+        }
+
+        assert_eq!(post(f.url(id), Some(f.token(id)), LIMITED).await, 204);
+
+        assert_eq!(held(&f, &record).status, AccountStatus::AtLimit);
+        assert_eq!(held(&f, &peers), peers);
+        assert_eq!(held(&f, &removed), removed);
     }
 
     #[tokio::test]
