@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Changes, LiveRun, Project, SessionState, TerminalState } from "../api";
+import type { Changes, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
+import type { AttentionItem } from "../attention/attention";
 import type { MachineView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME } from "../test-fixtures";
@@ -79,11 +80,11 @@ const noShell: ShellValue = {
   notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
 };
 
-async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: () => void } = {}) {
+async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: () => void; shell?: Partial<ShellValue> } = {}) {
   const onClose = opts.onClose ?? vi.fn();
   const shown = await renderApp(
     withFleet(
-      <Shell.Provider value={noShell}>
+      <Shell.Provider value={{ ...noShell, ...opts.shell }}>
         <FlowPeek card={card} projects={projects} here={"here" in opts ? opts.here : ME} onClose={onClose} />
       </Shell.Provider>,
       { connected: opts.connected ?? true },
@@ -516,5 +517,146 @@ describe("flow peek footer", () => {
     const item = heldUp({ run: "o__r__42__1", kind: "stuck" });
     await peek(placed({ key: item.run, kind: "run", column: "need", issue: 42, run: { item, held: item.kind } }));
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+});
+
+describe("flow peek need you and merge", () => {
+  const PR = "https://github.com/o/r/pull/7";
+
+  const item = (kind: string, extra: Partial<AttentionItem> = {}): AttentionItem => ({
+    id: "i1",
+    kind,
+    machine: ME,
+    machine_name: "foundry-studio",
+    what: "Something happened: the detail of it",
+    todo: "do it",
+    terminal: null,
+    issue_url: null,
+    pr_url: null,
+    ...extra,
+  });
+
+  const onFleet = () => {
+    const workspace = view({ id: "w9", name: "fac-42-1", branch: "fac/42-1" });
+    return { workspace, machine: { ...studio, workspaces: [workspace] } };
+  };
+
+  const held = (up: HeldUp, items: AttentionItem[], extra: Partial<Placed> = {}): Placed =>
+    placed({ key: up.run, kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: up, held: up.kind }, items, workspaces: [onFleet()], terminals: [], lead: undefined, ...extra });
+
+  const reasonIn = (drawer: HTMLElement) => drawer.querySelector("[data-reason]") as HTMLElement | null;
+  const actionsIn = (drawer: HTMLElement) => [...drawer.querySelectorAll("[data-actions] > *")].map((e) => e.textContent);
+  const above = (first: Element, second: Element) => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const workspaceHeading = (drawer: HTMLElement) => within(drawer).getByRole("heading", { name: "Workspace" });
+
+  it("shows a needs-info run's reason in warn, wrapping with no clamp, first in the body above Workspace", async () => {
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "Which base branch should this land on?" }), [item("run_needs_info")]));
+    const reason = reasonIn(drawer);
+    expect(reason?.textContent).toBe("Which base branch should this land on?");
+    expect(reason?.className).toContain("text-(--flow-warn)");
+    for (const clamp of ["truncate", "line-clamp", "whitespace-nowrap"]) expect(reason?.className).not.toContain(clamp);
+    expect(above(reason as HTMLElement, workspaceHeading(drawer))).toBe(true);
+    expect(above(within(drawer).getByRole("heading", { name: "Fix the login" }), reason as HTMLElement)).toBe(true);
+  });
+
+  it("shows a stuck run's reason in err", async () => {
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: "gate red three times" }), [item("run_stuck")]));
+    expect(reasonIn(drawer)?.textContent).toBe("gate red three times");
+    expect(reasonIn(drawer)?.className).toContain("text-(--flow-err)");
+  });
+
+  it("shows the card's own buttons under the reason and above Workspace, and Retry on a retryable stuck run posts the retry", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes), "POST /api/attention/:id/retry": () => json(200, {}) });
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: "gate red three times" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    expect(actionsIn(drawer)).toEqual(["Retry", "Changes"]);
+    const retry = within(drawer).getByRole("button", { name: "Retry" });
+    expect(above(reasonIn(drawer) as HTMLElement, retry)).toBe(true);
+    expect(above(retry, workspaceHeading(drawer))).toBe(true);
+    fireEvent.click(retry);
+    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
+  });
+
+  it("shows why a refused Retry failed under the buttons", async () => {
+    fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes), "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
+    const alert = await within(drawer).findByRole("alert");
+    expect(alert.textContent).toBe("the run already moved on");
+    expect(alert.className).toContain("text-(--flow-err)");
+  });
+
+  it("opens the changes of a held-up run's workspace on the fleet from Changes", async () => {
+    const openChanges = vi.fn();
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [item("run_needs_info")]), { shell: { openChanges } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Changes" }));
+    expect(openChanges).toHaveBeenCalledWith("w9");
+  });
+
+  it("shows a needs-info run with no workspace on the fleet its reason alone, then No workspace on this fleet", async () => {
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "Which base branch?" }), [item("run_needs_info")], { workspaces: [] }));
+    const reason = reasonIn(drawer) as HTMLElement;
+    expect(reason.textContent).toBe("Which base branch?");
+    expect(drawer.querySelector("[data-actions]")).toBeNull();
+    expect(within(drawer).queryAllByRole("button").map((b) => b.textContent)).toEqual([""]);
+    const none = within(drawer).getByText("No workspace on this fleet");
+    expect(above(workspaceHeading(drawer), none)).toBe(true);
+    expect(above(reason, none)).toBe(true);
+  });
+
+  it("shows a waiting session's question and Open on a manual Need you card's peek", async () => {
+    const session = { id: "s1", model: "opus", name: "claude", state: "waiting_for_you" as const, terminal: "t1", said: "Which base branch?\n\nI found two." };
+    const workspace = view({ sessions: [session] });
+    const machine = { ...studio, workspaces: [workspace] };
+    const lead = sessionRow("waiting_for_you", { machine });
+    const { drawer } = await peek(placed({ column: "need", workspaces: [{ workspace, machine }], terminals: [lead], lead, items: [item("session_waiting", { terminal: "t1" })] }));
+    expect(reasonIn(drawer)?.textContent).toBe("Which base branch?");
+    expect(reasonIn(drawer)?.className).toContain("text-(--flow-warn)");
+    expect(actionsIn(drawer)).toEqual(["Open"]);
+    expect(within(drawer).getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/terminals/t1");
+    expect(within(drawer).getByRole("link", { name: "Open workspace" }).getAttribute("href")).toBe("/terminals/t1");
+  });
+
+  const ready = () => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR }, "merge", { prUrl: PR });
+
+  it("shows Merge and Open PR on a Ready for merge run, first in the body above Workspace", async () => {
+    const { drawer } = await peek(ready());
+    const merge = within(drawer).getByRole("button", { name: "Merge" });
+    expect(merge.className).toContain("bg-(--flow-ok)");
+    const open = within(drawer).getByRole("link", { name: "Open PR" });
+    expect(open.getAttribute("href")).toBe(PR);
+    expect(open.getAttribute("target")).toBe("_blank");
+    expect(above(merge, workspaceHeading(drawer))).toBe(true);
+    expect(reasonIn(drawer)).toBeNull();
+  });
+
+  it("asks Merge PR #<n>? before it merges, then posts the merge and reads Merged", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) }, json(200, { merged: true }));
+    const { drawer } = await peek(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    const dialog = screen.getByRole("dialog", { name: "Merge PR #7?" });
+    expect(daemon.calls).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Merge" }));
+    const merged = await within(drawer).findByRole("button", { name: "Merged" });
+    expect((merged as HTMLButtonElement).disabled).toBe(true);
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/factory/runs/o__r__42__1/merge"]]);
+  });
+
+  it("shows a refused merge in err under Merge", async () => {
+    fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) }, json(409, { error: "the gate has not passed on this pull request's head" }));
+    const { drawer } = await peek(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    const alert = await within(drawer).findByRole("alert");
+    expect(alert.textContent).toContain("the gate has not passed on this pull request's head");
+    expect(alert.className).toContain("text-(--flow-err)");
+  });
+
+  it("shows no reason and no card button on a Building run's peek", async () => {
+    const { drawer } = await peek(runCard({ step: "building", pr_url: PR }, "building", { prUrl: PR }));
+    expect(reasonIn(drawer)).toBeNull();
+    expect(drawer.querySelector("[data-actions]")).toBeNull();
+    for (const name of ["Merge", "Retry", "Changes", "Dismiss", "Close terminal"]) expect(within(drawer).queryByRole("button", { name })).toBeNull();
+    expect(within(drawer).queryByRole("link", { name: "Open PR" })).toBeNull();
+    expect(within(drawer).queryByRole("link", { name: "Open" })).toBeNull();
   });
 });
