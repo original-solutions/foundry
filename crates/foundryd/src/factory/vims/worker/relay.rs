@@ -194,6 +194,7 @@ impl VimsView {
                                 conversation: None,
                                 transcript: None,
                                 resumed_from: None,
+                                account: None,
                             },
                         },
                     },

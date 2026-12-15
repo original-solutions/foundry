@@ -830,6 +830,7 @@ impl Inner {
                 conversation: resume.map(|resume| resume.conversation.clone()),
                 transcript: resume.and_then(|resume| resume.transcript.clone()),
                 resumed_from: resume.map(|resume| resume.from),
+                account: None,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -2410,6 +2411,7 @@ mod adopt_tests {
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         }));
         for record in &records {
@@ -2795,6 +2797,7 @@ mod adopt_tests {
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             store.apply(&session, me).unwrap();

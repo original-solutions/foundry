@@ -612,6 +612,7 @@ pub fn session(
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         })
     }

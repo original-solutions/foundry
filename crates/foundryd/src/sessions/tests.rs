@@ -3998,6 +3998,7 @@ mod unsettle {
             conversation: Some("conv-a".into()),
             transcript: Some(transcript(f)),
             resumed_from: None,
+            account: None,
         }
     }
 

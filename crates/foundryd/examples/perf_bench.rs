@@ -439,6 +439,7 @@ fn build_heavy_fleet(
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             }));
         }
@@ -925,6 +926,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             st.apply(&rec, me).expect("apply sentinel");
