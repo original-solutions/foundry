@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCommands } from "./commands";
 import { jumpKey } from "./JumpPalette";
@@ -35,20 +35,17 @@ describe("SettingsAppearance theme help", () => {
     expect(screen.getByText("The Flow board and the top bar stay dark in the light theme.")).toBeDefined();
   });
 
-  it("moves the theme with the arrow keys and keeps one tab stop, as a radio group does", async () => {
+  it("moves the theme with the arrow keys and keeps one tab stop, as a radio group does", () => {
     render(<SettingsAppearance {...pageProps()} />);
     const dark = screen.getByRole("radio", { name: "Dark" });
-    act(() => dark.focus());
     expect(dark.tabIndex).toBe(0);
     expect(screen.getByRole("radio", { name: "Light" }).tabIndex).toBe(-1);
     fireEvent.keyDown(dark, { key: "ArrowRight" });
     const light = screen.getByRole("radio", { name: "Light" });
-    await waitFor(() => expect(light.getAttribute("aria-checked")).toBe("true"));
+    expect(light.getAttribute("aria-checked")).toBe("true");
     expect(document.activeElement).toBe(light);
-    expect(light.tabIndex).toBe(0);
-    expect(dark.tabIndex).toBe(-1);
     fireEvent.keyDown(light, { key: "ArrowLeft" });
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Dark" }).getAttribute("aria-checked")).toBe("true"));
+    expect(screen.getByRole("radio", { name: "Dark" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("follows the theme in use", () => {

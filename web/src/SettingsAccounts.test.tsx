@@ -770,6 +770,24 @@ describe("SettingsAccounts add account", () => {
     expect(openTerminal()).toBeDefined();
   });
 
+  it("is one Tab stop, and the arrow keys pick the next machine that can be chosen, round at the ends", async () => {
+    daemon();
+    await shown();
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    expect(within(modal()).getAllByRole("radio").map((r) => r.tabIndex)).toEqual([0, -1, -1, -1]);
+    radio("name-w4").focus();
+    fireEvent.keyDown(radio("name-w4"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(radio("name-w5"));
+    expect(radio("name-w5").getAttribute("aria-checked")).toBe("true");
+    expect(within(modal()).getAllByRole("radio").map((r) => r.tabIndex)).toEqual([-1, 0, -1, -1]);
+    fireEvent.keyDown(radio("name-w5"), { key: "ArrowDown" });
+    fireEvent.keyDown(radio("name-mac"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(radio("name-w4"));
+    expect(radio("name-w4").getAttribute("aria-checked")).toBe("true");
+    fireEvent.keyDown(radio("name-w4"), { key: "ArrowUp" });
+    expect(radio("name-mac").getAttribute("aria-checked")).toBe("true");
+  });
+
   it("marks the chosen machine, and Cancel closes without starting anything", async () => {
     const fake = daemon();
     await shown();

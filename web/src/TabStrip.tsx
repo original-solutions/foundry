@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { useWidth } from "./media";
+import { rove } from "./roving";
 import { Named } from "./Now";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { SessionNameField, useRenaming } from "./SessionName";
@@ -27,20 +28,12 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
   }, [active, workspace.id, room, labels]);
   const canAdd = actions !== undefined && actions.here === machine.id;
   const stop = list.some((row) => row.terminal === active) ? active : list[0]?.terminal;
-  const move = (event: KeyboardEvent<HTMLDivElement>) => {
-    const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>("a[role=tab]")];
-    const at = tabs.indexOf(event.target as HTMLElement);
-    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
-    if (at < 0 || to === undefined) return;
-    event.preventDefault();
-    tabs[(to + tabs.length) % tabs.length].focus();
-  };
   return (
     <div
       ref={strip}
       role="tablist"
       aria-label={`Terminals in ${workspace.name}`}
-      onKeyDown={move}
+      onKeyDown={(event) => void rove(event, "a[role=tab]", "x")}
       className={`flex min-w-0 grow items-center gap-0.5 overflow-x-auto scroll-pr-8 [scrollbar-width:none] ${list.length < 2 ? `${apart ? "basis-0" : inline} max-md:grow-[2]` : apart ? ownRow : `${narrowRow} ${inline}`}`}
     >
       {list.map((row) => {

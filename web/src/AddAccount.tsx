@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
 import { useReturnFocus } from "./Modal";
+import { rove } from "./roving";
 import { planName, signInOutcome, startSignIn, type SignInOutcome, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { TerminalPane } from "./TerminalPane";
@@ -51,7 +52,7 @@ function Status({ online }: { online: boolean }) {
   );
 }
 
-function MachineRow({ machine, checked, held, last, onPick }: { machine: MachineView; checked: boolean; held: boolean; last: boolean; onPick: () => void }) {
+function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; last: boolean; onPick: () => void }) {
   const online = machine.status === "online";
   const shape = last ? "w-full" : "mb-[-0.5px] box-content h-[38.5px] w-full border-b border-(--set-border)";
   return (
@@ -60,6 +61,7 @@ function MachineRow({ machine, checked, held, last, onPick }: { machine: Machine
       role="radio"
       aria-checked={checked}
       aria-label={machine.name}
+      tabIndex={stop ? 0 : -1}
       disabled={!online || held}
       onClick={onPick}
       className={`flex shrink-0 items-center gap-2.5 px-3 py-[11px] text-left disabled:cursor-not-allowed disabled:opacity-50 ${shape} ${checked ? "bg-(--set-raised)" : ""}`}
@@ -80,6 +82,7 @@ function Pick({ open, machines, onStarted }: { open: AddAccountOpen; machines: M
   const online = machines.filter((m) => m.status === "online");
   const only = held.size === 0 && online.length === 1 ? online[0].id : undefined;
   const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : only));
+  const stop = choosable(selected) ? selected : machines.find((m) => choosable(m.id))?.id;
   const focus = useReturnFocus();
   const start = useMutation({
     mutationFn: (machine: string) => startSignIn(machine),
@@ -92,9 +95,9 @@ function Pick({ open, machines, onStarted }: { open: AddAccountOpen; machines: M
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">
           Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.
         </p>
-        <div role="radiogroup" aria-label="Machine" className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
+        <div role="radiogroup" aria-label="Machine" onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
           {machines.map((m, at) => (
-            <MachineRow key={m.id} machine={m} checked={m.id === selected} held={held.has(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
+            <MachineRow key={m.id} machine={m} checked={m.id === selected} stop={m.id === stop} held={held.has(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
           ))}
         </div>
         {start.error && (
