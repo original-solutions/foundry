@@ -59,10 +59,9 @@ If you chose **let Foundry choose** and no machine can take the task yet, nothin
 
 ## Start any later task
 
-Once the first workspace exists, there are three ways to start a task. All three use the same box, with the same project, base, model and name fields.
+Once the first workspace exists, there are two ways to start a task. Both use the same box, with the same project, base, model and name fields.
 
 - **New task** in the top bar, on every page, opens the New task dialog.
-- The line at the top of the Flow board, **Give Claude a new task…**, is the same box in one line. Click it and it opens to show the project, base, model and **Start**. `Esc` in the empty line leaves it.
 - The jump palette. Type a few words and pick the last row, **New task "your words"**. It opens the dialog with those words as the task. See [Jump to anything](board.md#jump-to-anything).
 
 ![The New task dialog filled in: the task, the storefront project, the base branch, the model and the branch it will use](images/getting-started-new-task.png)

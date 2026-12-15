@@ -261,4 +261,4 @@ Press `?` outside a text field or the terminal, or **Keyboard shortcuts** in the
 | A reply box on a toast | `Enter` | Send the reply |
 | | `Esc` | Dismiss the toast |
 
-The task box keys, `Cmd+Enter` to start and `Esc` to leave the Flow board's empty task line, are in [Getting started](getting-started.md). The keys for the Flow board are in [Using the keyboard](board.md#using-the-keyboard), and the jump palette's in [Jump to anything](board.md#jump-to-anything).
+The task box keys, `Cmd+Enter` to start, are in [Getting started](getting-started.md). The keys for the Flow board are in [Using the keyboard](board.md#using-the-keyboard), and the jump palette's in [Jump to anything](board.md#jump-to-anything).

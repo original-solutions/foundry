@@ -108,7 +108,7 @@ describe("a path the app does not route", () => {
   it.each(["/foo", "/settings/a/b"])("shows the board at %s on a fleet with work", async (path) => {
     stubFleetFetch();
     await openApp(path, withWork);
-    expect(await screen.findByRole("textbox", { name: "New task" })).toBeDefined();
+    expect(await screen.findByRole("region", { name: "Need you" })).toBeDefined();
     expect(screen.queryByText(/not found/i)).toBeNull();
   });
 

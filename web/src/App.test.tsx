@@ -930,8 +930,8 @@ describe("App", () => {
     const remembered = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
     keep({ records: live.records, settings: remembered, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
-    fireEvent.focus(screen.getByRole("textbox", { name: "New task" }));
-    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "New task" })).getByRole("button", { name: "Projects" }));
     const dialog = await screen.findByRole("dialog", { name: "Projects" });
     expect(within(dialog).queryByRole("switch", { name: "Factory for demo" })).toBeNull();
     expect(within(dialog).queryByLabelText("Pause claims for demo")).toBeNull();
@@ -1048,6 +1048,16 @@ describe("App", () => {
     expect(screen.getAllByRole("tab")[0].getAttribute("aria-selected")).toBe("true");
   });
 
+  it("holds one task box and one Start on the first-run page, the launchpad's own", async () => {
+    mockActions();
+    await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
+    const main = within(document.querySelector("main")!);
+    expect(main.getAllByLabelText("What should Claude work on?")).toHaveLength(1);
+    expect(main.getByLabelText("What should Claude work on?").id).toBe("launch-task");
+    expect(main.queryByRole("textbox", { name: "New task" })).toBeNull();
+    expect(main.getAllByRole("button", { name: "Start" })).toHaveLength(1);
+  });
+
   it("opens a fleet with no workspaces on what Claude should work on, and starting a task lands in its session", async () => {
     const calls = mockActions(json(201, { id: "w9" }), json(201, { id: "s9" }));
     const router = await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
@@ -1067,9 +1077,9 @@ describe("App", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t9"));
   });
 
-  async function startFromBox(router: Awaited<ReturnType<typeof open>>, calls: Call[], from: "board" | "first-run") {
-    const box = from === "board" ? screen.getByRole("textbox", { name: "New task" }) : screen.getByLabelText("What should Claude work on?");
-    expect(box.id).toBe(from === "board" ? "flow-task" : "launch-task");
+  async function startFromFirstRun(router: Awaited<ReturnType<typeof open>>, calls: Call[]) {
+    const box = screen.getByLabelText("What should Claude work on?");
+    expect(box.id).toBe("launch-task");
     fireEvent.change(box, { target: { value: "Add search." } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(calls).toHaveLength(2));
@@ -1085,23 +1095,11 @@ describe("App", () => {
   const noSetup = "workspace w9 was made, but its setup could not be started: no holder";
   const firstRun: UiMessage & { type: "state" } = { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() };
 
-  it("keeps the daemon's warning on screen after a task from the board's box lands in its session, until it is dismissed", async () => {
-    const calls = mockActions(json(201, { id: "w9", error: noSetup }), json(201, { id: "s9" }));
-    const router = await open("/", live);
-
-    await startFromBox(router, calls, "board");
-
-    const alert = screen.getByRole("alert", { name: "Task warning" });
-    expect(alert.textContent).toContain("its setup could not be started");
-    fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByRole("alert", { name: "Task warning" })).toBeNull();
-  });
-
   it("keeps the daemon's warning on screen after a task from the first-run page lands in its session, until it is dismissed", async () => {
     const calls = mockActions(json(201, { id: "w9", error: noSetup }), json(201, { id: "s9" }));
     const router = await open("/", firstRun);
 
-    await startFromBox(router, calls, "first-run");
+    await startFromFirstRun(router, calls);
 
     const alert = screen.getByRole("alert", { name: "Task warning" });
     expect(alert.textContent).toContain("its setup could not be started");
@@ -1111,43 +1109,25 @@ describe("App", () => {
 
   it("shows no task warning when the create has none", async () => {
     const calls = mockActions(json(201, { id: "w9" }), json(201, { id: "s9" }));
-    const router = await open("/", live);
+    const router = await open("/", firstRun);
 
-    await startFromBox(router, calls, "board");
+    await startFromFirstRun(router, calls);
 
     expect(screen.queryByRole("alert", { name: "Task warning" })).toBeNull();
   });
 
-  it("shows the daemon's warning as text, and a later task from the board's box clears it when it has none", async () => {
+  it("shows the daemon's warning as text", async () => {
     const said = "<b>machine</b> is over its limits";
-    const calls = mockActions(json(201, { id: "w9", warning: said }), json(201, { id: "s9" }), json(201, { id: "w10" }), json(201, { id: "s10" }));
-    const router = await open("/", live);
+    const calls = mockActions(json(201, { id: "w9", warning: said }), json(201, { id: "s9" }));
+    const router = await open("/", firstRun);
 
-    await startFromBox(router, calls, "board");
+    await startFromFirstRun(router, calls);
     const alert = screen.getByRole("alert", { name: "Task warning" });
     expect(alert.textContent).toContain(said);
     expect(alert.querySelector("b")).toBeNull();
 
     await act(() => router.navigate({ to: "/" }));
     expect(screen.getByRole("alert", { name: "Task warning" })).toBeDefined();
-    fireEvent.change(screen.getByRole("textbox", { name: "New task" }), { target: { value: "Add sorting." } });
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(calls).toHaveLength(4));
-    await waitFor(() => expect(screen.queryByRole("alert", { name: "Task warning" })).toBeNull());
-  });
-
-  it("replaces the kept warning with a later task's own", async () => {
-    const calls = mockActions(json(201, { id: "w9", error: noSetup }), json(201, { id: "s9" }), json(201, { id: "w10", warning: "this-mac is over its limits" }), json(201, { id: "s10" }));
-    const router = await open("/", live);
-
-    await startFromBox(router, calls, "board");
-    await act(() => router.navigate({ to: "/" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "New task" }), { target: { value: "Add sorting." } });
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(calls).toHaveLength(4));
-
-    await waitFor(() => expect(screen.getByRole("alert", { name: "Task warning" }).textContent).toContain("this-mac is over its limits"));
-    expect(screen.getByRole("alert", { name: "Task warning" }).textContent).not.toContain("its setup could not be started");
   });
 
   describe("with no workspace on any machine", () => {
@@ -1317,13 +1297,16 @@ describe("App", () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
       daemonActions(factoryIs(fleetFactory));
       const r = await open("/", live);
-      const field = await screen.findByRole("textbox", { name: "New task" });
-      fireEvent.keyDown(field, { key: ",", metaKey: true });
+      fireEvent.click(await screen.findByRole("button", { name: "New task" }));
+      const dialog = await screen.findByRole("dialog", { name: "New task" });
+      fireEvent.keyDown(within(dialog).getByLabelText("What should Claude work on?"), { key: ",", metaKey: true });
       const xterm = document.body.appendChild(document.createElement("div"));
       xterm.className = "xterm";
       fireEvent.keyDown(xterm.appendChild(document.createElement("textarea")), { key: ",", metaKey: true });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(pathname(r)).toBe("/");
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
 
       fireEvent.keyDown(document.body, { key: ",", metaKey: true });
       await waitFor(() => expect(pathname(r)).toBe("/settings"));
@@ -1416,7 +1399,7 @@ describe("App", () => {
       await open("/settings", live);
       await screen.findByRole("spinbutton", { name: "Runs at once" });
       expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
-      expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Need you" })).toBeNull();
     });
 
     it("shows the whole Factory summary in a title on the nav entry", async () => {
@@ -2438,7 +2421,7 @@ describe("App", () => {
       await open("/machines", live);
       expect(await screen.findByRole("heading", { level: 1, name: "Machines" })).toBeDefined();
       expect(await screen.findByRole("article", { name: "studio" })).toBeDefined();
-      expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
+      expect(screen.queryByLabelText("What should Claude work on?")).toBeNull();
       expect(screen.queryByRole("navigation", { name: "View" })).toBeNull();
       expect(screen.queryByText(/\d+ sessions? ·/)).toBeNull();
       expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
@@ -2512,9 +2495,12 @@ describe("App with a manual Vims workspace", () => {
     });
     const card = await screen.findByRole("article", { name: "foundry-manual-ab12" });
     expect(within(screen.getByRole("region", { name: "Building" })).getByRole("article", { name: "foundry-manual-ab12" })).toBe(card);
-    fireEvent.focus(screen.getByRole("textbox", { name: "New task" }));
-    const select = await screen.findByRole("combobox", { name: "Machine" });
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    const select = await within(dialog).findByRole("combobox", { name: "Machine" });
     expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
 
     await act(() => fresh.navigate({ to: "/machines" }));
     const pool = await screen.findByRole("article", { name: "Vims" });
@@ -2525,8 +2511,7 @@ describe("App with a manual Vims workspace", () => {
   it("offers Vims in the machine select of the New task dialog the top bar opens", async () => {
     const { send } = await mountVims();
     send({ type: "host_records", protocol: 1, sessions: [], workspaces: [{ workspace: "wv1", owner: ME, name: "foundry-manual-ab12", vims_id: "wsp_9f3a", project: "p1", branch: "tom/relay", source: "tpl", power: "running", vcpu: 2 }] });
-    await screen.findByRole("textbox", { name: "New task" });
-    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    fireEvent.click((await screen.findAllByRole("button", { name: "New task" }))[0]);
     const dialog = await screen.findByRole("dialog", { name: "New task" });
     const select = await within(dialog).findByRole("combobox", { name: "Machine" });
     expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();

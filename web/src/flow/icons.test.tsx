@@ -13,7 +13,6 @@ const ICONS: Record<string, keyof typeof icons> = {
   factory: "LucideFactory",
   search: "LucideSearch",
   plus: "LucidePlus",
-  sparkles: "LucideSparkles",
   x: "LucideX",
   loader: "LucideLoader",
   terminal: "LucideTerminal",
@@ -32,7 +31,7 @@ const PHONE: Record<string, keyof typeof icons> = {
   "git-merge": "LucideGitMerge",
 };
 
-const EXTRA = ["GithubMark"];
+const EXTRA = ["GithubMark", "LucideSparkles"];
 
 const RESIZED: Record<string, { layer: string; fill: string }> = {
   "loader 0 0 12 12": { layer: "Activity Loader", fill: "#c8f060" },
