@@ -32,7 +32,7 @@ describe("CopyLink", () => {
     expect(button.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("writes the LINK to the clipboard and says so for 1.5 seconds", async () => {
+  it("writes the URL to the clipboard and says so for 1.5 seconds", async () => {
     vi.useFakeTimers();
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
