@@ -2372,6 +2372,7 @@ mod tests {
                     },
                 ),
                 ("ruling-unseen 1".to_owned(), Step::RulingUnseen { k: 1 }),
+                ("ruling-started 2".to_owned(), Step::RulingStarted { k: 2 }),
                 (
                     format!("ruling-gate-requested 2 3 {HEAD} {VPS} 1"),
                     Step::RulingGateRequested {
@@ -2439,6 +2440,10 @@ mod tests {
                 "ruling-unseen".to_owned(),
                 "ruling-unseen 01".to_owned(),
                 "ruling-unseen x".to_owned(),
+                "ruling-started".to_owned(),
+                "ruling-started 01".to_owned(),
+                "ruling-started x".to_owned(),
+                "ruling-started 1 2".to_owned(),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 2"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 3"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 0"),
@@ -2467,6 +2472,7 @@ mod tests {
                         ids: _,
                     }
                     | Step::RulingUnseen { k: _ }
+                    | Step::RulingStarted { k: _ }
                     | Step::RulingGateRequested {
                         attempt: _,
                         k: _,
@@ -2510,6 +2516,7 @@ mod tests {
                         Step::RulingRequested { .. }
                             | Step::RulingSaved { .. }
                             | Step::RulingUnseen { .. }
+                            | Step::RulingStarted { .. }
                             | Step::RulingGateRequested { .. }
                             | Step::Unknown(_)
                     ),

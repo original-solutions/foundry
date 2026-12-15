@@ -17639,6 +17639,119 @@ mod review_session {
                         assert_eq!(asks(&flow).1.len(), 2);
                     }
                 }
+
+                mod lost_start_answer {
+                    use super::*;
+                    use crate::factory::runs::RunReads;
+
+                    fn stopped(flow: &mut Flow) -> Ruling {
+                        sent_back(flow);
+                        let step = stops(flow, STOP);
+                        let BuildStep::Ruling(ruled @ Ruling::Ask(_)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        ruled
+                    }
+
+                    fn state_reads(flow: &Flow) -> usize {
+                        calls(&flow.rig)
+                            .iter()
+                            .filter(|call| matches!(call, Call::ArbiterState { .. }))
+                            .count()
+                    }
+
+                    fn unanswered(flow: &Flow) {
+                        flow.arbiter
+                            .on_start_arbiter(Err(WorkerError::Unreachable("down".into())));
+                    }
+
+                    fn started_unanswered(flow: &mut Flow) {
+                        let ruled = stopped(flow);
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        unanswered(flow);
+                        assert_eq!(rule_on(flow, &ruled), GateStep::Running);
+                        assert_eq!(arbiter_calls(flow), 1);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                    }
+
+                    #[test]
+                    fn an_unanswered_start_is_sent_once_more_with_no_state_read() {
+                        let mut flow = arbitrated();
+                        started_unanswered(&mut flow);
+                        fleet(&mut flow, 2, &[1], None);
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(arbiter_calls(&flow), 2);
+                        assert_eq!(state_reads(&flow), 0);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "ruling-started 1"), 1);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested "), 1);
+                        let starts = flow.arbiter.arbiter_starts();
+                        assert_eq!(starts[1].run, starts[0].run);
+                        assert_eq!(starts[1].head, starts[0].head);
+                        assert_eq!(starts[1].findings, starts[0].findings);
+                        flow.arbiter
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(arbiter_calls(&flow), 2);
+                        assert_eq!(state_reads(&flow), 1);
+                        never_leaks(&flow);
+                    }
+
+                    #[test]
+                    fn an_unanswered_start_waits_and_could_not_rule_naming_the_machine_once_it_is_gone()
+                    {
+                        let mut flow = arbitrated();
+                        started_unanswered(&mut flow);
+                        fleet(&mut flow, 2, &[1], Some(Duration::from_secs(1)));
+                        unanswered(&flow);
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(arbiter_calls(&flow), 2);
+                        fleet(&mut flow, 2, &[1], Some(gate::MACHINE_GONE_AFTER));
+                        unanswered(&flow);
+                        let step = pass(&flow);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        let machine = Target::Machine(machine()).to_string();
+                        assert!(comment.contains(&machine), "{comment}");
+                        assert!(comment.contains("was unreachable for"), "{comment}");
+                        assert_eq!(state_reads(&flow), 0);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                    }
+
+                    #[test]
+                    fn an_accepted_start_then_a_lost_read_with_no_comment_sticks_as_today() {
+                        let mut flow = arbitrated();
+                        placed(&mut flow);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "ruling-started 1"), 1);
+                        flow.arbiter
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                        let step = pass(&flow);
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        assert_eq!(state_reads(&flow), 1);
+                    }
+
+                    #[test]
+                    fn a_factory_restarted_before_the_accepted_step_starts_again_and_one_ruling_results()
+                    {
+                        let mut flow = arbitrated();
+                        started_unanswered(&mut flow);
+                        flow.rig.reads = Arc::new(Mutex::new(RunReads::default()));
+                        fleet(&mut flow, 2, &[1], None);
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(arbiter_calls(&flow), 2);
+                        let step = ruled(&flow, "ruling F1 stands: the case is not covered");
+                        assert_eq!(step, sent_back_at(1));
+                        assert_eq!(step_count(&flow.rig, &flow.run, "ruling-saved 1 "), 1);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested "), 1);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "ruling-started 1"), 1);
+                        let made = creates_of(&flow.rig)
+                            .into_iter()
+                            .filter(|request| request.name == gate::arbiter_name(&flow.run, 1))
+                            .count();
+                        assert_eq!(made, 1);
+                        assert_eq!(arbiter_calls(&flow), 2);
+                        never_leaks(&flow);
+                    }
+                }
             }
         }
     }

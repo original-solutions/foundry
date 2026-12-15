@@ -1682,5 +1682,33 @@ mod tests {
             assert_eq!(rulings.limit, TIME_LIMIT);
             assert_eq!(LOOK_EVERY, Duration::from_secs(10));
         }
+
+        mod lost_start_answer {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_start_sent_again_while_the_ruling_runs_starts_no_second_session_and_posts_nothing()
+             {
+                let rig = rig(Script::RunsOn);
+                rig.rulings.begin(WS, rig.start());
+                for _ in 0..2000 {
+                    if rig.host.starts() > 0 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(rig.host.starts(), 1);
+
+                rig.rulings.begin(WS, rig.start());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+
+                assert_eq!(rig.host.starts(), 1);
+                assert_eq!(rig.host.ended.load(Ordering::SeqCst), 0);
+                assert!(rig.rulings.running(WS, &rig.repo.head));
+                assert!(rig.rulings.has(WS, "9-1-a1", &rig.repo.head));
+                assert_eq!(rig.posts(), 0);
+                rig.rulings.stop(WS);
+            }
+        }
     }
 }
