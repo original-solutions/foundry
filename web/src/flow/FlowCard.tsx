@@ -42,7 +42,7 @@ export const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.r
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
-    <li className="flex min-w-0 items-center gap-1.5 py-[3px] text-xs leading-[normal]">
+    <li className="flex min-w-0 flex-wrap items-center gap-1.5 py-[3px] text-xs leading-[normal]">
       <span data-dot aria-hidden className={`size-1.5 shrink-0 rounded-full ${dot}`} />
       <span className={nameLook}>{name}</span>
       {model && <span className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim) @max-[200px]:hidden">{model}</span>}

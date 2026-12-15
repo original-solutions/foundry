@@ -51,6 +51,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
     onOpenChange(next);
   };
   const focus = useReturnFocus(() => picked.current);
+  const heading = besideOnly && current ? `Open beside ${current.title}` : "Jump to";
   return (
     <Dialog.Root open={open} onOpenChange={change}>
       <Dialog.Portal>
@@ -61,7 +62,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
           onEscapeKeyDown={(event) => back.current() && event.preventDefault()}
           className={`fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[80dvh] ${wide ? "h-[min(36rem,80dvh)] max-w-4xl" : "max-w-xl"} flex-col overflow-hidden rounded-xl border border-neutral-700/70 bg-neutral-900 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh]`}
         >
-          <Dialog.Title className="sr-only">{besideOnly && current ? `Open beside ${current.title}` : "Jump to"}</Dialog.Title>
+          <Dialog.Title className="sr-only">{heading}</Dialog.Title>
           <Panel
             machines={machines}
             close={() => {
@@ -71,6 +72,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
             onCreate={onCreate}
             current={current?.terminal}
             placeholder={besideOnly && current ? `Open beside ${current.title}…` : "A session, a view or an action…"}
+            heading={heading}
             besideOnly={besideOnly && !!current}
             onBeside={current ? onBeside : undefined}
             backRef={back}
@@ -92,6 +94,7 @@ function Panel({
   onCreate,
   current,
   placeholder,
+  heading,
   besideOnly,
   onBeside,
   backRef,
@@ -106,6 +109,7 @@ function Panel({
   onCreate: (name: string) => void;
   current?: string;
   placeholder: string;
+  heading: string;
   besideOnly: boolean;
   onBeside?: (terminal: string) => void;
   backRef: MutableRefObject<() => boolean>;
@@ -267,7 +271,7 @@ function Panel({
   };
 
   const title = target && `${target.workspace.name} / ${target.name}`;
-  const label = title ? `Actions for ${title}` : "Jump to";
+  const label = title ? `Actions for ${title}` : heading;
   const optionId = (key: string) => `jump-${key}`;
   const picked = acts ? acts[at]?.key : shown[at]?.key;
   return (

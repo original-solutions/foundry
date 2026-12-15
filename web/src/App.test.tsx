@@ -2248,6 +2248,7 @@ describe("App", () => {
     const router = await open("/terminals/t1", live);
     fireEvent.click(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "Open beside" }));
     const picker = await screen.findByRole("dialog", { name: "Open beside fix login / sonnet" });
+    expect(within(picker).getByRole("combobox", { name: "Open beside fix login / sonnet" })).toBeDefined();
     expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual([
       expect.stringContaining("fix login / shell"),
       expect.stringContaining("New shell in fix login"),

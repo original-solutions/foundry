@@ -20,7 +20,7 @@ Source: web/src/flow/FlowPage.tsx, web/src/flow/FlowTopBar.tsx, web/src/flow/Slo
 - **Toasts**: section `News from your sessions` holds a card per session that moved, an article named `<title>: <body>` with button `Dismiss` (`Esc`). It shows on every page, not only on `/`, and leaves out the terminals on screen. Switch `Cards in the page` turns it off (see [settings-browser](settings-browser.md)).
 - **While you were away**: complementary `While you were away`, shown when you come back after two minutes or more away from the page. It reads how long you were gone and `<n> sessions · <n> turns · <n> tool calls · <n> need you`, lists a button `Open <session> in <workspace>: <state>` per session that moved, and has button `Dismiss` (`Esc`). Switch `Catch-up when you come back` turns it off.
 - **Notification choices**: switches `Cards in the page`, `Desktop alerts` and `Catch-up when you come back` at `/settings/notifications` decide which of the above show. They are driven in [settings-browser](settings-browser.md).
-- **Read errors**: `Could not read the factory` in `Up next` and `Could not read what needs you` in `Need you` when the daemon does not answer.
+- **Read errors**: `Could not read the factory` in `Up next` and `Could not read what needs you` in `Need you` when the daemon does not answer. The factory is read again every 10 s while it fails, and the line goes once a read succeeds.
 
 ## How to get to it (user POV)
 

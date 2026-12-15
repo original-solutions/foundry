@@ -167,7 +167,7 @@ describe("ArchiveDialog", () => {
     const onArchive = vi.fn();
     stub(() => Promise.reject(new TypeError("Failed to fetch")));
     const dialog = await show({ onArchive });
-    expect(await within(dialog).findByText(/can.t be read from here/)).toBeDefined();
+    expect(await within(dialog).findByText(/^Could not read its changes: /)).toBeDefined();
     fireEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
     expect(onArchive).toHaveBeenCalledWith(false);
   });
@@ -188,6 +188,23 @@ describe("ArchiveDialog", () => {
     await waitFor(() => expect(kept.textContent).toContain("git broke."));
     expect(kept.textContent).not.toMatch(/can.t be read from here/);
   });
+
+  for (const [what, answer] of [
+    ["a refused read", () => json(500, { error: "git broke" })],
+    ["a read that never arrives", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ] as const) {
+    it(`says it could not check what would be lost after ${what}, and offers Archive as the risky choice`, async () => {
+      const onArchive = vi.fn();
+      stub(answer);
+      const dialog = await show({ onArchive });
+      const kept = within(dialog).getByRole("region", { name: "Kept on fix-login" });
+      await waitFor(() => expect(kept.textContent).toMatch(/^Kept on fix-loginCould not read its changes: .+\. Anything not committed is lost with the worktree\.$/));
+      const archive = within(dialog).getByRole("button", { name: "Archive" });
+      expect(archive.className).toBe(dangerButton);
+      fireEvent.click(archive);
+      expect(onArchive).toHaveBeenCalledWith(false);
+    });
+  }
 
   it("asks for an archive without force once confirmed, and sends nothing itself", async () => {
     const onArchive = vi.fn();

@@ -7,14 +7,14 @@ Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.t
 ## Sub-features
 
 - **Type**: a session takes prompts and a shell takes commands.
-- **Tabs**: tablist `Terminals in <workspace>` holds the workspace's sessions, then its shells.
+- **Tabs**: tablist `Terminals in <workspace>` holds the workspace's sessions, then its shells. The open tab is the strip's one Tab stop; `ArrowLeft`, `ArrowRight`, `Home` and `End` move along the tabs and `Enter` opens the focused one.
 - **New shell**: button `New in <workspace>`, then menuitem `New shell`.
 - **Changes**: dialog `Changes in <workspace>` lists every file changed since the base branch, with a diff and a `Viewed` checkbox per file.
 - **Next steps**: group `Next for <session>` holds buttons such as `Commit 1 file` for a `Ready` session whose workspace has something to ship.
 - **Steps**: complementary `Steps` lists the session's turns, by `Turns` or by `Files`.
 - **Find**: searchbox `Find in <terminal>` over the terminal, with a match count and buttons `Older match`, `Newer match` and `Close find`.
 - **Keyboard sheet**: dialog `Keyboard` lists every shortcut.
-- **Split**: button `Open beside` puts a second terminal beside this one.
+- **Split**: button `Open beside` puts a second terminal beside this one. Its dialog and its combobox are both named `Open beside <workspace> / <session>`.
 - **End**: stops a running terminal after a question. An ended session's page stays open.
 - **Clear**: removes an ended or failed terminal, without a question. A terminal that ended by itself shows `Ended` under it with a button `Clear`; the menu has `Clear`, and `Clear N ended in <workspace>` when others have ended too.
 - **Archive**: stops the workspace's terminals and removes its folder, keeping the branch.

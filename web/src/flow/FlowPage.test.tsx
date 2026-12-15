@@ -379,6 +379,24 @@ describe("flow factory error", () => {
     expect(within(strip()).getByText("1")).toBeDefined();
     expect(within(strip()).queryByText(/\//)).toBeNull();
   });
+
+  it("reads the factory again while it could not, and drops the error once a read succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answers = 0;
+    await showFlow(fleet({ factory: busy }), () => (answers++ === 0 ? json(500, { error: "down" }) : json(200, overview())));
+    const upNext = screen.getByRole("region", { name: "Up next" });
+    await within(upNext).findByText("Could not read the factory");
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    await waitFor(() => expect(within(upNext).queryByText("Could not read the factory")).toBeNull());
+    expect(answers).toBe(2);
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(answers).toBe(2);
+    vi.useRealTimers();
+  });
 });
 
 describe("flow launchpad", () => {

@@ -212,6 +212,13 @@ describe("flow card session rows", () => {
     const model = within(card).getByText("sonnet");
     for (const c of ["font-flow-mono", "text-[10px]", "text-(--flow-dim)", "@max-[200px]:hidden"]) expect(model.className).toContain(c);
   });
+
+  it("lets the state and age wrap under the name in a card too narrow for one line, instead of running past the card", () => {
+    const card = show(placed({ terminals: [sessionRow("idle", { model: "opus" })] }));
+    const [row] = rows(card);
+    expect(row.className.split(" ")).toContain("flex-wrap");
+    expect(within(row).getByText("Idle").parentElement?.className.split(" ")).toContain("ml-auto");
+  });
 });
 
 describe("ended gate session row", () => {

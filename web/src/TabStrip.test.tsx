@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import { TabStrip } from "./TabStrip";
@@ -66,5 +66,28 @@ describe("TabStrip and the factory", () => {
     await renderApp(<TabStrip workspace={machine.workspaces[0]} machine={machine} active="t1" changed={new Set()} />);
     const tab = screen.getByRole("tab", { name: /^shell.*Failed · exit 2 — Building$/ });
     expect(within(tab).getByText("Building").getAttribute("title")).toBe("Failed · exit 2 — Building");
+  });
+});
+
+describe("TabStrip keys", () => {
+  it("is one Tab stop on the open tab, and the arrow keys, Home and End move the keyboard along the tabs, round at the ends", async () => {
+    const [machine] = fleet(
+      [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t2", "w1"), terminal(ME, "t3", "w1")],
+      settings(),
+    );
+    await renderApp(<TabStrip workspace={machine.workspaces[0]} machine={machine} active="t2" changed={new Set()} />);
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["-1", "0", "-1"]);
+    tabs[1].focus();
+    fireEvent.keyDown(tabs[1], { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tabs[2]);
+    fireEvent.keyDown(tabs[2], { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tabs[0]);
+    fireEvent.keyDown(tabs[0], { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(tabs[2]);
+    fireEvent.keyDown(tabs[2], { key: "Home" });
+    expect(document.activeElement).toBe(tabs[0]);
+    fireEvent.keyDown(tabs[0], { key: "End" });
+    expect(document.activeElement).toBe(tabs[2]);
   });
 });

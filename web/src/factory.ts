@@ -2,12 +2,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
 import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type FactoryWaiting, type ProjectFactory, type RunParts } from "./api";
 import { plural } from "./labels";
+import { RETRY_EVERY } from "./poll";
 
 export const factoryKey = ["factory"] as const;
 
 export function useFactoryOverview(statuses: Record<string, FactoryStatus> | undefined, seq: number) {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
+  const query = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false, refetchInterval: (q) => (q.state.status === "error" ? RETRY_EVERY : false) });
   const seen = useRef({ statuses, seq });
   useEffect(() => {
     if (seen.current.statuses === statuses && seen.current.seq === seq) return;

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { useWidth } from "./media";
 import { Named } from "./Now";
@@ -26,11 +26,21 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
     strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active, workspace.id, room, labels]);
   const canAdd = actions !== undefined && actions.here === machine.id;
+  const stop = list.some((row) => row.terminal === active) ? active : list[0]?.terminal;
+  const move = (event: KeyboardEvent<HTMLDivElement>) => {
+    const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>("a[role=tab]")];
+    const at = tabs.indexOf(event.target as HTMLElement);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (at < 0 || to === undefined) return;
+    event.preventDefault();
+    tabs[(to + tabs.length) % tabs.length].focus();
+  };
   return (
     <div
       ref={strip}
       role="tablist"
       aria-label={`Terminals in ${workspace.name}`}
+      onKeyDown={move}
       className={`flex min-w-0 grow items-center gap-0.5 overflow-x-auto scroll-pr-8 [scrollbar-width:none] ${list.length < 2 ? `${apart ? "basis-0" : inline} max-md:grow-[2]` : apart ? ownRow : `${narrowRow} ${inline}`}`}
     >
       {list.map((row) => {
@@ -45,6 +55,7 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
                   params={{ terminalId: row.terminal }}
                   role="tab"
                   aria-selected={current}
+                  tabIndex={row.terminal === stop ? 0 : -1}
                   data-changed={fresh ? "true" : undefined}
                   onDoubleClick={rename}
                   title={`${workspace.name} / ${row.title ?? row.name}: ${row.fullLabel}`}
