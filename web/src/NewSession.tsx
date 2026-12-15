@@ -1,26 +1,21 @@
 import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { Dialog, Popover } from "radix-ui";
-import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, PencilIcon, SearchIcon, XIcon } from "./accountIcons";
-import { dots, EFFORTS, groupAccounts, MODELS, providerLabel, sessionDefaults, tones, words } from "./accounts";
+import { Dialog, DropdownMenu, Popover } from "radix-ui";
+import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, PencilIcon, SearchIcon } from "./accountIcons";
+import { EFFORTS, groupAccounts, MODELS, providerLabel, sessionDefaults } from "./accounts";
+import { accentButton, DialogHead, outlined, plainButton, scrim, shadow } from "./AddAccount";
 import type { SessionPick } from "./api";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
-import { promptOf } from "./FirstPrompt";
+import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
 import type { AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
 import { button, useReturnFocus } from "./Modal";
+import { dots, tones, words } from "./SettingsAccounts";
 
-const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
-const scrim = "absolute inset-0 z-50 bg-(--set-scrim)";
-const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
 const card = `absolute top-[max(16px,calc(50vh-262px))] inset-x-0 mx-auto z-50 flex w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
-const buttonText = "text-[12px] font-semibold whitespace-nowrap";
-const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
-const plainButton = `flex h-[30px] shrink-0 items-center rounded-md px-3 text-(--set-text) ${outlined} ${buttonText}`;
-const label = "text-[12px] font-medium whitespace-nowrap text-(--set-text)";
 const field = `flex h-[34px] w-full shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 ${outlined}`;
 
 interface Where {
@@ -37,13 +32,13 @@ interface Signed {
 function Field({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="flex w-full shrink-0 flex-col items-start gap-1.5">
-      <span className={label}>{title}</span>
+      <span className={promptLabel}>{title}</span>
       {children}
     </div>
   );
 }
 
-function Efforts({ value, onPick }: { value: string; onPick: (effort: string) => void }) {
+function Efforts({ value, onPick }: { value?: string; onPick: (effort: string) => void }) {
   return (
     <div className="mt-[-0.5px] box-content flex h-[73.5px] w-[340px] shrink-0 flex-col items-start gap-2 border-t border-(--set-border) px-3 pt-2.5 pb-3">
       <span className="text-[11px] whitespace-nowrap text-(--set-dim)">Effort</span>
@@ -83,20 +78,21 @@ function ModelRows({ model, onPick }: { model: string; onPick: (model: string) =
           className="min-w-0 flex-1 bg-transparent text-[13px] text-(--set-text) outline-none placeholder:text-(--set-dim)"
         />
       </div>
-      <div role="listbox" aria-label="Models" className="flex w-full shrink-0 flex-col items-start gap-px p-1.5">
-        {shown.map((m) => (
-          <button
-            key={m}
-            type="button"
-            role="option"
-            aria-selected={m === model}
-            onClick={() => onPick(m)}
-            className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] text-(--set-text) ${m === model ? "bg-(--set-raised) font-semibold" : ""}`}
-          >
-            <span className="flex-1">{m}</span>
-            {m === model && <CheckIcon className="text-(--set-accent-text)" />}
-          </button>
-        ))}
+      <div className="flex w-full shrink-0 flex-col items-start gap-px p-1.5">
+        <div role="group" aria-label="Models" className="contents">
+          {shown.map((m) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={m === model}
+              onClick={() => onPick(m)}
+              className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] text-(--set-text) ${m === model ? "bg-(--set-raised) font-semibold" : ""}`}
+            >
+              <span className="flex-1">{m}</span>
+              {m === model && <CheckIcon className="text-(--set-accent-text)" />}
+            </button>
+          ))}
+        </div>
         {custom ? (
           <div className="flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[3px]">
             <PencilIcon className="text-(--set-dim)" />
@@ -126,14 +122,14 @@ function ModelRows({ model, onPick }: { model: string; onPick: (model: string) =
   );
 }
 
-function ModelPicker({ model, effort, onModel, onEffort }: { model: string; effort: string; onModel: (model: string) => void; onEffort: (effort: string) => void }) {
+function ModelPicker({ model, effort, onModel, onEffort }: { model: string; effort?: string; onModel: (model: string) => void; onEffort: (effort: string) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         className={`flex h-[34px] w-fit shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${open ? "outline-(--set-accent)" : "outline-(--set-border)"}`}
       >
-        <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{`${providerLabel("claude")} · ${model} · ${effort}`}</span>
+        <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{`${providerLabel("claude")} · ${model} · ${effort ?? "auto"}`}</span>
         {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
       </Popover.Trigger>
       <Popover.Portal>
@@ -154,45 +150,38 @@ function ModelPicker({ model, effort, onModel, onEffort }: { model: string; effo
 }
 
 function AccountMenu({ machine, signed, current, automatic, onPick }: { machine: string; signed: Signed[]; current: Signed; automatic: boolean; onPick: (identity: IdentityKey) => void }) {
-  const [open, setOpen] = useState(false);
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger className="flex w-fit shrink-0 items-center gap-1.5 pt-0.5">
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger className="flex w-fit shrink-0 items-center gap-1.5 pt-0.5">
         <span className="text-[12px] whitespace-nowrap text-(--set-dim)">Account</span>
         <span className="text-[12px] font-medium whitespace-nowrap text-(--set-text)">{automatic ? `${current.email} (automatic)` : current.email}</span>
         <ChevronDownSmallIcon className="text-(--set-muted)" />
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content data-page-anchored="" data-testid="account-menu" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[340px] max-w-[calc(100vw-16px)] flex-col gap-px p-1.5`}>
-          <div className="flex w-full shrink-0 items-start px-2.5 pt-1.5 pb-2">
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content data-page-anchored="" data-testid="account-menu" side="bottom" align="start" sideOffset={3} collisionPadding={8} style={{ outline: undefined }} className={`${popover} w-[340px] max-w-[calc(100vw-16px)] flex-col gap-px p-1.5`}>
+          <DropdownMenu.Label className="flex w-full shrink-0 items-start px-2.5 pt-1.5 pb-2">
             <span className="text-[11px] whitespace-nowrap text-(--set-dim)">{`Signed in on ${machine}`}</span>
-          </div>
-          <div role="listbox" aria-label="Accounts" className="flex w-full flex-col gap-px">
+          </DropdownMenu.Label>
+          <DropdownMenu.RadioGroup value={current.identity} onValueChange={(identity) => onPick(identity as IdentityKey)} className="flex w-full flex-col gap-px">
             {signed.map((entry) => {
               const on = entry.identity === current.identity;
               return (
-                <button
+                <DropdownMenu.RadioItem
                   key={entry.identity}
-                  type="button"
-                  role="option"
-                  aria-selected={on}
-                  onClick={() => {
-                    onPick(entry.identity);
-                    setOpen(false);
-                  }}
-                  className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-2 text-left ${on ? "bg-(--set-raised)" : ""}`}
+                  value={entry.identity}
+                  className="flex w-full shrink-0 cursor-default items-center gap-2 rounded-md px-2.5 py-2 text-left outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:bg-(--set-raised)"
                 >
                   <span className="flex-1 font-flow-mono text-[12px] text-(--set-text)">{entry.email}</span>
                   <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-[3px] ${dots[entry.status]}`} />
                   <span className={`text-[11px] whitespace-nowrap ${tones[entry.status]}`}>{words[entry.status]}</span>
                   <span className="flex size-3.5 shrink-0">{on && <CheckIcon className="text-(--set-accent-text)" />}</span>
-                </button>
+                </DropdownMenu.RadioItem>
               );
             })}
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 
@@ -207,6 +196,7 @@ function StaticAccount({ children }: { children: ReactNode }) {
 
 export function NewSession({
   workspace,
+  name,
   project,
   branch,
   machine,
@@ -215,6 +205,7 @@ export function NewSession({
   onStarted,
 }: {
   workspace: string;
+  name?: string;
   project: string;
   branch?: string | null;
   machine?: Where;
@@ -224,7 +215,6 @@ export function NewSession({
 }) {
   const fleet = useContext(FleetViewContext)?.state;
   const defaults = sessionDefaults(fleet?.settings.accounts);
-  const stored = fleet?.settings.accounts?.defaults?.effort;
   const [open, setOpen] = useState(!!onClose);
   const [prompt, setPrompt] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -238,8 +228,6 @@ export function NewSession({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
   });
   const chosenModel = model ?? defaults.model;
-  const shownEffort = effort ?? defaults.effort;
-  const sentEffort = effort ?? stored;
 
   const signed: Signed[] =
     machine === undefined
@@ -280,18 +268,13 @@ export function NewSession({
       <Dialog.Portal>
         <Dialog.Overlay className={scrim} />
         <Dialog.Content data-testid="new-session-dialog" aria-describedby={undefined} {...(onClose ? focus : {})} className={card}>
-          <div className="flex w-full shrink-0 items-center px-5 pt-[18px] pb-1">
-            <Dialog.Title className="flex-1 text-[15px] font-semibold text-(--set-text)">New session</Dialog.Title>
-            <Dialog.Close aria-label="Close" className="flex">
-              <XIcon className="text-(--set-dim)" />
-            </Dialog.Close>
-          </div>
+          <DialogHead title="New session" className="pb-1" />
           <form
             className="flex w-full min-h-0 flex-col items-start"
             onSubmit={(event) => {
               event.preventDefault();
               if (start.isPending) return;
-              const pick: SessionPick = { model: chosenModel, ...(sentEffort === undefined ? {} : { effort: sentEffort }), ...(picked === undefined || gatewayed ? {} : { account: picked.identity }) };
+              const pick: SessionPick = { model: chosenModel, ...(effort === undefined ? {} : { effort }), ...(picked === undefined || gatewayed ? {} : { account: picked.identity }) };
               sending.current = new AbortController();
               start.mutate(
                 { pick, prompt: promptOf(prompt), files, signal: sending.current.signal },
@@ -304,7 +287,7 @@ export function NewSession({
               );
             }}
           >
-            <div className="flex w-full min-h-0 shrink-0 flex-col items-start gap-4 overflow-y-auto px-5 pt-3 pb-5">
+            <div className="flex w-full min-h-0 flex-col items-start gap-4 overflow-y-auto px-5 pt-3 pb-5">
               <Field title="Workspace">
                 <div className={field}>
                   <FolderGitIcon className="text-(--set-muted)" />
@@ -312,34 +295,16 @@ export function NewSession({
                   <ChevronIcon className="text-(--set-muted)" />
                 </div>
               </Field>
-              <div className="flex w-full shrink-0 flex-col items-start gap-1.5">
-                <label htmlFor={`first-prompt-${workspace}`} className={label}>
-                  Prompt
-                </label>
-                <div className={`group relative h-[120px] w-full shrink-0 rounded-md bg-(--set-raised) px-3 py-2.5 ${outlined}`}>
-                  <textarea
-                    id={`first-prompt-${workspace}`}
-                    name="prompt"
-                    autoFocus
-                    value={prompt}
-                    onChange={(event) => setPrompt(event.target.value)}
-                    onPaste={(event) => {
-                      if (start.isPending || event.clipboardData.files.length === 0) return;
-                      event.preventDefault();
-                      attach(Array.from(event.clipboardData.files));
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                        event.preventDefault();
-                        event.currentTarget.form?.requestSubmit();
-                      }
-                    }}
-                    className="block size-full resize-none bg-transparent text-[13px] leading-[19px] text-(--set-text) outline-none placeholder:text-(--set-dim)"
-                  />
-                  <div className="absolute right-0 bottom-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-                    <AttachButton onFiles={attach} disabled={start.isPending} />
-                  </div>
-                </div>
+              <FirstPrompt
+                id={`first-prompt-${workspace}`}
+                label="Prompt"
+                value={prompt}
+                onChange={setPrompt}
+                autoFocus
+                disabled={start.isPending}
+                onFiles={attach}
+                adornment={<AttachButton onFiles={attach} disabled={start.isPending} />}
+              >
                 {files.length > 0 && (
                   <div className="min-w-0 py-1">
                     <FileChips files={files} disabled={start.isPending} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />
@@ -350,9 +315,9 @@ export function NewSession({
                     {refusal}
                   </p>
                 ))}
-              </div>
+              </FirstPrompt>
               <Field title="Model">
-                <ModelPicker model={chosenModel} effort={shownEffort} onModel={setModel} onEffort={setEffort} />
+                <ModelPicker model={chosenModel} effort={effort} onModel={setModel} onEffort={setEffort} />
                 {gatewayed ? (
                   <StaticAccount>Gateway</StaticAccount>
                 ) : current && machine ? (
@@ -363,7 +328,7 @@ export function NewSession({
               </Field>
               {start.isError && (
                 <p role="alert" className="text-[12px] text-(--set-err)">
-                  {start.error instanceof FileNotSent ? `${start.error.message}. The session did not start.` : couldNot(`start a session in ${project}`, start.error)}
+                  {start.error instanceof FileNotSent ? `${start.error.message}. The session did not start.` : couldNot(`start a session in ${name ?? project}`, start.error)}
                 </p>
               )}
             </div>

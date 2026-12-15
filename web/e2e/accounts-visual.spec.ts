@@ -224,8 +224,10 @@ async function openDialog(page: Page, theme: Theme) {
 
 async function openPicker(page: Page, guard: Guard, theme: Theme) {
   const dialog = await openDialog(page, theme);
-  await dialog.getByRole("button", { name: "Claude · opus · high" }).click();
+  await dialog.getByRole("button", { name: "Claude · opus · auto" }).click();
   await expect(page.getByTestId(PICKER.testId)).toBeVisible();
+  await page.getByTestId(PICKER.testId).getByRole("radio", { name: "high", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Claude · opus · high" })).toBeVisible();
   await settle(page, guard);
   return dialog;
 }
@@ -347,7 +349,7 @@ test("negative control: the picker comparison fails with the model options set i
   const name = snapshotOf("dark", PICKER, reference.png);
   await openPicker(page, guard, "dark");
   const element = page.getByTestId(PICKER.testId);
-  await element.getByRole("option").evaluateAll((nodes) => nodes.forEach((node) => {
+  await element.getByRole("group", { name: "Models" }).getByRole("button").evaluateAll((nodes) => nodes.forEach((node) => {
     (node as HTMLElement).style.fontWeight = "600";
     (node as HTMLElement).style.color = "#C8F060";
   }));

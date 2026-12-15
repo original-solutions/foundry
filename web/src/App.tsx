@@ -294,7 +294,7 @@ function Layout() {
                 )}
                 <Toasts news={news} machines={machines} here={here} onScreen={pair ? [pair.left, pair.right] : terminalId ? [terminalId] : []} covered={notify.notify.away ? caughtUp : []} onOpen={show} />
               </div>
-              {sessionIn && <NewSessionIn id={sessionIn.id} machines={machines} onClose={() => setSessionIn(undefined)} onStarted={land} />}
+              {sessionIn && <NewSessionIn id={sessionIn.id} name={sessionIn.name} machines={machines} onClose={() => setSessionIn(undefined)} onStarted={land} />}
             </div>
           </TerminalActions>
         </SplitEnded.Provider>
@@ -304,11 +304,11 @@ function Layout() {
   );
 }
 
-function NewSessionIn({ id, machines, onClose, onStarted }: { id: string; machines: MachineView[]; onClose: () => void; onStarted: (session: string) => void }) {
+function NewSessionIn({ id, name, machines, onClose, onStarted }: { id: string; name: string; machines: MachineView[]; onClose: () => void; onStarted: (session: string) => void }) {
   const machine = machines.find((m) => m.workspaces.some((w) => w.id === id));
   const workspace = machine?.workspaces.find((w) => w.id === id);
-  if (!machine || !workspace) return null;
-  return <NewSession key={id} workspace={id} project={workspace.project} branch={workspace.branch} machine={{ id: machine.id, name: machine.name }} onClose={onClose} onStarted={onStarted} />;
+  if (!machine || !workspace) return <NewSession key={id} workspace={id} name={name} project={name} onClose={onClose} onStarted={onStarted} />;
+  return <NewSession key={id} workspace={id} name={name} project={workspace.project} branch={workspace.branch} machine={{ id: machine.id, name: machine.name }} onClose={onClose} onStarted={onStarted} />;
 }
 
 const rootRoute = createRootRoute({
