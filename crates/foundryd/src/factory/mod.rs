@@ -89,7 +89,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, ProjectHost,
+    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, HostRunBody, ProjectHost,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
@@ -1214,30 +1214,44 @@ fn one_pass<H: Host>(
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let fleet_worker = shared.host.worker();
-    let project = run_project(&*shared.host, watched);
+    let mut project = run_project(&*shared.host, watched);
     // A project on Vims reads its host runs from the store first, the lock let go before Vims is
     // called: the store's lock is the whole daemon's. It then reads Vims once, and its worker
     // calls it.
-    let vims: Option<Arc<dyn Vims>> = watched.host.as_ref().and_then(|_| shared.host.vims());
-    let runs = match &watched.host {
-        Some(_) => {
-            let read = lock(&shared.store).host_runs(&watched.repo);
-            match read {
-                Ok(runs) => runs,
-                Err(error) => {
-                    return Err((
-                        poll,
-                        format!("the Vims host runs could not be read: {error}"),
-                    ));
-                }
-            }
-        }
-        None => Vec::new(),
+    let read = {
+        let store = lock(&shared.store);
+        store.host_runs(&watched.repo).and_then(|runs| {
+            let ended = store.runs_with_event(&watched.repo, ledger::events::names::FINISHED)?;
+            Ok((runs, ended))
+        })
     };
+    let (runs, ended) = match read {
+        Ok(read) => read,
+        Err(error) => {
+            return Err((
+                poll,
+                format!("the Vims host runs could not be read: {error}"),
+            ));
+        }
+    };
+    project.finishing = runs
+        .iter()
+        .filter(|run| !ended.contains(&run.run))
+        .map(|run| (run.run.clone(), run.body.kind()))
+        .collect();
+    let left = runs.iter().any(|run| match &run.body {
+        HostRunBody::Vims(vims) => !vims.workspaces.is_empty(),
+    });
+    let host_settings = watched.host.as_ref().or_else(|| {
+        (!project.finishing.is_empty() || left)
+            .then(|| settings.project_host.get(&watched.project))
+            .flatten()
+    });
+    let vims: Option<Arc<dyn Vims>> = host_settings.and_then(|_| shared.host.vims());
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
     // whether the sign-in works, then `templates show` for each template and `profile show`,
     // which with it give the conditions of P2c's "Claiming".
-    let vims_view = watched.host.as_ref().map(|host| {
+    let vims_view = host_settings.map(|host| {
         let HostOptions::Vims(options) = &host.options;
         let ask = Ask {
             login: &watched.login,
@@ -1268,7 +1282,7 @@ fn one_pass<H: Host>(
             .as_ref()
             .map(|view| (HostKind::Vims, view as &dyn HostSource)),
     };
-    let vims_worker = watched.host.as_ref().map(|host| {
+    let vims_worker = host_settings.map(|host| {
         let HostOptions::Vims(options) = &host.options;
         let worker = VimsWorker::new(
             vims,

@@ -8114,6 +8114,7 @@ mod a_project_on_a_host_that_waits {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
         rig
     }
 
@@ -14512,6 +14513,7 @@ mod vims_power {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
         rig
     }
 
@@ -17514,6 +17516,74 @@ mod each_run_on_its_own_host {
             .find(|r| r.run == run)
             .expect("a live run");
         assert_eq!(live.host, None, "{live:?}");
+    }
+
+    #[test]
+    fn a_vims_run_s_order_comes_from_its_host_with_the_projects_vims_switch_off() {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        rig.project.host = None;
+        let carrying_on = building(&rig, 1);
+        let gating = building(&rig, 2);
+        rig.ledger
+            .write(
+                &gating,
+                &Event::PrOpened {
+                    pr: 12,
+                    url: "https://github.com/rawphp/softfac/pull/12".into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        let rested = building(&rig, 3);
+        let both = building(&rig, 4);
+        rig.ledger
+            .write(
+                &both,
+                &Event::StepChanged {
+                    step: format!("gate-requested 1 1 {SHA} {SHA2} vims"),
+                },
+                &Cause::new(CauseStep::Gate, "test"),
+            )
+            .unwrap();
+        rig.claimed_at = None;
+        let fleet = building(&rig, 5);
+        rig.ledger
+            .write(
+                &fleet,
+                &Event::PrOpened {
+                    pr: 15,
+                    url: "https://github.com/rawphp/softfac/pull/15".into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        for run in [&carrying_on, &gating, &rested, &both] {
+            rig.project.finishing.insert(run.clone(), HostKind::Vims);
+        }
+        for run in [&rested, &both] {
+            rig.worker.inner.on_host_place(
+                run,
+                HostPlace {
+                    workspace: "fac/5-1".into(),
+                    waits_on: None,
+                    rested: true,
+                    slotless: false,
+                    excused: Vec::new(),
+                    power: None,
+                    workspaces: Vec::new(),
+                },
+            );
+        }
+        let report = rig.pass();
+        let order: Vec<RunId> = report.runs.iter().map(|(run, _)| run.clone()).collect();
+        assert_eq!(
+            order,
+            [rested, gating, both, carrying_on, fleet],
+            "{:?}",
+            report.runs
+        );
     }
 }
 

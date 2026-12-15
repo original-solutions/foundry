@@ -1047,6 +1047,10 @@ struct Known {
     seen: super::runs::progress::Seen,
 }
 
+fn on_host(k: &Known) -> bool {
+    Target::claimed_host(k.seen.machine.as_deref()).is_some()
+}
+
 /// Sets `project`'s entry of `book` from what its runs in `ledger` hold. The service does this
 /// when it starts the project's tasks, whether the first time or after the project's token
 /// changed, so that the project's runs are counted before its first pass has read anything.
@@ -1420,10 +1424,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     }
 
     fn place(&self, run: &RunId) -> Option<HostPlace> {
-        self.world
-            .project
-            .host
-            .and_then(|_| self.world.worker.host()?.host_place(run))
+        self.world.worker.host()?.host_place(run)
     }
 
     /// Whether `run` is on a host and its create was refused, so it holds no slot.
@@ -1436,8 +1437,11 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// pull request is reported; then the rest.
     fn in_order<'k>(&self, known: &'k [Known]) -> Vec<&'k Known> {
         let mut order: Vec<&Known> = known.iter().collect();
-        if self.world.project.host.is_some() {
+        if known.iter().any(on_host) {
             let class = |k: &&Known| {
+                if !on_host(k) {
+                    return Turn::Round;
+                }
                 let gating = gating::gate_running(&k.events);
                 let rested = self
                     .world
@@ -1567,8 +1571,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             // refuses while such a run has not ended (#555): it is carried on at that machine.
             Some(Claim::Foundry {
                 target: Target::Host(kind),
+                run,
                 ..
-            }) if world.project.host != Some(kind) => Ok(Found::Foreign),
+            }) if !world.project.owns_host_claim(kind, &run) => Ok(Found::Foreign),
             Some(Claim::Foundry { run, .. })
                 if run.repo().eq_ignore_ascii_case(repo) && run.issue() == issue.number =>
             {
@@ -1661,9 +1666,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {}
                 ResumeStep::NeedsMachine(placing) => {
                     if let (Some(kind), resume::Placing::Resume { .. }) =
-                        (world.project.host, &placing)
-                        && k.seen.machine.as_deref().and_then(|m| m.parse().ok())
-                            == Some(Target::Host(kind))
+                        (Target::claimed_host(k.seen.machine.as_deref()), &placing)
                     {
                         if !world.view.online(Target::Host(kind)) {
                             return Ok(format!(
@@ -2388,16 +2391,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                 _ if !k.info.confirmed => {}
                 state => {
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
-                    let place = world
-                        .project
-                        .host
-                        .and_then(|_| world.worker.host()?.host_place(&run));
+                    let kind = Target::claimed_host(k.seen.machine.as_deref());
+                    let place = kind.and_then(|_| world.worker.host()?.host_place(&run));
                     let mut excused = place
                         .as_ref()
                         .map(|place| place.excused.clone())
                         .unwrap_or_default();
                     excused.extend(building::server_error_waits(&k.events, now_ms));
-                    let host = world.project.host.map(|kind| {
+                    let host = kind.map(|kind| {
                         let place = place.clone();
                         RunOnHost {
                             kind,

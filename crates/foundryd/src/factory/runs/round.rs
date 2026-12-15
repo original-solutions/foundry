@@ -248,7 +248,7 @@ pub(super) fn carry_on(
         no_approval,
         with_launch,
     } = round;
-    let own_host = matches!(target, Target::Host(host) if ctx.project.host == Some(host));
+    let own_host = matches!(target, Target::Host(host) if Target::claimed_host(seen.machine.as_deref()) == Some(host));
     if kind == RoundKind::Feedback && !own_host {
         fleet_machine(target)?;
     }

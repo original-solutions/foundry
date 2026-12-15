@@ -1166,7 +1166,7 @@ fn read_and_decide(
         if !log.found {
             return Ok(FeedbackStep::None);
         }
-        match room_to_start(ctx, shared, slots, reserved) {
+        match room_to_start(ctx, seen, shared, slots, reserved) {
             Ok(target) => early = Some(target),
             Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
@@ -1189,7 +1189,7 @@ fn read_and_decide(
     }
     // A round that cannot start writes the read's step and nothing else: the items are not
     // kept, and are read again when the next read is due or a slot and a machine are free.
-    let placed = match early.map_or_else(|| room_to_start(ctx, shared, slots, reserved), Ok) {
+    let placed = match early.map_or_else(|| room_to_start(ctx, seen, shared, slots, reserved), Ok) {
         Ok(placed) => placed,
         Err(reason) => {
             record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
@@ -1226,7 +1226,7 @@ fn read_and_decide(
     }
     let placed = match placed {
         Target::Host(_) => Ok(placed),
-        Target::Machine(_) => place_round(ctx, shared, reserved),
+        Target::Machine(_) => place_round(ctx, seen, shared, reserved),
     };
     let Ok(target) = placed else {
         return Ok(FeedbackStep::Waiting {
@@ -1284,6 +1284,7 @@ fn read_and_decide(
 /// machine for its session. Nothing is taken and nothing is reserved.
 fn room_to_start(
     ctx: &RunContext<'_>,
+    seen: &Seen,
     shared: &SharedSettings,
     slots: &Slots,
     reserved: &Reserved,
@@ -1291,15 +1292,17 @@ fn room_to_start(
     if slots.runs_free == 0 {
         return Err(NO_SLOT.into());
     }
-    place_round(ctx, shared, &mut reserved.counting()).map_err(|reasons| waiting_reason(&reasons))
+    place_round(ctx, seen, shared, &mut reserved.counting())
+        .map_err(|reasons| waiting_reason(&reasons))
 }
 
 fn place_round(
     ctx: &RunContext<'_>,
+    seen: &Seen,
     shared: &SharedSettings,
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
-    let Some(kind) = ctx.project.host else {
+    let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
         return placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
     };
     if !ctx.view.online(Target::Host(kind)) {
@@ -1645,7 +1648,7 @@ fn launch_round(
     let target = match round.target {
         Some(target) => target,
         None => {
-            let target = match place_round(ctx, shared, reserved) {
+            let target = match place_round(ctx, seen, shared, reserved) {
                 Ok(target) => target,
                 Err(reasons) => {
                     return Ok(FeedbackStep::Waiting {
@@ -1724,7 +1727,7 @@ fn launch_round(
     )?;
     match step {
         RoundStep::GivenUp => {
-            let next = place_round(ctx, shared, reserved);
+            let next = place_round(ctx, seen, shared, reserved);
             match next {
                 Ok(target) => {
                     note_step(
