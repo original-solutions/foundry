@@ -1615,7 +1615,9 @@ mod tests {
         fn agrees_with_sessions(secrets: &Arc<dyn Secrets>, reader: &Reader, clock: &FakeClock) {
             let sessions = crate::sessions::stored_gateway(None, Some(&**secrets));
             match (reader.pool(clock.now()), sessions) {
-                (Pool::NoGateway, Ok(None)) | (Pool::Unknown { .. }, Err(_)) => {}
+                (Pool::NoGateway, Ok(None))
+                | (Pool::Unknown { .. }, Err(_))
+                | (Pool::Free, Ok(Some(_))) => {}
                 (pool, sessions) => panic!(
                     "the pool is {pool:?} while sessions get {:?}",
                     sessions.map(|gateway| gateway.is_some())
@@ -1648,6 +1650,43 @@ mod tests {
                 one(&items).what,
                 "The gateway cannot be checked: the secret gateway-url could not be read"
             );
+            agrees_with_sessions(&secrets, &reader, &clock);
+        }
+
+        #[tokio::test]
+        async fn a_store_readable_again_drops_the_item_and_follows_the_url_it_holds() {
+            let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(FakeClock::new());
+            let (counting, secrets, reader) = kept_reader(&home, &clock);
+            secrets.set(GATEWAY_URL, &url).unwrap();
+            secrets
+                .set(crate::secrets::GATEWAY, "a-gateway-key")
+                .unwrap();
+            reader.read_once().await;
+            let fail = |on: bool| counting.fail.store(on, std::sync::atomic::Ordering::SeqCst);
+
+            fail(true);
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::UrlUnreadable));
+
+            fail(false);
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::Healthy));
+            assert_eq!(reader.pool(clock.now()), Pool::Free);
+            assert!(reader.items(&Machine::new(None).fleet()).is_empty());
+            agrees_with_sessions(&secrets, &reader, &clock);
+
+            fail(true);
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::UrlUnreadable));
+
+            crate::secrets::clear_value(&*secrets, GATEWAY_URL).unwrap();
+            fail(false);
+            reader.read_once().await;
+            assert_eq!(reader.health(), None);
+            assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+            assert!(reader.items(&Machine::new(None).fleet()).is_empty());
             agrees_with_sessions(&secrets, &reader, &clock);
         }
 
