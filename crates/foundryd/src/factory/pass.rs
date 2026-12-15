@@ -1724,8 +1724,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                 let step = building::advance(&ctx, run)?;
                 let mut said = format!("build: {step:?}");
                 let gated = matches!(step, BuildStep::ReadyForGate { .. } | BuildStep::Ruling(_));
-                if let BuildStep::Ruling(asked) = &step {
-                    said = format!("{said}; {}", self.gate(&ctx, run, true, Some(asked))?);
+                if let BuildStep::Ruling(ruled) = &step {
+                    let may_place = matches!(ruled, ruling::Ruling::Ask(_));
+                    said = format!("{said}; {}", self.gate(&ctx, run, may_place, Some(ruled))?);
                 } else if gated {
                     said = format!("{said}; {}", self.gate(&ctx, run, true, None)?);
                 }
@@ -1768,7 +1769,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         ctx: &RunContext<'_>,
         run: &RunId,
         may_place: bool,
-        asked: Option<&ruling::Asked>,
+        ruled: Option<&ruling::Ruling>,
     ) -> Result<String, RunError> {
         let book = self.world.book;
         let ticket = self.ticket();
@@ -1782,8 +1783,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             ticket,
             pass: self.results.pass,
         };
-        let step = match asked {
-            Some(asked) => ruling::advance(ctx, run, self.world.shared, &mut slots, &room, asked),
+        let step = match ruled {
+            Some(ruled) => ruling::advance(ctx, run, self.world.shared, &mut slots, &room, ruled),
             None => gating::advance(ctx, run, self.world.shared, &mut slots, &room),
         };
         if taken && slots.gates_free > 0 {

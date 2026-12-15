@@ -45,6 +45,12 @@ pub struct Asked {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ruling {
+    Ask(Asked),
+    InFlight,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dispute {
     Ask(Vec<String>),
     RuledAgain(Vec<arbiter::Ruling>),
@@ -328,7 +334,7 @@ pub fn advance(
     shared: &SharedSettings,
     slots: &mut Slots,
     room: &dyn placing::GateRoom,
-    asked: &Asked,
+    ruling: &Ruling,
 ) -> Result<GateStep, RunError> {
     let events = ctx.ledger.read(run)?;
     let seen = read_progress(&events);
@@ -341,18 +347,24 @@ pub fn advance(
     let Some(last) = seen.last_pr.clone() else {
         return Ok(GateStep::NotReady);
     };
+    let session = session_id(&thread)?;
+    let log = Log::read(&events);
+    let turn = match ruling {
+        Ruling::Ask(asked) => asked.turn,
+        Ruling::InFlight => ctx.view.session_turn(session).map_or(0, |turn| turn.turn),
+    };
     let arbiter = Arbiter {
         ctx,
         run,
-        session: session_id(&thread)?,
-        turn: asked.turn,
+        session,
+        turn,
         pr: last.pr,
         url: last.url,
     };
-    let log = Log::read(&events);
-    match log.owned().cloned() {
-        Some(ask) => arbiter.owned(&seen, &log, &ask),
-        None => arbiter.ask(&seen, &log, shared, slots, room, &asked.ids),
+    match (log.owned().cloned(), ruling) {
+        (Some(ask), _) => arbiter.owned(&seen, &log, &ask),
+        (None, Ruling::Ask(asked)) => arbiter.ask(&seen, &log, shared, slots, room, &asked.ids),
+        (None, Ruling::InFlight) => Ok(GateStep::NotReady),
     }
 }
 

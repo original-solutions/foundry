@@ -187,7 +187,7 @@ pub enum BuildStep {
     /// session did, which asks for the launch again by count when the session has not taken it
     /// (the spec's step 3).
     Launch(StartStep),
-    Ruling(super::ruling::Asked),
+    Ruling(super::ruling::Ruling),
 }
 
 /// What [`time_limit`] decided.
@@ -283,10 +283,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     }
     let session = session_id(&thread)?;
     if at.state == State::Building && super::ruling::owns(&events) {
-        return Ok(BuildStep::Ruling(super::ruling::Asked {
-            turn: ctx.view.session_turn(session).map_or(0, |turn| turn.turn),
-            ids: Vec::new(),
-        }));
+        return Ok(BuildStep::Ruling(super::ruling::Ruling::InFlight));
     }
     // A host that launched nothing, because the script that launches a turn ran, failed and
     // left no trace, or that cannot start again the workspace a turn sleeps in, is a result and
@@ -769,10 +766,10 @@ impl Step<'_, '_> {
                     let events = self.ctx.ledger.read(self.run)?;
                     match ruling::dispute(self.ctx, &events, turn.turn, &message)? {
                         Dispute::Ask(ids) => {
-                            return Ok(BuildStep::Ruling(ruling::Asked {
+                            return Ok(BuildStep::Ruling(ruling::Ruling::Ask(ruling::Asked {
                                 turn: turn.turn,
                                 ids,
-                            }));
+                            })));
                         }
                         Dispute::RuledAgain(rulings) => {
                             let stop = ruling::ruled_again_stop(&rulings, session_text.as_deref());

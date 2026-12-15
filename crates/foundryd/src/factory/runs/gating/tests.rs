@@ -15887,7 +15887,7 @@ mod review_session {
                 use super::*;
                 use crate::factory::placing::Alone;
                 use crate::factory::runs::building::{self, BuildStep};
-                use crate::factory::runs::ruling::{self, Asked};
+                use crate::factory::runs::ruling::{self, Asked, Ruling};
                 use crate::factory::worker::{RulingRead, RulingState};
                 use crate::sessions::turns::TurnText;
                 use foundry_proto::messages::{ARBITER_SINCE, REVIEW_SESSION_SINCE};
@@ -15981,20 +15981,24 @@ mod review_session {
                 }
 
                 fn rule(flow: &Flow, asked: &Asked) -> GateStep {
+                    rule_on(flow, &Ruling::Ask(asked.clone()))
+                }
+
+                fn rule_on(flow: &Flow, ruled: &Ruling) -> GateStep {
                     ruling::advance(
                         &flow.rig.ctx(),
                         &flow.run,
                         &shared(),
                         &mut open_slots(),
                         &Alone,
-                        asked,
+                        ruled,
                     )
                     .unwrap()
                 }
 
                 fn pass(flow: &Flow) -> GateStep {
                     match building::advance(&flow.rig.ctx(), &flow.run).unwrap() {
-                        BuildStep::Ruling(asked) => rule(flow, &asked),
+                        BuildStep::Ruling(ruled) => rule_on(flow, &ruled),
                         other => {
                             panic!("the build pass did not hand the run to the arbiter: {other:?}")
                         }
@@ -16004,7 +16008,7 @@ mod review_session {
                 fn asked(flow: &mut Flow) -> GateStep {
                     sent_back(flow);
                     let step = stops(flow, STOP);
-                    let BuildStep::Ruling(asked) = step else {
+                    let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
                         panic!("the stop did not ask for a ruling: {step:?}");
                     };
                     assert_eq!(asked.ids, ["F1"]);
@@ -16320,7 +16324,7 @@ mod review_session {
                     let mut flow = arbitrated();
                     sent_back(&mut flow);
                     let creates = creates_of(&flow.rig).len();
-                    let BuildStep::Ruling(asked) = stops(&mut flow, STOP) else {
+                    let BuildStep::Ruling(Ruling::Ask(asked)) = stops(&mut flow, STOP) else {
                         panic!("the stop did not ask for a ruling");
                     };
                     let asked = Asked {
@@ -16337,7 +16341,7 @@ mod review_session {
                 fn no_machine_that_can_take_the_arbiter_could_not_rule_with_no_backoff() {
                     let mut flow = arbitrated();
                     sent_back(&mut flow);
-                    let BuildStep::Ruling(asked) = stops(&mut flow, STOP) else {
+                    let BuildStep::Ruling(Ruling::Ask(asked)) = stops(&mut flow, STOP) else {
                         panic!("the stop did not ask for a ruling");
                     };
                     let mut view = StoreView::builder()
@@ -16447,7 +16451,7 @@ mod review_session {
                 fn asked_on_a_pushed_head(flow: &mut Flow) -> String {
                     sent_back(flow);
                     let pushed_head = pushed(&flow.hub, 7);
-                    let BuildStep::Ruling(asked) = stops(flow, STOP) else {
+                    let BuildStep::Ruling(Ruling::Ask(asked)) = stops(flow, STOP) else {
                         panic!("the stop did not ask for a ruling");
                     };
                     flow.rig.worker.on_create(Ok(arb_ws(1)));
@@ -16546,7 +16550,7 @@ mod review_session {
                             flow.finishes(ReviewState::Done, Some(two_found(1))),
                             sent_back_at(1)
                         );
-                        let BuildStep::Ruling(first) = stops(&mut flow, STOP) else {
+                        let BuildStep::Ruling(Ruling::Ask(first)) = stops(&mut flow, STOP) else {
                             panic!("the first stop did not ask for a ruling");
                         };
                         assert_eq!(first.ids, ["F1"]);
@@ -16563,7 +16567,7 @@ mod review_session {
                             "F2 is wrong: the doc says so.\n\nFACTORY-STOP: stuck",
                         );
                         let step = building::advance(&flow.rig.ctx(), &flow.run).unwrap();
-                        let BuildStep::Ruling(second) = step else {
+                        let BuildStep::Ruling(Ruling::Ask(second)) = step else {
                             panic!("the second stop did not ask for a ruling: {step:?}");
                         };
                         assert_eq!(second.ids, ["F2"]);
@@ -16683,7 +16687,7 @@ mod review_session {
                             Dispute::Ask(vec!["F1".into()])
                         );
                         says(&flow, STOP);
-                        let BuildStep::Ruling(asked) =
+                        let BuildStep::Ruling(Ruling::Ask(asked)) =
                             building::advance(&flow.rig.ctx(), &flow.run).unwrap()
                         else {
                             panic!("the stop did not ask for a ruling");
