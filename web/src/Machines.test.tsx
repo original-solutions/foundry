@@ -70,6 +70,7 @@ describe("Machines", () => {
     expect(within(studio).getByText(/heard 4 s ago/)).toBeDefined();
     expect(within(studio).getByText("0.50").getAttribute("class")).toContain("text-neutral-");
     expect(within(studio).getByRole("meter", { name: "Load per core" }).getAttribute("aria-valuenow")).toBe("0.5");
+    expect(within(studio).getByRole("meter", { name: "Load per core" }).getAttribute("aria-valuetext")).toBe("0.50 load per core");
     expect(within(studio).getByText("16.3 GB")).toBeDefined();
     expect(within(studio).getByText("26.8 GB")).toBeDefined();
     expect(within(card("laptop")).queryByText("This machine")).toBeNull();

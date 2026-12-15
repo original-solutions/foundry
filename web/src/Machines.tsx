@@ -190,6 +190,7 @@ function MachineCard({
               role="meter"
               aria-label="Load per core"
               aria-valuenow={sample.load_per_core}
+              aria-valuetext={`${sample.load_per_core.toFixed(2)} load per core`}
               aria-valuemin={0}
               aria-valuemax={Math.max(1, sample.load_per_core)}
               className="flex items-baseline gap-1"

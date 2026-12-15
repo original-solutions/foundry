@@ -22,7 +22,17 @@ export const SettingsAppearance: FC<PageProps> = () => {
               type="button"
               role="radio"
               aria-checked={theme === t.theme}
+              tabIndex={theme === t.theme ? 0 : -1}
               onClick={() => setTheme(t.theme)}
+              onKeyDown={(e) => {
+                const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+                if (step === 0) return;
+                e.preventDefault();
+                const to = themes[(themes.indexOf(t) + step + themes.length) % themes.length];
+                setTheme(to.theme);
+                const radios = e.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="radio"]');
+                radios?.[themes.indexOf(to)]?.focus();
+              }}
               className={`rounded-md px-2.5 py-1 font-medium transition-colors ${theme === t.theme ? viewLook.on : viewLook.off}`}
             >
               {t.label}
