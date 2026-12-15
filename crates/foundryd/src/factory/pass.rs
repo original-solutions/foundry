@@ -225,6 +225,7 @@ use super::runs::progress::{
     Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
+use super::runs::ruling;
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
 use super::runs::{
@@ -1330,7 +1331,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 if !pending && gating::pr_open_unfinished(&k.events) {
                     let config = run_config(self.config, k.info.base.as_deref());
                     let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
-                    let said = match self.gate(&ctx, run, false) {
+                    let said = match self.gate(&ctx, run, false, None) {
                         Ok(said) => said,
                         Err(error) => ending(error)?,
                     };
@@ -1642,7 +1643,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             // Its slot is already counted: a gate in flight is polled, not placed. A gate at a
             // host not yet made holds none, so the pass takes one for it to be made with.
-            return self.gate(&ctx, run, unmade);
+            return self.gate(&ctx, run, unmade, None);
         }
         if let Some(said) = self.stop_by_hand(&ctx, k)? {
             return Ok(said);
@@ -1722,9 +1723,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(State::Building) => {
                 let step = building::advance(&ctx, run)?;
                 let mut said = format!("build: {step:?}");
-                let gated = matches!(step, BuildStep::ReadyForGate { .. });
-                if gated {
-                    said = format!("{said}; {}", self.gate(&ctx, run, true)?);
+                let gated = matches!(step, BuildStep::ReadyForGate { .. } | BuildStep::Ruling(_));
+                if let BuildStep::Ruling(asked) = &step {
+                    said = format!("{said}; {}", self.gate(&ctx, run, true, Some(asked))?);
+                } else if gated {
+                    said = format!("{said}; {}", self.gate(&ctx, run, true, None)?);
                 }
                 if !gated && !gating::gate_running(&k.events) {
                     let forwarded = feedback::forward(&ctx, run)?;
@@ -1751,7 +1754,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         Ok(match stop::advance(ctx, &k.info.id)? {
             StopStep::Skipped { .. } => None,
-            StopStep::GateHolds => Some(self.gate(ctx, &k.info.id, true)?),
+            StopStep::GateHolds => Some(self.gate(ctx, &k.info.id, true, None)?),
             StopStep::Stuck { .. } => Some("stuck: stopped by hand".into()),
             other => Some(format!("stop: {other:?}")),
         })
@@ -1764,6 +1767,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         ctx: &RunContext<'_>,
         run: &RunId,
         may_place: bool,
+        asked: Option<&ruling::Asked>,
     ) -> Result<String, RunError> {
         let book = self.world.book;
         let ticket = self.ticket();
@@ -1777,7 +1781,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             ticket,
             pass: self.results.pass,
         };
-        let step = gating::advance(ctx, run, self.world.shared, &mut slots, &room);
+        let step = match asked {
+            Some(asked) => ruling::advance(ctx, run, self.world.shared, &mut slots, &room, asked),
+            None => gating::advance(ctx, run, self.world.shared, &mut slots, &room),
+        };
         if taken && slots.gates_free > 0 {
             book.give_gate(ticket);
         }

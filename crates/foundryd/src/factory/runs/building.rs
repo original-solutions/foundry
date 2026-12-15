@@ -111,6 +111,7 @@ use super::progress::{
     read_progress,
 };
 use super::round::stuck_step;
+use super::ruling::{self, Dispute};
 use super::start::{self, StartStep};
 use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, abandon,
@@ -120,6 +121,7 @@ use super::{
     settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
 };
 use super::{feedback, gating};
+use crate::factory::arbiter;
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
 use crate::factory::ledger::steps;
@@ -158,17 +160,24 @@ pub enum BuildStep {
     Reminded,
     /// The session's pull request is bound to the run and waits for the gate (also when a
     /// recorded gate pass is not finished: the gate finishes it).
-    ReadyForGate { pr: u64, url: String },
+    ReadyForGate {
+        pr: u64,
+        url: String,
+    },
     /// Questions on the issue, session ended, workspace archived by force, run ended
     /// `needs-info`.
     NeedsInfo,
     /// The run went stuck; `reason` is what the ledger records.
-    Stuck { reason: String },
+    Stuck {
+        reason: String,
+    },
     /// The session's process ended, or the session is gone, before a result line was read: an
     /// interruption, which `resume` decides. Nothing written.
     Interrupted,
     /// Not this step's run: nothing written.
-    Skipped { reason: String },
+    Skipped {
+        reason: String,
+    },
     /// A person closed the issue: the run is ended.
     Abandoned,
     /// The run's pull request was merged or closed (or its own merge closed the issue): the run
@@ -178,6 +187,7 @@ pub enum BuildStep {
     /// session did, which asks for the launch again by count when the session has not taken it
     /// (the spec's step 3).
     Launch(StartStep),
+    Ruling(super::ruling::Asked),
 }
 
 /// What [`time_limit`] decided.
@@ -272,6 +282,12 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         finish_building(ctx, issue, &mut at)?;
     }
     let session = session_id(&thread)?;
+    if at.state == State::Building && super::ruling::owns(&events) {
+        return Ok(BuildStep::Ruling(super::ruling::Asked {
+            turn: ctx.view.session_turn(session).map_or(0, |turn| turn.turn),
+            ids: Vec::new(),
+        }));
+    }
     // A host that launched nothing, because the script that launches a turn ran, failed and
     // left no trace, or that cannot start again the workspace a turn sleeps in, is a result and
     // never run again: the run is stuck with its output, and no resume is spent (the session
@@ -748,6 +764,22 @@ impl Step<'_, '_> {
                         &self.cause("result-line-reminding"),
                     )?;
                     return self.send_reminder(at, turn, Some(&message));
+                }
+                if reason == SAID_STUCK {
+                    let events = self.ctx.ledger.read(self.run)?;
+                    match ruling::dispute(self.ctx, &events, turn.turn, &message)? {
+                        Dispute::Ask(ids) => {
+                            return Ok(BuildStep::Ruling(ruling::Asked {
+                                turn: turn.turn,
+                                ids,
+                            }));
+                        }
+                        Dispute::RuledAgain(rulings) => {
+                            let stop = ruling::ruled_again_stop(&rulings, session_text.as_deref());
+                            return self.stuck(at, arbiter::Stuck::RuledAgain.reason(), stop);
+                        }
+                        Dispute::None => {}
+                    }
                 }
                 let stop = Stop {
                     reason: reason.into(),

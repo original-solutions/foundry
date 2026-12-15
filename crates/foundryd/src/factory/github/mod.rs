@@ -55,6 +55,7 @@ pub struct Hiding {
     tracker: Arc<dyn Tracker>,
     hider: Hider,
     poster: Option<Posting>,
+    arbiter: Option<ArbiterPosting>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -108,6 +109,8 @@ impl From<app::MintError> for NoPoster {
 
 pub type Posting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync>;
 
+pub type ArbiterPosting = Arc<dyn Fn(&str) -> Result<Poster, NoPoster> + Send + Sync>;
+
 impl Hiding {
     /// `tracker` with every comment body it posts also through `hider`.
     pub fn new(tracker: Arc<dyn Tracker>, hider: Hider) -> Self {
@@ -115,11 +118,17 @@ impl Hiding {
             tracker,
             hider,
             poster: None,
+            arbiter: None,
         }
     }
 
     pub fn with_poster(mut self, poster: Posting) -> Self {
         self.poster = Some(poster);
+        self
+    }
+
+    pub fn with_arbiter_poster(mut self, arbiter: ArbiterPosting) -> Self {
+        self.arbiter = Some(arbiter);
         self
     }
 
@@ -157,6 +166,15 @@ impl Commenting for Hiding {
             Some(poster) => poster(),
             None => Err(NoPoster::Never(
                 "this tracker names no one to post a review".into(),
+            )),
+        }
+    }
+
+    fn arbiter_poster(&self, login: &str) -> Result<Poster, NoPoster> {
+        match &self.arbiter {
+            Some(arbiter) => arbiter(login),
+            None => Err(NoPoster::Never(
+                "this tracker names no arbiter to post a ruling".into(),
             )),
         }
     }
@@ -943,6 +961,12 @@ pub trait Commenting: Tracker {
     fn review_poster(&self) -> Result<Poster, NoPoster> {
         Err(NoPoster::Never(
             "this tracker names no one to post a review".into(),
+        ))
+    }
+
+    fn arbiter_poster(&self, _login: &str) -> Result<Poster, NoPoster> {
+        Err(NoPoster::Never(
+            "this tracker names no arbiter to post a ruling".into(),
         ))
     }
 
