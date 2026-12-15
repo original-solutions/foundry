@@ -258,6 +258,10 @@ impl VimsError {
             _ => None,
         }
     }
+
+    pub fn is_not_found(&self) -> bool {
+        self.code() == Some(NOT_FOUND)
+    }
 }
 
 /// Vims's refusal of a call.
@@ -288,6 +292,8 @@ impl Refusal {
 /// one that is not running.
 pub const PRECONDITION_FAILED: &str = "PRECONDITION_FAILED";
 
+pub const NOT_FOUND: &str = "NOT_FOUND";
+
 pub const LOG_READS: u32 = 3;
 
 /// The codes read as Vims's refusal, besides those of a [`Limit`]: each says Vims answered
@@ -298,7 +304,7 @@ pub const LOG_READS: u32 = 3;
 const REFUSALS: [&str; 10] = [
     "IDEMPOTENCY_KEY_REUSED",
     PRECONDITION_FAILED,
-    "NOT_FOUND",
+    NOT_FOUND,
     "UNAUTHORIZED",
     "UNAUTHENTICATED",
     "FORBIDDEN",
@@ -312,6 +318,10 @@ impl Refusal {
     /// Whether the code is one Vims refuses with, so Vims answered and took nothing.
     fn is_vims_s(&self) -> bool {
         REFUSALS.contains(&self.code.as_str()) || self.limit.is_some()
+    }
+
+    pub fn is_not_found(&self) -> bool {
+        self.code == NOT_FOUND
     }
 }
 

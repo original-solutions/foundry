@@ -1553,3 +1553,70 @@ mod git_auth_owners {
         );
     }
 }
+
+mod vims_codes {
+    use super::*;
+
+    const REFUSAL_CODES: [&str; 10] = [
+        "IDEMPOTENCY_KEY_REUSED",
+        "PRECONDITION_FAILED",
+        "NOT_FOUND",
+        "UNAUTHORIZED",
+        "UNAUTHENTICATED",
+        "FORBIDDEN",
+        "PERMISSION_DENIED",
+        "INVALID_ARGUMENT",
+        "BAD_REQUEST",
+        "VALIDATION_FAILED",
+    ];
+
+    const CODE_SPELLERS: &[(&str, usize, &str)] = &[
+        (
+            "factory/vims/fake.rs",
+            2,
+            "the fake plays Vims, so it answers with Vims's codes and never reads one",
+        ),
+        (
+            "factory/vims/mod.rs",
+            10,
+            "REFUSALS, PRECONDITION_FAILED and NOT_FOUND",
+        ),
+    ];
+
+    #[test]
+    fn only_the_vims_module_spells_a_code_vims_refuses_with() {
+        let found: BTreeMap<String, usize> = production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                let n = production_strings(&source)
+                    .iter()
+                    .filter(|text| REFUSAL_CODES.iter().any(|code| text.contains(code)))
+                    .count();
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        let pinned: BTreeMap<String, usize> = CODE_SPELLERS
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            found, pinned,
+            "ask Refusal::is_not_found or VimsError::is_not_found, or compare with the code's constant in factory::vims"
+        );
+    }
+}
+
+mod worktree_branch {
+    use super::*;
+
+    #[test]
+    fn only_the_workspaces_git_edge_reads_which_branch_a_worktree_is_on() {
+        assert_eq!(
+            files_with_string("symbolic-full-name"),
+            set(&["workspaces/git.rs"]),
+            "ask Inner::on_branch or Inner::at_head whether a worktree is on its branch"
+        );
+    }
+}

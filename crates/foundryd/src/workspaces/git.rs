@@ -391,6 +391,28 @@ impl Inner {
         Ok(bare)
     }
 
+    pub(super) async fn on_branch(
+        &self,
+        worktree: &Path,
+        branch: &str,
+    ) -> Result<bool, WorkspaceError> {
+        let on = self
+            .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
+            .await?;
+        Ok(on.trim() == format!("refs/heads/{branch}"))
+    }
+
+    pub(super) async fn at_head(
+        &self,
+        worktree: &Path,
+        branch: &str,
+        head: &str,
+    ) -> Result<bool, WorkspaceError> {
+        let at = self.git(worktree, "rev-parse", ["HEAD"]).await?;
+        let on = self.on_branch(worktree, branch).await?;
+        Ok(at.trim() == head && on)
+    }
+
     pub(super) async fn has_ref(
         &self,
         clone: &Path,

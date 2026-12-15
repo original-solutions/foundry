@@ -1,4 +1,8 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts" };
+
+export const FAKE_DAEMON = "src/test-utils.tsx";
+
+const ATTENTION_ROUTE = /\/api\/attention(?![\w-])/;
 
 const ENDED = ["finished", "failed"];
 const WORKSPACE_NAME = /(^|\W)fac\\?\//;
@@ -92,6 +96,7 @@ export default {
       releases: `Which listed machines have a release waiting is listed by waitingReleases in ${OWNERS.releases}.`,
       checksPending: `Whether an open pull request's checks are pending is decided by checksPending in ${OWNERS.checksPending}.`,
       quietGlyph: `Whether a session row shows quiet is decided by quietGlyph in ${OWNERS.quietGlyph}.`,
+      attentionCall: `The daemon's attention routes are called only from ${OWNERS.attentionCall}: read the list with allAttention or attentionItems.`,
     },
     schema: [],
   },
@@ -115,19 +120,27 @@ export default {
     const relay = (node) => {
       if (!owns("relayState")) context.report({ node, messageId: "relayState" });
     };
+    const attention = (node, texts) => {
+      if (!owns("attentionCall") && !file.endsWith(`/web/${FAKE_DAEMON}`) && texts.some((text) => ATTENTION_ROUTE.test(text))) context.report({ node, messageId: "attentionCall" });
+    };
     const named = (node, texts) => {
       if (!owns("workspaceName") && texts.some((text) => WORKSPACE_NAME.test(text))) context.report({ node, messageId: "workspaceName" });
     };
     return {
       Literal(node) {
-        if (typeof node.value === "string") named(node, [node.value]);
+        if (typeof node.value === "string") {
+          named(node, [node.value]);
+          attention(node, [node.value]);
+        }
         if (node.regex) named(node, [node.regex.pattern]);
       },
       JSXText(node) {
         named(node, [node.value]);
       },
       TemplateLiteral(node) {
-        named(node, node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw));
+        const texts = node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw);
+        named(node, texts);
+        attention(node, texts);
       },
       BinaryExpression(node) {
         if (node.operator === "in" && isStep(node.left)) return step(node);
