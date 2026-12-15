@@ -17224,6 +17224,78 @@ mod review_session {
                     }
 
                     #[test]
+                    fn a_ruled_send_on_record_the_session_ended_before_taking_is_owed_to_its_resume()
+                     {
+                        for state in [SessionState::Finished, SessionState::Failed] {
+                            let mut flow = arbitrated();
+                            placed(&mut flow);
+                            fleet_with(&mut flow, Some(1), SessionState::Idle, &[1], None, 0.0);
+                            flow.rig.worker.on_arbiter_read(Ok(RulingRead {
+                                state: RulingState::Done,
+                                result: Some(format!("comment {RULED}\n{STANDS}")),
+                                head: HEAD.into(),
+                                status: Vec::new(),
+                            }));
+                            assert_eq!(
+                                rule_on(&flow, &Ruling::InFlight),
+                                GateStep::NotReady,
+                                "{state:?}"
+                            );
+                            flow.rig
+                                .ctx()
+                                .write_step(
+                                    &flow.run,
+                                    &Step::GateSending {
+                                        attempt: 1,
+                                        ordinal: 2,
+                                    },
+                                    &Cause::new(CauseStep::Gate, "gate-sending").attempt(1),
+                                )
+                                .unwrap();
+                            let sent = sends(&flow.rig).len();
+                            fleet_with(&mut flow, Some(2), state, &[1], None, 0.0);
+                            assert_eq!(
+                                rule_on(&flow, &Ruling::InFlight),
+                                GateStep::Resuming { attempt: 1 },
+                                "{state:?}"
+                            );
+                            assert_eq!(sends(&flow.rig).len(), sent, "{state:?}");
+                            assert!(
+                                !ended::sent_back(&flow.rig, &flow.run).contains(&(1, 2)),
+                                "{state:?}"
+                            );
+                            assert!(!has_step(&flow.rig, &flow.run, "turn-read 2"), "{state:?}");
+                            let events = flow.rig.ledger.read(&flow.run).unwrap();
+                            assert!(!ruling::owns(&events), "{state:?}");
+                            let owed = crate::factory::runs::gating::owed_failure(
+                                &flow.rig.ctx(),
+                                &flow.run,
+                                &events,
+                                crate::factory::messages::BODY_LIMIT,
+                            )
+                            .unwrap()
+                            .and_then(|message| message.body)
+                            .unwrap_or_default();
+                            assert!(owed.contains("The factory arbiter ruled"), "{owed}");
+                            assert!(resume::takes_from_the_gate(&flow.rig.ctx(), &events));
+                            ended::placed(&mut flow.rig, &flow.run);
+                            assert!(
+                                matches!(
+                                    resume::advance(&flow.rig.ctx(), &flow.run).unwrap(),
+                                    ResumeStep::Started { .. }
+                                ),
+                                "{state:?}"
+                            );
+                            let firsts = ended::firsts(&flow.rig);
+                            assert_eq!(firsts.len(), 1, "{state:?}");
+                            let first = firsts[0].1.body.clone().unwrap_or_default();
+                            assert!(first.contains("The factory arbiter ruled"), "{first}");
+                            assert!(first.contains("the case is not covered"), "{first}");
+                            never_leaks(&flow);
+                        }
+                    }
+
+                    #[test]
                     fn an_arbiter_with_no_token_could_not_rule_and_makes_nothing() {
                         let mut flow = arbitrated();
                         let ruled = stopped(&mut flow);
