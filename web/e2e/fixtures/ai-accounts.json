@@ -304,6 +304,21 @@
       "plan": {
         "subscription": "max"
       }
+    },
+    "GET /api/placements": {
+      "requests": []
+    },
+    "GET /api/machines": {
+      "me": "34203e7e-117d-5a87-a912-766ff319f5b6",
+      "machines": []
+    },
+    "POST /api/sessions/d48f86fd-6845-5456-bfd9-9f27569cbc30/trail": {
+      "steps": []
+    },
+    "POST /api/workspaces/e85bcea6-3b34-5286-b069-5f9e8fe05c8d/changes": {
+      "base": "main",
+      "commits": [],
+      "files": []
     }
   }
 }

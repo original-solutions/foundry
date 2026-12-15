@@ -1543,9 +1543,9 @@ describe("App", () => {
     const router = await open("/terminals/t1", live);
     await ask();
 
-    const dialog = await screen.findByRole("dialog", { name: "New session in fix login" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(calls).toEqual([{ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus" } }]));
+    const dialog = await screen.findByRole("dialog", { name: "New session" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus", effort: "high" } }]));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(router.state.location.pathname).toBe("/terminals/t1");
 
@@ -2469,6 +2469,51 @@ describe("App", () => {
       expect(first.textContent).toMatch(/^#1285 find cards/);
       expect(first.textContent).toContain("demo · Building · PR #1300");
       expect(within(palette).getByText("Issues and pull requests")).toBeDefined();
+    });
+  });
+
+  describe("new session defaults and header", () => {
+    const stored = settings({ accounts: { providers: {}, defaults: { provider: "claude", model: "sonnet", effort: "high" } } });
+
+    it("opens New session from the tabs' + with the workspace's project, branch and machine in its header", async () => {
+      mockActions();
+      await open("/terminals/t1", { ...live, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }] }) });
+      fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
+
+      const dialog = await screen.findByRole("dialog", { name: "New session" });
+      expect(within(dialog).getByText("Workspace").parentElement!.textContent).toBe("Workspacedemo · fix-login · studio");
+    });
+
+    it("keeps New session open, named for its workspace, when the workspace drops out of the fleet", async () => {
+      mockActions();
+      await open("/terminals/t1", { ...live, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }] }) });
+      fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
+      await screen.findByRole("dialog", { name: "New session" });
+
+      const events = sockets("/api/events").at(-1)!;
+      act(() => events.deliver(JSON.stringify({ ...live, records: [sample(ME, 1)] })));
+
+      const dialog = await screen.findByRole("dialog", { name: "New session" });
+      expect(within(dialog).getByText("Workspace").parentElement!.textContent).toBe("Workspacefix login");
+    });
+
+    it("starts a fresh New task draft on the stored default model", async () => {
+      mockActions();
+      await open("/", { ...live, settings: stored });
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      const dialog = await screen.findByRole("dialog", { name: "New task" });
+      expect((within(dialog).getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
+    });
+
+    it("shows the stored default model and effort on New session's trigger for a workspace on the serving machine", async () => {
+      mockActions();
+      await open("/terminals/t1", { ...live, settings: stored });
+      fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
+      const dialog = await screen.findByRole("dialog", { name: "New session" });
+      expect(within(dialog).getByText("Claude · sonnet · high")).toBeDefined();
     });
   });
 });

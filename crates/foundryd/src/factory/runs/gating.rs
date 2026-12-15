@@ -350,7 +350,7 @@ use super::resume::ResumeStep;
 use super::{
     ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, STUCK_RESUMED, Stop,
     StuckEnd, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
-    issue_detail, post_once, progress_from, recorded_decision, recorded_reason, session_id,
+    issue_detail, post_once, progress_from, recorded_decision, recorded_reason, ruling, session_id,
     without_session, workspace_id,
 };
 use crate::factory::gate::{self, CommandResult, GateResult};
@@ -1890,35 +1890,88 @@ fn failing_of(event: &RunEvent) -> Option<(u32, Kind)> {
     }
 }
 
-fn interrupted_since_failing(events: &[RunEvent], attempt: u32) -> bool {
-    let failing = events
-        .iter()
-        .rposition(|event| failing_of(event).is_some_and(|(n, _)| n == attempt));
-    matches!((failing, resume_interruption(events)), (Some(failing), Some(interrupted)) if interrupted > failing)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anchor {
+    Failing,
+    Ruled,
+}
+
+fn interrupted_since(events: &[RunEvent], attempt: u32, anchor: Anchor) -> bool {
+    let at = events.iter().rposition(|event| match anchor {
+        Anchor::Failing => failing_of(event).is_some_and(|(n, _)| n == attempt),
+        Anchor::Ruled => ruling::saved_of(event).is_some(),
+    });
+    matches!((at, resume_interruption(events)), (Some(at), Some(interrupted)) if interrupted > at)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owed {
+    Failure(Kind),
+    Ruling(u32),
 }
 
 pub(super) fn owed_attempt(events: &[RunEvent]) -> Option<(usize, u32)> {
     owed(events).map(|(at, attempt, _)| (at, attempt))
 }
 
-fn owed(events: &[RunEvent]) -> Option<(usize, u32, Kind)> {
+fn sent_back_of(event: &RunEvent) -> Option<u32> {
+    if event.event != names::GATE_SENT_BACK {
+        return None;
+    }
+    match Event::from_parts(&event.event, &event.data) {
+        Some(Event::GateSentBack { attempt, .. }) => Some(attempt),
+        _ => None,
+    }
+}
+
+fn sending_of(event: &RunEvent) -> Option<u32> {
+    match Step::parse(&step_text(event)?) {
+        Step::GateSending { attempt, .. } => Some(attempt),
+        _ => None,
+    }
+}
+
+fn sent_unrecorded(events: &[RunEvent], attempt: u32, ordinal: u32) -> bool {
+    let Some(at) = events.iter().rposition(|event| {
+        step_text(event)
+            .is_some_and(|text| Step::parse(&text) == Step::GateSending { attempt, ordinal })
+    }) else {
+        return false;
+    };
+    !events[at..]
+        .iter()
+        .filter_map(sent_back_of)
+        .any(|sent| sent == attempt)
+}
+
+fn owed(events: &[RunEvent]) -> Option<(usize, u32, Owed)> {
     let interrupted = resume_interruption(events)?;
     let from = events[..interrupted]
         .iter()
         .rposition(|event| event.event == names::SESSION_LAUNCHED)
         .map_or(0, |at| at + 1);
-    let window = &events[from..interrupted];
-    let sent: BTreeSet<u32> = window
+    let sent: BTreeSet<u32> = events[from..interrupted]
         .iter()
-        .filter(|event| event.event == names::GATE_SENT_BACK)
-        .filter_map(|event| match Event::from_parts(&event.event, &event.data) {
-            Some(Event::GateSentBack { attempt, .. }) => Some(attempt),
-            _ => None,
-        })
+        .filter_map(sent_back_of)
         .collect();
-    window.iter().rev().find_map(|event| {
-        let (attempt, kind) = failing_of(event)?;
-        (!sent.contains(&attempt)).then_some((interrupted, attempt, kind))
+    (from..interrupted).rev().find_map(|at| {
+        let event = &events[at];
+        if let Some((attempt, kind)) = failing_of(event) {
+            return (!sent.contains(&attempt)).then_some((
+                interrupted,
+                attempt,
+                Owed::Failure(kind),
+            ));
+        }
+        let (k, true) = ruling::saved_of(event)? else {
+            return None;
+        };
+        let attempt = events[..at].iter().rev().find_map(sending_of)?;
+        let sent = events[at..interrupted]
+            .iter()
+            .filter_map(sent_back_of)
+            .any(|sent| sent == attempt);
+        (!sent).then_some((interrupted, attempt, Owed::Ruling(k)))
     })
 }
 
@@ -1928,8 +1981,12 @@ pub(super) fn owed_failure(
     events: &[RunEvent],
     room: usize,
 ) -> Result<Option<Message>, RunError> {
-    let Some((_, attempt, kind)) = owed(events) else {
+    let Some((_, attempt, owed)) = owed(events) else {
         return Ok(None);
+    };
+    let kind = match owed {
+        Owed::Failure(kind) => kind,
+        Owed::Ruling(k) => return ruling::ruled_message(ctx, run, events, k),
     };
     let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
         return Err(RunError::Invalid(format!(
@@ -2352,13 +2409,10 @@ impl Gate<'_, '_> {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };
             if state.is_ended() {
-                if turn.is_some_and(|turn| turn > u64::from(owed.run_ordinal)) {
-                    return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
-                }
-                return self.owed_after_a_send(owed.attempt, Some(owed.run_ordinal));
+                return self.owed_send_to_ended(owed.attempt, owed.run_ordinal, Anchor::Failing);
             }
             if self.builder_out_of_reach(&seen, state)? {
-                return self.owed_after_a_send(owed.attempt, None);
+                return self.owed_after_a_send(owed.attempt, None, Anchor::Failing);
             }
             if !can_take_a_message(state) || turn.is_none() {
                 return Ok(GateStep::NotReady);

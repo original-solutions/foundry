@@ -1122,6 +1122,23 @@ mod tests {
         }
     }
 
+    mod start_choices {
+        use foundry_proto::messages::{ACCOUNTS_SINCE, Capabilities, PROTOCOL};
+
+        use super::*;
+
+        #[test]
+        fn the_relay_refuses_a_choice_exactly_where_the_web_is_told_the_machine_takes_none() {
+            for protocol in 0..=PROTOCOL.max(ACCOUNTS_SINCE) + 1 {
+                assert_eq!(
+                    older(Some(protocol)),
+                    !Capabilities::of(protocol).start_choices,
+                    "protocol {protocol}"
+                );
+            }
+        }
+    }
+
     mod relay {
         use std::collections::BTreeMap;
         use std::net::SocketAddr;

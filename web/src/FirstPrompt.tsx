@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { outlined } from "./AddAccount";
 import { jumpKey } from "./JumpPalette";
 
 export const sendKey = jumpKey === "⌘K" ? "⌘ Enter" : "Ctrl Enter";
@@ -7,50 +9,60 @@ export function promptOf(text: string): string | undefined {
   return trimmed === "" ? undefined : trimmed;
 }
 
+export const promptLabel = "text-[12px] font-medium whitespace-nowrap text-(--set-text)";
+
+const sendShortcut = jumpKey === "⌘K" ? "Meta+Enter" : "Control+Enter";
+
 export function FirstPrompt({
   id,
+  label,
   value,
   onChange,
   autoFocus,
+  disabled,
   onFiles,
+  adornment,
+  children,
 }: {
   id: string;
+  label: string;
   value: string;
   onChange: (value: string) => void;
   autoFocus?: boolean;
+  disabled?: boolean;
   onFiles?: (files: File[]) => void;
+  adornment?: ReactNode;
+  children?: ReactNode;
 }) {
   return (
-    <div className="group relative rounded-lg border border-neutral-700 bg-neutral-950 focus-within:border-neutral-400">
-      <div className="flex items-center gap-1.5 px-3 pt-2 text-xs text-neutral-400">
-        <SparkIcon className={`size-3.5 ${value.trim() ? "text-emerald-400" : "text-neutral-500"}`} />
-        <label htmlFor={id}>First prompt</label>
-        <span className="text-neutral-500">· optional</span>
-      </div>
-      <textarea
-        id={id}
-        name="prompt"
-        autoFocus={autoFocus}
-        rows={3}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onPaste={(e) => {
-          if (!onFiles || e.clipboardData.files.length === 0) return;
-          e.preventDefault();
-          onFiles(Array.from(e.clipboardData.files));
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    <div className="flex w-full shrink-0 flex-col items-start gap-1.5">
+      <label htmlFor={id} className={promptLabel}>
+        {label}
+      </label>
+      <div className={`group relative h-[120px] w-full shrink-0 rounded-md bg-(--set-raised) px-3 py-2.5 ${outlined}`}>
+        <textarea
+          id={id}
+          name="prompt"
+          autoFocus={autoFocus}
+          value={value}
+          aria-keyshortcuts={sendShortcut}
+          onChange={(e) => onChange(e.target.value)}
+          onPaste={(e) => {
+            if (!onFiles || disabled || e.clipboardData.files.length === 0) return;
             e.preventDefault();
-            e.currentTarget.form?.requestSubmit();
-          }
-        }}
-        placeholder="What should Claude do first? It starts on this the moment it opens."
-        className="block max-h-56 min-h-20 w-full resize-none bg-transparent px-3 pt-1 pb-7 text-base leading-relaxed sm:text-sm text-neutral-100 outline-none [field-sizing:content] placeholder:text-neutral-600"
-      />
-      <kbd className="pointer-events-none absolute right-2 bottom-2 pointer-coarse:hidden rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 opacity-0 transition-opacity group-focus-within:opacity-100">
-        {sendKey}
-      </kbd>
+            onFiles(Array.from(e.clipboardData.files));
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }}
+          className="block size-full resize-none bg-transparent text-[13px] leading-[19px] text-(--set-text) outline-none placeholder:text-(--set-dim)"
+        />
+        {adornment && <div className="absolute right-0 bottom-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">{adornment}</div>}
+      </div>
+      {children}
     </div>
   );
 }

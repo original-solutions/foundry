@@ -150,7 +150,7 @@ describe("makeWorkspace with files", () => {
 describe("sendThenStart", () => {
   it("says which file could not be sent and why, without the reason's closing full stop", async () => {
     stub(json(201, { path: "/data/w9/a.png" }), json(413, { error: "file is over the 4 MB carry limit." }));
-    const error = await sendThenStart("w9", "opus", "Look", [new File(["a"], "a.png"), new File(["b"], "b.png")]).catch((e: unknown) => e);
+    const error = await sendThenStart("w9", { model: "opus" }, "Look", [new File(["a"], "a.png"), new File(["b"], "b.png")]).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(FileNotSent);
     expect((error as Error).message).toBe("b.png could not be sent: file is over the 4 MB carry limit");
   });
@@ -168,12 +168,45 @@ describe("sendThenStart", () => {
       ),
     );
     const cancel = new AbortController();
-    const sending = sendThenStart("w9", "opus", "Look", [new File(["a"], "a.png"), new File(["b"], "b.png")], cancel.signal).catch((e: unknown) => e);
+    const sending = sendThenStart("w9", { model: "opus" }, "Look", [new File(["a"], "a.png"), new File(["b"], "b.png")], cancel.signal).catch((e: unknown) => e);
     cancel.abort();
     const error = await sending;
     expect(error).not.toBeInstanceOf(FileNotSent);
     expect((error as Error).name).toBe("AbortError");
     expect(calls).toEqual(["/api/workspaces/w9/files?name=a.png"]);
+  });
+});
+
+describe("sendThenStart picks", () => {
+  const bodies = () => {
+    const sent: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit = {}) => {
+        sent.push(JSON.parse(String(init.body)));
+        return json(201, { id: "s1" });
+      }),
+    );
+    return sent;
+  };
+
+  it("sends only the model when nothing else is picked", async () => {
+    const sent = bodies();
+    await sendThenStart("w9", { model: "opus" }, undefined, []);
+    expect(sent).toEqual([{ model: "opus" }]);
+    expect(Object.keys(sent[0] as object)).toEqual(["model"]);
+  });
+
+  it("sends effort and account only when they are set", async () => {
+    const sent = bodies();
+    await sendThenStart("w9", { model: "sonnet", effort: "max", account: "acme/a@x.dev" }, "go", []);
+    await sendThenStart("w9", { model: "sonnet", effort: "low" }, "go", []);
+    await sendThenStart("w9", { model: "sonnet", account: "acme/a@x.dev" }, "go", []);
+    expect(sent).toEqual([
+      { model: "sonnet", effort: "max", account: "acme/a@x.dev", prompt: "go" },
+      { model: "sonnet", effort: "low", prompt: "go" },
+      { model: "sonnet", account: "acme/a@x.dev", prompt: "go" },
+    ]);
   });
 });
 

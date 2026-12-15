@@ -1642,8 +1642,14 @@ impl Host for Daemon {
             watched.logins.clone(),
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
+        let arbiters = self.trackers.clone();
+        let arbiter: github::ArbiterPosting = Arc::new(move |login| arbiters.arbiter_poster(login));
         Some((
-            Arc::new(github::Hiding::new(Arc::new(gh), self.hide()).with_poster(poster)),
+            Arc::new(
+                github::Hiding::new(Arc::new(gh), self.hide())
+                    .with_poster(poster)
+                    .with_arbiter_poster(arbiter),
+            ),
             acting,
         ))
     }

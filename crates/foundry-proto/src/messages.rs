@@ -159,6 +159,9 @@ pub struct Capabilities {
     pub machine_settings: bool,
     #[serde(default)]
     pub hosts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub start_choices: bool,
 }
 
 impl Capabilities {
@@ -166,6 +169,7 @@ impl Capabilities {
         Self {
             machine_settings: protocol >= MACHINE_SETTINGS_SINCE,
             hosts: protocol >= HOSTS_SINCE,
+            start_choices: protocol >= ACCOUNTS_SINCE,
         }
     }
 }
@@ -662,6 +666,30 @@ mod tests {
         }
     }
 
+    mod start_choices {
+        use super::super::*;
+
+        #[test]
+        fn a_machine_takes_a_chosen_account_or_effort_from_the_accounts_protocol() {
+            assert!(!Capabilities::of(ACCOUNTS_SINCE - 1).start_choices);
+            assert!(Capabilities::of(ACCOUNTS_SINCE).start_choices);
+            assert!(Capabilities::of(PROTOCOL).start_choices);
+        }
+
+        #[test]
+        fn start_choices_is_sent_only_when_taken_and_parses_when_absent() {
+            let older = serde_json::to_value(Capabilities::of(ACCOUNTS_SINCE - 1)).unwrap();
+            assert!(older.get("start_choices").is_none(), "{older}");
+            let newer = serde_json::to_value(Capabilities::of(ACCOUNTS_SINCE)).unwrap();
+            assert_eq!(newer["start_choices"], serde_json::json!(true), "{newer}");
+            let parsed: Capabilities = serde_json::from_value(
+                serde_json::json!({"machine_settings": true, "hosts": true}),
+            )
+            .unwrap();
+            assert!(!parsed.start_choices);
+        }
+    }
+
     #[test]
     fn a_calls_debug_leaves_out_its_body() {
         let call = Call {
@@ -912,6 +940,7 @@ mod tests {
         let both = |machine_settings, hosts| Capabilities {
             machine_settings,
             hosts,
+            start_choices: false,
         };
         assert_eq!(Capabilities::of(6), both(false, false));
         assert_eq!(
@@ -920,7 +949,13 @@ mod tests {
         );
         assert_eq!(Capabilities::of(7), both(true, false));
         assert_eq!(Capabilities::of(8), both(true, true));
-        assert_eq!(Capabilities::of(PROTOCOL), both(true, true));
+        assert_eq!(
+            Capabilities::of(PROTOCOL),
+            Capabilities {
+                start_choices: true,
+                ..both(true, true)
+            }
+        );
         assert_eq!(Capabilities::default(), both(false, false));
     }
 
