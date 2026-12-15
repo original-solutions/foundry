@@ -67,6 +67,37 @@ describe("CopyLink", () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it("puts the fallback textarea beside the button, so focus never leaves the row that reveals the button", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    render(
+      <div data-testid="row">
+        <CopyLink url={LINK} what="#42" />
+      </div>,
+    );
+    const row = screen.getByTestId("row");
+    const parents: (HTMLElement | null | undefined)[] = [];
+    stubExecCommand(() => {
+      parents.push(document.querySelector("textarea")?.parentElement);
+      return true;
+    });
+    await press("Copy link to #42");
+    expect(parents).toEqual([row]);
+    expect(row.querySelector("textarea")).toBeNull();
+  });
+
+  it("restarts the 1.5 seconds when it is pressed again", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    render(<CopyLink url={LINK} what="PR #77" />);
+    await press("Copy link to PR #77");
+    act(() => vi.advanceTimersByTime(1000));
+    await press("Copied link to PR #77");
+    act(() => vi.advanceTimersByTime(1499));
+    expect(screen.getByRole("button", { name: "Copied link to PR #77" })).toBeDefined();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("button", { name: "Copy link to PR #77" })).toBeDefined();
+  });
+
   it("falls back to the textarea when the clipboard API rejects", async () => {
     const writeText = vi.fn(async () => Promise.reject(new Error("not allowed")));
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -110,11 +141,18 @@ describe("CopyLink", () => {
     expect(button.querySelector("svg")?.getAttribute("class")?.split(" ")).toContain("size-3");
   });
 
-  it("always shows under a coarse pointer as a 40 px box with a 14 px glyph, margined to keep the row's height", () => {
+  it("always shows under a coarse pointer on the phone layout as a 40 px box with a 14 px glyph, margined to keep the row's height", () => {
     render(<CopyLink url={LINK} what="#42" />);
     const button = screen.getByRole("button", { name: "Copy link to #42" });
     const classes = button.className.split(" ");
-    for (const c of ["pointer-coarse:inline-flex", "pointer-coarse:size-10", "pointer-coarse:p-0", "pointer-coarse:-my-[14px]", "items-center", "justify-center"]) expect(classes).toContain(c);
-    expect(button.querySelector("svg")?.getAttribute("class")?.split(" ")).toContain("pointer-coarse:size-3.5");
+    for (const c of ["max-md:pointer-coarse:inline-flex", "max-md:pointer-coarse:size-10", "max-md:pointer-coarse:p-0", "max-md:pointer-coarse:-my-[14px]", "items-center", "justify-center"]) expect(classes).toContain(c);
+    expect(button.querySelector("svg")?.getAttribute("class")?.split(" ")).toContain("max-md:pointer-coarse:size-3.5");
+  });
+
+  it("keeps a coarse pointer on a board as wide as a tablet to the fine-pointer rules, where five columns leave no room for 40 px buttons", () => {
+    render(<CopyLink url={LINK} what="#42" />);
+    const button = screen.getByRole("button", { name: "Copy link to #42" });
+    const classes = [...button.className.split(" "), ...(button.querySelector("svg")?.getAttribute("class")?.split(" ") ?? [])];
+    expect(classes.filter((c) => c.startsWith("pointer-coarse:"))).toEqual([]);
   });
 });
