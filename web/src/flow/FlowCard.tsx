@@ -3,10 +3,9 @@ import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import { type LiveRun, mergeRun, type Project, type SessionState, type TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
-import { branchIssue, gateWorkspace, inReview, issueUrl, prNumber } from "../factory";
+import { gateWorkspace, inReview, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
-import { githubRepo } from "../integrations";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { CopyLink } from "./CopyLink";
@@ -14,7 +13,7 @@ import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
 import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
-import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, newestGate } from "./place";
+import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
 const CHIPS = [
   "text-(--flow-chip-1) bg-(--flow-chip-1-fill)",
@@ -182,15 +181,6 @@ function Progress({ card, typical }: { card: Placed; typical: number | undefined
   );
 }
 
-function issueOf(card: Placed, projects: Project[]): { issue: number; url?: string } | undefined {
-  if (card.issue !== undefined) return { issue: card.issue, url: card.issueUrl };
-  if (card.kind !== "manual") return undefined;
-  const found = branchIssue(card.workspaces[0]?.workspace.branch ?? "");
-  if (found === undefined) return undefined;
-  const repo = githubRepo(projects.find((p) => p.id === card.project)?.repo ?? "");
-  return { issue: found, url: repo && issueUrl({ ...repo, issue: found }) };
-}
-
 export function titleOf(card: Placed): string {
   if (card.kind === "ready") return card.ready?.title ?? card.title;
   if (card.kind === "run") return card.title || (card.issue !== undefined ? `#${card.issue}` : "");
@@ -334,7 +324,7 @@ export function FlowCard({
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
   const [stopping, setStopping] = useState(false);
   const box = useRef<HTMLElement>(null);
-  const acts = useCardActs(card, () => setStopping(true));
+  const acts = useCardActs(card, projects, () => setStopping(true));
   const menu = card.kind !== "ready" && card.kind !== "alert" && acts.length > 0;
   const title = titleOf(card);
   const need = card.column === "need" ? needOf(card) : undefined;
