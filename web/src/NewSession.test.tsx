@@ -25,7 +25,7 @@ describe("NewSession", () => {
     fireEvent.click(await screen.findByRole("button", { name: "New session" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: /Claude · opus/ }));
-    fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("option", { name: "sonnet" }));
+    fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("button", { name: "sonnet" }));
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
 
@@ -47,15 +47,15 @@ describe("NewSession", () => {
     expect(calls).toEqual([{ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus", prompt: "Find why login redirects twice" } }]);
   });
 
-  it("keeps the dialog open with the daemon's words when the session is refused", async () => {
+  it("keeps the dialog open with the daemon's words, naming the workspace, when the session is refused", async () => {
     mockFetch(json(500, { error: "set FOUNDRY_GATEWAY_URL" }));
-    await renderApp(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />);
+    await renderApp(<NewSession workspace="w1" name="fix-login" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "New session" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
 
-    expect((await within(dialog).findByRole("alert")).textContent).toBe("Could not start a session in acme-web: set FOUNDRY_GATEWAY_URL.");
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("Could not start a session in fix-login: set FOUNDRY_GATEWAY_URL.");
     expect(screen.getByRole("dialog")).toBeDefined();
   });
 
@@ -343,9 +343,11 @@ async function picker(dialog: HTMLElement) {
 }
 
 async function accountMenu(dialog: HTMLElement) {
-  fireEvent.click(within(dialog).getByRole("button", { name: /^Account/ }));
+  fireEvent.pointerDown(within(dialog).getByRole("button", { name: /^Account/ }), { button: 0, ctrlKey: false });
   return within(await screen.findByTestId("account-menu"));
 }
+
+const models = (popover: ReturnType<typeof within>) => within(popover.getByRole("group", { name: "Models" })).getAllByRole("button");
 
 const start = (dialog: HTMLElement) => fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
 
@@ -358,6 +360,19 @@ describe("the header", () => {
     expect(within(dialog).getByLabelText("Prompt")).toBe(document.activeElement);
   });
 
+  it("lets the body shrink and scroll so the footer stays on a short screen", async () => {
+    const dialog = await openWith();
+    const body = within(dialog).getByLabelText("Prompt").closest(".overflow-y-auto")!;
+    expect(body.className.split(" ")).toContain("min-h-0");
+    expect(body.className.split(" ")).not.toContain("shrink-0");
+    expect(body.parentElement!.className.split(" ")).toContain("min-h-0");
+  });
+
+  it("names Ctrl or Cmd Enter as the Prompt's shortcut to start", async () => {
+    const dialog = await openWith();
+    expect(within(dialog).getByLabelText("Prompt").getAttribute("aria-keyshortcuts")).toMatch(/^(Control|Meta)\+Enter$/);
+  });
+
   it("drops the parts it was not given", async () => {
     await renderApp(<NewSession workspace="w1" project="acme-web" branch="" />);
     fireEvent.click(await screen.findByRole("button", { name: "New session" }));
@@ -366,15 +381,25 @@ describe("the header", () => {
 });
 
 describe("the model picker", () => {
-  it("reads Provider · model · effort from the shared defaults", async () => {
+  it("reads Provider · model · effort, on the shared default model, with auto for an effort not picked", async () => {
     const dialog = await openWith(fleet({ defaults: { provider: "claude", model: "sonnet", effort: "max" } }));
-    expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · max");
+    expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · auto");
+    const popover = await picker(dialog);
+    expect(popover.queryAllByRole("radio", { checked: true })).toEqual([]);
   });
 
-  it("reads Claude · opus · high with no settings at all", async () => {
+  it("reads Claude · opus · auto with no settings at all", async () => {
     await renderApp(<NewSession workspace="w1" project="acme-web" branch="main" />);
     fireEvent.click(await screen.findByRole("button", { name: "New session" }));
-    expect(triggerOf(await screen.findByRole("dialog")).textContent).toBe("Claude · opus · high");
+    expect(triggerOf(await screen.findByRole("dialog")).textContent).toBe("Claude · opus · auto");
+  });
+
+  it("shows the effort picked on the trigger and checks it", async () => {
+    const dialog = await openWith();
+    const popover = await picker(dialog);
+    fireEvent.click(popover.getByRole("radio", { name: "high" }));
+    expect(triggerOf(dialog).textContent).toBe("Claude · opus · high");
+    expect(popover.getByRole("radio", { name: "high" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("opens with only the Claude rail item, the catalogue, search, a custom row and the efforts", async () => {
@@ -382,18 +407,19 @@ describe("the model picker", () => {
     const popover = await picker(dialog);
     expect(popover.getAllByTestId("provider").map((p) => p.textContent)).toEqual(["Claude"]);
     expect(popover.getByRole("textbox", { name: "Search models" }).getAttribute("placeholder")).toBe("Search models");
-    expect(popover.getAllByRole("option").map((o) => o.textContent)).toEqual(["opus", "sonnet", "haiku"]);
-    expect(popover.getByRole("option", { name: "opus" }).getAttribute("aria-selected")).toBe("true");
+    expect(popover.queryAllByRole("option")).toEqual([]);
+    expect(popover.queryByRole("listbox")).toBeNull();
+    expect(models(popover).map((o) => o.textContent)).toEqual(["opus", "sonnet", "haiku"]);
+    expect(models(popover).map((o) => o.getAttribute("aria-pressed"))).toEqual(["true", "false", "false"]);
     expect(popover.getByRole("button", { name: "Custom model…" })).toBeDefined();
     expect(popover.getAllByRole("radio").map((r) => r.textContent)).toEqual(["low", "medium", "high", "xhigh", "max"]);
-    expect(popover.getByRole("radio", { name: "high" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("filters the catalogue by the search text", async () => {
     const dialog = await openWith();
     const popover = await picker(dialog);
     fireEvent.change(popover.getByRole("textbox", { name: "Search models" }), { target: { value: "SON" } });
-    expect(popover.getAllByRole("option").map((o) => o.textContent)).toEqual(["sonnet"]);
+    expect(models(popover).map((o) => o.textContent)).toEqual(["sonnet"]);
   });
 
   it("takes a custom model typed in the row on Enter", async () => {
@@ -404,19 +430,19 @@ describe("the model picker", () => {
     const input = popover.getByRole("textbox", { name: "Custom model" });
     fireEvent.change(input, { target: { value: "claude-opus-4-1" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(triggerOf(dialog).textContent).toBe("Claude · claude-opus-4-1 · high");
+    expect(triggerOf(dialog).textContent).toBe("Claude · claude-opus-4-1 · auto");
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(calls[0].body).toEqual({ model: "claude-opus-4-1", effort: "high" });
+    expect(calls[0].body).toEqual({ model: "claude-opus-4-1" });
   });
 
   it("sends the model and effort picked", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith();
     const popover = await picker(dialog);
-    fireEvent.click(popover.getByRole("option", { name: "haiku" }));
+    fireEvent.click(popover.getByRole("button", { name: "haiku" }));
     fireEvent.click(popover.getByRole("radio", { name: "xhigh" }));
     expect(triggerOf(dialog).textContent).toBe("Claude · haiku · xhigh");
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
@@ -435,12 +461,13 @@ describe("the model picker", () => {
     expect(Object.keys(calls[0].body as object)).toEqual(["model"]);
   });
 
-  it("sends the stored default effort with the model", async () => {
+  it("sends the stored default model and no effort when none was picked, so an older machine still starts it", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith(fleet({ defaults: { provider: "claude", model: "sonnet", effort: "low" } }));
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(calls[0].body).toEqual({ model: "sonnet", effort: "low" });
+    expect(calls[0].body).toEqual({ model: "sonnet" });
+    expect(Object.keys(calls[0].body as object)).toEqual(["model"]);
   });
 });
 
@@ -462,10 +489,11 @@ describe("the account line", () => {
     const dialog = await openWith();
     const menu = await accountMenu(dialog);
     expect(menu.getByText("Signed in on foundry-w4")).toBeDefined();
-    const rows = menu.getAllByRole("option");
+    expect(screen.getByRole("menu")).toBeDefined();
+    const rows = menu.getAllByRole("menuitemradio");
     expect(rows.map((r) => r.textContent)).toEqual(["alex@acme.devReady", "alex.personal@gmail.comAt limit"]);
-    expect(rows[0].getAttribute("aria-selected")).toBe("true");
-    expect(rows[1].getAttribute("aria-selected")).toBe("false");
+    expect(rows[0].getAttribute("aria-checked")).toBe("true");
+    expect(rows[1].getAttribute("aria-checked")).toBe("false");
     expect(menu.queryByText("old@example.com")).toBeNull();
     expect(menu.queryByText("ci@acme.dev")).toBeNull();
   });
@@ -474,12 +502,12 @@ describe("the account line", () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith();
     const menu = await accountMenu(dialog);
-    fireEvent.click(menu.getByRole("option", { name: /alex\.personal@gmail\.com/ }));
+    fireEvent.click(menu.getByRole("menuitemradio", { name: /alex\.personal@gmail\.com/ }));
     await waitFor(() => expect(screen.queryByTestId("account-menu")).toBeNull());
     expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex.personal@gmail.com");
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(calls[0].body).toEqual({ model: "opus", effort: "high", account: "acme/alex.personal@gmail.com" });
+    expect(calls[0].body).toEqual({ model: "opus", account: "acme/alex.personal@gmail.com" });
   });
 
   it("does not send the automatic account", async () => {
@@ -495,6 +523,18 @@ describe("the account line", () => {
     const dialog = await openWith(fleet({ defaults, gateway: url }));
     expect(within(dialog).queryByRole("button", { name: /^Account/ })).toBeNull();
     expect(within(dialog).getByText("Account").parentElement?.textContent).toBe("AccountGateway");
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).not.toHaveProperty("account");
+  });
+
+  it("reads None signed in on the machine, as plain text, and sends no account when no enabled identity is signed in there", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const state = fleet({ defaults });
+    state.accounts = state.accounts.filter((r) => r.owner !== "m1" || r.identity === "acme/old@example.com");
+    const dialog = await openWith(state);
+    expect(within(dialog).queryByRole("button", { name: /^Account/ })).toBeNull();
+    expect(within(dialog).getByText("Account").parentElement?.textContent).toBe("AccountNone signed in on foundry-w4");
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls[0].body).not.toHaveProperty("account");

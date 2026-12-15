@@ -2459,6 +2459,20 @@ describe("App", () => {
       expect(within(dialog).getByText("Workspace").parentElement!.textContent).toBe("Workspacedemo · fix-login · studio");
     });
 
+    it("keeps New session open, named for its workspace, when the workspace drops out of the fleet", async () => {
+      mockActions();
+      await open("/terminals/t1", { ...live, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }] }) });
+      fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
+      await screen.findByRole("dialog", { name: "New session" });
+
+      const events = sockets("/api/events").at(-1)!;
+      act(() => events.deliver(JSON.stringify({ ...live, records: [sample(ME, 1)] })));
+
+      const dialog = await screen.findByRole("dialog", { name: "New session" });
+      expect(within(dialog).getByText("Workspace").parentElement!.textContent).toBe("Workspacefix login");
+    });
+
     it("starts a fresh New task draft on the stored default model", async () => {
       mockActions();
       await open("/", { ...live, settings: stored });
@@ -2467,13 +2481,13 @@ describe("App", () => {
       expect((within(dialog).getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
     });
 
-    it("shows the stored default on New session's trigger", async () => {
+    it("shows the stored default model on New session's trigger, with auto for the effort until one is picked", async () => {
       mockActions();
       await open("/terminals/t1", { ...live, settings: stored });
       fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
       fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
       const dialog = await screen.findByRole("dialog", { name: "New session" });
-      expect(within(dialog).getByText("Claude · sonnet · high")).toBeDefined();
+      expect(within(dialog).getByText("Claude · sonnet · auto")).toBeDefined();
     });
   });
 });
