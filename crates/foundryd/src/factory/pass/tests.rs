@@ -16730,6 +16730,7 @@ mod pass_routing_recovery {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
         rig.fleet_settings(|f| f.max_runs = 1);
         let holder = rig.run_in(6, 1, State::Building);
         rig.hub.issue(6, &["factory:building"]);
@@ -17025,6 +17026,7 @@ mod pass_routing_recovery {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
         let run = rig.run_in(3, 1, State::Building);
         rig.worker.inner.on_host_place(&run, place_on_host(true));
         rig.book.seed(

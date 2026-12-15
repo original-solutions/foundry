@@ -1215,18 +1215,26 @@ fn one_pass<H: Host>(
     let guard = lease.guard();
     let fleet_worker = shared.host.worker();
     let mut project = run_project(&*shared.host, watched);
-    // A project on Vims reads its host runs from the store first, the lock let go before Vims is
-    // called: the store's lock is the whole daemon's. It then reads Vims once, and its worker
-    // calls it.
-    let read = {
-        let store = lock(&shared.store);
-        store.host_runs(&watched.repo).and_then(|runs| {
-            let ended = store.runs_with_event(&watched.repo, ledger::events::names::FINISHED)?;
-            Ok((runs, ended))
-        })
+    // A pass reads which unfinished runs were claimed at a host and the project's host runs from
+    // the store first, the lock let go before Vims is called: the store's lock is the whole
+    // daemon's. A project with a run on a host then reads Vims once, and its worker calls it.
+    let claimed = match pass::run_hosts(ledger, &watched.repo) {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            return Err((
+                poll,
+                format!("the hosts the runs were claimed at could not be read: {error}"),
+            ));
+        }
     };
-    let (runs, ended) = match read {
-        Ok(read) => read,
+    let needs_runs = watched.host.is_some() || claimed.values().any(Option::is_some);
+    let read = lock(&shared.store).host_runs(&watched.repo);
+    let runs = match read {
+        Ok(runs) => runs,
+        Err(error) if !needs_runs => {
+            tracing::warn!(project = %watched.project, "factory: the host runs could not be read, and no run of the project is on a host: {error}");
+            Vec::new()
+        }
         Err(error) => {
             return Err((
                 poll,
@@ -1234,10 +1242,16 @@ fn one_pass<H: Host>(
             ));
         }
     };
-    project.finishing = runs
+    project.finishing = claimed
         .iter()
-        .filter(|run| !ended.contains(&run.run))
-        .map(|run| (run.run.clone(), run.body.kind()))
+        .filter_map(|(run, host)| {
+            let kind = host.or_else(|| {
+                runs.iter()
+                    .find(|host_run| &host_run.run == run)
+                    .map(|host_run| host_run.body.kind())
+            })?;
+            Some((run.clone(), kind))
+        })
         .collect();
     let left = runs.iter().any(|run| match &run.body {
         HostRunBody::Vims(vims) => !vims.workspaces.is_empty(),
@@ -5571,7 +5585,7 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_fleet_project_whose_vims_switch_is_off_reads_vims_while_a_vims_run_has_not_ended()
          {
-            assert!(vims_read(vec![host_run(Vec::new())]).await);
+            assert!(vims_read(vec![host_run(Vec::new()), stepped()]).await);
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5588,6 +5602,18 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_fleet_project_whose_vims_runs_ended_with_no_workspace_builds_no_vims_worker() {
             assert!(!vims_read(vec![host_run(Vec::new()), finished()]).await);
+        }
+
+        fn stepped() -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: run(),
+                generation: 1,
+                ts: "2026-12-16T00:00:00Z".into(),
+                ms: 0,
+                event: crate::factory::ledger::events::names::STEP_CHANGED.into(),
+                data: json!({ "step": "build-session-launched" }),
+                cause: None,
+            })
         }
 
         fn claimed_at_vims() -> FactoryBody {
