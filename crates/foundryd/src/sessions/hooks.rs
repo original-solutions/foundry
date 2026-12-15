@@ -59,10 +59,12 @@ pub(super) async fn hook(
     };
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
-    let api_error = api_error_of(hook, &payload);
+    let Ending {
+        api_error,
+        turn: ended,
+    } = ending_of(hook, &payload);
     let at_rest = at_rest_after(hook, &payload);
     let prompted = prompted_of(hook, &payload);
-    let ended = turn_end(&payload);
     let said = Said {
         text,
         api_error,
@@ -131,12 +133,22 @@ fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
     })
 }
 
-fn api_error_of(hook: Hook, payload: &serde_json::Value) -> Option<String> {
-    if hook != Hook::StopFailure {
-        return None;
-    }
-    let error = payload.get("error").and_then(|error| error.as_str());
-    Some(error.unwrap_or("unknown").to_owned())
+#[derive(Debug, PartialEq, Eq)]
+struct Ending {
+    api_error: Option<String>,
+    turn: Option<TurnEnd>,
+}
+
+fn ending_of(hook: Hook, payload: &serde_json::Value) -> Ending {
+    let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
+    let error = text("error");
+    let turn = match text("hook_event_name").map(Hook::from_name) {
+        Some(Hook::StopFailure) if error == Some(RATE_LIMIT) => Some(TurnEnd::RateLimited),
+        Some(Hook::Stop) => Some(TurnEnd::Completed),
+        _ => None,
+    };
+    let api_error = (hook == Hook::StopFailure).then(|| error.unwrap_or("unknown").to_owned());
+    Ending { api_error, turn }
 }
 
 /// What a `PermissionRequest` asks about, one fact a line: `Tool:` and the tool's name, then
@@ -254,15 +266,6 @@ fn limit_by(session: SessionId, name: Option<&str>) -> AtLimit {
         str::to_owned,
     );
     AtLimit { session, name }
-}
-
-fn turn_end(payload: &serde_json::Value) -> Option<TurnEnd> {
-    let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
-    match Hook::from_name(text("hook_event_name")?) {
-        Hook::StopFailure if text("error") == Some(RATE_LIMIT) => Some(TurnEnd::RateLimited),
-        Hook::Stop => Some(TurnEnd::Completed),
-        _ => None,
-    }
 }
 
 async fn mark_account(inner: &Inner, live: &Live, end: TurnEnd, give_up_at: Instant) -> StatusCode {
