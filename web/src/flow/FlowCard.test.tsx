@@ -397,11 +397,11 @@ describe("copy link buttons", () => {
     const head = within(card).getByRole("link", { name: "#42" }).closest("[class~='group/head']")!;
     const classes = head.className.split(" ");
     expect(classes).toContain("pointer-coarse:flex-wrap");
-    expect(classes).toContain("pointer-coarse:gap-y-6");
+    expect(classes).toContain("pointer-coarse:gap-y-7");
     expect(classes).not.toContain("flex-wrap");
   });
 
-  it("keeps each link and its copy button together when the head row wraps", () => {
+  it("keeps each link and its copy button together when the head row wraps, putting the button under its link only when the pair alone is wider than the head", () => {
     for (const peek of [false, true]) {
       const { container, unmount } = render(<Head card={withPr()} projects={projects} peek={peek} />);
       const head = container.querySelector("[class~='group/head']")!;
@@ -412,7 +412,7 @@ describe("copy link buttons", () => {
         expect(pair.parentElement).toBe(head);
         expect(pair.children).toHaveLength(2);
         expect(link.nextElementSibling).toBe(within(head as HTMLElement).getByRole("button", { name: button }));
-        expect(pair.className.split(" ")).toEqual(expect.arrayContaining(["inline-flex", "items-center", peek ? "gap-2" : "gap-1.5"]));
+        expect(pair.className.split(" ")).toEqual(expect.arrayContaining(["inline-flex", "items-center", peek ? "gap-2" : "gap-1.5", "pointer-coarse:flex-wrap", "pointer-coarse:gap-y-7"]));
       }
       unmount();
     }
