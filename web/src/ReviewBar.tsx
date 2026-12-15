@@ -1,5 +1,5 @@
 import { useBlocker } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { plural } from "./labels";
 import { button, primaryButton } from "./Modal";
 import type { Change, Refusal } from "./reviewDiff";
@@ -105,7 +105,25 @@ export function ReviewBar({
   }
   const staleNow = stale.join(",");
   if (staleNow === "" && looked !== "") setLooked("");
-  if (changes.length === 0) return null;
+  const [ended, setEnded] = useState("");
+  const rest = useRef<HTMLParagraphElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const empty = changes.length === 0;
+  if (!empty && !saving && ended !== "") setEnded("");
+  const tried = useRef(false);
+  useEffect(() => {
+    if (saving) tried.current = true;
+    if (saving || document.activeElement !== document.body) return;
+    if (empty) rest.current?.focus();
+    else if (tried.current) saveButton.current?.focus();
+    tried.current = false;
+  }, [empty, saving, ended]);
+  if (empty)
+    return ended === "" ? null : (
+      <p ref={rest} tabIndex={-1} role="status" className="sr-only">
+        {ended}
+      </p>
+    );
 
   const needsLook = stale.length > 0 && looked !== staleNow;
   const named = new Set(changes.map((c) => c.key));
@@ -119,6 +137,7 @@ export function ReviewBar({
       return;
     }
     setSaving(true);
+    setEnded("Changes saved.");
     try {
       setRefusals(await onSave());
     } finally {
@@ -137,7 +156,7 @@ export function ReviewBar({
               <li key={c.key} aria-label={c.label} className="inline">
                 <span className="text-neutral-600">{" · "}</span>
                 <span className={stale.includes(c.key) ? "text-amber-200" : ""}>
-                  {c.label} {c.before} → {c.after}
+                  {c.label} {c.before || "empty"} → {c.after || "empty"}
                 </span>
                 {stale.includes(c.key) && <span className="ml-1.5 text-amber-300"> (changed elsewhere since you edited it)</span>}
                 {refused.map((r) => (
@@ -156,10 +175,18 @@ export function ReviewBar({
             {r.message}
           </p>
         ))}
-        <button type="button" onClick={onDiscard} disabled={saving} className={button}>
+        <button
+          type="button"
+          onClick={() => {
+            setEnded("Changes discarded.");
+            onDiscard();
+          }}
+          disabled={saving}
+          className={button}
+        >
           Discard
         </button>
-        <button type="button" onClick={() => void save()} disabled={saving} className={primaryButton}>
+        <button ref={saveButton} type="button" onClick={() => void save()} disabled={saving} className={primaryButton}>
           {needsLook ? "Look again" : label}
         </button>
       </div>

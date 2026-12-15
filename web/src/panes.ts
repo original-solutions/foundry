@@ -2,6 +2,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { rows, settledSessions, type Located, type MachineView } from "./fleet";
 import type { AnyRecord } from "./generated/wire";
+import { lostFocus } from "./Modal";
 import { beside, follow, type Split } from "./split";
 import { touched, withoutTab } from "./tabs";
 
@@ -25,11 +26,12 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
   const [attached, setAttached] = useState<string[]>([]);
   const [seen, setSeen] = useState<Record<string, string>>({});
   const [opened, setOpened] = useState<string>();
+  let keep = attached;
   if (terminalId !== opened) {
     setOpened(terminalId);
     const next = follow(split, opened, terminalId);
     setSplit(next);
-    if (terminalId) setAttached(touched(attached, terminalId, next ? [next.left, next.right] : []));
+    if (terminalId) keep = touched(attached, terminalId, next ? [next.left, next.right] : []);
   }
   if (terminalId && located && seen[terminalId] !== located.label) setSeen({ ...seen, [terminalId]: located.label });
   const tabs = located ? rows(located.workspace) : [];
@@ -43,9 +45,16 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
     if (!left) return;
     const from = router.buildLocation({ to: "/terminals/$terminalId", params: { terminalId: left.from } }).pathname;
     if (router.history.location.pathname !== from) return;
-    void navigate(left.to ? { to: "/terminals/$terminalId", params: { terminalId: left.to } } : { to: "/" });
+    if (left.to) {
+      void navigate({ to: "/terminals/$terminalId", params: { terminalId: left.to } });
+      return;
+    }
+    void navigate({ to: "/" }).then(() => {
+      if (lostFocus()) focusBoard?.();
+    });
   }, [left, navigate, router]);
-  if (attached.some((id) => id !== terminalId && gone.has(id))) setAttached(attached.filter((id) => id === terminalId || !gone.has(id)));
+  if (keep.some((id) => id !== terminalId && gone.has(id))) keep = keep.filter((id) => id === terminalId || !gone.has(id));
+  if (keep !== attached) setAttached(keep);
   if (split && (gone.has(split.left) || gone.has(split.right))) setSplit(undefined);
   const pair = split && terminalId && (split.left === terminalId || split.right === terminalId) ? split : undefined;
 
@@ -77,4 +86,30 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
   const land = (session: string) => setLanding(session);
 
   return { attached, split, pair, changed, closePane, openBeside, closeSplit, land };
+}
+
+let focusBoard: (() => void) | undefined;
+
+export function holdBoardFocus(focus: () => void) {
+  focusBoard = focus;
+}
+
+export function releaseBoardFocus(focus: () => void) {
+  if (focusBoard === focus) focusBoard = undefined;
+}
+
+let focusOpen: (() => void) | undefined;
+
+export function holdTerminalFocus(focus: () => void) {
+  focusOpen = focus;
+}
+
+export function releaseTerminalFocus(focus: () => void) {
+  if (focusOpen === focus) focusOpen = undefined;
+}
+
+export function refocusTerminal() {
+  setTimeout(() => {
+    if (lostFocus()) focusOpen?.();
+  });
 }

@@ -273,7 +273,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - The peek of a `run` card in the `merge` column that draws `Merge` on its card shows `Merge` and `Open PR`, from the card's own `MergeActions`, with the same `Merge PR #<n>?` confirm, the same disabled and `Merged` states and the same error line.
    - A held-up run with no workspace on the fleet still reads `No workspace on this fleet` under `Workspace`, below its reason.
    - The peek of a card in any other column shows neither.
-4. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger. Every row's name is `flow-text`, a shell's included, as the export's peek draws it, and a row has no state dot. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
+4. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}` (`1 session` for one), where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger. Every row's name is `flow-text`, a shell's included, as the export's peek draws it, and a row has no state dot. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
    - The most urgent row starts expanded, showing today's peek terminal for it and an `Attach` button that opens it. In the peek only, the terminal:
      - uses the bundled JetBrains Mono at 11 px on `flow-term`, with 10 px × 12 px padding;
      - takes its box size from the export's `Live Tail`, with as many rows as the session's visible lines, capped at 12;
@@ -283,7 +283,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
      Terminals everywhere else keep today's font and size. While its run gates, it also shows `read-only while the gate runs`.
    - Clicking another row expands that row instead.
    - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows. A workspace with no terminal shows `No terminals in this workspace` and no rows.
-5. **Changes**. `+{added} −{removed} · {files} files`, from today's changes read.
+5. **Changes**. `+{added} −{removed} · {files} files` (`1 file` for one), from today's changes read.
 6. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
 
 ## Filter

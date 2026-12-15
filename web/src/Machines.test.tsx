@@ -45,6 +45,21 @@ const card = (name: string) => screen.getByRole("article", { name });
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("Machines when its reads fail", () => {
+  it("says it could not read which machine this is and which have room, instead of dropping This machine, the room and New task here without a word", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await renderApp(<Machines machines={live(records, twoMachines, {}, [ME])} history={{}} connected onCreate={() => {}} />);
+    await waitFor(() => expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual([expect.stringMatching(/^Could not read which machine this is: Can't reach the daemon/), expect.stringMatching(/^Could not read which machines have room: Can't reach the daemon/)]));
+  });
+
+  it("says nothing of this machine when it knows which it is", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await renderApp(<Machines machines={live(records, twoMachines, {}, [ME])} history={{}} here={ME} connected />);
+    await waitFor(() => expect(screen.getByText(/^Could not read which machines have room: /)).toBeDefined());
+    expect(screen.queryByText(/which machine this is/)).toBeNull();
+  });
+});
+
 describe("Machines", () => {
   it("shows every machine as a card, this one marked, with its live numbers and when it was last heard", async () => {
     await show();
@@ -55,6 +70,7 @@ describe("Machines", () => {
     expect(within(studio).getByText(/heard 4 s ago/)).toBeDefined();
     expect(within(studio).getByText("0.50").getAttribute("class")).toContain("text-neutral-");
     expect(within(studio).getByRole("meter", { name: "Load per core" }).getAttribute("aria-valuenow")).toBe("0.5");
+    expect(within(studio).getByRole("meter", { name: "Load per core" }).getAttribute("aria-valuetext")).toBe("0.50 load per core");
     expect(within(studio).getByText("16.3 GB")).toBeDefined();
     expect(within(studio).getByText("26.8 GB")).toBeDefined();
     expect(within(card("laptop")).queryByText("This machine")).toBeNull();

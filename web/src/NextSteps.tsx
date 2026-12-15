@@ -41,8 +41,9 @@ export function NextSteps({ workspace, name, send, look }: { workspace: string; 
 
 export function StepChips({ steps, name, send, look }: { steps: NextStep[]; name: string; send: (prompt: string) => Promise<void> | void; look: keyof typeof looks }) {
   const offered = steps.map((s) => `${s.label}\n${s.prompt}`).join("\0");
-  const [press, setPress] = useState<{ label: string; offered: string } | null>(null);
+  const [press, setPress] = useState<{ label: string; offered: string; reached?: true } | null>(null);
   const sent = press !== null && press.offered === offered ? press.label : null;
+  const reached = sent !== null && press?.reached === true;
   const [failed, setFailed] = useState(false);
   if (steps.length === 0) return null;
   const pick = async (step: NextStep) => {
@@ -50,6 +51,7 @@ export function StepChips({ steps, name, send, look }: { steps: NextStep[]; name
     setFailed(false);
     try {
       await send(step.prompt);
+      setPress((now) => (now?.label === step.label && now.offered === offered ? { ...now, reached: true } : now));
     } catch {
       setPress(null);
       setFailed(true);
@@ -81,6 +83,11 @@ export function StepChips({ steps, name, send, look }: { steps: NextStep[]; name
           {step.label}
         </button>
       ))}
+      {reached && (
+        <span role="status" title={`${sent} went to ${name}`} className="shrink-0 text-xs text-emerald-400">
+          Sent
+        </span>
+      )}
       {failed && (
         <span role="alert" title={`Could not reach ${name}`} className="shrink-0 text-xs text-amber-400">
           Not sent

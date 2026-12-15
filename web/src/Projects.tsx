@@ -39,6 +39,11 @@ export function Projects({
         event.preventDefault();
         name.current.focus();
       }}
+      onEscapeKeyDown={(event) => {
+        if (removal.confirming === null || removal.remove.isPending) return;
+        event.preventDefault();
+        removal.setConfirming(null);
+      }}
       title="Projects"
       description="A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it."
     >
@@ -50,7 +55,9 @@ export function Projects({
             <li key={p.id} aria-label={p.name} className="px-3 py-2">
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-neutral-100">{p.name}</p>
+                  <p className="truncate font-medium text-neutral-100" title={p.name}>
+                    {p.name}
+                  </p>
                   <p className="truncate font-mono text-xs text-neutral-500" title={p.repo}>
                     {p.repo}
                   </p>
