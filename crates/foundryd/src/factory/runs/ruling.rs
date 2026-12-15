@@ -641,7 +641,10 @@ impl Arbiter<'_, '_> {
                 rulings.push(ruling);
             }
         }
-        if rulings.is_empty() || comment.is_none() {
+        let unsure = rulings
+            .iter()
+            .any(|ruling| ruling.verdict == Verdict::Unsure);
+        if rulings.is_empty() || (comment.is_none() && !unsure) {
             return self.could_not_rule(&Failure::WorkerLost, None);
         }
         self.save(log, ask, comment, rulings)
