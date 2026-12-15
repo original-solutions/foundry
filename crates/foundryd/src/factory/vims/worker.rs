@@ -1315,7 +1315,7 @@ impl Unfinished {
 fn source_of(vims: &dyn Vims, workspace: &str) -> Result<String, Unfinished> {
     let reading = "reading the workspace a create made";
     let shown = vims.show(workspace).map_err(|e| match &e {
-        VimsError::Refused { refusal, .. } if refusal.code == "NOT_FOUND" => {
+        VimsError::Refused { refusal, .. } if refusal.is_not_found() => {
             Unfinished::Gone(format!("{GONE}: {}", said(&e)))
         }
         _ => Unfinished::Own(WorkerError::Unreachable(format!("{reading}: {}", said(&e)))),
@@ -2796,7 +2796,7 @@ impl<'a> VimsWorker<'a> {
                 }
                 Some(operation) => match vims.operation(&operation) {
                     Ok(shown) => self.grant_read(workspace, entry.role, step, &key, &shown),
-                    Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                    Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => {
                         self.cannot(
                             workspace,
                             entry.role,
@@ -3124,7 +3124,7 @@ impl<'a> VimsWorker<'a> {
         }
         let shown = match vims.operation(&operation) {
             Ok(shown) => shown,
-            Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+            Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => {
                 self.state.set_setup(
                     workspace,
                     SetupState::Unknown {

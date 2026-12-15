@@ -1,18 +1,32 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { startShell, type Project } from "./api";
+import { searchIssues, startShell, type FoundState, type Project } from "./api";
 import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, newWorkspace, numberQuery, search, type Command, type Destination } from "./jump";
+import { destinations, foundRows, newWorkspace, numberQuery, search, type Command, type Destination } from "./jump";
 import { Peek, useWide } from "./Peek";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
+const SEARCH_AT_MOST = 200;
+
+const STATES: [FoundState | "any", string][] = [
+  ["any", "Any"],
+  ["open", "Open"],
+  ["closed", "Closed"],
+  ["merged", "Merged"],
+];
+
 export const jumpKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
+
+interface Highlight {
+  index: number;
+  key?: string;
+}
 
 interface Props {
   machines: MachineView[];
@@ -103,8 +117,10 @@ function Panel({
 }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
-  const [acting, setActing] = useState<{ terminal: string; query: string; active: number }>();
+  const [active, setActive] = useState<Highlight>({ index: 0 });
+  const [acting, setActing] = useState<{ terminal: string; query: string; active: Highlight }>();
+  const [project, setProject] = useState("");
+  const [state, setState] = useState<FoundState | "any">("any");
   const terminals = useTerminalActions();
   const actable = !!terminals && !besideOnly;
   const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
@@ -115,18 +131,50 @@ function Panel({
       ),
     [machines, commands, board, headings, projects, besideOnly, current],
   );
-  const found = useMemo(() => search(all, query), [all, query]);
+  const q = query.trim();
+  const wanted = !besideOnly && !acting && (numberQuery(q) !== undefined || q.length >= 2) && [...q].length <= SEARCH_AT_MOST;
+  const key = wanted ? JSON.stringify([q, project, state]) : "";
+  const [settled, setSettled] = useState("");
+  useEffect(() => {
+    const wait = setTimeout(() => setSettled(key), 300);
+    return () => clearTimeout(wait);
+  }, [key]);
+  const ready = wanted && settled === key;
+  const github = useQuery({
+    queryKey: ["issue-search", q, project, state],
+    queryFn: () => searchIssues({ q, ...(project && { project }), ...(state !== "any" && { state }) }),
+    enabled: ready,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const answer = ready ? github.data : undefined;
+  const searching = wanted && (!ready || github.isLoading);
+  const failed = ready && github.isError;
+  const onGithub = useMemo(() => foundRows(answer?.items ?? [], projects), [answer, projects]);
+  const found = useMemo(
+    () => search(all, query, { found: onGithub, project: project || undefined, state: state === "any" ? undefined : state }),
+    [all, query, onGithub, project, state],
+  );
+  const skipped = projects.flatMap((p) => {
+    const reason = answer?.skipped.find((s) => s.project === p.id)?.reason;
+    return reason === undefined ? [] : [{ name: p.name, reason }];
+  });
   const views = commands.filter((c) => c.group === "Go to");
-  const strip = views.length > 0 && query.trim() === "" && !acting;
+  const strip = views.length > 0 && q === "" && !acting;
   const missing = found.length === 0 && !besideOnly ? numberQuery(query) : undefined;
   const shown = useMemo(
     () => (besideOnly ? found : [...(strip ? found.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : found), ...(missing === undefined ? newWorkspace(query) : [])]),
     [found, query, besideOnly, strip, missing],
   );
-  const sorted = shown.some((d) => d.kind === "command" || d.kind === "card");
+  const sorted = shown.some((d) => d.kind === "command" || d.kind === "card" || d.kind === "found");
   const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
-  const count = acts ? acts.length : shown.length;
-  const at = Math.min(active, Math.max(count - 1, 0));
+  const filters = q !== "" && !besideOnly && !acts;
+  const filtered = projects.find((p) => p.id === project)?.name;
+  const rowKeys = acts ? acts.map((a) => a.key) : shown.map((d) => d.key);
+  const count = rowKeys.length;
+  const held = active.key === undefined ? -1 : rowKeys.indexOf(active.key);
+  const at = held >= 0 ? held : Math.min(active.index, Math.max(count - 1, 0));
+  if (rowKeys[at] !== active.key || at !== active.index) setActive({ index: at, key: rowKeys[at] });
   const list = useRef<HTMLUListElement>(null);
   const shell = useMutation({ mutationFn: startShell });
   const many = machines.length > 1;
@@ -136,9 +184,9 @@ function Panel({
   }, [at, shown, acting]);
 
   const act = (terminal: string, from: number) => {
-    setActing({ terminal, query, active: from });
+    setActing({ terminal, query, active: { index: from, key: shown[from]?.key } });
     setQuery("");
-    setActive(0);
+    setActive({ index: 0 });
   };
   const leave = () => {
     if (!acting) return false;
@@ -180,6 +228,11 @@ function Panel({
       else if (d.card.issueUrl) window.open(d.card.issueUrl, "_blank", "noopener,noreferrer");
       return;
     }
+    if (d.kind === "found") {
+      close();
+      window.open(d.item.url, "_blank", "noopener,noreferrer");
+      return;
+    }
     shell.mutate(d.workspace, { onSuccess: show });
   };
   const run = (a: Act | undefined) => {
@@ -192,7 +245,10 @@ function Panel({
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (move) {
       event.preventDefault();
-      if (count) setActive((at + move + count) % count);
+      if (count) {
+        const next = (at + move + count) % count;
+        setActive({ index: next, key: rowKeys[next] });
+      }
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (acts) run(acts[at]);
@@ -243,7 +299,7 @@ function Panel({
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
-            setActive(0);
+            setActive({ index: 0 });
           }}
           onKeyDown={keys}
           placeholder={target ? "Do what…" : placeholder}
@@ -251,6 +307,43 @@ function Panel({
         />
         <kbd className="hidden rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-400 sm:block">Esc</kbd>
       </div>
+      {filters && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2 text-xs">
+          <select
+            aria-label="Project"
+            value={project}
+            onChange={(event) => {
+              setProject(event.target.value);
+              setActive({ index: 0 });
+            }}
+            className="min-w-0 max-w-48 truncate rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-neutral-200 outline-none focus-visible:border-neutral-500"
+          >
+            <option value="">All projects</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <div role="group" aria-label="State" className="flex gap-1">
+            {STATES.map(([value, name]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={state === value}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setState(value);
+                  setActive({ index: 0 });
+                }}
+                className={`rounded-md px-2 py-1 ${state === value ? "bg-neutral-800 text-neutral-50" : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-100"}`}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {strip && (
@@ -286,7 +379,7 @@ function Panel({
                   id={optionId(a.key)}
                   role="option"
                   aria-selected={i === at}
-                  onMouseMove={() => i !== at && setActive(i)}
+                  onMouseMove={() => i !== at && setActive({ index: i, key: a.key })}
                   onClick={() => run(a)}
                   className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i > 0 && a.group !== acts[i - 1].group ? "mt-1.5" : ""} ${
                     a.danger ? (i === at ? "bg-red-400/10 text-red-300" : "text-red-400") : i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"
@@ -312,7 +405,7 @@ function Panel({
                     id={optionId(d.key)}
                     role="option"
                     aria-selected={i === at}
-                    onMouseMove={() => i !== at && setActive(i)}
+                    onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
                     onClick={(event) => go(d, event.shiftKey)}
                     className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
                   >
@@ -322,7 +415,7 @@ function Panel({
                       </span>
                     ) : d.kind === "command" ? (
                       <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>
-                    ) : d.kind === "card" ? (
+                    ) : d.kind === "card" || d.kind === "found" ? (
                       <HashIcon className="size-4 shrink-0 text-neutral-500" />
                     ) : d.kind === "settled" ? (
                       <ClockIcon className="size-4 shrink-0 text-neutral-500" />
@@ -333,7 +426,7 @@ function Panel({
                       <span className="block truncate">{d.title}</span>
                       {d.kind === "terminal" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                       {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
-                      {d.kind === "card" && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
+                      {(d.kind === "card" || d.kind === "found") && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                     </span>
                     {d.kind === "terminal" && (
                       <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />
@@ -367,10 +460,33 @@ function Panel({
             </ul>
           )}
           {acts && acts.length === 0 && <p className="px-4 pb-4 pt-1 text-neutral-500">No action matches “{query.trim()}”. ⌫ goes back.</p>}
-          {!acts && found.length === 0 && missing !== undefined && <p className="px-4 pb-4 pt-1 text-neutral-500">No issue or pull request #{missing} is on the Flow board.</p>}
-          {!acts && found.length === 0 && missing === undefined && <p className="px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{query.trim()}”. ↵ makes it a task for Claude.</p>}
+          {!acts &&
+            missing !== undefined &&
+            (searching ? (
+              <p role="status" className="px-4 pb-4 pt-1 text-neutral-500">{`Searching GitHub for #${missing}…`}</p>
+            ) : failed || !wanted ? (
+              <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} is on the Flow board.`}</p>
+            ) : (
+              <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} in ${filtered ?? "any project"}.`}</p>
+            ))}
+          {!acts && found.length === 0 && missing === undefined && !searching && <p className="px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{q}”. ↵ makes it a task for Claude.</p>}
+          {!acts && searching && missing === undefined && (
+            <p role="status" className="px-4 pb-3 pt-1 text-xs text-neutral-500">
+              Searching GitHub…
+            </p>
+          )}
+          {!acts && failed && (
+            <p role="alert" className="px-4 pb-3 pt-1 text-xs text-red-400">
+              {couldNot("search GitHub", github.error)}
+            </p>
+          )}
+          {!acts && skipped.length > 0 && (
+            <p title={skipped.map((s) => `${s.name}: ${s.reason}`).join("\n")} className="px-4 pb-3 pt-1 text-xs text-neutral-500">
+              {`Not searched: ${skipped.map((s) => s.name).join(", ")}.`}
+            </p>
+          )}
         </div>
-        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "settled" ? undefined : shown[at]} machines={machines} />}
+        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "settled" || shown[at]?.kind === "found" ? undefined : shown[at]} machines={machines} />}
       </div>
       {shell.isPending && <p className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">Starting a shell…</p>}
       {shell.isError && (
@@ -406,6 +522,7 @@ function section(d: Destination | undefined): string | undefined {
   if (d.kind === "settled") return "Ended sessions";
   if (d.kind === "shell") return "New shell";
   if (d.kind === "card") return "Issues and pull requests";
+  if (d.kind === "found") return "On GitHub";
   return undefined;
 }
 

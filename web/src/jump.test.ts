@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
-import { destinations, newWorkspace, search, type Command, type Destination } from "./jump";
-import type { AnyRecord } from "./api";
+import { destinations, foundRows, newWorkspace, search, type Command, type Destination } from "./jump";
+import type { AnyRecord, FoundIssue } from "./api";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
 const machines = () =>
@@ -225,5 +225,85 @@ describe("settled sessions in the palette", () => {
   it("drops an entry once its 7 days have passed", () => {
     const later = NOW + 5 * DAY + 1;
     expect(destinations(view(undefined, later), [], undefined, later).filter((d) => d.kind === "settled").map((d) => d.key)).toEqual(["settled:s6", "settled:s7"]);
+  });
+});
+
+describe("GitHub rows", () => {
+  const headings: Record<Column, string> = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
+  const projects = [
+    { id: "p1", name: "demo", repo: "https://github.com/o/r" },
+    { id: "p2", name: "other", repo: "https://github.com/o/s" },
+  ];
+  const card = (extra: Partial<FlowCard>): FlowCard => ({ key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "fac jump", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, issue: 1285, prUrl: "https://github.com/o/r/pull/1300", ...extra });
+  const flow = (...cards: FlowCard[]) => ({ cards, projects, headings });
+  const item = (extra: Partial<FoundIssue>): FoundIssue => ({ project: "p1", number: 1285, title: "jump to an issue", url: "https://github.com/o/r/issues/1285", kind: "issue", state: "open", ...extra });
+  const keys = (found: Destination[]) => found.map((d) => d.key);
+
+  it("titles a found row with its number and title, and says its project, its kind and its state under it", () => {
+    const rows = foundRows(
+      [
+        item({ number: 1289, title: "the palette finds work", state: "closed" }),
+        item({ number: 1290, project: "p2", title: "an open issue" }),
+        item({ number: 1485, kind: "pull_request", title: "open one" }),
+        item({ number: 1486, kind: "pull_request", title: "draft one", draft: true }),
+        item({ number: 1487, kind: "pull_request", title: "closed one", state: "closed" }),
+        item({ number: 1488, kind: "pull_request", title: "merged one", state: "merged" }),
+      ],
+      projects,
+    );
+    expect(rows.map((d) => [d.kind, d.title, d.kind === "found" && d.subtitle])).toEqual([
+      ["found", "#1289 the palette finds work", "demo · Issue · Closed"],
+      ["found", "#1290 an open issue", "other · Issue · Open"],
+      ["found", "#1485 open one", "demo · Pull request · Open"],
+      ["found", "#1486 draft one", "demo · Pull request · Draft"],
+      ["found", "#1487 closed one", "demo · Pull request · Closed"],
+      ["found", "#1488 merged one", "demo · Pull request · Merged"],
+    ]);
+    expect(rows[0]).toMatchObject({ kind: "found", item: { url: "https://github.com/o/r/issues/1285" } });
+  });
+
+  it("drops a found item a shown card has as its issue, and keeps one for a card in another project", () => {
+    const all = destinations([], [], flow(card({})));
+    const found = foundRows([item({}), item({ project: "p2" })], projects);
+    expect(search(all, "1285", { found }).map((d) => [d.kind, d.key])).toEqual([
+      ["card", "card:o__r__1285__1"],
+      ["found", found[1].key],
+    ]);
+  });
+
+  it("drops a found item a shown card has as its pull request", () => {
+    const all = destinations([], [], flow(card({})));
+    const found = foundRows([item({ number: 1300, kind: "pull_request" }), item({ number: 1300, kind: "pull_request", project: "p2" })], projects);
+    expect(search(all, "1300", { found }).map((d) => d.kind)).toEqual(["card", "found"]);
+    expect(search(all, "1300", { found }).at(-1)?.key).toBe(found[1].key);
+  });
+
+  it("keeps a found item when no shown card has it, as when the filter hides the card", () => {
+    const all = destinations([], [], flow(card({})));
+    const found = foundRows([item({})], projects);
+    expect(keys(search(all, "1285", { found, project: "p2" }))).toEqual([found[0].key]);
+  });
+
+  it("puts card rows, then GitHub rows, before everything else for a number, and GitHub rows last of all otherwise", () => {
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac/1285-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+    const go: Command = { key: "jump", title: "Jump fac 1285", group: "Do", about: "", run: () => {} };
+    const all = destinations(fleet(records, settings()), [go], flow(card({})));
+    const found = foundRows([item({ project: "p2" })], projects);
+    expect(search(all, "1285", { found }).map((d) => d.kind)).toEqual(["card", "found", "command", "terminal", "shell"]);
+    expect(search(all, "fac", { found }).map((d) => d.kind)).toEqual(["command", "terminal", "shell", "card", "found"]);
+  });
+
+  it("shows a card row under a project filter only for its own project, and under a state filter only for Open", () => {
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac/1285-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+    const go: Command = { key: "jump", title: "Jump fac 1285", group: "Do", about: "", run: () => {} };
+    const all = destinations(fleet(records, settings()), [go], flow(card({})));
+    const kinds = (narrow: { project?: string; state?: "open" | "closed" | "merged" }) => search(all, "1285", narrow).map((d) => d.kind);
+    expect(kinds({})).toEqual(["card", "command", "terminal", "shell"]);
+    expect(kinds({ project: "p1" })).toEqual(["card", "command", "terminal", "shell"]);
+    expect(kinds({ project: "p2" })).toEqual(["command", "terminal", "shell"]);
+    expect(kinds({ state: "open" })).toEqual(["card", "command", "terminal", "shell"]);
+    expect(kinds({ state: "closed" })).toEqual(["command", "terminal", "shell"]);
+    expect(kinds({ state: "merged" })).toEqual(["command", "terminal", "shell"]);
+    expect(kinds({ project: "p1", state: "merged" })).toEqual(["command", "terminal", "shell"]);
   });
 });

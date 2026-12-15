@@ -3305,6 +3305,7 @@ async fn ui_router(
                 secrets,
                 leases: Arc::new(crate::factory::Leases::default()),
                 relay: None,
+                github: None,
             }),
             shares: shares::router(api.shares()),
         },
@@ -7143,5 +7144,102 @@ mod unsettle {
         assert_eq!(reply.status, 503, "{}", reply.body);
         assert_eq!(reply.json()["error"], "peer is offline");
         assert_eq!(&session_record(&daemon, record.body.id), record);
+    }
+}
+
+mod start_choice {
+    use super::*;
+
+    const PRINTS: &str = "- print_args\n- hook: {event: Stop}\n- wait_input\n";
+
+    async fn args_of(daemon: &Daemon, session: SessionId) -> Vec<String> {
+        let terminal = daemon
+            .until_session(session, SessionState::Idle)
+            .await
+            .terminal;
+        let screen = daemon.terminals.tail(terminal, 1 << 16).await.unwrap();
+        screen
+            .lines()
+            .filter_map(|line| line.trim_end().strip_prefix("ARG="))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn after(args: &[String], flag: &str) -> Option<String> {
+        let at = args.iter().position(|a| a == flag)?;
+        args.get(at + 1).cloned()
+    }
+
+    #[tokio::test]
+    async fn a_manual_start_takes_an_account_try_again_and_an_effort_and_passes_the_effort() {
+        let daemon = Daemon::new(PRINTS).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "chosen").await;
+        let sessions = format!("/api/workspaces/{workspace}/sessions");
+
+        let reply = daemon
+            .call(
+                "POST",
+                &sessions,
+                Some(serde_json::json!({
+                    "model": MODEL,
+                    "account": "4c1f0e1a-0000-4000-8000-000000000004/a@example.com",
+                    "try_again": true,
+                    "effort": "high",
+                })),
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let session: SessionId = serde_json::from_value(reply.json()["id"].clone()).unwrap();
+        let args = args_of(&daemon, session).await;
+        assert_eq!(
+            after(&args, "--effort").as_deref(),
+            Some("high"),
+            "{args:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_manual_start_without_them_passes_no_effort() {
+        let daemon = Daemon::new(PRINTS).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "plain").await;
+
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(serde_json::json!({"model": MODEL})),
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let session: SessionId = serde_json::from_value(reply.json()["id"].clone()).unwrap();
+        let args = args_of(&daemon, session).await;
+        assert!(!args.iter().any(|a| a == "--effort"), "{args:?}");
+    }
+
+    #[tokio::test]
+    async fn an_effort_that_is_not_one_word_or_a_try_again_that_is_not_a_bool_is_refused() {
+        let daemon = Daemon::new(PRINTS).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "refused").await;
+        let sessions = format!("/api/workspaces/{workspace}/sessions");
+        for body in [
+            serde_json::json!({"model": MODEL, "effort": ""}),
+            serde_json::json!({"model": MODEL, "effort": "--dangerously-skip-permissions"}),
+            serde_json::json!({"model": MODEL, "effort": "very high"}),
+            serde_json::json!({"model": MODEL, "try_again": "yes"}),
+            serde_json::json!({"model": MODEL, "account": 7}),
+        ] {
+            let reply = daemon.call("POST", &sessions, Some(body.clone())).await;
+            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
+            assert!(reply.json()["error"].is_string(), "{}", reply.body);
+        }
+        let started = daemon
+            .records()
+            .into_iter()
+            .filter(|r| matches!(r, AnyRecord::Session(s) if s.body.workspace == workspace))
+            .count();
+        assert_eq!(started, 0);
     }
 }

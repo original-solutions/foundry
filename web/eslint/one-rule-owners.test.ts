@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import tseslint from "typescript-eslint";
 import { describe, expect, it } from "vitest";
-import oneRuleOwners, { OWNERS } from "./one-rule-owners.js";
+import oneRuleOwners, { FAKE_DAEMON, OWNERS } from "./one-rule-owners.js";
 
 RuleTester.describe = describe;
 RuleTester.it = it;
@@ -227,6 +227,32 @@ tester.run("one-rule-owners: checks pending and quiet rows", rule, {
   ],
 });
 
+const attentionCall = [{ messageId: "attentionCall" }];
+const attentionOwner = "/repo/web/src/attention/attention.ts";
+const attentionReader = "/repo/web/src/flow/board.ts";
+
+tester.run("one-rule-owners: the attention routes", rule, {
+  valid: [
+    { code: "const items = await allAttention();", filename: attentionReader },
+    { code: "const a = get('/api/attentions'); const b = get('/api/attention-log'); const c = 'api/attention';", filename: attentionReader },
+    { code: "const json = await get(\"/api/attention\");", filename: attentionOwner },
+    { code: "const r = await post(`/api/attention/${encodeURIComponent(id)}/dismiss`);", filename: attentionOwner },
+    { code: "const routes = { \"/api/attention\": () => json(200, { items: [] }) };", filename: `/repo/web/${FAKE_DAEMON}` },
+  ],
+  invalid: [
+    { code: "const json = await get(\"/api/attention\");", filename: attentionReader, errors: attentionCall },
+    { code: "const json = await get('/api/attention');", filename: attentionReader, errors: attentionCall },
+    { code: "const json = await get(`/api/attention`);", filename: attentionReader, errors: attentionCall },
+    { code: "const json = await get('/api/attention?all=1');", filename: attentionReader, errors: attentionCall },
+    { code: "const r = await post(`/api/attention/${id}/retry`);", filename: attentionReader, errors: attentionCall },
+    { code: "const r = await fetch(`${base}/api/attention/${id}/dismiss`);", filename: attentionReader, errors: attentionCall },
+    { code: "const path = '/api/attention'; const json = await get(path);", filename: attentionReader, errors: attentionCall },
+    { code: "const json = await get('/api/attention');", filename: "/repo/web/src/attention/AttentionList.tsx", errors: attentionCall },
+    { code: "const json = await get('/api/attention');", filename: "/repo/web/src/flow/attention.ts", errors: attentionCall },
+    { code: "const routes = { \"/api/attention\": () => json(200, { items: [] }) };", filename: "/repo/web/src/other/test-utils.tsx", errors: attentionCall },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));
@@ -234,7 +260,7 @@ const sources = (dir: string): string[] =>
 describe("one-rule-owners in web/eslint.config.js", () => {
   it("names owner files that exist", () => {
     expect(Object.values(OWNERS).length).toBeGreaterThan(0);
-    for (const owner of Object.values(OWNERS)) expect(existsSync(join(web, owner)), owner).toBe(true);
+    for (const owner of [...Object.values(OWNERS), FAKE_DAEMON]) expect(existsSync(join(web, owner)), owner).toBe(true);
   });
 
   it.each(["src/x.ts", "src/x.tsx", "src/placement/x.tsx"])("runs on %s", async (filePath) => {

@@ -18,7 +18,6 @@ mod tests;
 
 const REMOVE_ATTEMPT: &str = "remove-attempt";
 const REMOVE_REFUSED: &str = "remove-refused";
-const NOT_FOUND: &str = "NOT_FOUND";
 const CHECK_WAIT: Duration = Duration::from_secs(120);
 const CHECK_KEYS: u32 = 1000;
 const NO_SESSION: &str = "no session has run on this workspace, so its work cannot be checked";
@@ -403,7 +402,7 @@ impl Relay {
         };
         match vims.show(&vims_id) {
             Ok(_) => {}
-            Err(VimsError::Refused { refusal, .. }) if refusal.code == NOT_FOUND => {
+            Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => {
                 self.removed(manual);
                 return;
             }
@@ -426,9 +425,7 @@ impl Relay {
                 Ok(Change::Done) => Removal::Done,
                 Ok(Change::Operation(operation)) => Removal::of(&operation),
                 Ok(Change::Workspace(_)) => Removal::Pending,
-                Err(VimsError::Refused { refusal, .. }) if refusal.code == NOT_FOUND => {
-                    Removal::Done
-                }
+                Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => Removal::Done,
                 Err(VimsError::Refused { refusal, .. }) => {
                     tracing::warn!(
                         "relay: the removal of workspace {} was refused: {}",

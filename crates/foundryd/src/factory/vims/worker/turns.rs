@@ -332,7 +332,7 @@ fn poll_exec(
         // An operation Vims no longer knows, or an answer that cannot be read, is not read
         // again: the next pass sends a fresh one.
         Err(error) => {
-            if matches!(error, VimsError::Unknown { .. }) || error.code() == Some("NOT_FOUND") {
+            if matches!(error, VimsError::Unknown { .. }) || error.is_not_found() {
                 state.set_op(workspace, n, slot, None);
             }
             return Err(error);
@@ -1537,7 +1537,7 @@ impl VimsWorker<'_> {
                         said(&error)
                     );
                     self.state.get_op(workspace, n, Slot::EndHarvest).is_some()
-                        || (error.refusal().is_none() && error.code() != Some("NOT_FOUND"))
+                        || (error.refusal().is_none() && !error.is_not_found())
                 }
             };
         if waiting {
@@ -1682,7 +1682,7 @@ impl VimsWorker<'_> {
                 OpState::Failed | OpState::Cancelled => !self.state.owns_start(workspace, key),
                 OpState::Running | OpState::Other(_) => false,
             },
-            Err(VimsError::Refused { refusal, .. }) => refusal.code == "NOT_FOUND",
+            Err(VimsError::Refused { refusal, .. }) => refusal.is_not_found(),
             Err(_) => false,
         }
     }
@@ -1722,7 +1722,7 @@ impl VimsWorker<'_> {
                 self.state
                     .see_turn(workspace, newest(entry), TurnSeen::Refused(why));
             }
-            Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+            Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => {
                 self.state
                     .see_turn(workspace, newest(entry), TurnSeen::Refused(why));
             }

@@ -5,13 +5,14 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::vims::relay::ending;
 use crate::placement::Want;
 use crate::secrets::redact;
-use crate::sessions::Unsettled;
+use crate::sessions::{StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{Restored, WorkspaceError};
 
@@ -322,7 +323,13 @@ pub(crate) async fn start_on(
     prompt: Option<&str>,
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
     if machine == api.peers.me() {
-        let started = start_here(api, workspace, model.to_owned(), prompt.map(str::to_owned));
+        let started = start_here(
+            api,
+            workspace,
+            model.to_owned(),
+            prompt.map(str::to_owned),
+            StartChoice::default(),
+        );
         return Ok(match started.await {
             Ok(session) => (
                 StatusCode::CREATED,
@@ -469,6 +476,25 @@ pub(super) struct Start {
     model: String,
     #[serde(default)]
     prompt: Option<String>,
+    #[serde(default)]
+    account: Option<IdentityKey>,
+    #[serde(default)]
+    try_again: bool,
+    #[serde(default)]
+    effort: Option<String>,
+}
+
+impl Start {
+    fn choice(&self) -> Result<StartChoice, ApiError> {
+        if let Some(effort) = &self.effort {
+            super::factory::one_word("an effort", effort)?;
+        }
+        Ok(StartChoice {
+            account: self.account.clone(),
+            try_again: self.try_again,
+            effort: self.effort.clone(),
+        })
+    }
 }
 
 const MOST_PROMPT: usize = 20_000;
@@ -491,7 +517,8 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let session = start_here(&api, id, start.model, start.prompt).await?;
+    let choice = start.choice()?;
+    let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }
 
@@ -500,13 +527,14 @@ async fn start_here(
     id: WorkspaceId,
     model: String,
     prompt: Option<String>,
+    choice: StartChoice,
 ) -> Result<SessionId, ApiError> {
     let sessions = Arc::clone(&api.sessions);
     api.workspaces
         .start_in(id, move |worktree| async move {
             Ok::<_, ApiError>(
                 sessions
-                    .start_with(id, &worktree, &model, prompt.as_deref())
+                    .start_chosen(id, &worktree, &model, prompt.as_deref(), &choice)
                     .await?,
             )
         })

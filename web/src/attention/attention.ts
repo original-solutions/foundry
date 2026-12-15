@@ -108,9 +108,13 @@ export async function settle(item: AttentionItem): Promise<void> {
   return dismissItem(item.id);
 }
 
-export async function attentionItems(): Promise<AttentionItem[]> {
+export async function allAttention(): Promise<AttentionItem[]> {
   const json = await get("/api/attention");
-  return Array.isArray(json.items) ? (json.items as AttentionItem[]).filter((item) => !aboutASession(item)) : [];
+  return Array.isArray(json.items) ? (json.items as AttentionItem[]) : [];
+}
+
+export async function attentionItems(): Promise<AttentionItem[]> {
+  return (await allAttention()).filter((item) => !aboutASession(item));
 }
 
 export async function dismissItem(id: string): Promise<void> {

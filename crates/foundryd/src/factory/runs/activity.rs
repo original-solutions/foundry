@@ -69,6 +69,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ResultLineReminded
         | Step::InterruptionSent { .. }
         | Step::RateLimitedSent { .. }
+        | Step::ServerErrorRetry { .. }
         | Step::AgentDiedResumed { .. }
         | Step::ResumeTurnAnswered { .. }
         | Step::ResumeTurnShown { .. } => Some(RunActivity::Building),
