@@ -15387,7 +15387,8 @@ mod gate_queue {
             let a = begun(&book, project_id());
             let b = begun(&book, other_project());
             wait(&book, a, &gate(5), Need::Arbiter, true, 100);
-            let refused = place(&book, b, &one_machine(0), &gate(7), Need::GateSession).unwrap_err();
+            let refused =
+                place(&book, b, &one_machine(0), &gate(7), Need::GateSession).unwrap_err();
             assert!(
                 refused
                     .reasons
