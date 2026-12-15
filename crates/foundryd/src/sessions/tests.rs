@@ -3509,7 +3509,11 @@ mod stored_gateway {
 
     impl Secrets for Unread {
         fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-            assert_eq!(name, crate::secrets::GATEWAY_URL, "a key is read with no gateway URL");
+            assert_eq!(
+                name,
+                crate::secrets::GATEWAY_URL,
+                "a key is read with no gateway URL"
+            );
             Ok(None)
         }
         fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
@@ -6750,7 +6754,10 @@ mod gateway_url_source {
 
     impl Secrets for UrlUnread {
         fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-            assert_ne!(name, GATEWAY_URL, "the stored URL is read while the install URL is set");
+            assert_ne!(
+                name, GATEWAY_URL,
+                "the stored URL is read while the install URL is set"
+            );
             self.0.get(name)
         }
         fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
@@ -6845,12 +6852,16 @@ mod gateway_url_source {
             "sessions cannot start: the secret gateway-url could not be read; see the daemon log"
         );
         assert!(!missing.said.contains("/data/secrets.json"));
-        assert!(missing.log.contains("/data/secrets.json"), "{}", missing.log);
+        assert!(
+            missing.log.contains("/data/secrets.json"),
+            "{}",
+            missing.log
+        );
     }
 
     #[tokio::test]
     async fn a_stored_url_reaches_the_next_start_and_a_cleared_one_leaves_the_next_on_its_own_login()
-    {
+     {
         let mut f = Fixture::new(
             "
 - hook: {event: SessionStart}
@@ -6874,7 +6885,10 @@ mod gateway_url_source {
             seen.contains("ANTHROPIC_AUTH_TOKEN")
         })
         .await;
-        assert!(seen.contains(&format!("ANTHROPIC_BASE_URL={STORED}")), "{seen}");
+        assert!(
+            seen.contains(&format!("ANTHROPIC_BASE_URL={STORED}")),
+            "{seen}"
+        );
         assert!(!asked.exists(), "auth status was asked with a stored URL");
 
         f.secrets.set(GATEWAY_URL, "").unwrap();
@@ -6886,6 +6900,9 @@ mod gateway_url_source {
         })
         .await;
         assert!(seen.contains("ANTHROPIC_BASE_URL unset"), "{seen}");
-        assert!(asked.exists(), "auth status was not asked once the URL was cleared");
+        assert!(
+            asked.exists(),
+            "auth status was not asked once the URL was cleared"
+        );
     }
 }
