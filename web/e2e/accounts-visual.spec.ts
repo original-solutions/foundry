@@ -224,10 +224,9 @@ async function openDialog(page: Page, theme: Theme) {
 
 async function openPicker(page: Page, guard: Guard, theme: Theme) {
   const dialog = await openDialog(page, theme);
-  await dialog.getByRole("button", { name: "Claude · opus · auto" }).click();
+  await dialog.getByRole("button", { name: "Claude · opus · high" }).click();
   await expect(page.getByTestId(PICKER.testId)).toBeVisible();
-  await page.getByTestId(PICKER.testId).getByRole("radio", { name: "high", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "Claude · opus · high" })).toBeVisible();
+  await expect(page.getByTestId(PICKER.testId).getByRole("radio", { name: "high", exact: true })).toBeChecked();
   await settle(page, guard);
   return dialog;
 }

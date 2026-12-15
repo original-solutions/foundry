@@ -967,7 +967,8 @@ async fn the_first_events_frame_holds_what_each_machine_holds_and_the_protocols(
                 capabilities.get(&daemon.me),
                 Some(&Capabilities {
                     machine_settings: true,
-                    hosts: true
+                    hosts: true,
+                    start_choices: true
                 }),
                 "{capabilities:?}"
             );

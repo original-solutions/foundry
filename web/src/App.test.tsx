@@ -2481,13 +2481,13 @@ describe("App", () => {
       expect((within(dialog).getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
     });
 
-    it("shows the stored default model on New session's trigger, with auto for the effort until one is picked", async () => {
+    it("shows the stored default model and effort on New session's trigger for a workspace on the serving machine", async () => {
       mockActions();
       await open("/terminals/t1", { ...live, settings: stored });
       fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
       fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
       const dialog = await screen.findByRole("dialog", { name: "New session" });
-      expect(within(dialog).getByText("Claude · sonnet · auto")).toBeDefined();
+      expect(within(dialog).getByText("Claude · sonnet · high")).toBeDefined();
     });
   });
 });

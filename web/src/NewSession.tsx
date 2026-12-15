@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu, Popover } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, PencilIcon, SearchIcon } from "./accountIcons";
-import { EFFORTS, groupAccounts, MODELS, providerLabel, sessionDefaults } from "./accounts";
+import { dots, EFFORTS, groupAccounts, MODELS, providerLabel, sessionDefaults, tones, words } from "./accounts";
 import { accentButton, DialogHead, outlined, plainButton, scrim, shadow } from "./AddAccount";
 import type { SessionPick } from "./api";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
@@ -12,7 +12,6 @@ import type { AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
 import { button, useReturnFocus } from "./Modal";
-import { dots, tones, words } from "./SettingsAccounts";
 
 const card = `absolute top-[max(16px,calc(50vh-262px))] inset-x-0 mx-auto z-50 flex w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
@@ -213,7 +212,8 @@ export function NewSession({
   onClose?: () => void;
   onStarted?: (session: string) => void;
 }) {
-  const fleet = useContext(FleetViewContext)?.state;
+  const view = useContext(FleetViewContext);
+  const fleet = view?.state;
   const defaults = sessionDefaults(fleet?.settings.accounts);
   const [open, setOpen] = useState(!!onClose);
   const [prompt, setPrompt] = useState("");
@@ -228,6 +228,8 @@ export function NewSession({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
   });
   const chosenModel = model ?? defaults.model;
+  const takesEffort = machine !== undefined && (machine.id === view?.here || fleet?.capabilities[machine.id]?.start_choices === true);
+  const chosenEffort = effort ?? (takesEffort ? fleet?.settings.accounts?.defaults?.effort : undefined);
 
   const signed: Signed[] =
     machine === undefined
@@ -274,7 +276,7 @@ export function NewSession({
             onSubmit={(event) => {
               event.preventDefault();
               if (start.isPending) return;
-              const pick: SessionPick = { model: chosenModel, ...(effort === undefined ? {} : { effort }), ...(picked === undefined || gatewayed ? {} : { account: picked.identity }) };
+              const pick: SessionPick = { model: chosenModel, ...(chosenEffort === undefined ? {} : { effort: chosenEffort }), ...(picked === undefined || gatewayed ? {} : { account: picked.identity }) };
               sending.current = new AbortController();
               start.mutate(
                 { pick, prompt: promptOf(prompt), files, signal: sending.current.signal },
@@ -317,7 +319,7 @@ export function NewSession({
                 ))}
               </FirstPrompt>
               <Field title="Model">
-                <ModelPicker model={chosenModel} effort={effort} onModel={setModel} onEffort={setEffort} />
+                <ModelPicker model={chosenModel} effort={chosenEffort} onModel={setModel} onEffort={setEffort} />
                 {gatewayed ? (
                   <StaticAccount>Gateway</StaticAccount>
                 ) : current && machine ? (
