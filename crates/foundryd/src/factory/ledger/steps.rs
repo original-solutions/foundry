@@ -16,6 +16,8 @@ pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
     if plain { text.parse().ok() } else { None }
 }
 
+pub const SERVER_ERROR_RETRIES: u32 = 12;
+
 fn lenient<T: FromStr>(text: &str) -> Option<T> {
     text.parse().ok()
 }
@@ -435,6 +437,10 @@ pub enum Step {
     RateLimitedSent {
         run_ordinal: u32,
     },
+    ServerErrorRetry {
+        k: u32,
+        n: u64,
+    },
     AgentDiedResumed {
         k: u32,
     },
@@ -558,6 +564,18 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("rate-limited-sent", Some(rest)) => Some(Step::RateLimitedSent {
             run_ordinal: canonical(rest)?,
         }),
+        ("server-error-retry", Some(rest)) => {
+            let (k, rest) = rest.split_once(" of ")?;
+            let (of, n) = rest.split_once(" turn ")?;
+            let k: u32 = canonical(k)?;
+            (canonical::<u32>(of)? == SERVER_ERROR_RETRIES
+                && (1..=SERVER_ERROR_RETRIES).contains(&k))
+            .then_some(())?;
+            Some(Step::ServerErrorRetry {
+                k,
+                n: canonical(n)?,
+            })
+        }
         ("agent-died-resumed", Some(rest)) => Some(Step::AgentDiedResumed {
             k: canonical(rest)?,
         }),
@@ -1480,6 +1498,12 @@ impl fmt::Display for Step {
             Step::ResultLineReminded => f.write_str("result-line-reminded"),
             Step::InterruptionSent { resumes } => write!(f, "interruption-sent {resumes}"),
             Step::RateLimitedSent { run_ordinal } => write!(f, "rate-limited-sent {run_ordinal}"),
+            Step::ServerErrorRetry { k, n } => {
+                write!(
+                    f,
+                    "server-error-retry {k} of {SERVER_ERROR_RETRIES} turn {n}"
+                )
+            }
             Step::AgentDiedResumed { k } => write!(f, "agent-died-resumed {k}"),
             Step::ForwardWait { k } => write!(f, "forward-wait {k}"),
             Step::ForwardWaitCancelled { k } => write!(f, "forward-wait-cancelled {k}"),
@@ -2220,7 +2244,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 107);
+            assert_eq!(named.len(), 108);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());

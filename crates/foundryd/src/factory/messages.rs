@@ -625,6 +625,15 @@ pub fn reminder() -> Message {
     }
 }
 
+pub const SERVER_ERROR_RETRY: &str = "The last turn was cut off by an API error, so its response may be incomplete. Carry on from where it stopped, and end with a result line.";
+
+pub fn server_error_retry() -> Message {
+    Message {
+        line: SERVER_ERROR_RETRY.to_string(),
+        body: None,
+    }
+}
+
 /// The text for a session whose last turn was cut off. Its own fixed words, with no session or
 /// issue text in it, and the same for every resume, so a send repeated after a crash is the same
 /// message. It ends as every resume ends: the session carries on and ends with a result line.
@@ -640,6 +649,9 @@ pub const WRONG_ACCOUNT: &str = "the session's gh could not act as the login the
 pub const TIME_LIMIT: &str = "the run passed its time limit";
 
 pub const MODEL_REQUEST_FAILED: &str = "the build session's model request failed";
+
+pub const MODEL_REQUEST_FAILED_AFTER_RETRIES: &str =
+    "the build session's model request failed after 12 retries";
 
 /// How long a session may do nothing before a time-limit stop says it looked idle.
 const IDLE_MS: u64 = 15 * 60_000;

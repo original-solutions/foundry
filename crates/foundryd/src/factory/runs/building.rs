@@ -101,7 +101,7 @@
 //!   [`end_run`], [`abandon`] and [`end_own_merge`]; the cases
 //!   here are Foundry's own.
 
-use foundry_proto::factory::{RunId, SessionTurn};
+use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
@@ -121,7 +121,7 @@ use super::{
 };
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, TrackerError};
-use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
 use crate::factory::ledger::steps;
 use crate::factory::lifecycle::result_line::{
     self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult,
@@ -425,6 +425,90 @@ fn reminder_key(n: u64) -> String {
     format!("result-line-reminder {n}")
 }
 
+const SERVER_ERROR: &str = "server_error";
+
+const RETRY_WAIT_MINUTES: [u64; steps::SERVER_ERROR_RETRIES as usize] =
+    [0, 1, 2, 5, 10, 20, 40, 60, 60, 60, 60, 60];
+
+fn server_error_retry_key(n: u64) -> String {
+    format!("server-error-retry {n}")
+}
+
+#[derive(Clone, Copy)]
+struct ServerErrorRetry {
+    k: u32,
+    turn: u64,
+    failed_ms: u64,
+}
+
+impl ServerErrorRetry {
+    fn due_ms(self) -> u64 {
+        let wait = usize::try_from(self.k)
+            .ok()
+            .and_then(|k| RETRY_WAIT_MINUTES.get(k.checked_sub(1)?))
+            .copied()
+            .unwrap_or(0);
+        self.failed_ms.saturating_add(wait.saturating_mul(60_000))
+    }
+}
+
+fn server_error_streak(events: &[RunEvent]) -> Option<ServerErrorRetry> {
+    let mut last: Option<ServerErrorRetry> = None;
+    for event in events {
+        if event.event == names::SESSION_LAUNCHED {
+            last = None;
+            continue;
+        }
+        let Some(text) = progress::step_text(event) else {
+            continue;
+        };
+        match steps::Step::parse(&text) {
+            steps::Step::ServerErrorRetry { k, n } if last.is_none_or(|last| last.turn != n) => {
+                last = Some(ServerErrorRetry {
+                    k,
+                    turn: n,
+                    failed_ms: event.ms,
+                });
+            }
+            steps::Step::TurnRead { n } if last.is_some_and(|last| last.turn != n) => last = None,
+            _ => {}
+        }
+    }
+    last
+}
+
+fn server_error_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
+    let mut waits = Vec::new();
+    let mut open: Option<(u64, u64)> = None;
+    for event in events {
+        let ended = if event.event == names::SESSION_LAUNCHED {
+            true
+        } else {
+            match progress::step_text(event).map(|text| steps::Step::parse(&text)) {
+                Some(steps::Step::ServerErrorRetry { n, .. }) => {
+                    if let Some((from, _)) = open {
+                        waits.push((from, event.ms));
+                    }
+                    open = Some((event.ms, n));
+                    false
+                }
+                Some(steps::Step::SendIntent { key, .. }) => {
+                    open.is_some_and(|(_, n)| key == server_error_retry_key(n))
+                }
+                Some(steps::Step::TurnRead { .. }) => true,
+                _ => false,
+            }
+        };
+        if ended && let Some((from, _)) = open.take() {
+            waits.push((from, event.ms));
+        }
+    }
+    if let Some((from, _)) = open {
+        waits.push((from, now_ms));
+    }
+    waits
+}
+
 /// Gives back an issue that an older version's claim left `factory:building` and assigned to
 /// the login for a run now left in `needs-info`. Only that exact shape is touched; anything else
 /// is a person's. The writes are judged on a live read ([`Issue::live`]), and a closed issue is
@@ -687,8 +771,15 @@ impl Step<'_, '_> {
                 return self.send_reminder(at, turn, None);
             }
         }
+        let streak = server_error_streak(&self.ctx.ledger.read(self.run)?);
+        if let Some(retry) = streak.filter(|retry| retry.turn == turn.turn) {
+            return self.send_server_error_retry(at, retry);
+        }
         let text = read_turn(self.ctx, self.session, turn.turn)?;
         let message = text.message;
+        if text.api_error.as_deref() == Some(SERVER_ERROR) {
+            return self.retry_server_error(at, turn, streak, &message);
+        }
         if text.api_error.is_some() {
             let stop = Stop {
                 reason: messages::output_reason(messages::MODEL_REQUEST_FAILED, &message),
@@ -817,6 +908,85 @@ impl Step<'_, '_> {
             }
             // A send that may have typed (the key stays pending under its count), no prompt count
             // to send under, or a lost lease: an error, and the next pass sends again.
+            Err(error) => Err(error),
+        }
+    }
+
+    fn retry_server_error(
+        &self,
+        at: &mut Progress,
+        turn: &SessionTurn,
+        streak: Option<ServerErrorRetry>,
+        message: &str,
+    ) -> Result<BuildStep, RunError> {
+        let k = streak.map_or(1, |last| last.k.saturating_add(1));
+        if k > steps::SERVER_ERROR_RETRIES {
+            let stop = Stop {
+                reason: messages::output_reason(
+                    messages::MODEL_REQUEST_FAILED_AFTER_RETRIES,
+                    message,
+                ),
+                session_text: prepared(message),
+                ..Stop::default()
+            };
+            return self.stuck(at, API_ERROR_CODE, stop);
+        }
+        let failed_ms = self.ctx.ledger.now_ms();
+        self.ctx.write_step(
+            self.run,
+            &steps::Step::ServerErrorRetry { k, n: turn.turn },
+            &self.cause("server-error-retry"),
+        )?;
+        self.send_server_error_retry(
+            at,
+            ServerErrorRetry {
+                k,
+                turn: turn.turn,
+                failed_ms,
+            },
+        )
+    }
+
+    fn send_server_error_retry(
+        &self,
+        at: &mut Progress,
+        retry: ServerErrorRetry,
+    ) -> Result<BuildStep, RunError> {
+        if self.ctx.ledger.now_ms() < retry.due_ms() {
+            return Ok(BuildStep::Running);
+        }
+        let key = server_error_retry_key(retry.turn);
+        match send_once(
+            self.ctx,
+            at,
+            self.session,
+            messages::server_error_retry(),
+            &key,
+        ) {
+            Ok(()) => {
+                self.mark_read(retry.turn)?;
+                Ok(BuildStep::Running)
+            }
+            Err(
+                RunError::SendPending { .. }
+                | RunError::Send(SendRefused::CountRose { .. } | SendRefused::NotIdle),
+            ) => Ok(BuildStep::Running),
+            Err(RunError::Send(SendRefused::NoSuchSession)) => {
+                self.stuck(at, GONE_CODE, Stop::new(SESSION_GONE))
+            }
+            Err(RunError::Send(
+                refused @ (SendRefused::BodyWithoutPath | SendRefused::SecretsUnreadable),
+            )) => {
+                let message = read_turn(self.ctx, self.session, retry.turn)?.message;
+                let reason = messages::output_reason(messages::MODEL_REQUEST_FAILED, &message);
+                let stop = Stop {
+                    detail: Some(format!("{reason}; Foundry refused the retry: {refused}")),
+                    reason,
+                    session_text: prepared(&message),
+                    ..Stop::default()
+                };
+                self.stuck(at, API_ERROR_CODE, stop)
+            }
             Err(error) => Err(error),
         }
     }
@@ -1033,7 +1203,9 @@ fn time_limit_at(
     if gating::review_running(&events) {
         return skipped("has a review round running, which the gate step finishes");
     }
-    let worked = progress::worked_ms_at(&seen, now_ms, excused);
+    let mut excused = excused.to_vec();
+    excused.extend(server_error_waits(&events, now_ms));
+    let worked = progress::worked_ms_at(&seen, now_ms, &excused);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
     }
