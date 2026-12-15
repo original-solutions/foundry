@@ -472,7 +472,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         </button>
                       </td>
                       <td className="px-3 py-2.5 align-top">
-                        <p className="truncate font-medium text-neutral-100">{p.name}</p>
+                        <p className="truncate font-medium text-neutral-100" title={p.name}>
+                          {p.name}
+                        </p>
                         <p className="truncate font-mono text-xs text-neutral-500" title={p.repo}>
                           {p.repo}
                         </p>
@@ -962,6 +964,7 @@ export function AddProjectForm({
 
   const typed = (set: (value: string) => void) => (value: string) => {
     pendingId.current = null;
+    if (add.isError) add.reset();
     set(value);
   };
 

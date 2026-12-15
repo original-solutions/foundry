@@ -6,6 +6,8 @@ import { integrations } from "./integrations";
 import { setDefaultLogin, storeSecret, Unconfirmed } from "./machineSecrets";
 import { button, field, fieldLook, primaryButton } from "./Modal";
 
+const LOGIN = /^[A-Za-z0-9-]{1,39}$/;
+
 const SESSIONS = "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway.";
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
@@ -102,13 +104,14 @@ function Logins({ machine, held, editable }: { machine: MachineView; held?: Mach
           )}
         </ul>
       )}
-      <AddToken machine={machine} editable={editable} />
+      <AddToken machine={machine} editable={editable} logins={logins} />
     </Sub>
   );
 }
 
 function LoginRow({ machine, login, isDefault, editable }: { machine: MachineView; login: string; isDefault: boolean; editable: boolean }) {
   const send = useSend(machine.name);
+  if (isDefault && send.result?.tone === "ok") send.forget();
   return (
     <li className="text-xs text-neutral-200">
       <span className="font-mono">{login}</span>
@@ -132,7 +135,7 @@ function LoginRow({ machine, login, isDefault, editable }: { machine: MachineVie
   );
 }
 
-function AddToken({ machine, editable }: { machine: MachineView; editable: boolean }) {
+function AddToken({ machine, editable, logins }: { machine: MachineView; editable: boolean; logins: string[] }) {
   const [login, setLogin] = useState("");
   const [token, setToken] = useState("");
   const send = useSend(machine.name);
@@ -141,6 +144,7 @@ function AddToken({ machine, editable }: { machine: MachineView; editable: boole
     setToken("");
   }
   const names = login.trim();
+  const bad = names !== "" && !LOGIN.test(names);
   const line = <Line result={send.result} />;
   if (!editable) return line;
   return (
@@ -148,7 +152,7 @@ function AddToken({ machine, editable }: { machine: MachineView; editable: boole
       className="mt-2 flex flex-col gap-1"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!names || !token || send.pending) return;
+        if (!names || bad || !token || send.pending) return;
         const value = token;
         void send.run(
           () => {
@@ -175,6 +179,12 @@ function AddToken({ machine, editable }: { machine: MachineView; editable: boole
           }}
         />
       </label>
+      {bad && (
+        <p role="alert" className="text-xs text-red-300">
+          A GitHub login is letters, digits and -, at most 39 characters.
+        </p>
+      )}
+      {!bad && logins.includes(names) && <p className="text-xs text-amber-300">{names} already has a token here; Add token replaces it.</p>}
       <label className="text-xs text-neutral-300">
         Token
         <input
@@ -189,7 +199,7 @@ function AddToken({ machine, editable }: { machine: MachineView; editable: boole
         />
       </label>
       <div>
-        <button type="submit" className={primaryButton} disabled={!names || !token || send.pending}>
+        <button type="submit" className={primaryButton} disabled={!names || bad || !token || send.pending}>
           Add token
         </button>
       </div>

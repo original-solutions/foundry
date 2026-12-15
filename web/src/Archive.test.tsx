@@ -50,6 +50,7 @@ function stub(read: () => Response | Promise<Response>, stop?: () => Response | 
     vi.fn(async (url: string, init: RequestInit = {}) => {
       calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
       if (url === "/api/workspaces/w1/changes") return read();
+      if (url === "/api/workspaces/w1/pr") return json(200, { branch: "fix-login", pushed: true, unpushed: 0, pr: null, unreachable: false });
       if (stop && url.startsWith("/api/factory/runs/") && url.endsWith("/stop")) return stop();
       throw new Error("unexpected request");
     }),
@@ -57,7 +58,7 @@ function stub(read: () => Response | Promise<Response>, stop?: () => Response | 
   return calls;
 }
 
-const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.url.endsWith("/changes"));
+const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.url.endsWith("/changes") && !c.url.endsWith("/pr"));
 
 const studio = { id: ME, name: "studio" };
 const attic = { id: OTHER, name: "attic" };
@@ -125,6 +126,22 @@ describe("ArchiveDialog", () => {
     expect(within(dialog).queryByRole("region", { name: "Lost with the worktree" })).toBeNull();
   });
 
+  it("says before anything is archived that commits are not pushed, in place of every change being committed, and confirms with the danger button", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/workspaces/w1/changes") return json(200, { ...changes, files: [file("src/login.ts", 30, 4)] });
+        if (url === "/api/workspaces/w1/pr") return json(200, { branch: "fix-login", pushed: true, unpushed: 2, pr: null, unreachable: false });
+        throw new Error("unexpected request");
+      }),
+    );
+    const dialog = await show();
+    const kept = await within(dialog).findByRole("region", { name: "Kept on fix-login" });
+    expect(await within(kept).findByText("2 commits not pushed.")).toBeDefined();
+    expect(within(kept).queryByText("Every change is committed.")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Archive" }).className).toBe(dangerButton);
+  });
+
   it("says when the branch has no commits since its base", async () => {
     stub(() => json(200, { base: "main", commits: [], files: [] }));
     const dialog = await show();
@@ -151,7 +168,7 @@ describe("ArchiveDialog", () => {
     const onArchive = vi.fn();
     stub(() => Promise.reject(new TypeError("Failed to fetch")));
     const dialog = await show({ onArchive });
-    expect(await within(dialog).findByText(/can.t be read from here/)).toBeDefined();
+    expect(await within(dialog).findByText(/^Could not read its changes: /)).toBeDefined();
     fireEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
     expect(onArchive).toHaveBeenCalledWith(false);
   });
@@ -172,6 +189,48 @@ describe("ArchiveDialog", () => {
     await waitFor(() => expect(kept.textContent).toContain("git broke."));
     expect(kept.textContent).not.toMatch(/can.t be read from here/);
   });
+
+  for (const [what, answer] of [
+    ["a refused read", () => json(500, { error: "git broke" })],
+    ["a read that never arrives", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ] as const) {
+    it(`says it could not check what would be lost after ${what}, and offers Archive as the risky choice`, async () => {
+      const onArchive = vi.fn();
+      stub(answer);
+      const dialog = await show({ onArchive });
+      const kept = within(dialog).getByRole("region", { name: "Kept on fix-login" });
+      await waitFor(() => expect(kept.textContent).toMatch(/^Kept on fix-loginCould not read its changes: .+\. Anything not committed is lost with the worktree\.$/));
+      const archive = within(dialog).getByRole("button", { name: "Archive" });
+      expect(archive.className).toBe(dangerButton);
+      fireEvent.click(archive);
+      expect(onArchive).toHaveBeenCalledWith(false);
+    });
+  }
+
+  for (const [what, answer] of [
+    ["a refused read", () => json(500, { error: "git broke" })],
+    ["a read that never arrives", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ] as const) {
+    it(`says it could not check what is not pushed after ${what} of the branch's push state, and offers Archive as the risky choice`, async () => {
+      const onArchive = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (url === "/api/workspaces/w1/changes") return json(200, { ...changes, files: [file("src/login.ts", 30, 4)] });
+          if (url === "/api/workspaces/w1/pr") return answer();
+          throw new Error("unexpected request");
+        }),
+      );
+      const dialog = await show({ onArchive });
+      const kept = within(dialog).getByRole("region", { name: "Kept on fix-login" });
+      expect((await within(kept).findByText(/^Could not check what is not pushed: .+\.$/)).className).toContain("text-amber-300");
+      expect(within(kept).queryByText("Every change is committed.")).toBeNull();
+      const archive = within(dialog).getByRole("button", { name: "Archive" });
+      expect(archive.className).toBe(dangerButton);
+      fireEvent.click(archive);
+      expect(onArchive).toHaveBeenCalledWith(false);
+    });
+  }
 
   it("asks for an archive without force once confirmed, and sends nothing itself", async () => {
     const onArchive = vi.fn();
@@ -215,6 +274,26 @@ describe("ArchiveDialog", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Archive anyway" }));
 
     expect(onArchive).toHaveBeenCalledWith(true);
+  });
+
+  it("names an uncommitted file once, under what the archive was held up for, and drops Lost with the worktree when that was its only file", async () => {
+    stub(() => json(200, changes));
+    const dialog = await show({ held: { ...unsaved, uncommitted: ["README.md", "src/a.rs"] } });
+
+    await waitFor(() => expect(within(dialog).getByRole("region", { name: /^Kept on/ }).textContent).toContain("abc1234"));
+    expect(within(dialog).queryByRole("region", { name: "Lost with the worktree" })).toBeNull();
+    const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
+    expect(held.textContent).toContain("README.md");
+    expect(held.textContent).toContain("src/a.rs");
+    expect(dialog.textContent?.split("README.md")).toHaveLength(2);
+  });
+
+  it("keeps an uncommitted file the archive was not held up for under Lost with the worktree", async () => {
+    stub(() => json(200, changes));
+    const dialog = await show({ held: unsaved });
+
+    const lost = await within(dialog).findByRole("region", { name: "Lost with the worktree" });
+    expect(lost.textContent).toContain("README.md");
   });
 
   it("says a factory build runs in the workspace when one held the archive up, and archives anyway with force", async () => {

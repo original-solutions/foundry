@@ -51,6 +51,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
     onOpenChange(next);
   };
   const focus = useReturnFocus(() => picked.current);
+  const heading = besideOnly && current ? `Open beside ${current.title}` : "Jump to";
   return (
     <Dialog.Root open={open} onOpenChange={change}>
       <Dialog.Portal>
@@ -61,7 +62,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
           onEscapeKeyDown={(event) => back.current() && event.preventDefault()}
           className={`fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[80dvh] ${wide ? "h-[min(36rem,80dvh)] max-w-4xl" : "max-w-xl"} flex-col overflow-hidden rounded-xl border border-neutral-700/70 bg-neutral-900 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh]`}
         >
-          <Dialog.Title className="sr-only">{besideOnly && current ? `Open beside ${current.title}` : "Jump to"}</Dialog.Title>
+          <Dialog.Title className="sr-only">{heading}</Dialog.Title>
           <Panel
             machines={machines}
             close={() => {
@@ -71,6 +72,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
             onCreate={onCreate}
             current={current?.terminal}
             placeholder={besideOnly && current ? `Open beside ${current.title}…` : "A session, a view or an action…"}
+            heading={heading}
             besideOnly={besideOnly && !!current}
             onBeside={current ? onBeside : undefined}
             backRef={back}
@@ -92,6 +94,7 @@ function Panel({
   onCreate,
   current,
   placeholder,
+  heading,
   besideOnly,
   onBeside,
   backRef,
@@ -106,6 +109,7 @@ function Panel({
   onCreate: (name: string) => void;
   current?: string;
   placeholder: string;
+  heading: string;
   besideOnly: boolean;
   onBeside?: (terminal: string) => void;
   backRef: MutableRefObject<() => boolean>;
@@ -132,6 +136,7 @@ function Panel({
     [machines, commands, board, headings, projects, besideOnly, current],
   );
   const q = query.trim();
+  const said = q.length > 60 ? `${q.slice(0, 60)}…` : q;
   const wanted = !besideOnly && !acting && (numberQuery(q) !== undefined || q.length >= 2) && [...q].length <= SEARCH_AT_MOST;
   const key = wanted ? JSON.stringify([q, project, state]) : "";
   const [settled, setSettled] = useState("");
@@ -266,7 +271,7 @@ function Panel({
   };
 
   const title = target && `${target.workspace.name} / ${target.name}`;
-  const label = title ? `Actions for ${title}` : "Jump to";
+  const label = title ? `Actions for ${title}` : heading;
   const optionId = (key: string) => `jump-${key}`;
   const picked = acts ? acts[at]?.key : shown[at]?.key;
   return (
@@ -275,6 +280,7 @@ function Panel({
         {target ? (
           <button
             type="button"
+            onMouseDown={(event) => event.preventDefault()}
             onClick={leave}
             title="Back to the list (Esc)"
             className="flex min-w-0 max-w-[55%] shrink-0 items-center gap-2 rounded-md border border-neutral-700 bg-neutral-800 py-1 pr-2 pl-1.5 text-xs text-neutral-100 hover:border-neutral-500"
@@ -445,6 +451,7 @@ function Panel({
                         tabIndex={-1}
                         aria-label={`Actions for ${d.title}`}
                         title="What can be done with it (Tab)"
+                        onMouseDown={(event) => event.preventDefault()}
                         onClick={(event) => {
                           event.stopPropagation();
                           act(d.terminal, i);
@@ -459,7 +466,7 @@ function Panel({
               ))}
             </ul>
           )}
-          {acts && acts.length === 0 && <p className="px-4 pb-4 pt-1 text-neutral-500">No action matches “{query.trim()}”. ⌫ goes back.</p>}
+          {acts && acts.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">No action matches “{said}”. ⌫ goes back.</p>}
           {!acts &&
             missing !== undefined &&
             (searching ? (
@@ -469,7 +476,7 @@ function Panel({
             ) : (
               <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} in ${filtered ?? "any project"}.`}</p>
             ))}
-          {!acts && found.length === 0 && missing === undefined && !searching && <p className="px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{q}”. ↵ makes it a task for Claude.</p>}
+          {!acts && found.length === 0 && missing === undefined && !searching && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{said}”. ↵ makes it a task for Claude.</p>}
           {!acts && searching && missing === undefined && (
             <p role="status" className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               Searching GitHub…

@@ -1,4 +1,4 @@
-import { answered, post, refused } from "./api";
+import { answered, post, reach, refused } from "./api";
 import type { SkillUploaded } from "./generated/rest";
 
 const UPLOAD_WAIT_MS = 120_000;
@@ -7,7 +7,7 @@ export async function uploadSkill(tar: Uint8Array<ArrayBuffer> | Blob): Promise<
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), UPLOAD_WAIT_MS);
   try {
-    const response = await fetch("/api/skills", { method: "POST", headers: { "content-type": "application/x-tar" }, body: tar, signal: stop.signal });
+    const response = await reach("/api/skills", { method: "POST", headers: { "content-type": "application/x-tar" }, body: tar, signal: stop.signal });
     const { status, json } = await answered(response);
     if (status !== 201) throw refused(status, json);
     return json as SkillUploaded;

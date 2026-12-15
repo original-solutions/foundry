@@ -296,7 +296,7 @@ function wide(): boolean {
 }
 
 export const menu =
-  "z-50 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 p-1 text-sm text-neutral-200 shadow-xl shadow-black/40";
+  "z-50 min-w-56 max-h-(--radix-dropdown-menu-content-available-height) max-w-[min(20rem,calc(100vw-1rem))] overflow-y-auto rounded-lg border border-neutral-700 bg-neutral-900 p-1 text-sm text-neutral-200 shadow-xl shadow-black/40";
 const item = "flex cursor-default select-none items-center gap-2.5 rounded-md px-2 py-1.5 outline-none data-highlighted:bg-neutral-800 data-highlighted:text-neutral-50";
 
 interface Kit {
@@ -420,7 +420,9 @@ export function ActItems({ kit: { Item, Separator } = dropdownKit, acts }: { kit
             className={act.danger ? `${item} text-red-400 data-highlighted:bg-red-400/10 data-highlighted:text-red-300` : item}
           >
             <Icon d={act.icon} />
-            {act.label}
+            <span className="min-w-0 truncate" title={act.label}>
+              {act.label}
+            </span>
           </Item>
         </Fragment>
       ))}
@@ -536,7 +538,7 @@ export function TerminalMenuButton({ id }: { id: string }) {
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger
         aria-label="More"
-        title="More: open beside, steps, rename, changes, end"
+        title="More"
         className="shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 pointer-coarse:p-3 data-[state=open]:bg-neutral-800 data-[state=open]:text-neutral-100"
       >
         <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">

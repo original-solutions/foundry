@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { MAX_FILE } from "./api";
 
 export const MOST_FILES = 10;
+const FULL = `At most ${MOST_FILES} files.`;
 
 export function addFiles(
   kept: File[],
@@ -9,16 +10,27 @@ export function addFiles(
 ): { files: File[]; refused: string[] } {
   const files = [...kept];
   const refused: string[] = [];
+  const left: string[] = [];
   for (const file of added) {
     if (file.size > MAX_FILE) {
       const big = `${file.name} is over ${MAX_FILE >> 20} MB`;
       if (!refused.includes(big)) refused.push(big);
-    } else if (files.length >= MOST_FILES) {
-      const full = `At most ${MOST_FILES} files`;
-      if (!refused.includes(full)) refused.push(full);
-    } else files.push(file);
+    } else if (files.length >= MOST_FILES) left.push(file.name);
+    else files.push(file);
   }
+  if (left.length > 0) refused.push(`${FULL} Left out ${left.join(", ")}.`);
   return { files, refused };
+}
+
+export function removeFile(
+  files: File[],
+  refused: string[],
+  gone: File,
+): { files: File[]; refused: string[] } {
+  return {
+    files: files.filter((f) => f !== gone),
+    refused: refused.filter((r) => !r.startsWith(FULL)),
+  };
 }
 
 export function sizeText(bytes: number): string {
@@ -138,7 +150,20 @@ export function FileChips({
             type="button"
             aria-label={`Remove ${file.name}`}
             disabled={disabled}
-            onClick={() => onRemove(file)}
+            onClick={(event) => {
+              const chip = event.currentTarget.closest("li");
+              const next =
+                chip?.nextElementSibling ?? chip?.previousElementSibling;
+              const after =
+                next?.querySelector<HTMLElement>("button") ??
+                event.currentTarget
+                  .closest("form, [role=dialog]")
+                  ?.querySelector<HTMLElement>(
+                    'input[aria-label="Attach files"]',
+                  );
+              after?.focus();
+              onRemove(file);
+            }}
             className="grid size-6 shrink-0 place-items-center rounded-full text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100 disabled:opacity-50"
           >
             ×

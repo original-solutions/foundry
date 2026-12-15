@@ -9,6 +9,7 @@ import { emptyState, fleet, locate, terminalRunning, type FleetState, type Machi
 import type { AnyRecord, HostSession, ManualWorkspace } from "./api";
 import { nextSteps } from "./next";
 import { TerminalHeader } from "./TerminalHeader";
+import { refocusTerminal } from "./panes";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
 import { TerminalActions } from "./TerminalMenu";
@@ -208,6 +209,21 @@ describe("TerminalPane taking the session's size back", () => {
 describe("TerminalPane", () => {
   it("takes the keyboard when it opens, so a picked terminal can be typed into at once", () => {
     mount();
+    expect(screenOps.focused).toBe(true);
+  });
+
+  it("takes the keyboard back when a control that held it goes away, and not while a control still holds it", () => {
+    mount();
+    screenOps.focused = false;
+    const control = document.createElement("button");
+    document.body.append(control);
+    control.focus();
+    refocusTerminal();
+    act(() => vi.runAllTimers());
+    expect(screenOps.focused).toBe(false);
+    control.remove();
+    refocusTerminal();
+    act(() => vi.runAllTimers());
     expect(screenOps.focused).toBe(true);
   });
 
@@ -1235,6 +1251,17 @@ describe("TerminalPane of a settled session", () => {
     expect(FakeSocket.all).toHaveLength(0);
   });
 
+  it("puts the keyboard on Resume when it takes the place of a terminal, or once its session has ended, though not in the Flow peek", () => {
+    const records = [space(), closed, talked("failed", Date.now())];
+    const { unmount, rerender } = render(pane([space(), closed, talked("idle", Date.now())]));
+    expect(document.activeElement).toBe(document.body);
+    rerender(pane(records));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Resume" }));
+    unmount();
+    render(pane(records, { look: "flow" }));
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("names a renamed session by its rename, and its archived workspace by the deleted record's name", () => {
     render(pane([space(true), closed, talked("finished", Date.now() - DAY, { name: "login bug" })]));
     const shown = screen.getByTestId("terminal-pane");
@@ -1352,6 +1379,30 @@ describe("Resume on a settled session's page", () => {
     const { router } = await page(records());
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
+  });
+});
+
+describe("an ended shell's footer", () => {
+  it("says what its tab says, and keeps Clear beside those words", async () => {
+    const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "exited", { exit_code: 1 })];
+    const state = { ...emptyState, synced: true, records };
+    const machines = fleet(records, settings(), {}, [ME]);
+    await renderApp(
+      withFleet(
+        <TerminalActions machines={machines} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running={false} name="shell" here />
+        </TerminalActions>,
+        { state, sent: state, machines },
+      ),
+      "/terminals/t1",
+    );
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+    const said = screen.getByText("Failed · exit 1");
+    expect(said.classList.contains("flex-1")).toBe(false);
+    expect(said.nextElementSibling?.textContent).toBe("Clear");
+    expect(screen.queryByText("Ended")).toBeNull();
   });
 });
 

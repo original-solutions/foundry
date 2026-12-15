@@ -138,6 +138,48 @@ describe("MachineKept", () => {
     expect(calls).toEqual([]);
   });
 
+  it("says what a GitHub login may hold as soon as one is typed that it may not, and sends nothing for it", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show();
+    type("Login", "Fm.User");
+    type("Token", "ghp_secret");
+    expect(screen.getByRole("alert").textContent).toBe("A GitHub login is letters, digits and -, at most 39 characters.");
+    const add = screen.getByRole("button", { name: "Add token" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    fireEvent.submit(add.closest("form")!);
+    await act(async () => {});
+    expect(calls).toEqual([]);
+    type("Login", "a".repeat(40));
+    expect(screen.getByRole("alert")).toBeTruthy();
+    type("Login", "Fm-User-1");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("warns that adding a token for a login already held replaces its token", async () => {
+    mockFetch(new Response(null, { status: 204 }));
+    await show();
+    type("Login", "octo");
+    expect(screen.getByText("octo already has a token here; Add token replaces it.")).toBeTruthy();
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    await screen.findByText("Token stored for octo.");
+  });
+
+  it("drops the Make default line once the login it named is the default", async () => {
+    mockFetch(new Response(null, { status: 204 }));
+    let report: (h: MachineHeld) => void = () => {};
+    function Harness() {
+      const [now, set] = useState(held({ logins: ["octo", "work"] }));
+      report = set;
+      return <MachineKept machine={laptop()} held={now} capabilities={{ [OTHER]: speaking(7) }} here={ME} />;
+    }
+    await renderApp(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Make work default" }));
+    await screen.findByText("work is the default once laptop reports again.");
+    act(() => report(held({ logins: ["octo", "work"], default: "work" })));
+    expect(screen.queryByText("work is the default once laptop reports again.")).toBeNull();
+  });
+
   it("sends one request for Add token and clears both fields on success", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     const { client } = await show();

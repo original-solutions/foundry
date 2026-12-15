@@ -35,9 +35,9 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
   const onFlow = useOnFlow();
   const phoneNav = useParams({ strict: false }).terminalId === undefined;
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow max-md:px-4 leading-[normal] text-(--flow-text)">
-      <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7">
-        <Link to="/" aria-label="Foundry" className="flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 max-md:gap-2 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow max-md:px-4 leading-[normal] text-(--flow-text)">
+      <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7 max-md:gap-4">
+        <Link to="/" aria-label="Foundry" className={`flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)${phoneNav ? "" : " max-md:hidden"}`}>
           <LucideFactory className="size-4.5 text-(--flow-accent)" />
           <span aria-hidden>Foundry</span>
         </Link>
@@ -68,7 +68,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
           type="button"
           aria-label="Jump to"
           onClick={openJump}
-          className="flex h-8 items-center gap-2 rounded-md bg-(--flow-card) px-2.5 outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid text-[13px] text-(--flow-dim) hover:text-(--flow-muted) md:w-70 max-md:size-[38px] max-md:justify-center max-md:rounded-lg max-md:px-0"
+          className="flex h-8 items-center gap-2 rounded-md bg-(--flow-card) px-2.5 outline-1 outline-offset-[-0.5px] not-focus-visible:outline-(--flow-border) outline-solid text-[13px] text-(--flow-dim) hover:text-(--flow-muted) md:w-48 lg:w-70 max-md:size-[38px] max-md:justify-center max-md:rounded-lg max-md:px-0"
         >
           <LucideSearch className="size-3.5 shrink-0 max-md:size-4.5" />
           <span className="hidden flex-1 text-left md:inline">Jump to anything</span>

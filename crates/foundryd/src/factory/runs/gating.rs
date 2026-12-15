@@ -1689,6 +1689,7 @@ impl Log {
             Step::RulingRequested { .. }
             | Step::RulingSaved { .. }
             | Step::RulingUnseen { .. }
+            | Step::RulingStarted { .. }
             | Step::RulingGateRequested { .. } => {}
         }
     }

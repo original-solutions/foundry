@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCommands } from "./commands";
 import { jumpKey } from "./JumpPalette";
@@ -24,6 +24,28 @@ describe("SettingsAppearance theme help", () => {
     render(<SettingsAppearance {...pageProps()} />);
     expect(screen.getByText(`Kept in this browser. Switch to light theme in the jump palette (${jumpKey}) sets the same choice.`)).toBeDefined();
     expect(screen.queryByText(/toggle beside the workspaces list/)).toBeNull();
+  });
+
+  it("says the Flow board and the top bar stay dark while the light theme is on, and not while dark is", () => {
+    render(<SettingsAppearance {...pageProps()} />);
+    expect(screen.queryByText("The Flow board and the top bar stay dark in the light theme.")).toBeNull();
+    cleanup();
+    setTheme("light");
+    render(<SettingsAppearance {...pageProps()} />);
+    expect(screen.getByText("The Flow board and the top bar stay dark in the light theme.")).toBeDefined();
+  });
+
+  it("moves the theme with the arrow keys and keeps one tab stop, as a radio group does", () => {
+    render(<SettingsAppearance {...pageProps()} />);
+    const dark = screen.getByRole("radio", { name: "Dark" });
+    expect(dark.tabIndex).toBe(0);
+    expect(screen.getByRole("radio", { name: "Light" }).tabIndex).toBe(-1);
+    fireEvent.keyDown(dark, { key: "ArrowRight" });
+    const light = screen.getByRole("radio", { name: "Light" });
+    expect(light.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(light);
+    fireEvent.keyDown(light, { key: "ArrowLeft" });
+    expect(screen.getByRole("radio", { name: "Dark" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("follows the theme in use", () => {

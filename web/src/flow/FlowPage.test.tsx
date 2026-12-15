@@ -81,10 +81,10 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 
 vi.mock("./FlowPeek", () => ({
-  FlowPeek: ({ card, onClose }: { card: { key: string }; onClose: () => void }) => (
+  FlowPeek: ({ card, onClose }: { card: { key: string }; onClose: (held: boolean) => void }) => (
     <aside aria-label="Peek">
       <span>{card.key}</span>
-      <button type="button" onClick={onClose}>
+      <button type="button" onClick={(event) => onClose(event.currentTarget.parentElement!.contains(document.activeElement))}>
         Close peek
       </button>
     </aside>
@@ -345,6 +345,12 @@ describe("slots strip", () => {
     expect(groups.map((g) => g.querySelectorAll("[data-slot-bar]").length)).toEqual([2, 0, 1, 0]);
     expect(within(groups[1]).getByText("offline").className).toContain("text-(--flow-dim)");
     expect(within(groups[2]).getByText("paused").className).toContain("text-(--flow-dim)");
+    expect(groups.map((g) => g.getAttribute("title"))).toEqual([
+      "foundry-w1",
+      "trilogy-mac is offline",
+      "personal is paused for the factory: it holds no GitHub login. Tasks you start still run here.",
+      "foundry-ci-box is paused: its session limit is 0.",
+    ]);
   });
 
   it("adds a vims group for a project on Vims, counting its runs on a host that hold a slot", async () => {
@@ -372,6 +378,24 @@ describe("flow factory error", () => {
     expect(said.className).toContain("text-(--flow-err)");
     expect(within(strip()).getByText("1")).toBeDefined();
     expect(within(strip()).queryByText(/\//)).toBeNull();
+  });
+
+  it("reads the factory again while it could not, and drops the error once a read succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answers = 0;
+    await showFlow(fleet({ factory: busy }), () => (answers++ === 0 ? json(500, { error: "down" }) : json(200, overview())));
+    const upNext = screen.getByRole("region", { name: "Up next" });
+    await within(upNext).findByText("Could not read the factory");
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    await waitFor(() => expect(within(upNext).queryByText("Could not read the factory")).toBeNull());
+    expect(answers).toBe(2);
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(answers).toBe(2);
+    vi.useRealTimers();
   });
 });
 
@@ -508,6 +532,16 @@ describe("flow in the layout", () => {
     expect(bar.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
     expect(bar.getByRole("button", { name: "Jump to" }).textContent).toContain("Jump to anything");
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["NEED YOU", "UP NEXT", "BUILDING", "GATE", "READY FOR MERGE"]);
+  });
+
+  it("rings the Jump to button with the focus outline, keeping the border colour only while it is not focused, and narrows it below lg so the nav fits", async () => {
+    await open("/");
+    const jump = within(document.querySelector("header") as HTMLElement).getByRole("button", { name: "Jump to" });
+    const classes = jump.className.split(" ");
+    expect(classes).toContain("not-focus-visible:outline-(--flow-border)");
+    expect(classes).not.toContain("outline-(--flow-border)");
+    expect(classes).toEqual(expect.arrayContaining(["md:w-48", "lg:w-70"]));
+    expect(classes).not.toContain("md:w-70");
   });
 
   it.each(["/", "/machines", "/settings"])("renders the flow top bar, and no next-up strip or Sessions list, on %s", async (path) => {
@@ -1234,6 +1268,25 @@ describe("selecting a card and the peek", () => {
     expect(selected()).toEqual(["one"]);
   });
 
+  it("hands focus back to the card when the peek's Close button shuts it", async () => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    const close = screen.getByRole("button", { name: "Close peek" });
+    close.focus();
+    fireEvent.click(close);
+    expect(peeked()).toBeNull();
+    expect(document.activeElement).toBe(card("one"));
+  });
+
+  it("leaves focus where it is when the peek closes while focus is outside it", async () => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    const outside = within(card("two")).getAllByRole("button")[0];
+    outside.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Close peek" }));
+    expect(document.activeElement).toBe(outside);
+  });
+
   it("drops the selection when its card leaves the board", async () => {
     const before = fleet({ factory, records }, { machines: [studio()] });
     const after = fleet({ factory: { p1: status("p1", { runs: [holding(2, ME, { title: "two" })] }) }, records }, { machines: [studio()] });
@@ -1598,6 +1651,13 @@ describe("flow board on a phone", () => {
       for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).not.toContain("max-md:hidden");
     });
 
+    it("makes room for those three on a phone's terminal page by dropping Foundry, which leads where Flow does, and closing the gaps", async () => {
+      await showBar("/terminals/t1");
+      expect(screen.getByRole("link", { name: "Foundry" }).className.split(" ")).toContain("max-md:hidden");
+      expect(screen.getByRole("navigation", { name: "Foundry" }).className.split(" ")).toContain("max-md:gap-4");
+      expect(screen.getByRole("banner").className.split(" ")).toContain("max-md:gap-2");
+    });
+
     it("hides Flow, Machines and Settings below md, and keeps Foundry", async () => {
       await showBar();
       for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).toContain("max-md:hidden");
@@ -1790,6 +1850,29 @@ describe("flow filter", () => {
     expect(stored()).toBeNull();
     expect(row()).toBeNull();
     expect(names()).toContain("third");
+  });
+
+  it("puts the keyboard back on the chip that set the filter when Clear turns it off", async () => {
+    await showFlow(view());
+    const first = chip("first", "demo");
+    first.focus();
+    fireEvent.click(first);
+    const clear = within(row() as HTMLElement).getByRole("button", { name: "Clear" });
+    clear.focus();
+    fireEvent.click(clear);
+    expect(row()).toBeNull();
+    expect(document.activeElement).toBe(chip("first", "demo"));
+  });
+
+  it("puts the keyboard on the first card when Clear turns off a filter the board opened with", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+    await showFlow(view());
+    (document.activeElement as HTMLElement | null)?.blur();
+    const clear = within(row() as HTMLElement).getByRole("button", { name: "Clear" });
+    clear.focus();
+    fireEvent.click(clear);
+    expect(row()).toBeNull();
+    expect(document.activeElement).toBe(screen.getAllByRole("article")[0]);
   });
 
   it("filters to a machine from its button in the Slots strip, and back off again", async () => {

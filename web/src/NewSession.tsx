@@ -5,7 +5,7 @@ import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitI
 import { dots, EFFORTS, groupAccounts, MODELS, providerLabel, sessionDefaults, tones, words } from "./accounts";
 import { accentButton, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
-import { AttachButton, addFiles, FileChips } from "./Attachments";
+import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
 import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
 import type { AccountStatus, IdentityKey } from "./generated/wire";
@@ -389,7 +389,15 @@ export function NewSession({
               >
                 {files.length > 0 && (
                   <div className="min-w-0 py-1">
-                    <FileChips files={files} disabled={start.isPending} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />
+                    <FileChips
+                      files={files}
+                      disabled={start.isPending}
+                      onRemove={(gone) => {
+                        const next = removeFile(files, refusals, gone);
+                        setFiles(next.files);
+                        setRefusals(next.refused);
+                      }}
+                    />
                   </div>
                 )}
                 {refusals.map((refusal) => (
