@@ -1547,7 +1547,12 @@ mod tests {
 
             assert!(!rig.rulings.has(WS, "9-1-a1", &rig.repo.head));
             assert!(rig.rulings.has(WS, "9-1-a2", &rig.repo.head));
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            for _ in 0..2000 {
+                if !rig.file(RESULT_PATH).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             assert_eq!(rig.posts(), 0);
             assert_eq!(
                 rig.file(RESULT_PATH),
