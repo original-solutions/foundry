@@ -20,7 +20,7 @@ Under the box, from left to right:
 
 - **Project.** One button per project, with its face: the two letters and colour its workspaces carry everywhere. The first one is picked. Pick the repo the task belongs to. **Projects** next to them opens the project list, described below.
 - **from.** The base branch the new branch starts from. Left empty, it reads **default branch**, and the new branch starts from the repo's default branch, whatever the repo calls it. Type a branch to start from that one.
-- **with.** The model Claude Code runs on. It starts as `opus`. Type another, or pick one from the suggestions: `opus`, `sonnet` and any model a session already runs.
+- **with.** The model Claude Code runs on. It starts on the model set under **Settings → AI accounts**, `opus` when none is set. Type another, or pick one from the suggestions: `opus`, `sonnet` and any model a session already runs.
 - **on.** Only appears when the fleet has other machines or when Vims is offered. Choose **this machine**, **let Foundry choose**, a machine by name, or **Vims**. **let Foundry choose** is listed only when there are other machines. An offline machine is listed but cannot be picked. With no other machine and no Vims, the line just says "on this machine".
 - **Start.** Makes the workspace and starts Claude. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
 

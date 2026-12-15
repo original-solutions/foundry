@@ -243,3 +243,6 @@ body {
   --set-scrim: #0E0F1129;
   --set-shadow: #0E0F1126;
 }
+[data-radix-popper-content-wrapper]:has(> [data-page-anchored]) {
+  position: absolute !important;
+}

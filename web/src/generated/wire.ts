@@ -16,7 +16,7 @@ export type AtLimit = { session: SessionId, name: string, };
 
 export type Bytes = number;
 
-export type Capabilities = { machine_settings: boolean, hosts: boolean, };
+export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, };
 
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 

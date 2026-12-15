@@ -1,5 +1,5 @@
 import { post, refused } from "./api";
-import type { AccountRecord, AccountSettings, IdentityKey, Plan, SessionDefaults } from "./generated/wire";
+import type { AccountRecord, AccountSettings, AccountStatus, IdentityKey, Plan, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 
 export interface SignIn {
@@ -127,3 +127,27 @@ async function answer<T>(path: string, body?: unknown): Promise<T> {
 export const startSignIn = (machine: string) => answer<SignInStarted>(signInPath(machine), { provider: "claude" });
 
 export const signInOutcome = (machine: string, signIn: string) => answer<SignInOutcome>(`${signInPath(machine)}/${encodeURIComponent(signIn)}`);
+
+export const words: Record<AccountStatus, string> = {
+  ready: "Ready",
+  at_limit: "At limit",
+  signed_out: "Signed out",
+  failed: "Failed",
+  unknown: "Unknown",
+};
+
+export const dots: Record<AccountStatus, string> = {
+  ready: "bg-(--set-ok)",
+  at_limit: "bg-(--set-warn)",
+  signed_out: "bg-(--set-err)",
+  failed: "bg-(--set-err)",
+  unknown: "bg-(--set-dim)",
+};
+
+export const tones: Record<AccountStatus, string> = {
+  ready: "text-(--set-muted)",
+  at_limit: "text-(--set-warn)",
+  signed_out: "text-(--set-err)",
+  failed: "text-(--set-err)",
+  unknown: "text-(--set-muted)",
+};

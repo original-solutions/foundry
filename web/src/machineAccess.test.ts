@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Capabilities, MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
-import { hostTokenAccess, machineAccess } from "./machineAccess";
+import { hostTokenAccess, machineAccess, takesStartChoices } from "./machineAccess";
 import { integrationOf } from "./integrations";
 import { ME, OTHER } from "./test-fixtures";
 
@@ -80,5 +80,23 @@ describe("hostTokenAccess and the held flag", () => {
   it("keeps the capabilities' reasons first", () => {
     expect(hostTokenAccess(machine(OTHER), {}, ME, vims, held({ vims: true }))).toEqual({ editable: false, reason: "offline" });
     expect(hostTokenAccess(machine(OTHER), { [OTHER]: taking(true, false) }, ME, vims, held({ vims: true }))).toEqual({ editable: false, reason: "older" });
+  });
+});
+
+describe("takesStartChoices", () => {
+  it("is true for the machine serving the page, whatever its capabilities say", () => {
+    expect(takesStartChoices(machine(ME), {}, ME)).toBe(true);
+    expect(takesStartChoices(machine(ME), { [ME]: taking(true, true) }, ME)).toBe(true);
+  });
+
+  it("is true for another machine whose link takes start choices", () => {
+    expect(takesStartChoices(machine(OTHER), { [OTHER]: { ...taking(true, true), start_choices: true } }, ME)).toBe(true);
+  });
+
+  it("is false for another machine whose link does not say it takes them, or that has no capabilities entry", () => {
+    expect(takesStartChoices(machine(OTHER), { [OTHER]: taking(true, true) }, ME)).toBe(false);
+    expect(takesStartChoices(machine(OTHER), { [OTHER]: { ...taking(true, true), start_choices: false } }, ME)).toBe(false);
+    expect(takesStartChoices(machine(OTHER), {}, ME)).toBe(false);
+    expect(takesStartChoices(machine(OTHER), {}, undefined)).toBe(false);
   });
 });

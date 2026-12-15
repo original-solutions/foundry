@@ -12,18 +12,18 @@ export interface AddAccountOpen {
   held?: string[];
 }
 
-const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
-const scrim = "absolute inset-0 z-50 bg-(--set-scrim)";
-const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
+export const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
+export const scrim = "absolute inset-0 z-50 bg-(--set-scrim)";
+export const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
 const card = `absolute top-[max(16px,calc(50vh-220px))] left-1/2 z-50 flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
-const buttonText = "text-[12px] font-semibold whitespace-nowrap";
-const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
-const plainButton = `flex h-[30px] shrink-0 items-center rounded-md px-3 text-(--set-text) ${outlined} ${buttonText}`;
+export const buttonText = "text-[12px] font-semibold whitespace-nowrap";
+export const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
+export const plainButton = `flex h-[30px] shrink-0 items-center rounded-md px-3 text-(--set-text) ${outlined} ${buttonText}`;
 
-function Head() {
+export function DialogHead({ title, className = "" }: { title: string; className?: string }) {
   return (
-    <div className="flex w-full shrink-0 items-center px-5 pt-[18px]">
-      <Dialog.Title className="flex-1 text-[15px] font-semibold text-(--set-text)">Add Claude account</Dialog.Title>
+    <div className={`flex w-full shrink-0 items-center px-5 pt-[18px] ${className}`}>
+      <Dialog.Title className="flex-1 text-[15px] font-semibold text-(--set-text)">{title}</Dialog.Title>
       <Dialog.Close aria-label="Close" className="flex">
         <XIcon className="text-(--set-dim)" />
       </Dialog.Close>
@@ -83,7 +83,7 @@ function Pick({ open, machines, onStarted }: { open: AddAccountOpen; machines: M
   });
   return (
     <Dialog.Content data-testid="add-claude-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`}>
-      <Head />
+      <DialogHead title="Add Claude account" />
       <div className="flex w-full shrink-0 flex-col items-start gap-4 px-5 pt-2.5 pb-5">
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">
           Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.
@@ -118,7 +118,7 @@ interface Running {
 function Result({ testId, ok, children }: { testId: string; ok: boolean; children: ReactNode }) {
   return (
     <Dialog.Content data-testid={testId} aria-describedby={undefined} className={`${card} w-[420px]`}>
-      <Head />
+      <DialogHead title="Add Claude account" />
       <div className="flex w-full shrink-0 items-start gap-2.5 px-5 pt-3 pb-5">
         {ok ? <CheckCircleIcon className="text-(--set-ok)" /> : <AlertCircleIcon className="text-(--set-err)" />}
         <p className="flex-1 text-[13px] leading-[19px] text-(--set-text)">{children}</p>
@@ -185,7 +185,7 @@ function Signing({ running, name, here }: { running: Running; name: string; here
       onInteractOutside={(event) => event.preventDefault()}
       className={`${card} w-[720px]`}
     >
-      <Head />
+      <DialogHead title="Add Claude account" />
       <div className="flex w-full shrink-0 flex-col items-start gap-3 px-5 pt-2.5 pb-5">
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{ended ? `Checking the sign-in on ${name}.` : `Signing in on ${name}. Finish the sign-in in your browser.`}</p>
         <div className={`h-[360px] w-full overflow-hidden rounded-lg bg-(--set-bg) ${outlined}`}>
