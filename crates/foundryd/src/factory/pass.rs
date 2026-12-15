@@ -2383,10 +2383,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                         .project
                         .host
                         .and_then(|_| world.worker.host()?.host_place(&run));
-                    let excused = place
+                    let mut excused = place
                         .as_ref()
                         .map(|place| place.excused.clone())
                         .unwrap_or_default();
+                    excused.extend(building::server_error_waits(&k.events, now_ms));
                     let host = world.project.host.map(|kind| {
                         let place = place.clone();
                         RunOnHost {

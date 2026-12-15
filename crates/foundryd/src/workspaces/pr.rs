@@ -230,19 +230,6 @@ impl super::Inner {
         Ok(listed.lines().map(str::to_owned).collect())
     }
 
-    async fn at_head(
-        &self,
-        worktree: &std::path::Path,
-        branch: &str,
-        head: &str,
-    ) -> Result<bool, WorkspaceError> {
-        let at = self.git(worktree, "rev-parse", ["HEAD"]).await?;
-        let on = self
-            .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
-            .await?;
-        Ok(at.trim() == head && on.trim() == format!("refs/heads/{branch}"))
-    }
-
     pub(super) async fn unpushed(
         &self,
         worktree: &std::path::Path,

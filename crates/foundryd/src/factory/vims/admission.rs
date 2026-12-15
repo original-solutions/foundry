@@ -365,9 +365,7 @@ impl Count {
                     WorkspaceState::Stopped => Power::Stopped,
                     WorkspaceState::Other(_) => Power::Unknown,
                 },
-                Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
-                    Power::Stopped
-                }
+                Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => Power::Stopped,
                 Err(_) => Power::Unknown,
             };
             if let Some(placed) = self.workspaces.get_mut(at) {

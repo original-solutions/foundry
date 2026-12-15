@@ -758,7 +758,7 @@ impl VimsWorker<'_> {
             relay.with(session, |owner, ctx| {
                 let running = match self.client()?.show(vims_id) {
                     Ok(shown) => shown.state == WorkspaceState::Running,
-                    Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => false,
+                    Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => false,
                     Err(error) => {
                         return Err(WorkerError::Unreachable(format!(
                             "whether the workspace runs cannot be read ({})",

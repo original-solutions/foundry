@@ -3,7 +3,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
-import type { Briefs } from "./api";
+import type { Briefs, IssueSearch } from "./api";
 import type { AttentionItem } from "./attention/attention";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
@@ -71,6 +71,7 @@ const daemonDefaults: Routes = {
   "/api/machines/:id/usage": () => json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] } satisfies UsageAnswer),
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
   "/api/workspaces/:id/pr": () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping),
+  "POST /api/issues/search": () => json(200, { items: [], skipped: [] } satisfies IssueSearch),
 };
 
 function routeFor(routes: Routes, method: string, url: string): Reply | undefined {

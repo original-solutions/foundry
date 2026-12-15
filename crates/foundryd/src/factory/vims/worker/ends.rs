@@ -172,8 +172,7 @@ impl VimsWorker<'_> {
                     Came::Done => Came::Done,
                     // A workspace Vims no longer has: `end` settles a removal or a stop.
                     Came::Refused(refusal)
-                        if refusal.code == "NOT_FOUND"
-                            && matches!(step, Step::Remove | Step::Stop) =>
+                        if refusal.is_not_found() && matches!(step, Step::Remove | Step::Stop) =>
                     {
                         Came::Refused(refusal)
                     }
@@ -184,7 +183,7 @@ impl VimsWorker<'_> {
         };
         Ok(match vims.operation(&operation) {
             Ok(shown) => self.came(workspace, &key, &shown, step),
-            Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => Came::Failed(
+            Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => Came::Failed(
                 format!("Vims no longer knows the operation of its {step} (key {key})"),
             ),
             Err(error) => Came::NoAnswer(said(&error)),
@@ -779,7 +778,7 @@ impl VimsWorker<'_> {
             } else {
                 match self.drive(vims, run, &entry, &Step::Remove)? {
                     Came::Done => return self.let_go(run, role),
-                    Came::Refused(refusal) if refusal.code == "NOT_FOUND" => {
+                    Came::Refused(refusal) if refusal.is_not_found() => {
                         return self.let_go(run, role);
                     }
                     Came::Pending => owed.push("its removal is under way".to_owned()),
@@ -925,7 +924,7 @@ impl VimsWorker<'_> {
             };
         let shown = match vims.operation(&operation) {
             Ok(shown) => shown,
-            Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+            Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => {
                 return ToEnd::Stop(format!(
                     "Vims no longer knows turn {last}'s launch, so the workspace is stopped"
                 ));
@@ -955,7 +954,7 @@ impl VimsWorker<'_> {
         match vims.show(vims_id) {
             Ok(shown) if shown.state != WorkspaceState::Running => return ToEnd::Nothing,
             Ok(_) => {}
-            Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+            Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found() => {
                 return ToEnd::Nothing;
             }
             Err(error) => {
@@ -981,7 +980,7 @@ impl VimsWorker<'_> {
         entry.vims_id.as_deref().is_some_and(|vims_id| {
             matches!(
                 vims.show(vims_id),
-                Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND"
+                Err(VimsError::Refused { refusal, .. }) if refusal.is_not_found()
             )
         })
     }
@@ -993,7 +992,7 @@ impl VimsWorker<'_> {
         };
         match vims.show(vims_id) {
             Ok(shown) => shown.state == WorkspaceState::Stopped,
-            Err(VimsError::Refused { refusal, .. }) => refusal.code == "NOT_FOUND",
+            Err(VimsError::Refused { refusal, .. }) => refusal.is_not_found(),
             Err(_) => false,
         }
     }
