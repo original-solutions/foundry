@@ -1,9 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet, liveMachines } from "./fleet";
 import { Machines } from "./Machines";
+import { PREVIEW_EVERY } from "./poll";
 import { remember } from "./samples";
 import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
@@ -413,6 +414,75 @@ describe("Machines", () => {
       expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
       expect(rowNames(region)).toEqual(["Fleet", "laptop", mine.name]);
     });
+  });
+});
+
+describe("the placement preview's reads", () => {
+  const before = [sample(ME, 2, { load: 0.5, disk: 80_000_000_000, sessions: 3 }), sample(OTHER, 9, { load: 0.3, disk: 90_000_000_000, sessions: 1 })];
+  const answer = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
+  let previews = 0;
+  const counting = () => {
+    previews = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url !== "/api/placements/preview") return json(404, {});
+        previews += 1;
+        return json(200, answer);
+      }),
+    );
+  };
+  const swap = (after: AnyRecord) => before.map((r) => (r.owner === after.owner ? after : r));
+  function Resample({ after }: { after: AnyRecord[] }) {
+    const [records, setRecords] = useState(before);
+    return (
+      <>
+        <button type="button" onClick={() => setRecords(after)}>
+          new sample
+        </button>
+        <Machines machines={live(records, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected />
+      </>
+    );
+  }
+  const resampled = async (after: AnyRecord[]) => {
+    counting();
+    await renderApp(<Resample after={after} />);
+    await waitFor(() => expect(screen.getByRole("region", { name: "Next task" }).textContent).toMatch(/laptop takes the next task/));
+    expect(previews).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "new sample" }));
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  it("does not ask again when a new sample moves only a machine's load and free disk", async () => {
+    await resampled(swap(sample(OTHER, 10, { load: 0.9, disk: 40_000_000_000, sessions: 1 })));
+    await settle();
+    expect(previews).toBe(1);
+  });
+
+  it("asks once more when a new sample changes a machine's session count", async () => {
+    await resampled(swap(sample(OTHER, 10, { load: 0.3, disk: 90_000_000_000, sessions: 2 })));
+    await waitFor(() => expect(previews).toBe(2));
+    await settle();
+    expect(previews).toBe(2);
+  });
+
+  it("asks again every PREVIEW_EVERY while the page is open, and not after it closes", async () => {
+    vi.useFakeTimers();
+    try {
+      counting();
+      const view = await renderApp(<Machines machines={live(before, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(previews).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_EVERY - 1));
+      expect(previews).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(previews).toBe(2);
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_EVERY * 3));
+      expect(previews).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
