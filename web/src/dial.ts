@@ -9,7 +9,7 @@ export function everyWords(seconds: number): string | undefined {
   return `every ${parts.join(" ")}`;
 }
 
-const numberIn = (text: string) => (text.trim() === "" ? NaN : Number(text));
+export const numberIn = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
 export function stepped(typed: string, saved: string, step: number, by: 1 | -1): string {
   const typedOrSaved = Number.isFinite(numberIn(typed)) ? numberIn(typed) : numberIn(saved);

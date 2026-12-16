@@ -577,6 +577,35 @@ describe("App", () => {
     expect(screen.getByText("shell", { selector: "header *" })).toBeDefined();
   });
 
+  it("finds a setting from the jump palette with the value the app holds: the factory's once its page was opened, a machine's limit, and Enter opens the page at that field", async () => {
+    daemonActions();
+    const limits = { [ME]: { max_sessions: 4, max_load_per_core: 2, min_free_disk: 5e9 } };
+    const router = await open("/settings/factory", { ...live, settings: settings({ limits }) });
+    await screen.findByRole("spinbutton", { name: "Poll seconds" });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    const options = () => within(within(dialog).getByRole("listbox")).getAllByRole("option");
+
+    fireEvent.change(input, { target: { value: "max sessions" } });
+    const limit = options().find((o) => o.textContent?.includes("Max sessions"));
+    expect(limit?.textContent).toContain("studio");
+    expect(limit?.textContent).toContain("4");
+
+    fireEvent.change(input, { target: { value: "poll interval" } });
+    const poll = options()[0];
+    expect(poll.textContent).toContain("Poll interval");
+    expect(poll.textContent).toContain("Factory");
+    expect(poll.textContent).toContain("30");
+    expect(poll.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(router.state.location.hash).toBe("poll_seconds"));
+    expect(router.state.location.pathname).toBe("/settings/factory");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Poll seconds" })));
+  });
+
   it("puts the keyboard back on the Jump to anything button when Esc closes the palette it opened", async () => {
     await open("/", live);
     const jump = screen.getAllByRole("button", { name: "Jump to" }).find((b) => b.textContent?.includes("Jump to anything"))!;

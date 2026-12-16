@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC } from "react";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
+import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
 import { ClaimSwitch, Stepper } from "./FactoryDial";
 import { factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
@@ -13,7 +14,6 @@ import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { Page, Row, type PageProps } from "./SettingsRow";
 import { spotOn } from "./settingSpots";
 
-const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
 export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
@@ -61,10 +61,10 @@ function Form({ saved }: { saved: FactorySettings }) {
       pool: values.pool,
       model: values.model.trim(),
       effort: values.effort.trim(),
-      max_runs: num(values.max_runs),
-      max_gates: num(values.max_gates),
-      poll_seconds: num(values.poll_seconds),
-      feedback_seconds: num(values.feedback_seconds),
+      max_runs: numberIn(values.max_runs),
+      max_gates: numberIn(values.max_gates),
+      poll_seconds: numberIn(values.poll_seconds),
+      feedback_seconds: numberIn(values.feedback_seconds),
     };
     const refuse = (found: Refusal[]) => {
       setRefusals(found);

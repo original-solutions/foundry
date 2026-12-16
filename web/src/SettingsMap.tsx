@@ -1,11 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { machineChip, machineChipLook } from "./machineChip";
 import { Modal } from "./Modal";
 import type { Category, NavEntry, NavGroup } from "./settingsNav";
 
 const testIds: Partial<Record<Category, string>> = { accounts: "ai-accounts-nav-item" };
-
-const chipTone = { offline: "border-red-400/40 text-red-300", "update ready": "border-sky-400/40 text-sky-300", coordinator: "border-emerald-400/40 text-emerald-300" };
 
 interface Where {
   category: Category;
@@ -49,7 +48,7 @@ function Entry({ entry, active, machine, integration, full, onPick }: { entry: N
                 <span title={m.name} className="min-w-0 truncate">
                   {m.name}
                 </span>
-                {m.chip && <span className={`shrink-0 rounded-full border px-1.5 text-[10px] leading-[14px] ${chipTone[m.chip]}`}>{m.chip}</span>}
+                {m.chip && <span className={`shrink-0 ${machineChipLook} ${machineChip[m.chip]}`}>{m.chip}</span>}
               </Link>
             </li>
           ))}

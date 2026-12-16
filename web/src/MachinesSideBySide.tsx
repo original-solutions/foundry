@@ -1,14 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
+import { machineChip, machineChipLook } from "./machineChip";
 import { Section } from "./SettingsRow";
-import { sideBySide, type Cell, type Line, type Mark } from "./sideBySide";
-
-const markTone: Record<Mark, string> = {
-  coordinator: "border-(--set-ok)/40 text-(--set-ok)",
-  offline: "border-(--set-err)/40 text-(--set-err)",
-  paused: "border-(--set-warn)/40 text-(--set-warn)",
-};
+import { sideBySide, type Cell, type Line } from "./sideBySide";
 
 const dot = "before:mr-1.5 before:inline-block before:size-1.5 before:rounded-full before:bg-current before:align-middle before:content-['']";
 
@@ -53,7 +48,7 @@ export function MachinesSideBySide({ machines, held }: { machines: MachineView[]
                   {c.marks.length > 0 && (
                     <span className="mt-1 flex flex-wrap gap-1">
                       {c.marks.map((m) => (
-                        <span key={m} className={`rounded-full border px-1.5 text-[10px] leading-[14px] ${markTone[m]}`}>
+                        <span key={m} className={`${machineChipLook} ${machineChip[m]}`}>
                           {m}
                         </span>
                       ))}

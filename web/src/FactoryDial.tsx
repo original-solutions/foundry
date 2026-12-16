@@ -1,6 +1,5 @@
-import { everyWords, slotBars, stepped, type Bar } from "./dial";
+import { everyWords, numberIn, slotBars, stepped, type Bar } from "./dial";
 
-const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
 export function ClaimSwitch({ id, paused, onChange }: { id: string; paused: boolean; onChange: (paused: boolean) => void }) {
   return (
@@ -34,7 +33,7 @@ const barLook: Record<Bar, string> = {
 };
 
 function Slots({ saved, now }: { saved: string; now: string }) {
-  const { bars, more } = slotBars(num(saved), num(now));
+  const { bars, more } = slotBars(numberIn(saved), numberIn(now));
   if (bars.length === 0) return null;
   return (
     <span aria-hidden className="flex flex-wrap items-center gap-1">
@@ -66,7 +65,7 @@ export function Stepper({
   reads?: "slots" | "every";
   onChange: (value: string) => void;
 }) {
-  const every = reads === "every" ? everyWords(num(value)) : undefined;
+  const every = reads === "every" ? everyWords(numberIn(value)) : undefined;
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <div className="flex items-stretch">
