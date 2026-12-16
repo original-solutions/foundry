@@ -470,13 +470,17 @@ describe("a silent events socket", () => {
     const socket = FakeSocket.last();
     act(() => socket.open());
     act(() => socket.deliver(stateMessage()));
+    const close = vi.fn();
+    socket.close = close;
     unmount();
     const rendered = renders.length;
+    const closes = close.mock.calls.length;
 
     act(() => vi.advanceTimersByTime(60_000));
 
     expect(FakeSocket.all).toHaveLength(1);
     expect(renders).toHaveLength(rendered);
+    expect(close).toHaveBeenCalledTimes(closes);
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
   });
