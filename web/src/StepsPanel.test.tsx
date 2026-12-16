@@ -2,13 +2,14 @@ import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { trailQuery, type Mark } from "./api";
+import type { Mark } from "./api";
 import { GLANCE_EVERY } from "./changesRead";
 import { buttonShape, pressed } from "./Modal";
 import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { RETRY_EVERY } from "./poll";
-import { STEPS_EVERY, StepsPanel, type StepsOf } from "./StepsPanel";
+import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { json, mockFetch, renderApp } from "./test-utils";
+import { STEPS_EVERY, trailQuery } from "./trailRead";
 
 afterEach(() => vi.unstubAllGlobals());
 

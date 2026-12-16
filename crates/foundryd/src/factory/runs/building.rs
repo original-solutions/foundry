@@ -114,9 +114,9 @@ use super::round::stuck_step;
 use super::ruling::{self, Dispute};
 use super::start::{self, StartStep};
 use super::{
-    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, abandon,
-    apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run, finish_building,
-    finish_decision, finish_reason, go_stuck, machine_gone, orphaned, pending_send, progress_from,
+    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, abandon, apply_actions,
+    closed_issue, closed_issue_live, end_own_merge, end_run, finish_building, finish_decision,
+    finish_reason, go_stuck, machine_gone, orphaned, pending_send, progress_from,
     record_send_typed, recorded_decision, recorded_reason, send_once, session_id,
     settle_pending_sends, stop_session, wind_up_orphaned, workspace_id,
 };
@@ -631,16 +631,6 @@ fn finish_begun_stuck(
         BuildStep::Abandoned,
         BuildStep::Ended,
     ))
-}
-
-/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
-/// the end it found instead (a person closed the issue, or the run's own merge did).
-fn limit_step(end: StuckEnd, stuck: LimitStep) -> LimitStep {
-    match end {
-        StuckEnd::Stuck => stuck,
-        StuckEnd::Abandoned => LimitStep::Abandoned,
-        StuckEnd::Ended => LimitStep::Ended,
-    }
 }
 
 /// What the session said that a stuck path with `code` quotes, read again from the session's
@@ -1269,9 +1259,11 @@ fn time_limit_at(
     let reason = recorded_reason(&stop);
     // Called by the pass before any step, so the pass is what decided.
     let mut at = progress_from(run, CauseStep::Pass, &seen, State::Triage);
-    Ok(limit_step(
+    Ok(stuck_step(
         go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)?,
         LimitStep::Stopped { reason },
+        LimitStep::Abandoned,
+        LimitStep::Ended,
     ))
 }
 

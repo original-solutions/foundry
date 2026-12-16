@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Outlet, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Outlet, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
@@ -6,15 +6,14 @@ import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
 import { COLUMN_NAMES, FlowRoute } from "./flow/FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./flow/FlowTopBar";
-import { useFlowBoard } from "./flow/useFlowBoard";
+import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
 import { LinkBanner, Unreachable } from "./Connection";
 import { JumpPalette } from "./JumpPalette";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
 import { NewSession } from "./NewSession";
-import { NewTask } from "./NewTask";
+import { useNewTask } from "./NewTask";
 import { rootSearch, useOnFlow } from "./routing";
-import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { usePanes } from "./panes";
 import { TerminalHeader } from "./TerminalHeader";
@@ -32,7 +31,7 @@ import { WaitingList } from "./placement/WaitingList";
 import { FleetViewProvider, useFleetView } from "./FleetView";
 import { upNext } from "./needing";
 import { SplitEnded } from "./SplitTasks";
-import type { ProjectFactory, When } from "./api";
+import type { ProjectFactory } from "./api";
 import { MachinesRoute, SettingsRoute, Shell } from "./pages";
 
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
@@ -43,11 +42,6 @@ function Layout() {
   const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
   const [jump, setJump] = useState<"jump" | "beside">();
-  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string; repeat?: When }>({
-    open: false,
-    task: "",
-    machine: undefined,
-  });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [finding, setFinding] = useState(0);
   const [changesOf, setChangesOf] = useState<{ workspace: string; file?: string }>();
@@ -95,8 +89,13 @@ function Layout() {
   };
   const openJump = useCallback(() => setJump("jump"), [setJump]);
   const openChanges = useCallback((workspace: string, file?: string) => setChangesOf({ workspace, file }), [setChangesOf]);
-  const openCreate = useCallback((task = "", machine?: string) => setCreate({ open: true, task, machine }), [setCreate]);
-  const openSchedule = useCallback((repeat: When) => setCreate({ open: true, task: "", machine: undefined, repeat }), [setCreate]);
+  const { openCreate, openSchedule, dialog: newTask } = useNewTask({
+    projects: state.settings.projects,
+    workspaces: machines.flatMap((m) => m.workspaces),
+    settings: state.settings,
+    held: here ? state.held[here] : undefined,
+    onCreated: land,
+  });
   const openSteps = useCallback(
     (id: string) => {
       setStepsOpen(true);
@@ -108,20 +107,6 @@ function Layout() {
     () => ({ openJump, openCreate, openSchedule, openChanges, openSteps, started, notify }),
     [openJump, openCreate, openSchedule, openChanges, openSteps, started, notify],
   );
-  const shared = useSearch({ from: "__root__", select: (search) => search.share });
-  useEffect(() => {
-    if (shared === undefined) return;
-    let live = true;
-    void readShare(shared).then((share) => {
-      if (!live) return;
-      if (share === "failed") return setCreate({ open: true, task: "", machine: undefined, note: SHARE_FAILED });
-      setCreate(share === "gone" ? { open: true, task: "", machine: undefined, note: SHARE_GONE } : { open: true, task: share.task, machine: undefined, files: share.files, share: shared });
-      void navigate({ to: ".", search: (search) => ({ ...search, share: undefined }), replace: true });
-    });
-    return () => {
-      live = false;
-    };
-  }, [shared, navigate]);
   useShortcut("k", () => setJump((open) => (open ? undefined : "jump")));
   useSettingsKey(() => void navigate({ to: "/settings" }));
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
@@ -149,7 +134,6 @@ function Layout() {
 
   if (!state.synced && link.lostAt !== undefined) return <Unreachable link={link} />;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
-  const workspaces = machines.flatMap((m) => m.workspaces);
 
   return (
     <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? EMPTY_FACTORY) : undefined}>
@@ -157,8 +141,6 @@ function Layout() {
       <Faces.Provider value={projectFaces}>
         <SplitEnded.Provider value={setTaskWarning}>
           <TerminalActions
-            machines={machines}
-            stale={stale}
             current={terminalId}
             onOpen={show}
             onBeside={openBeside}
@@ -224,7 +206,9 @@ function Layout() {
                     })}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
                       <Shell.Provider value={shellValue}>
-                        <Outlet />
+                        <FlowBoardContext.Provider value={board}>
+                          <Outlet />
+                        </FlowBoardContext.Provider>
                       </Shell.Provider>
                     </div>
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap content-end items-end justify-end gap-2 p-2 empty:hidden">
@@ -269,21 +253,7 @@ function Layout() {
                 headings={COLUMN_NAMES}
                 projects={state.settings.projects}
               />
-              <NewTask
-                projects={state.settings.projects}
-                workspaces={workspaces}
-                open={create.open}
-                onOpenChange={(open) => setCreate((c) => ({ ...c, open }))}
-                task={create.task}
-                machine={create.machine}
-                files={create.files}
-                note={create.note}
-                share={create.share}
-                repeat={create.repeat}
-                settings={state.settings}
-                held={here ? state.held[here] : undefined}
-                onCreated={land}
-              />
+              {newTask}
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />
               <Announcer spoken={spoken} />
               <div className="pointer-events-none fixed inset-x-2 top-14 z-40 flex flex-col gap-2 md:inset-x-auto md:right-4 md:w-[24rem]">

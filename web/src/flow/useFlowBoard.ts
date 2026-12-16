@@ -1,5 +1,5 @@
-import { type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo } from "react";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
 import { namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
@@ -11,8 +11,6 @@ import { useFlowAttention } from "./attention";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
 
 const PR_RETRY = 60_000;
-
-const seen = new WeakMap<QueryClient, Map<string, number>>();
 
 function recordVersions(records: AnyRecord[]): { ids: Map<string, number>; byWorkspace: Map<string, number> } {
   const ids = new Map<string, number>();
@@ -60,15 +58,11 @@ export function useFlowBoard(): FlowBoard {
     combine,
   });
   const versions = useMemo(() => manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0] as const), [manual, byWorkspace]);
+  const seen = useRef(new Map<string, number>());
   useEffect(() => {
-    let versionsSeen = seen.get(client);
-    if (!versionsSeen) {
-      versionsSeen = new Map();
-      seen.set(client, versionsSeen);
-    }
     for (const [ws, version] of versions) {
-      const was = versionsSeen.get(ws);
-      versionsSeen.set(ws, version);
+      const was = seen.current.get(ws);
+      seen.current.set(ws, version);
       if (was !== undefined && was !== version) void client.refetchQueries({ queryKey: shippingQuery(ws).queryKey, exact: true });
     }
   }, [client, versions]);
@@ -89,4 +83,12 @@ export function useFlowBoard(): FlowBoard {
       onHost,
     });
   }, [known, statuses, attention, hostSessions, hostWorkspaces, prs, settings, ids, records, synced]);
+}
+
+export const FlowBoardContext = createContext<FlowBoard | undefined>(undefined);
+
+export function useBoard(): FlowBoard {
+  const board = useContext(FlowBoardContext);
+  if (board === undefined) throw new Error("useBoard needs a FlowBoardContext provider");
+  return board;
 }

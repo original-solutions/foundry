@@ -9,7 +9,7 @@ import { JumpPalette } from "./JumpPalette";
 import { settingsToFind } from "./settingSpots";
 import { TerminalActions } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { fakeDaemon, json, renderApp } from "./test-utils";
+import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
 
 const machines = fleet(
   [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "working", { model: "sonnet" }), terminal(ME, "t2", "w1", "running")],
@@ -52,12 +52,12 @@ async function show(current?: string) {
   function Shown() {
     const [open, setOpen] = useState(true);
     return (
-      <TerminalActions machines={machines} stale={false} current={current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={onChanges} onFind={vi.fn()} onNewSession={vi.fn()}>
+      <TerminalActions current={current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={onChanges} onFind={vi.fn()} onNewSession={vi.fn()}>
         <JumpPalette machines={machines} open={open} onOpenChange={setOpen} onCreate={onCreate} current={current ? { terminal: current, title: "fix login / sonnet" } : undefined} />
       </TerminalActions>
     );
   }
-  await renderApp(<Shown />, current ? `/terminals/${current}` : "/");
+  await renderApp(withFleet(<Shown />, { machines }), current ? `/terminals/${current}` : "/");
   const dialog = await screen.findByRole("dialog", { name: "Jump to" });
   return { dialog, input: within(dialog).getByRole("combobox"), onCreate, onChanges };
 }
@@ -261,7 +261,7 @@ describe("GitHub search in the palette", () => {
       const [open, set] = useState(true);
       setOpen.to = set;
       return (
-        <TerminalActions machines={machines} stale={false} current={extra.current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+        <TerminalActions current={extra.current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
           <JumpPalette
             machines={machines}
             open={open}
@@ -277,7 +277,7 @@ describe("GitHub search in the palette", () => {
         </TerminalActions>
       );
     }
-    const { router } = await renderApp(<Shown />, extra.current ? `/terminals/${extra.current}` : "/machines");
+    const { router } = await renderApp(withFleet(<Shown />, { machines }), extra.current ? `/terminals/${extra.current}` : "/machines");
     const dialog = await screen.findByRole("dialog");
     await act(() => new Promise((done) => setTimeout(done, 50)));
     vi.useFakeTimers();

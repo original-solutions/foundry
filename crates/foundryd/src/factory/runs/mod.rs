@@ -1323,10 +1323,7 @@ pub const TEXT_STOP_CODES: [&str; 5] = [
 /// stuck-stop decision is recorded, reads, and has a code that is none of [`TEXT_STOP_CODES`].
 /// The code decides, not the reason: a stop can record another stop's words as its reason.
 pub fn retryable(seen: &Seen) -> bool {
-    seen.stuck_stop
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-        .is_some_and(|decision| !TEXT_STOP_CODES.contains(&decision.code.as_str()))
+    recorded_code(seen).is_some_and(|code| !TEXT_STOP_CODES.contains(&code.as_str()))
 }
 
 /// The reason as the ledger stores it and the caller gets it: the factory's words, then the session's.
@@ -1369,6 +1366,13 @@ pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, 
                 .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))
         })
         .transpose()
+}
+
+pub fn recorded_code(seen: &Seen) -> Option<String> {
+    seen.stuck_stop
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
+        .map(|decision| decision.code)
 }
 
 pub fn finish_decision(
@@ -1840,10 +1844,6 @@ pub fn workspace_id(text: &str) -> Result<WorkspaceId, RunError> {
     uuid::Uuid::parse_str(text)
         .map(WorkspaceId)
         .map_err(|_| RunError::Invalid(format!("the ledger's workspace id {text:?} is not an id")))
-}
-
-pub(super) fn not_live(said: &str) -> bool {
-    said.contains("is not a live workspace of this machine")
 }
 
 /// What the run tests share: GitHub in memory, the worker's fake, a ledger in a store of its
@@ -2452,10 +2452,7 @@ pub(crate) mod testing {
                 free_memory: Bytes(8_000_000_000),
                 free_data_volume: Bytes(100_000_000_000),
                 sessions,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             },
         }
     }
@@ -2497,7 +2494,7 @@ pub(crate) mod testing {
 
     pub fn refuse_the_end(rig: &Rig) {
         rig.worker
-            .on_end_sessions(Err(WorkerError::Unreachable(NOT_ROUTED.into())));
+            .on_end_sessions(Err(WorkerError::NotRouted(NOT_ROUTED.into())));
     }
 
     pub fn refusals(rig: &Rig, run: &RunId) -> Vec<u64> {
@@ -3079,6 +3076,40 @@ mod tests {
             );
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.cause.unwrap()["reason"], STUCK_RESUMED);
+        }
+    }
+
+    mod recorded_code {
+        use super::*;
+
+        fn with_stuck_stop(raw: Option<&str>) -> Seen {
+            Seen {
+                stuck_stop: raw.map(Into::into),
+                ..Seen::default()
+            }
+        }
+
+        #[test]
+        fn the_code_of_a_readable_decision_is_given() {
+            let decision = StuckStop {
+                code: "session-gone".into(),
+                stop: Stop::new("the session is gone"),
+            };
+            let raw = serde_json::to_string(&decision).unwrap();
+            assert_eq!(
+                recorded_code(&with_stuck_stop(Some(&raw))).as_deref(),
+                Some("session-gone")
+            );
+        }
+
+        #[test]
+        fn no_decision_gives_no_code() {
+            assert_eq!(recorded_code(&with_stuck_stop(None)), None);
+        }
+
+        #[test]
+        fn a_decision_that_is_not_json_gives_no_code() {
+            assert_eq!(recorded_code(&with_stuck_stop(Some("not json"))), None);
         }
     }
 

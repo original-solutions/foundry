@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { machineQuery, trailQuery } from "./api";
+import { machineQuery } from "./api";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
@@ -12,9 +12,10 @@ import { MD, useMediaQuery } from "./media";
 import { Now } from "./Now";
 import { BOARD_BUSY_EVERY, gone, pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
-import { StepRow, STEPS_EVERY, useNow } from "./StepsPanel";
+import { StepRow, useNow } from "./StepsPanel";
 import { bars, heading } from "./spans";
 import { agoText, tally, took } from "./trail";
+import { STEPS_EVERY, trailQuery } from "./trailRead";
 
 export const PEEK_REST = 180;
 

@@ -34,13 +34,6 @@ function atOrPast(version: string | null | undefined, tag: string): boolean {
   return !!a && !!b && compare(a, b) >= 0;
 }
 
-export function newestFirst(a: string, b: string): number {
-  const x = tagNumbers(a);
-  const y = tagNumbers(b);
-  if (!x || !y) return x ? -1 : y ? 1 : a.localeCompare(b);
-  return compare(y, x);
-}
-
 export function rowSays(row: Row, machine: MachineView | undefined): { text: string; tone: string } {
   const sample = machine?.sample;
   if (sample?.update_refused === row.tag) return { text: "Refused: it will not run this release", tone: "text-red-300" };

@@ -13,10 +13,10 @@ use tokio::task::JoinHandle;
 
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
+use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::{GateStart, SendRefused};
 use crate::sessions::{SessionError, Sessions};
-use crate::sync::lock;
 use crate::workspaces::{
     REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_TOKEN_VAR,
     ReviewSetup, WorkspaceError, Workspaces,

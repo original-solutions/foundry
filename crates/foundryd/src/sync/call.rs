@@ -1232,11 +1232,7 @@ mod tests {
                         load_per_core: 0.5,
                         free_memory: foundry_proto::units::Bytes(1),
                         free_data_volume: foundry_proto::units::Bytes(1),
-                        sessions: 0,
-                        update_refused: None,
-                        version: None,
-                        update_ready: None,
-                        archive_refused: Vec::new(),
+                        ..foundry_proto::record::MachineSample::fixture()
                     },
                 });
             store.apply(&sample, me).unwrap();

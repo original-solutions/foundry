@@ -3613,8 +3613,48 @@ pub(crate) mod tests {
         assert_eq!(old.machine, new.machine);
         assert_eq!(old.workspaces, new.workspaces);
         assert_eq!(old.sessions, new.sessions);
-        assert_eq!(read.held_up, status.held_up);
-        assert_eq!(read.finished, status.finished);
+        assert_eq!(read.held_up.len(), status.held_up.len());
+        for (old, new) in read.held_up.iter().zip(&status.held_up) {
+            assert_eq!(old.run, new.run);
+            assert!(
+                matches!(
+                    (&old.kind, new.kind),
+                    (v7::HeldUpKind::Stuck, HeldUpKind::Stuck)
+                        | (v7::HeldUpKind::NeedsInfo, HeldUpKind::NeedsInfo)
+                ),
+                "{old:?}"
+            );
+            assert_eq!(old.reason, new.reason);
+            assert_eq!(old.workspaces, new.workspaces);
+            assert_eq!(old.pr_url, new.pr_url);
+            assert_eq!(old.sessions, new.session.into_iter().collect::<Vec<_>>());
+            assert_eq!(old.retryable, new.retryable);
+            assert_eq!(old.approved_at, new.approved_at);
+        }
+        assert_eq!(read.finished.len(), status.finished.len());
+        for (old, new) in read.finished.iter().zip(&status.finished) {
+            assert_eq!(old.run, new.run);
+            assert_eq!(old.title, new.title);
+            assert!(
+                matches!(
+                    (&old.outcome, new.outcome),
+                    (v7::RunOutcome::PrOpen, RunOutcome::PrOpen)
+                        | (v7::RunOutcome::Stuck, RunOutcome::Stuck)
+                        | (v7::RunOutcome::NeedsInfo, RunOutcome::NeedsInfo)
+                ),
+                "{old:?}"
+            );
+            assert!(
+                matches!(
+                    (&old.pr_end, new.pr_end),
+                    (None, None)
+                        | (Some(v7::PrEnd::Merged), Some(PrEnd::Merged))
+                        | (Some(v7::PrEnd::Closed), Some(PrEnd::Closed))
+                ),
+                "{old:?}"
+            );
+            assert_eq!(old.pr_url, new.pr_url);
+        }
         let record = FactoryRecord {
             owner: MachineId::random(),
             version: 3,
@@ -3624,12 +3664,56 @@ pub(crate) mod tests {
         serde_json::from_value::<v7::FactoryStatus>(json["body"].clone()).unwrap();
     }
 
+    #[test]
+    fn a_status_not_holding_with_a_held_session_reads_with_the_v7_reader() {
+        let session = SessionId::random();
+        let machine = MachineId::random();
+        for not_holding in [
+            NotHolding::NoToken {
+                login: "tomkaczocha".into(),
+            },
+            NotHolding::HeldBy {
+                machine,
+                generation: 7,
+            },
+        ] {
+            let mut status = status();
+            status.holds = false;
+            status.not_holding = Some(not_holding.clone());
+            status.held_up[0].session = Some(session);
+            let json = serde_json::to_string(&status).unwrap();
+            let read: v7::FactoryStatus = serde_json::from_str(&json).expect(&json);
+            assert_eq!(read.held_up[0].sessions, vec![session]);
+            assert!(read.held_up[1].sessions.is_empty());
+            match (read.not_holding, not_holding) {
+                (
+                    Some(v7::NotHolding::NoToken { login: old }),
+                    NotHolding::NoToken { login: new },
+                ) => assert_eq!(old, new),
+                (
+                    Some(v7::NotHolding::HeldBy {
+                        machine: old_machine,
+                        generation: old_generation,
+                    }),
+                    NotHolding::HeldBy {
+                        machine: new_machine,
+                        generation: new_generation,
+                    },
+                ) => {
+                    assert_eq!(old_machine, new_machine);
+                    assert_eq!(old_generation, new_generation);
+                }
+                (read, written) => panic!("read {read:?} for {written:?}"),
+            }
+        }
+    }
+
     mod v7 {
         #![allow(dead_code)]
 
         use serde::Deserialize;
 
-        use crate::factory::{FinishedRun, ForeignClaim, HeldUp, NotHolding, RunId, Waiting};
+        use crate::factory::RunId;
         use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
         #[derive(Debug, Deserialize)]
@@ -3660,6 +3744,77 @@ pub(crate) mod tests {
             pub minutes_used: u64,
             pub workspaces: Vec<WorkspaceId>,
             pub sessions: Vec<SessionId>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        pub enum NotHolding {
+            NoToken { login: String },
+            HeldBy { machine: MachineId, generation: u64 },
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Waiting {
+            pub issue: u64,
+            pub title: String,
+            pub reason: String,
+            #[serde(default)]
+            pub run: Option<RunId>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct HeldUp {
+            pub run: RunId,
+            pub kind: HeldUpKind,
+            pub reason: String,
+            #[serde(default)]
+            pub workspaces: Vec<WorkspaceId>,
+            #[serde(default)]
+            pub pr_url: Option<String>,
+            #[serde(default)]
+            pub sessions: Vec<SessionId>,
+            #[serde(default)]
+            pub retryable: bool,
+            #[serde(default)]
+            pub approved_at: Option<String>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum HeldUpKind {
+            Stuck,
+            NeedsInfo,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct FinishedRun {
+            pub run: RunId,
+            pub title: String,
+            pub outcome: RunOutcome,
+            pub pr_end: Option<PrEnd>,
+            pub pr_url: Option<String>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum RunOutcome {
+            PrOpen,
+            Stuck,
+            NeedsInfo,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum PrEnd {
+            Merged,
+            Closed,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct ForeignClaim {
+            pub issue: u64,
+            pub title: String,
+            pub state: String,
         }
     }
     mod run_activity {
@@ -3812,7 +3967,7 @@ pub(crate) mod tests {
             let json = serde_json::to_string(&status).unwrap();
             let read: before::FactoryStatus = serde_json::from_str(&json).expect(&json);
             let host = read.runs[0].host.as_ref().unwrap();
-            assert_eq!(host.kind, HostKind::Vims);
+            assert_eq!(host.kind, before::HostKind::Vims);
             assert_eq!(host.workspace, "foundry-129-build");
             assert!(host.unreachable);
             assert_eq!(
@@ -3830,8 +3985,14 @@ pub(crate) mod tests {
 
             use serde::Deserialize;
 
-            use crate::factory::{HostKind, RunId};
+            use crate::factory::RunId;
             use crate::ids::{MachineId, SessionId, WorkspaceId};
+
+            #[derive(Debug, Deserialize, PartialEq)]
+            pub enum HostKind {
+                #[serde(rename = "vims")]
+                Vims,
+            }
 
             #[derive(Debug, Deserialize)]
             pub struct FactoryStatus {
@@ -4481,8 +4642,8 @@ pub(crate) mod tests {
             #![allow(dead_code)]
             use serde::Deserialize;
 
-            use crate::factory::{FinishedRun, ForeignClaim, HeldUp, NotHolding, RunId, Waiting};
-            use crate::ids::ProjectId;
+            use crate::factory::RunId;
+            use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
             #[derive(Debug, Deserialize)]
             pub struct FactorySettings {
@@ -4505,6 +4666,77 @@ pub(crate) mod tests {
                 pub gate_infra: Vec<RunId>,
                 pub finished: Vec<FinishedRun>,
                 pub foreign: Vec<ForeignClaim>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            #[serde(tag = "kind", rename_all = "snake_case")]
+            pub enum NotHolding {
+                NoToken { login: String },
+                HeldBy { machine: MachineId, generation: u64 },
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct Waiting {
+                pub issue: u64,
+                pub title: String,
+                pub reason: String,
+                #[serde(default)]
+                pub run: Option<RunId>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct HeldUp {
+                pub run: RunId,
+                pub kind: HeldUpKind,
+                pub reason: String,
+                #[serde(default)]
+                pub workspaces: Vec<WorkspaceId>,
+                #[serde(default)]
+                pub pr_url: Option<String>,
+                #[serde(default)]
+                pub sessions: Vec<SessionId>,
+                #[serde(default)]
+                pub retryable: bool,
+                #[serde(default)]
+                pub approved_at: Option<String>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            #[serde(rename_all = "snake_case")]
+            pub enum HeldUpKind {
+                Stuck,
+                NeedsInfo,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct FinishedRun {
+                pub run: RunId,
+                pub title: String,
+                pub outcome: RunOutcome,
+                pub pr_end: Option<PrEnd>,
+                pub pr_url: Option<String>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            #[serde(rename_all = "kebab-case")]
+            pub enum RunOutcome {
+                PrOpen,
+                Stuck,
+                NeedsInfo,
+            }
+
+            #[derive(Debug, Deserialize)]
+            #[serde(rename_all = "kebab-case")]
+            pub enum PrEnd {
+                Merged,
+                Closed,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct ForeignClaim {
+                pub issue: u64,
+                pub title: String,
+                pub state: String,
             }
         }
     }

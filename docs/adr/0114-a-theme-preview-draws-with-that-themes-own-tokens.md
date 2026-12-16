@@ -1,4 +1,4 @@
-# 113. A theme preview draws with that theme's own tokens
+# 114. A theme preview draws with that theme's own tokens
 
 Status: accepted, 2026-12-16
 

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type KeyboardEvent as KeyEvent, type MutableRefObject } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
@@ -12,7 +12,7 @@ import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./SplitTasks";
 import { ProjectFace } from "./ProjectFace";
 import { idleSchedule, ScheduleFields, type ScheduleHandle } from "./ScheduleFields";
-import { skillCommand, skillMatches } from "./slashSkills";
+import { skillCommand, useSkillSuggest } from "./slashSkills";
 
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
@@ -85,36 +85,10 @@ export function Composer({
   const setTask = (value: string) => change({ task: value });
   const box = useRef<HTMLTextAreaElement>(null);
   const attachInput = useRef<HTMLInputElement>(null);
-  const [pick, setPick] = useState({ task: "", at: 0, hidden: false });
-  const matches = pick.task === task && pick.hidden ? [] : skillMatches(task, Object.values(settings?.skills ?? {}), settings?.stamps);
-  const at = pick.task === task ? Math.min(pick.at, matches.length - 1) : 0;
-  const optionId = (n: number) => `${id}-skill-${n}`;
-  const active = matches.length > 0 ? optionId(at) : undefined;
-  const complete = (name: string) => {
-    setTask(skillCommand(name));
-    box.current?.focus();
-  };
-  const dismiss = () => {
-    if (matches.length === 0) return false;
-    setPick({ task, at, hidden: true });
-    return true;
-  };
+  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, settings, box });
   useEffect(() => {
     if (backRef) backRef.current = dismiss;
   });
-  const suggesting = (e: KeyEvent<HTMLTextAreaElement>): boolean => {
-    if (matches.length === 0 || e.nativeEvent.isComposing) return false;
-    const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") setPick({ task, at: (at + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length, hidden: false });
-    else if ((e.key === "Tab" || e.key === "Enter") && plain) complete(matches[at]!.name);
-    else if (e.key === "Escape") dismiss();
-    else return false;
-    e.preventDefault();
-    return true;
-  };
-  useEffect(() => {
-    if (active) document.getElementById(active)?.scrollIntoView?.({ block: "nearest" });
-  }, [active]);
   const [managing, setManaging] = useState(false);
   const [split, setSplit] = useState(false);
   const each = useStartEach();

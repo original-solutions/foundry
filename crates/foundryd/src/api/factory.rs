@@ -329,6 +329,8 @@ async fn room(
     room_reply(&*view.coordinator, view.peers.me(), &body).await
 }
 
+pub(crate) const NOT_ROUTED: &str = "has not reached this machine yet";
+
 /// A run's call to the worker route `path`, with `body` as JSON when it has one, answered by the
 /// machine that owns what the path names: the machine a create names, or the owner of the
 /// workspace's, the session's or the terminal's record. It is carried there over
@@ -364,8 +366,8 @@ pub async fn call(api: &Api, path: &str, body: &[u8]) -> Result<Answer, CallErro
             api.peers.call(owner, path, content_type, &body).await
         }
         Owner::Unknown => Err(CallError::Refused(format!(
-            "the record of what {path} names has not reached this machine yet, so its owner \
-             is not known; nothing was sent"
+            "the record of what {path} names {NOT_ROUTED}, so its owner is not known; nothing \
+             was sent"
         ))),
     }
 }
@@ -1829,21 +1831,26 @@ fn on_github_https(repo: &str) -> bool {
 
 /// A project's factory setting as an edit sends it: whole, but for a login it may leave out.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ProjectFactoryAsk"))]
 #[serde(deny_unknown_fields)]
-struct ProjectEdit {
+pub(crate) struct ProjectEdit {
     on: bool,
     paused: bool,
     /// Absent, `null` or blank names none. Older clients send this one.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     login: Option<String>,
     /// The logins in order. Absent, `null` or an empty list names none.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     logins: Option<Vec<String>>,
     /// Absent or `null` keeps the stored priority, so a client that does not know the field
     /// never resets it.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     priority: Option<Priority>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     arbiter: Option<String>,
 }
 
@@ -2084,8 +2091,9 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
 
 /// A project's host setting as an edit sends it: whole, but for a login it may leave out.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ProjectHostAsk"))]
 #[serde(deny_unknown_fields)]
-struct ProjectHostEdit {
+pub(crate) struct ProjectHostEdit {
     kind: String,
     on: bool,
     paused: bool,
@@ -2093,6 +2101,7 @@ struct ProjectHostEdit {
     gate_template: String,
     /// Absent names none; the coordinator writes the login, and refuses one it would not write.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     login: Option<String>,
 }
 
@@ -2609,7 +2618,7 @@ mod review_session {
         }
     }
 
-    fn api(dir: &std::path::Path) -> Api {
+    pub(super) fn api(dir: &std::path::Path) -> Api {
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
             Store::open(dir.join("foundry.db")).expect("a store opens"),
@@ -2729,7 +2738,7 @@ mod review_session {
             _: crate::workspaces::ReviewSetup,
         ) -> BoxFuture<'static, Result<std::path::PathBuf, crate::api::review_round::Unprepared>>
         {
-            crate::sync::lock(&self.ends_at_prepare).push(self.sessions.factory_ends(workspace));
+            crate::lock::lock(&self.ends_at_prepare).push(self.sessions.factory_ends(workspace));
             self.prepares
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.not_ready.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2806,7 +2815,7 @@ mod review_session {
                 setup: None,
             },
         });
-        crate::sync::lock(&api.store).apply(&record, me).unwrap();
+        crate::lock::lock(&api.store).apply(&record, me).unwrap();
         (api, held, id)
     }
 
@@ -2882,7 +2891,7 @@ mod review_session {
             }
             tokio::task::yield_now().await;
         }
-        assert_eq!(*crate::sync::lock(&held.ends_at_prepare), [1]);
+        assert_eq!(*crate::lock::lock(&held.ends_at_prepare), [1]);
     }
 
     #[tokio::test]
@@ -3127,7 +3136,7 @@ mod arbiter {
                 setup: None,
             },
         });
-        crate::sync::lock(&api.store).apply(&record, me).unwrap();
+        crate::lock::lock(&api.store).apply(&record, me).unwrap();
         (api, id)
     }
 
@@ -7141,5 +7150,29 @@ mod account_refusal {
             body,
             serde_json::json!({ "error": said, "reason": "account_at_limit" })
         );
+    }
+}
+
+#[cfg(test)]
+mod gone_and_not_routed {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_call_whose_owner_is_not_known_is_refused_with_the_not_routed_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = super::review_session::api(dir.path());
+        let path = format!("/api/workspaces/{}/factory/end", WorkspaceId::random());
+        let refused = call(&api, &path, b"").await.unwrap_err();
+        let said = refused.to_string();
+        assert!(matches!(refused, CallError::Refused(_)), "{said}");
+        assert_eq!(
+            said,
+            format!(
+                "the record of what {path} names has not reached this machine yet, so its \
+                 owner is not known; nothing was sent"
+            )
+        );
+        assert!(said.contains(NOT_ROUTED), "{said}");
+        assert_eq!(NOT_ROUTED, "has not reached this machine yet");
     }
 }

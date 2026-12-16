@@ -1,14 +1,14 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
-import { trailQuery, type AnyRecord, type Mark } from "./api";
+import type { AnyRecord, Mark } from "./api";
 import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Moved } from "./absence";
 import type { MachineView } from "./fleet";
 import { addsSteps, plural } from "./labels";
 import { Named, Now } from "./Now";
 import { pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
-import { STEPS_EVERY } from "./StepsPanel";
 import { ago, tally } from "./trail";
+import { STEPS_EVERY, trailQuery } from "./trailRead";
 
 export function Away({
   records,

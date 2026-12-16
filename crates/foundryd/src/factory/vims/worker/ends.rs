@@ -195,7 +195,7 @@ impl VimsWorker<'_> {
     /// front (V10), so a wake waits rather than fail.
     fn came(&self, workspace: WorkspaceId, key: &str, operation: &Operation, step: &Step) -> Came {
         match &operation.state {
-            OpState::Running | OpState::Other(_) => Came::Pending,
+            OpState::Running | OpState::Refused | OpState::Other(_) => Came::Pending,
             // The end of a turn is a command: one that exited with a failure has not ended it.
             OpState::Finished
                 if matches!(step, Step::EndTurn(_)) && operation.exit_code != Some(0) =>
@@ -938,7 +938,7 @@ impl VimsWorker<'_> {
         };
         match shown.state {
             // Not cancelled: the script may be making its folder as it is read.
-            OpState::Running | OpState::Other(_) => {
+            OpState::Running | OpState::Refused | OpState::Other(_) => {
                 return ToEnd::Wait(format!("turn {last}'s launch is being settled"));
             }
             OpState::Failed | OpState::Cancelled if shown.exit_code.is_none() => {
@@ -1039,7 +1039,10 @@ impl VimsWorker<'_> {
             return Ok(None);
         }
         let runs = match vims.operation(&operation) {
-            Ok(shown) => matches!(shown.state, OpState::Running | OpState::Other(_)),
+            Ok(shown) => matches!(
+                shown.state,
+                OpState::Running | OpState::Refused | OpState::Other(_)
+            ),
             Err(VimsError::Refused { .. }) => false,
             Err(error) => return Err(said(&error)),
         };

@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router";
 import type { MouseEvent } from "react";
 import { revealTheme, useTheme, type Theme } from "./theme";
 
@@ -38,13 +37,5 @@ export function SettingsIcon({ className = "size-4" }: { className?: string }) {
       <circle cx="5.5" cy="8" r="1.5" />
       <circle cx="11.5" cy="12" r="1.5" />
     </svg>
-  );
-}
-
-export function SettingsLink({ onClick }: { onClick?: () => void }) {
-  return (
-    <Link to="/settings" aria-label="Settings" title="Settings" onClick={onClick} className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200">
-      <SettingsIcon />
-    </Link>
   );
 }

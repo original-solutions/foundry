@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HeldUp, Project, SessionState } from "../api";
 import type { AttentionItem } from "../attention/attention";
@@ -7,10 +7,11 @@ import type { FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
 import { letters } from "../face";
 import { heldUp, ME, settings } from "../test-fixtures";
-import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import { fakeDaemon, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
+import { ATTENTION_EVERY, flowAttentionKey } from "./attention";
 import { useFlowBoard } from "./useFlowBoard";
 import type { FlowCard as Placed, FlowTerminal, FlowWorkspace } from "./place";
 
@@ -406,9 +407,11 @@ async function showFlow(machines: MachineView[], attention: () => Response) {
   fakeDaemon({ "GET /api/factory": () => json(500, {}), "/api/attention": attention });
   return renderApp(
     withFleet(
-      <Shell.Provider value={noShell}>
-        <FlowRoute />
-      </Shell.Provider>,
+      withBoard(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+      ),
       fleet(machines),
     ),
     "/",
@@ -431,6 +434,30 @@ describe("need you read", () => {
     const notice = await within(need).findByText("Could not read what needs you");
     expect(notice.className).toContain("text-(--flow-err)");
     expect(within(need).getByRole("article", { name: "login-fix" })).toBeDefined();
+  });
+});
+
+describe("need you attention poll", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("shows a new item within 5 seconds of it being raised", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const lists: AttentionItem[][] = [[], [item("session_waiting", { terminal: "t1", what: "login-fix is waiting for you" })]];
+    let reads = 0;
+    const answer = () => {
+      const items = lists[Math.min(reads, lists.length - 1)];
+      reads += 1;
+      return json(200, { items });
+    };
+    const workspace = view({ sessions: [sessionView({ state: "working", said: "Which base branch?" })] });
+    await showFlow([machineWith([workspace])], answer);
+    await waitFor(() => expect(reads).toBe(1));
+    const need = () => screen.queryByRole("region", { name: "Need you" });
+    expect(need() && within(need()!).queryByRole("article", { name: "login-fix" })).toBeFalsy();
+    expect(ATTENTION_EVERY).toBeLessThan(5000);
+    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(await within(screen.getByRole("region", { name: "Need you" })).findByRole("article", { name: "login-fix" })).toBeDefined();
   });
 });
 
@@ -645,7 +672,7 @@ describe("need you review fixes", () => {
     expect(actionsOf(card)).toEqual([]);
   });
 
-  it("marks the Board's attention list stale after a Dismiss", async () => {
+  it("marks the Flow attention read stale after a Dismiss", async () => {
     fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
     const { client } = await renderApp(
       <Shell.Provider value={noShell}>
@@ -653,9 +680,9 @@ describe("need you review fixes", () => {
       </Shell.Provider>,
       "/",
     );
-    client.setQueryData(["attention"], []);
+    client.setQueryData(flowAttentionKey, []);
     fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(client.getQueryState(["attention"])?.isInvalidated).toBe(true));
+    await waitFor(() => expect(client.getQueryState(flowAttentionKey)?.isInvalidated).toBe(true));
   });
 
   it("keeps the second item's Retry, with only the first item's action primary", async () => {
@@ -715,10 +742,12 @@ describe("need you review fixes", () => {
     fakeDaemon({ "/api/attention": answer });
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <Bar />
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <Bar />
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet([machineWith([idleWorkspace("w1")])]),
       ),
       "/",

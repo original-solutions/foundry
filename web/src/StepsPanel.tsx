@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ApiError, trailQuery, type Mark } from "./api";
+import { ApiError, type Mark } from "./api";
 import { buttonShape, pressed } from "./Modal";
 import { addsSteps, busy, type Glyph } from "./labels";
 import { refocusTerminal } from "./panes";
@@ -10,8 +10,7 @@ import { StepsFiles, type Lens } from "./StepsFiles";
 import { readStored, store } from "./storage";
 import { pathOf } from "./touched";
 import { agoText, kindOf, tally, took, turns, type StepKind, type Turn } from "./trail";
-
-export const STEPS_EVERY = 2000;
+import { STEPS_EVERY, trailQuery } from "./trailRead";
 
 export type StepsOf =
   | { kind: "session"; id: string; name: string; title?: string; glyph: Glyph; label: string; workspace?: string }

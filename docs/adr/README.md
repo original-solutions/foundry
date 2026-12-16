@@ -112,5 +112,6 @@
 - [110. A retired protocol number keeps its constant](0110-a-retired-protocol-number-keeps-its-constant.md)
 - [111. The issue search runs on the coordinator over REST with its own limits](0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)
 - [112. Foundry never holds a model credential](0112-foundry-never-holds-a-model-credential.md)
-- [113. A theme preview draws with that theme's own tokens](0113-a-theme-preview-draws-with-that-themes-own-tokens.md)
-- [114. Every Settings page shares one frame](0114-every-settings-page-shares-one-frame.md)
+- [113. One ref in the project's repo says which coordinator runs its factory](0113-the-factory-lease.md)
+- [114. A theme preview draws with that theme's own tokens](0114-a-theme-preview-draws-with-that-themes-own-tokens.md)
+- [115. Every Settings page shares one frame](0115-every-settings-page-shares-one-frame.md)
