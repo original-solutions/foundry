@@ -247,6 +247,23 @@ describe("Take over and Hand back", () => {
     expect(within(bar).queryByRole("button", { name: "Hand back" })).toBeNull();
   });
 
+  it("offers neither on a finished or failed session", async () => {
+    for (const state of ["finished", "failed"] as const) {
+      for (const holder of ["factory", "person"] as const) {
+        const bar = await relayed([relay({ state, keyboard: { holder } })], status());
+        expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
+        expect(within(bar).queryByRole("button", { name: "Hand back" })).toBeNull();
+        cleanup();
+      }
+    }
+  });
+
+  it("offers neither while the keyboard is being handed back", async () => {
+    const bar = await relayed([relay({ keyboard: { holder: "handing_back", target: 3 } })], status());
+    expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Hand back" })).toBeNull();
+  });
+
   it("posts Take over and Hand back to the session", async () => {
     refuse = undefined;
     let bar = await relayed([relay()], status());
