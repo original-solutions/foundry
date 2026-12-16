@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Changes, FactoryStatus, HostSession, Shipping } from "./api";
@@ -194,10 +194,18 @@ describe("Take over and Hand back", () => {
       "o/r": { runs: [{ run: "o__r__162__1", title: "t", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 1, workspaces: [], sessions: [], holds_slot: true, holds_gate: false, relaunching: false, ...over }], held_up: [] },
     }) as unknown as Record<string, FactoryStatus>;
 
+  let posts: string[] = [];
+  let refuse: string | undefined;
+
   async function relayed(sessions: HostSession[], factory: Record<string, FactoryStatus>) {
+    posts = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string) => {
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts.push(url);
+          return refuse ? json(409, { error: refuse }) : new Response(null, { status: 204 });
+        }
         if (url === "/api/machine") return json(200, { id: ME });
         throw new Error(`unexpected request ${url}`);
       }),
@@ -237,5 +245,46 @@ describe("Take over and Hand back", () => {
     const bar = await relayed([relay({ task: { kind: "manual" } })], status());
     expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
     expect(within(bar).queryByRole("button", { name: "Hand back" })).toBeNull();
+  });
+
+  it("offers neither on a finished or failed session", async () => {
+    for (const state of ["finished", "failed"] as const) {
+      for (const holder of ["factory", "person"] as const) {
+        const bar = await relayed([relay({ state, keyboard: { holder } })], status());
+        expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
+        expect(within(bar).queryByRole("button", { name: "Hand back" })).toBeNull();
+        cleanup();
+      }
+    }
+  });
+
+  it("offers neither while the keyboard is being handed back", async () => {
+    const bar = await relayed([relay({ keyboard: { holder: "handing_back", target: 3 } })], status());
+    expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Hand back" })).toBeNull();
+  });
+
+  it("posts Take over and Hand back to the session", async () => {
+    refuse = undefined;
+    let bar = await relayed([relay()], status());
+    fireEvent.click(within(bar).getByRole("button", { name: "Take over" }));
+    await waitFor(() => expect(posts).toEqual(["/api/sessions/r1/take-over"]));
+    cleanup();
+    bar = await relayed([relay({ keyboard: { holder: "person" } })], status());
+    fireEvent.click(within(bar).getByRole("button", { name: "Hand back" }));
+    await waitFor(() => expect(posts).toEqual(["/api/sessions/r1/hand-back"]));
+  });
+
+  it("shows the refusal when the server answers 409", async () => {
+    refuse = "a send is unsettled";
+    let bar = await relayed([relay()], status());
+    fireEvent.click(within(bar).getByRole("button", { name: "Take over" }));
+    expect((await within(bar).findByRole("alert")).textContent).toBe("Could not take over: a send is unsettled.");
+    cleanup();
+    refuse = "not yours";
+    bar = await relayed([relay({ keyboard: { holder: "person" } })], status());
+    fireEvent.click(within(bar).getByRole("button", { name: "Hand back" }));
+    expect((await within(bar).findByRole("alert")).textContent).toBe("Could not hand back: not yours.");
+    refuse = undefined;
   });
 });

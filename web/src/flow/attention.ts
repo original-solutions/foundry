@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { allAttention, type AttentionItem } from "../attention/attention";
-import { ATTENTION_EVERY } from "../attention/AttentionList";
 import { pollEvery } from "../poll";
+
+export const ATTENTION_EVERY = 2000;
 
 export const flowAttentionKey = ["flow", "attention"];
 

@@ -1,6 +1,6 @@
 # 57. A run's open pull request stays on the board
 
-Status: accepted, 2026-12-01
+Status: superseded by docs/specs/flow-board.md
 
 ## Context
 
@@ -9,8 +9,3 @@ Once a run's gate passes, the daemon archives its build workspace. The status do
 ## Decision
 
 `openPrs` puts a `pr-open` run with no workspace left on the board into the review lane on its own. A gate workspace left behind carries its run's mark by its name, so it shows as the run's card, not as an open PR.
-
-## Code
-
-- `web/src/lanes.ts`: `openPrs`
-- `web/src/lanes.ts`: `OpenPr`
