@@ -57,6 +57,8 @@ const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
 const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
 
+const OPEN_FILES: u64 = 10240;
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
     #[error("set FOUNDRY_HOME or HOME to say where the data directory is")]
@@ -146,10 +148,34 @@ fn start() -> Result<(), DaemonError> {
     if !update::starting(&home) {
         return Ok(());
     }
+    raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
     let result = runtime.block_on(serve(home, port));
     runtime.shutdown_timeout(EXIT_WITHIN);
     result
+}
+
+fn open_files_target(soft: u64, hard: u64) -> Option<u64> {
+    let target = hard.min(OPEN_FILES);
+    (soft < target).then_some(target)
+}
+
+fn raise_open_files() {
+    use nix::sys::resource::{Resource, getrlimit, setrlimit};
+    let (soft, hard) = match getrlimit(Resource::RLIMIT_NOFILE) {
+        Ok(limits) => limits,
+        Err(error) => {
+            tracing::warn!("the open-file limit stays as it is: {error}");
+            return;
+        }
+    };
+    let Some(target) = open_files_target(soft, hard) else {
+        return;
+    };
+    match setrlimit(Resource::RLIMIT_NOFILE, target, hard) {
+        Ok(()) => tracing::info!("raised the open-file limit from {soft} to {target}"),
+        Err(error) => tracing::warn!("the open-file limit stays as it is: {error}"),
+    }
 }
 
 /// Parses `RUST_LOG` into a target/level filter, defaulting to `info`.
