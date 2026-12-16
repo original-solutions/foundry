@@ -37,7 +37,7 @@ In:
 - Projects as a repo URL and a name.
 - Workspaces: a git worktree and branch on one machine, with setup commands.
 - Terminals: PTYs that outlive the UI and the daemon.
-- Agent sessions: Claude Code in a terminal, with the gateway address and key set when the machine has a gateway, and on Claude Code's own login otherwise.
+- Agent sessions: Claude Code in a terminal, with the gateway address and key set when the machine has a gateway, and on the account its start chose otherwise ([ai-accounts.md](ai-accounts.md), A6).
 - Session state from Claude Code's hooks.
 - Load, memory, disk and session counts per machine, with limits.
 - Placement by headroom, with a visible wait queue.
@@ -68,7 +68,7 @@ Out, and where it goes:
 | D6 | Session state | From Claude Code's hooks calling the local daemon, never from reading the screen |
 | D7 | Topology | Every machine is a worker. One is the acting coordinator. The role moves by a priority order when the coordinator disappears |
 | D8 | Who owns a record | The machine a workspace, terminal or session lives on. No two machines write the same record |
-| D9 | Models | A machine with a gateway runs every session through it (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`), as the `ccp` alias does. A machine without one runs Claude Code on its own login. See [optional-gateway.md](optional-gateway.md) |
+| D9 | Models | A machine with a gateway runs every session through it (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`), as the `ccp` alias does. A machine without one runs Claude Code on the account chosen at start (see [ai-accounts.md](ai-accounts.md)). See [optional-gateway.md](optional-gateway.md) |
 | D10 | Local data | SQLite on each machine |
 | D11 | Network | Tailscale only. The daemon never listens on a public interface |
 

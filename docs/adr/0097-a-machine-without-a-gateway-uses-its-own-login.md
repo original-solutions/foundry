@@ -1,6 +1,6 @@
 # 97. A machine without a gateway uses its own login
 
-Status: accepted, 2026-12-05
+Status: accepted, 2026-12-05. Superseded in part by [112](0112-foundry-never-holds-a-model-credential.md) and [ai-accounts.md](../specs/ai-accounts.md), 2026-12-16: the gateway URL is `FOUNDRY_GATEWAY_URL` or the machine's stored `gateway-url` (A12), so the install environment is no longer the only switch, and a start with no gateway runs on the account it chose (A6), where this record says Claude Code's own login. The rest stands.
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 The factory builds GitHub issues for you. For each project that has its factory on, Foundry claims the issues labelled `factory:ready`, builds each one in a workspace on a machine of the fleet, and opens a pull request. Its runs are cards on [the Flow board](board.md), from **Up next** to **Ready for merge**. You turn a project's factory on, change the settings for the whole fleet and read each project's status in [Settings](settings.md): open **Settings → Factory**, or pick **Settings: Factory** in the jump palette.
 
-Before a project can use the factory, a machine needs a GitHub token and the build skill. A machine with no gateway runs its factory sessions on Claude Code's own login, so that login must be there too. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
+Before a project can use the factory, a machine needs a GitHub token and the build skill. A machine with no gateway runs its factory sessions on an account from **Settings → AI accounts**, so one must be signed in and ready on that machine too: a run whose account is not ready pauses with the reason. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 
 ## The line
 
