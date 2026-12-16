@@ -50,7 +50,7 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
       return;
     }
     void navigate({ to: "/" }).then(() => {
-      if (lostFocus()) focusBoard?.();
+      if (lostFocus()) boards.current()?.();
     });
   }, [left, navigate, router]);
   if (keep.some((id) => id !== terminalId && gone.has(id))) keep = keep.filter((id) => id === terminalId || !gone.has(id));
@@ -88,28 +88,32 @@ export function usePanes({ terminalId, machines, records, located, now }: PanesI
   return { attached, split, pair, changed, closePane, openBeside, closeSplit, land };
 }
 
-let focusBoard: (() => void) | undefined;
-
-export function holdBoardFocus(focus: () => void) {
-  focusBoard = focus;
+export function focusHolders() {
+  const held: (() => void)[] = [];
+  return {
+    hold: (focus: () => void) => void held.push(focus),
+    release: (focus: () => void) => {
+      const at = held.lastIndexOf(focus);
+      if (at >= 0) held.splice(at, 1);
+    },
+    current: (): (() => void) | undefined => held.at(-1),
+  };
 }
 
-export function releaseBoardFocus(focus: () => void) {
-  if (focusBoard === focus) focusBoard = undefined;
-}
+const boards = focusHolders();
 
-let focusOpen: (() => void) | undefined;
+export const holdBoardFocus = boards.hold;
 
-export function holdTerminalFocus(focus: () => void) {
-  focusOpen = focus;
-}
+export const releaseBoardFocus = boards.release;
 
-export function releaseTerminalFocus(focus: () => void) {
-  if (focusOpen === focus) focusOpen = undefined;
-}
+const terminals = focusHolders();
+
+export const holdTerminalFocus = terminals.hold;
+
+export const releaseTerminalFocus = terminals.release;
 
 export function refocusTerminal() {
   setTimeout(() => {
-    if (lostFocus()) focusOpen?.();
+    if (lostFocus()) terminals.current()?.();
   });
 }

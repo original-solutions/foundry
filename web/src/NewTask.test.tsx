@@ -831,6 +831,12 @@ describe("NewTask attachments", () => {
   const start = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement;
   const MB = 1024 * 1024;
 
+  const removeFocused = (dialog: HTMLElement, name: string) => {
+    const button = within(dialog).getByRole("button", { name: `Remove ${name}` });
+    button.focus();
+    fireEvent.click(button);
+  };
+
   function recording(over: (url: string) => Response | undefined = () => undefined) {
     const calls: { url: string; body: unknown }[] = [];
     vi.stubGlobal(
@@ -851,6 +857,16 @@ describe("NewTask attachments", () => {
     );
     return calls;
   }
+
+  it("puts the keyboard on Attach files when the last attached file is removed", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    stubUrls();
+    pick(dialog, shot());
+    removeFocused(dialog, "shot.png");
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Attach files"));
+  });
 
   it("shows a paperclip beside the task box that opens a multiple file input with no filter", async () => {
     mockFetch();
