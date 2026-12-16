@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Ref, type RefObject } from "react";
 import { MAX_FILE } from "./api";
 
 export const MOST_FILES = 10;
@@ -43,9 +43,11 @@ export function sizeText(bytes: number): string {
 export function AttachButton({
   onFiles,
   disabled = false,
+  inputRef,
 }: {
   onFiles: (files: File[]) => void;
   disabled?: boolean;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   return (
     <label
@@ -57,6 +59,7 @@ export function AttachButton({
       }`}
     >
       <input
+        ref={inputRef}
         type="file"
         multiple
         disabled={disabled}
@@ -111,10 +114,12 @@ export function FileChips({
   files,
   onRemove,
   disabled = false,
+  after,
 }: {
   files: File[];
   onRemove: (file: File) => void;
   disabled?: boolean;
+  after?: RefObject<HTMLElement | null>;
 }) {
   return (
     <ul aria-label="Attached files" className="flex flex-wrap gap-2 px-1">
@@ -154,14 +159,9 @@ export function FileChips({
               const chip = event.currentTarget.closest("li");
               const next =
                 chip?.nextElementSibling ?? chip?.previousElementSibling;
-              const after =
-                next?.querySelector<HTMLElement>("button") ??
-                event.currentTarget
-                  .closest("form, [role=dialog]")
-                  ?.querySelector<HTMLElement>(
-                    'input[aria-label="Attach files"]',
-                  );
-              after?.focus();
+              const to =
+                next?.querySelector<HTMLElement>("button") ?? after?.current;
+              to?.focus();
               onRemove(file);
             }}
             className="grid size-6 shrink-0 place-items-center rounded-full text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100 disabled:opacity-50"

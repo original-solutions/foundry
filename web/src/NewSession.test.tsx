@@ -111,6 +111,16 @@ describe("attached files", () => {
   const chips = (dialog: HTMLElement) => within(dialog).queryAllByRole("listitem").map((li) => li.textContent);
   const paste = (box: HTMLElement, files: File[], text = "") => fireEvent.paste(box, { clipboardData: { files, getData: () => text } });
 
+  it("puts the keyboard on Attach files when the last attached file is removed", async () => {
+    await renderApp(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />);
+    const dialog = await open();
+    pick(dialog, named("shot.txt"));
+    const remove = within(dialog).getByRole("button", { name: "Remove shot.txt" });
+    remove.focus();
+    fireEvent.click(remove);
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Attach files"));
+  });
+
   it("sends a picked file before the session and starts it on the prompt and the file's path", async () => {
     const calls = mockFetch(sent("shot.txt"), json(201, { id: "s2" }));
     await renderApp(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />);

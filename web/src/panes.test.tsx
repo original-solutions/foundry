@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./generated/wire";
 import { locate, type MachineView } from "./fleet";
 import { useSettledNow } from "./FleetView";
-import { holdTerminalFocus, refocusTerminal, releaseTerminalFocus, usePanes } from "./panes";
+import { focusHolders, holdTerminalFocus, refocusTerminal, releaseTerminalFocus, usePanes } from "./panes";
 import { ATTACHED_MAX } from "./tabs";
 import { renderApp } from "./test-utils";
 
@@ -434,6 +434,55 @@ describe("refocusTerminal", () => {
       expect(focus).toHaveBeenCalledTimes(2);
     } finally {
       control.remove();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("focus holders", () => {
+  it("falls back to the holder before when the latest lets go, in either order of release", () => {
+    const held = focusHolders();
+    const page = vi.fn();
+    const dialog = vi.fn();
+    held.hold(page);
+    held.hold(dialog);
+    expect(held.current()).toBe(dialog);
+    held.release(dialog);
+    expect(held.current()).toBe(page);
+    held.hold(dialog);
+    held.release(page);
+    expect(held.current()).toBe(dialog);
+    held.release(dialog);
+    expect(held.current()).toBeUndefined();
+    held.release(dialog);
+    expect(held.current()).toBeUndefined();
+  });
+
+  it("gives the keyboard to the terminal that held it before, once a later terminal lets go", () => {
+    vi.useFakeTimers();
+    const page = vi.fn();
+    const signIn = vi.fn();
+    holdTerminalFocus(page);
+    holdTerminalFocus(signIn);
+    try {
+      refocusTerminal();
+      vi.runAllTimers();
+      expect(signIn).toHaveBeenCalledTimes(1);
+      expect(page).not.toHaveBeenCalled();
+      releaseTerminalFocus(signIn);
+      refocusTerminal();
+      vi.runAllTimers();
+      expect(page).toHaveBeenCalledTimes(1);
+      releaseTerminalFocus(page);
+      expect(() => {
+        refocusTerminal();
+        vi.runAllTimers();
+      }).not.toThrow();
+      expect(page).toHaveBeenCalledTimes(1);
+      expect(signIn).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseTerminalFocus(signIn);
+      releaseTerminalFocus(page);
       vi.useRealTimers();
     }
   });
