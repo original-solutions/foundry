@@ -1037,7 +1037,8 @@ mod tests {
             }
 
             fn runtime() -> tokio::runtime::Runtime {
-                tokio::runtime::Builder::new_current_thread()
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
                     .enable_all()
                     .build()
                     .unwrap()
@@ -1066,6 +1067,45 @@ mod tests {
                 assert_eq!(
                     worker(dir.path(), &runtime).archive(workspace),
                     Err(not_known(workspace))
+                );
+            }
+
+            #[test]
+            fn an_archive_of_this_machine_s_workspace_that_is_no_longer_live_is_gone() {
+                use foundry_proto::record::{AnyRecord, Record, Workspace};
+
+                let dir = tempfile::tempdir().unwrap();
+                let runtime = runtime();
+                let worker = worker(dir.path(), &runtime);
+                let me = worker.api.peers.me();
+                let workspace = WorkspaceId::random();
+                worker
+                    .api
+                    .store
+                    .lock()
+                    .unwrap()
+                    .write_own(|version| {
+                        AnyRecord::Workspace(Record {
+                            owner: me,
+                            version,
+                            deleted: true,
+                            body: Workspace {
+                                id: workspace,
+                                project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(0x16)),
+                                name: "archived".into(),
+                                branch: "fac/archived".into(),
+                                base: "main".into(),
+                                setup: None,
+                            },
+                        })
+                    })
+                    .unwrap();
+
+                assert_eq!(
+                    worker.archive(workspace),
+                    Err(WorkerError::Gone(
+                        WorkspaceError::Unknown(workspace).to_string()
+                    ))
                 );
             }
         }
