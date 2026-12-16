@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Capabilities, MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
@@ -131,6 +132,57 @@ describe("MachineGateway", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
     expect((await screen.findByRole("alert")).textContent).toBe("a gateway-url value is an http or https URL on one line");
     expect(section().innerHTML).not.toContain("ftp://nope");
+  });
+
+  it("drops the typed URL once it is sent, so the editor opens empty again", async () => {
+    mockFetch(json(400, { error: "a gateway-url value is an http or https URL on one line" }));
+    await show({ held: held("none") });
+    fireEvent.click(option("On · shown below"));
+    fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "https://secret-host.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+    await screen.findByRole("alert");
+    fireEvent.click(within(urlRow()).getByRole("button", { name: "Set" }));
+    expect((screen.getByLabelText("New gateway URL") as HTMLInputElement).value).toBe("");
+  });
+
+  it("Off while the switch is already off sends nothing and closes the editor", async () => {
+    const calls = mockFetch(json(200, {}));
+    await show({ held: held("none") });
+    fireEvent.click(option("On · shown below"));
+    fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "https://typed.example" } });
+    fireEvent.click(option("Off · default"));
+    expect(screen.queryByLabelText("New gateway URL")).toBeNull();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(calls).toEqual([]);
+  });
+
+  it("On while the switch is already on opens nothing", async () => {
+    await show({ held: held("stored") });
+    fireEvent.click(option("On · shown below"));
+    expect(screen.queryByLabelText("New gateway URL")).toBeNull();
+  });
+
+  it("closes the editor and drops the typed URL when the machine goes offline", async () => {
+    const online = { [OTHER]: { machine_settings: true, hosts: true } };
+    function Harness() {
+      const [capabilities, setCapabilities] = useState<Record<string, Capabilities>>(online);
+      return (
+        <>
+          <button type="button" onClick={() => setCapabilities(capabilities === online ? {} : online)}>
+            flip
+          </button>
+          <MachineGateway machine={w4} held={held("none")} capabilities={capabilities} here={ME} />
+        </>
+      );
+    }
+    await renderApp(<Harness />);
+    fireEvent.click(within(urlRow()).getByRole("button", { name: "Set" }));
+    fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "https://typed.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "flip" }));
+    expect(screen.queryByLabelText("New gateway URL")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "flip" }));
+    fireEvent.click(within(urlRow()).getByRole("button", { name: "Set" }));
+    expect((screen.getByLabelText("New gateway URL") as HTMLInputElement).value).toBe("");
   });
 
   it("locks the switch and the URL row while the machine is offline", async () => {
