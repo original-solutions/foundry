@@ -2334,6 +2334,7 @@ mod tests {
                         head: HEAD.to_owned(),
                         machine: VPS.to_owned(),
                         ids: vec!["f1".to_owned()],
+                        login: None,
                     },
                 ),
                 (
@@ -2343,6 +2344,7 @@ mod tests {
                         head: HEAD.to_owned(),
                         machine: VPS.to_owned(),
                         ids: vec!["F2".to_owned(), "F1".to_owned(), "rg-7".to_owned()],
+                        login: None,
                     },
                 ),
                 (
@@ -2432,7 +2434,7 @@ mod tests {
                 format!("ruling-requested 1 {HEAD} {VPS} f1,f1"),
                 format!("ruling-requested 1 {HEAD} {VPS} f1,"),
                 format!("ruling-requested 1 {HEAD}  f1"),
-                format!("ruling-requested 1 {HEAD} {VPS} f1 f2"),
+                format!("ruling-requested 1 {HEAD} {VPS} f1 f2 f3"),
                 "ruling-requested".to_owned(),
                 "ruling-saved 1 - []".to_owned(),
                 "ruling-saved 1 -".to_owned(),
@@ -2468,6 +2470,51 @@ mod tests {
             }
         }
 
+        mod the_recorded_login {
+            use super::super::super::Step;
+            use super::{HEAD, VPS};
+
+            fn requested(login: Option<&str>) -> Step {
+                Step::RulingRequested {
+                    k: 1,
+                    head: HEAD.to_owned(),
+                    machine: VPS.to_owned(),
+                    ids: vec!["f1".to_owned(), "F2".to_owned()],
+                    login: login.map(str::to_owned),
+                }
+            }
+
+            #[test]
+            fn a_ruling_requested_with_a_login_round_trips_byte_for_byte() {
+                let text = format!("ruling-requested 1 {HEAD} {VPS} f1,F2 foundry-arbiter");
+                let step = requested(Some("foundry-arbiter"));
+                assert_eq!(Step::parse(&text), step);
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn a_ruling_requested_written_before_the_login_reads_with_no_login() {
+                let text = format!("ruling-requested 1 {HEAD} {VPS} f1,F2");
+                let step = requested(None);
+                assert_eq!(Step::parse(&text), step);
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn a_ruling_requested_whose_login_is_no_login_is_unknown() {
+                for text in [
+                    format!("ruling-requested 1 {HEAD} {VPS} f1 "),
+                    format!("ruling-requested 1 {HEAD} {VPS} f1 not_a_login"),
+                    format!("ruling-requested 1 {HEAD} {VPS} f1 a/b"),
+                    format!("ruling-requested 1 {HEAD} {VPS} f1 foundry-arbiter x"),
+                ] {
+                    let parsed = Step::parse(&text);
+                    assert_eq!(parsed, Step::Unknown(text.clone()), "{text:?}");
+                    assert_eq!(parsed.to_string(), text);
+                }
+            }
+        }
+
         #[test]
         fn no_ruling_step_holds_the_arbiters_token() {
             for (text, step) in accepted() {
@@ -2478,6 +2525,7 @@ mod tests {
                         head: _,
                         machine: _,
                         ids: _,
+                        login: _,
                     }
                     | Step::RulingUnseen { k: _ }
                     | Step::RulingStarted { k: _ }
