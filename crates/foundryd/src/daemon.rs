@@ -57,6 +57,8 @@ const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
 const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
 
+const OPEN_FILES: u64 = 10240;
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
     #[error("set FOUNDRY_HOME or HOME to say where the data directory is")]
@@ -146,10 +148,34 @@ fn start() -> Result<(), DaemonError> {
     if !update::starting(&home) {
         return Ok(());
     }
+    raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
     let result = runtime.block_on(serve(home, port));
     runtime.shutdown_timeout(EXIT_WITHIN);
     result
+}
+
+fn open_files_target(soft: u64, hard: u64) -> Option<u64> {
+    let target = hard.min(OPEN_FILES);
+    (soft < target).then_some(target)
+}
+
+fn raise_open_files() {
+    use nix::sys::resource::{Resource, getrlimit, setrlimit};
+    let (soft, hard) = match getrlimit(Resource::RLIMIT_NOFILE) {
+        Ok(limits) => limits,
+        Err(error) => {
+            tracing::warn!("the open-file limit stays as it is: {error}");
+            return;
+        }
+    };
+    let Some(target) = open_files_target(soft, hard) else {
+        return;
+    };
+    match setrlimit(Resource::RLIMIT_NOFILE, target, hard) {
+        Ok(()) => tracing::info!("raised the open-file limit from {soft} to {target}"),
+        Err(error) => tracing::warn!("the open-file limit stays as it is: {error}"),
+    }
 }
 
 /// Parses `RUST_LOG` into a target/level filter, defaulting to `info`.
@@ -1363,6 +1389,28 @@ mod tests {
         const { assert!(CLOCK_AHEAD_ALLOWED) };
         let clock = clock_for(Some(file.into_os_string()), CLOCK_AHEAD_ALLOWED, dyn_base);
         assert_eq!(clock.now(), Duration::from_secs(600));
+    }
+
+    mod open_files {
+        use nix::sys::resource::{Resource, getrlimit};
+
+        use super::*;
+
+        #[test]
+        fn the_soft_limit_is_raised_to_10240_or_the_hard_limit_and_never_lowered() {
+            assert_eq!(open_files_target(256, u64::MAX), Some(10240));
+            assert_eq!(open_files_target(1024, 524288), Some(10240));
+            assert_eq!(open_files_target(256, 4096), Some(4096));
+            assert_eq!(open_files_target(10240, 10240), None);
+            assert_eq!(open_files_target(65536, u64::MAX), None);
+        }
+
+        #[test]
+        fn raising_the_open_files_leaves_a_soft_limit_of_at_least_the_target() {
+            raise_open_files();
+            let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+            assert!(soft >= hard.min(10240), "soft {soft}, hard {hard}");
+        }
     }
 
     mod gateway_url_at_start {
