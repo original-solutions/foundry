@@ -1465,14 +1465,12 @@ fn not_begun<H: Host>(
 ) {
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
-    let read = lock(&shared.store).settings().unwrap_or_default();
-    let project = run_project(&*shared.host, watched, &read);
+    let (project, settings) = not_begun_project(&*shared.host, watched, &shared.store);
     let fleet = worker::StoreView::default();
     let view = HostedView {
         fleet: &fleet,
         host: None,
     };
-    let settings = SharedSettings::default();
     let world = pass::World {
         arbiter: &watched.arbiter,
         credential,
@@ -1492,6 +1490,21 @@ fn not_begun<H: Host>(
         zone: pressure::zone(),
     };
     pass::fail(&world, memo, error);
+}
+
+fn not_begun_project<H: Host + ?Sized>(
+    host: &H,
+    watched: &Watched,
+    store: &Mutex<Store>,
+) -> (runs::RunProject, SharedSettings) {
+    let settings = lock(store).settings().unwrap_or_else(|error| {
+        tracing::warn!(
+            project = %watched.project,
+            "factory: a pass that did not begin read no settings, so it does not overflow: {error}"
+        );
+        SharedSettings::default()
+    });
+    (run_project(host, watched, &settings), settings)
 }
 
 /// The worker of a pass that did not begin: it is never called, and every call would fail.
