@@ -302,6 +302,7 @@ export interface SessionPick {
   model: string;
   effort?: string;
   account?: IdentityKey;
+  try_again?: boolean;
 }
 
 export async function startSession(workspace: string, pick: SessionPick, prompt?: string): Promise<string> {
@@ -309,6 +310,7 @@ export async function startSession(workspace: string, pick: SessionPick, prompt?
     model: pick.model,
     ...(pick.effort === undefined ? {} : { effort: pick.effort }),
     ...(pick.account === undefined ? {} : { account: pick.account }),
+    ...(pick.try_again ? { try_again: true } : {}),
     ...(prompt === undefined ? {} : { prompt }),
   };
   const { status, json } = await post(`/api/workspaces/${workspace}/sessions`, body);

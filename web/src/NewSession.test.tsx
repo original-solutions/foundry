@@ -647,3 +647,179 @@ describe("the account line", () => {
     expect(within(dialog).getByRole("button", { name: /^Account/ })).toBeDefined();
   });
 });
+
+describe("a refused start", () => {
+  const AT_LIMIT = "alex.personal@gmail.com hit its usage limit on foundry-w4. Try again, or pick another account.";
+  const SIGNED_OUT = "alex.personal@gmail.com is signed out on foundry-w4. Sign in again from Settings › AI accounts, or pick another account.";
+  const FAILED = "alex.personal@gmail.com could not be checked on foundry-w4; see the daemon log.";
+  const NO_ACCOUNT = "No Claude account is signed in on foundry-w4.";
+  const refusal = (error: string, reason: string) => json(503, { error, reason });
+  const machines = [
+    { id: "m1", name: "foundry-w4", listed: true, status: "online" as const, sample: null, workspaces: [] },
+    { id: "m2", name: "foundry-w5", listed: true, status: "online" as const, sample: null, workspaces: [] },
+  ];
+
+  async function refused(answer: Response, ...more: Response[]) {
+    const calls = mockFetch(answer, ...more);
+    await renderApp(withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, { state: fleet({ defaults }), here: "m1", machines }));
+    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    const dialog = await screen.findByRole("dialog");
+    const menu = await accountMenu(dialog);
+    fireEvent.click(menu.getByRole("menuitemradio", { name: /alex\.personal@gmail\.com/ }));
+    await waitFor(() => expect(screen.queryByTestId("account-menu")).toBeNull());
+    start(dialog);
+    await within(dialog).findByRole("alert");
+    return { dialog, calls };
+  }
+
+  const actions = (notice: HTMLElement) => within(notice).getAllByRole("button").map((b) => b.textContent);
+
+  it("shows the at-limit sentence as sent, in the amber notice, with Try again and Pick another account", async () => {
+    const { dialog } = await refused(refusal(AT_LIMIT, "account_at_limit"));
+    const notice = within(dialog).getByTestId("usage-limit-notice");
+    expect(within(notice).getByRole("alert").textContent).toBe(AT_LIMIT);
+    expect(notice.className).toContain("outline-(--set-warn)");
+    expect(actions(notice)).toEqual(["Try again", "Pick another account"]);
+    expect(within(notice).getByRole("button", { name: "Try again" }).className).toContain("text-(--set-warn)");
+    expect(within(notice).getByRole("button", { name: "Pick another account" }).className).toContain("text-(--set-muted)");
+    expect(screen.getByRole("dialog")).toBe(dialog);
+  });
+
+  it("shows the sentence the daemon sent, not one rebuilt in the web", async () => {
+    const { dialog } = await refused(refusal("someone hit a limit somewhere.", "account_at_limit"));
+    expect(within(within(dialog).getByTestId("usage-limit-notice")).getByRole("alert").textContent).toBe("someone hit a limit somewhere.");
+  });
+
+  it("resends the same start with try_again when Try again is pressed, and closes once it starts", async () => {
+    const { dialog, calls } = await refused(refusal(AT_LIMIT, "account_at_limit"), json(201, { id: "s2" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.map((c) => c.body)).toEqual([
+      { model: "opus", effort: "high", account: "acme/alex.personal@gmail.com" },
+      { model: "opus", effort: "high", account: "acme/alex.personal@gmail.com", try_again: true },
+    ]);
+  });
+
+  it("does not send try_again on a plain start after a refusal", async () => {
+    const { dialog, calls } = await refused(refusal(AT_LIMIT, "account_at_limit"), json(201, { id: "s2" }));
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[1].body).not.toHaveProperty("try_again");
+  });
+
+  it("opens the Account menu when Pick another account is pressed, and clears the notice once another is picked", async () => {
+    const { dialog } = await refused(refusal(AT_LIMIT, "account_at_limit"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pick another account" }));
+    const menu = within(await screen.findByTestId("account-menu"));
+    fireEvent.click(menu.getByRole("menuitemradio", { name: /alex@acme\.dev/ }));
+    await waitFor(() => expect(screen.queryByTestId("account-menu")).toBeNull());
+    expect(within(dialog).getByRole("button", { name: /^Account/ }).textContent).toBe("Accountalex@acme.dev");
+    expect(within(dialog).queryByTestId("usage-limit-notice")).toBeNull();
+  });
+
+  it("shows the signed-out sentence in the red notice, with Sign in again and Pick another account", async () => {
+    const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"));
+    const notice = within(dialog).getByTestId("signed-out-notice");
+    expect(within(notice).getByRole("alert").textContent).toBe(SIGNED_OUT);
+    expect(notice.className).toContain("outline-(--set-err)");
+    expect(actions(notice)).toEqual(["Sign in again", "Pick another account"]);
+    expect(within(notice).getByRole("button", { name: "Sign in again" }).className).toContain("text-(--set-err)");
+  });
+
+  it("opens Add Claude account with the refusing machine selected when Sign in again is pressed", async () => {
+    const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
+    const modal = within(await screen.findByTestId("add-claude-account-modal"));
+    expect(modal.getByRole("radio", { name: "foundry-w4" }).getAttribute("aria-checked")).toBe("true");
+    expect(modal.getByRole("radio", { name: "foundry-w5" }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it.each([
+    ["Escape", () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })],
+    ["its Close button", () => fireEvent.click(within(screen.getByTestId("add-claude-account-modal")).getByRole("button", { name: "Close" }))],
+  ])("leaves New Session as it was when Add Claude account is closed with %s", async (_, close) => {
+    const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"));
+    fireEvent.change(within(dialog).getByLabelText("Prompt"), { target: { value: "Keep this prompt" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
+    await screen.findByTestId("add-claude-account-modal");
+    close();
+    await waitFor(() => expect(screen.queryByTestId("add-claude-account-modal")).toBeNull());
+    expect(screen.getByTestId("new-session-dialog")).toBe(dialog);
+    expect((within(dialog).getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("Keep this prompt");
+    expect(within(within(dialog).getByTestId("signed-out-notice")).getByRole("alert").textContent).toBe(SIGNED_OUT);
+  });
+
+  it("keeps the notice when Try again is refused again, and still sends try_again on the next Try again", async () => {
+    const { dialog, calls } = await refused(refusal(AT_LIMIT, "account_at_limit"), refusal(AT_LIMIT, "account_at_limit"), json(201, { id: "s2" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    const notice = await within(dialog).findByTestId("usage-limit-notice");
+    expect(within(notice).getByRole("alert").textContent).toBe(AT_LIMIT);
+    fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.map((c) => c.body)).toEqual([
+      { model: "opus", effort: "high", account: "acme/alex.personal@gmail.com" },
+      { model: "opus", effort: "high", account: "acme/alex.personal@gmail.com", try_again: true },
+      { model: "opus", effort: "high", account: "acme/alex.personal@gmail.com", try_again: true },
+    ]);
+  });
+
+  it("opens with no notice and no Account menu after closing a refused dialog with the menu open", async () => {
+    const { dialog } = await refused(refusal(AT_LIMIT, "account_at_limit"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pick another account" }));
+    await screen.findByTestId("account-menu");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    const again = await screen.findByTestId("new-session-dialog");
+    expect(within(again).queryByTestId("usage-limit-notice")).toBeNull();
+    expect(screen.queryByTestId("account-menu")).toBeNull();
+    expect(screen.queryByTestId("add-claude-account-modal")).toBeNull();
+  });
+
+  it("does not send try_again from Try again where the machine takes no start choices", async () => {
+    const calls = mockFetch(refusal(AT_LIMIT, "account_at_limit"), json(201, { id: "s2" }));
+    const state = { ...fleet({ defaults }), capabilities: { m1: { machine_settings: true, hosts: true } } };
+    const dialog = await openServed(state, "m0");
+    start(dialog);
+    const notice = await within(dialog).findByTestId("usage-limit-notice");
+    fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).not.toHaveProperty("try_again");
+    expect(calls[1].body).toEqual(calls[0].body);
+  });
+
+  it("opens the Account menu from the signed-out notice's Pick another account", async () => {
+    const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pick another account" }));
+    expect(await screen.findByTestId("account-menu")).toBeDefined();
+  });
+
+  it.each([
+    ["account_failed", FAILED],
+    ["no_account", NO_ACCOUNT],
+  ])("shows the %s sentence as sent with only Pick another account", async (reason, sentence) => {
+    const { dialog } = await refused(refusal(sentence, reason));
+    const notice = within(dialog).getByTestId("account-refused-notice");
+    expect(within(notice).getByRole("alert").textContent).toBe(sentence);
+    expect(actions(notice)).toEqual(["Pick another account"]);
+    fireEvent.click(within(notice).getByRole("button", { name: "Pick another account" }));
+    expect(await screen.findByTestId("account-menu")).toBeDefined();
+  });
+
+  it("keeps the plain could-not line for a refusal that is not about the account", async () => {
+    const { dialog } = await refused(json(500, { error: "spawn failed" }));
+    expect(within(dialog).queryByRole("button", { name: "Pick another account" })).toBeNull();
+    expect(within(dialog).getByRole("alert").textContent).toContain("spawn failed");
+  });
+
+  it("offers Pick another account disabled where the account is not a menu", async () => {
+    const calls = mockFetch(refusal(NO_ACCOUNT, "no_account"));
+    const state = { ...fleet({ defaults }), capabilities: { m1: { machine_settings: true, hosts: true } } };
+    const dialog = await openServed(state, "m0");
+    start(dialog);
+    const notice = await within(dialog).findByTestId("account-refused-notice");
+    expect((within(notice).getByRole("button", { name: "Pick another account" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+});
