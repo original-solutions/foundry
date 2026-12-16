@@ -6,7 +6,7 @@ import { fleet } from "./fleet";
 import { field, fieldLook, inlineField } from "./Modal";
 import { NewTask } from "./NewTask";
 import { ME, session, settings, terminal, workspace } from "./test-fixtures";
-import { json, mockFetch, renderApp, type Call } from "./test-utils";
+import { fakeDaemon, json, mockFetch, renderApp, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -201,16 +201,7 @@ describe("NewTask", () => {
         { id: "m3", name: "old mini", online: false },
       ],
     };
-    const calls: Call[] = [];
-    const answers = [json(201, { id: "w9" }), json(201, { id: "s9" })];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit = {}) => {
-        if (url === "/api/machines") return json(200, machines);
-        calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
-        return answers.shift() ?? json(500, { error: "unexpected request" });
-      }),
-    );
+    const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) }, json(201, { id: "w9" }), json(201, { id: "s9" }));
     await renderApp(<Harness />);
 
     const dialog = await show();
@@ -235,16 +226,7 @@ describe("NewTask", () => {
 
   it("sends no machine after the machine picked is put back to this machine", async () => {
     const machines = { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] };
-    const calls: Call[] = [];
-    const answers = [json(201, { id: "w9" }), json(201, { id: "s9" })];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit = {}) => {
-        if (url === "/api/machines") return json(200, machines);
-        calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
-        return answers.shift() ?? json(500, { error: "unexpected request" });
-      }),
-    );
+    const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) }, json(201, { id: "w9" }), json(201, { id: "s9" }));
     await renderApp(<Harness />);
     const dialog = await show();
     const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
@@ -266,16 +248,7 @@ describe("NewTask", () => {
         { id: "m2", name: "laptop", online: true },
       ],
     };
-    const calls: Call[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit = {}) => {
-        if (url === "/api/machines") return json(200, machines);
-        calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
-        return answers.shift() ?? json(500, { error: "unexpected request" });
-      }),
-    );
-    return calls;
+    return fakeDaemon({ "/api/machines": () => json(200, machines) }, ...answers).calls;
   }
 
   it("letting Foundry choose sends the model and task with the create, then starts the session where it was made", async () => {
@@ -516,20 +489,16 @@ describe("NewTask repeat", () => {
   });
 
   it("says a repeated task runs on any machine with room, in place of the one-machine line and of the machine picker", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) =>
-        url === "/api/machines"
-          ? json(200, {
-              me: ME,
-              machines: [
-                { id: ME, name: "studio", online: true },
-                { id: "m2", name: "laptop", online: true },
-              ],
-            })
-          : json(500, { error: "unexpected request" }),
-      ),
-    );
+    fakeDaemon({
+      "/api/machines": () =>
+        json(200, {
+          me: ME,
+          machines: [
+            { id: ME, name: "studio", online: true },
+            { id: "m2", name: "laptop", online: true },
+          ],
+        }),
+    });
     await renderApp(<Harness />);
     const dialog = await show();
     await within(dialog).findByLabelText("Machine");
@@ -837,25 +806,8 @@ describe("NewTask attachments", () => {
     fireEvent.click(button);
   };
 
-  function recording(over: (url: string) => Response | undefined = () => undefined) {
-    const calls: { url: string; body: unknown }[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit = {}) => {
-        if (url === "/api/machines") return json(200, { me: "me", machines: [] });
-        if (url === "/api/briefs") return json(200, {});
-        if (url === "/api/attention") return json(200, { items: [] });
-        if (url === "/api/placements") return json(200, { requests: [] });
-        const body = init.body instanceof File ? init.body : init.body ? JSON.parse(String(init.body)) : undefined;
-        calls.push({ url, body });
-        const answer = over(url);
-        if (answer) return answer;
-        if (url === "/api/workspaces") return json(201, { id: "w9" });
-        if (url.includes("/files?name=")) return json(201, { path: `/kept/${decodeURIComponent(url.split("name=")[1])}` });
-        return json(201, { id: "s9" });
-      }),
-    );
-    return calls;
+  function recording(...files: Response[]) {
+    return fakeDaemon({}, json(201, { id: "w9" }), ...files, json(201, { id: "s9" })).calls;
   }
 
   it("puts the keyboard on Attach files when the last attached file is removed", async () => {
@@ -991,7 +943,7 @@ describe("NewTask attachments", () => {
         { id: "m2", name: "laptop", online: true },
       ],
     };
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/api/machines" ? json(200, machines) : json(200, {}))));
+    fakeDaemon({ "/api/machines": () => json(200, machines) });
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
@@ -1052,16 +1004,9 @@ describe("NewTask attachments", () => {
   });
 
   function fleet() {
-    const calls: { url: string }[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url === "/api/machines") return json(200, { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] });
-        calls.push({ url });
-        return json(201, { id: "w9" });
-      }),
-    );
-    return calls;
+    return fakeDaemon({
+      "/api/machines": () => json(200, { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] }),
+    }).calls;
   }
 
   it("keeps Start off for a file over 4 MB sent to another machine, saying so, and sends nothing; this machine or a 3 MB file is fine", async () => {
@@ -1099,17 +1044,7 @@ describe("NewTask attachments", () => {
 
   it("does not stop a paste of files while the workspace is being made", async () => {
     stubUrls();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url === "/api/workspaces") return new Promise<Response>(() => {});
-        if (url === "/api/machines") return json(200, { me: "me", machines: [] });
-        if (url === "/api/briefs") return json(200, {});
-        if (url === "/api/attention") return json(200, { items: [] });
-        if (url === "/api/placements") return json(200, { requests: [] });
-        return json(200, {});
-      }),
-    );
+    fakeDaemon({ "/api/workspaces": () => new Promise<Response>(() => {}) });
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
@@ -1134,7 +1069,7 @@ describe("NewTask attachments", () => {
   });
 
   it("sends the files before the session, and starts it on the task then a blank line then the paths", async () => {
-    const calls = recording();
+    const calls = recording(json(201, { path: "/kept/shot.png" }), json(201, { path: "/kept/notes.txt" }));
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Fix this screen" } });
@@ -1147,7 +1082,7 @@ describe("NewTask attachments", () => {
   });
 
   it("says the workspace was made and a file could not be sent, and starts no session", async () => {
-    const calls = recording((url) => (url.includes("/files") ? json(500, { error: "disk full" }) : undefined));
+    const calls = recording(json(500, { error: "disk full" }));
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Fix this screen" } });

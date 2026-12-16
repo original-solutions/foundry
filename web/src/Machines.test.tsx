@@ -6,7 +6,7 @@ import { fleet, liveMachines } from "./fleet";
 import { Machines } from "./Machines";
 import { remember } from "./samples";
 import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { json, renderApp } from "./test-utils";
+import { fakeDaemon, json, renderApp } from "./test-utils";
 
 const twoMachines = settings({
   machines: [
@@ -126,30 +126,25 @@ describe("Machines", () => {
   it("says why an offline machine cannot be reached, and dials it again on Check now", async () => {
     let why = "it sent nothing for 15 s";
     let reached = false;
-    const sent: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit = {}) => {
-        sent.push(`${init.method ?? "GET"} ${url}`);
-        if (url === `/api/machines/${OTHER}/link`) return json(200, { online: false, why, ago_secs: why.startsWith("it sent") ? 3 : 0 });
-        if (url === `/api/machines/${OTHER}/check`) {
-          why = "no answer within 5 s";
-          return json(200, reached ? { reached: true, why: null } : { reached: false, why });
-        }
-        return json(200, {});
-      }),
-    );
+    const { reads } = fakeDaemon({
+      [`/api/machines/${OTHER}/link`]: () => json(200, { online: false, why, ago_secs: why.startsWith("it sent") ? 3 : 0 }),
+      [`/api/machines/${OTHER}/check`]: () => {
+        why = "no answer within 5 s";
+        return json(200, reached ? { reached: true, why: null } : { reached: false, why });
+      },
+    });
+    const sent = () => reads.map((call) => `${call.method} ${call.url}`);
     await show();
     const laptop = card("laptop");
     expect(await within(laptop).findByText("it sent nothing for 15 s")).toBeDefined();
     expect(within(laptop).getByText(/3 s ago/)).toBeDefined();
     expect(within(card("studio")).queryByRole("button", { name: "Check now" })).toBeNull();
-    expect(sent.some((s) => s.includes(ME) && !s.endsWith("/usage"))).toBe(false);
+    expect(sent().some((s) => s.includes(ME) && !s.endsWith("/usage"))).toBe(false);
 
     fireEvent.click(within(laptop).getByRole("button", { name: "Check now" }));
     expect(await within(laptop).findByText(/Still not reached/)).toBeDefined();
     expect(await within(laptop).findByText("no answer within 5 s")).toBeDefined();
-    expect(sent).toContain(`POST /api/machines/${OTHER}/check`);
+    expect(sent()).toContain(`POST /api/machines/${OTHER}/check`);
 
     reached = true;
     fireEvent.click(within(laptop).getByRole("button", { name: "Check now" }));
@@ -374,15 +369,8 @@ describe("Machines", () => {
 
   describe("utilisation", () => {
     const stubUsage = () => {
-      const sent: string[] = [];
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (url: string, init: RequestInit = {}) => {
-          if (url.endsWith("/usage")) sent.push(`${init.method} ${url}`);
-          return json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] });
-        }),
-      );
-      return sent;
+      const { reads } = fakeDaemon({});
+      return () => reads.filter((call) => call.url.endsWith("/usage")).map((call) => `${call.method} ${call.url}`);
     };
     const rowNames = (region: HTMLElement) =>
       within(region)
@@ -397,7 +385,7 @@ describe("Machines", () => {
       await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
       const region = await screen.findByRole("region", { name: "Utilisation" });
       await within(await within(region).findByRole("row", { name: "Fleet" })).findByText("No utilisation recorded in this range");
-      expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
+      expect([...sent()].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
       expect(rowNames(region)).toEqual(["Fleet", "laptop", "studio"]);
     });
 
@@ -410,7 +398,7 @@ describe("Machines", () => {
       await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
       const region = await screen.findByRole("region", { name: "Utilisation" });
       await within(await within(region).findByRole("row", { name: "Fleet" })).findByText("No utilisation recorded in this range");
-      expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
+      expect([...sent()].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
       expect(rowNames(region)).toEqual(["Fleet", "laptop", mine.name]);
     });
   });
