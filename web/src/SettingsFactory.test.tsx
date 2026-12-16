@@ -203,6 +203,20 @@ describe("SettingsFactory", () => {
     expect(screen.getByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
   });
 
+  it("counts each number's steps from 0, so the field's arrow keys land on the same multiples of the step as its Lower and Raise buttons", async () => {
+    await show();
+    const steps = ["Runs at once", "Max gates", "Poll seconds", "Feedback seconds"].map((name) => {
+      const field = screen.getByRole("spinbutton", { name }) as HTMLInputElement;
+      return [name, field.min, field.step];
+    });
+    expect(steps).toEqual([
+      ["Runs at once", "0", "1"],
+      ["Max gates", "0", "1"],
+      ["Poll seconds", "0", "5"],
+      ["Feedback seconds", "0", "60"],
+    ]);
+  });
+
   it("sends one whole object, built from the overview plus the edits, and the bar leaves", async () => {
     const { calls } = await show(json(200, { settings: { ...saved, max_runs: 4, paused: true } }), json(200, overview({ max_runs: 4, paused: true })));
     fireEvent.click(screen.getByLabelText("Pause claims"));

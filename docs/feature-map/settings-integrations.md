@@ -41,7 +41,7 @@ Preconditions:
 - **Save.** Fill `Login` with `fm-integrations-bot`, `vCPU limit` with `12`, check `Relay`, click `Save 3 changes`. The bar goes and the fields keep `fm-integrations-bot`, `12`, checked.
 - **Summary elsewhere.** Click link `Integrations` in navigation `Settings` (or open `/settings/integrations`). Link `Vims` reads `fm-integrations-bot · 12 vCPU · relay`.
 - **Unknown integration.** Open `/settings/integrations/fm-integrations-nope`. Region and heading `fm-integrations-nope`, text `No integration fm-integrations-nope`, and link `Settings → Integrations`; click it and the URL is `/settings/integrations`.
-- **Token link.** In list `Vims token on each machine`, click link `fm-machine`. The URL is `/settings/machines/<id>#vims` and textbox `New Vims token` under `Kept on this machine` has focus. Go back.
+- **Token link.** In list `Vims token on each machine`, click link `fm-machine`. The URL is `/settings/machines/<id>#vims` and the field labelled `New Vims token` under `Kept on this machine` has focus. Go back.
 - **Persistence.** Reload `/settings/integrations/vims`. The fields still read the saved values and the list summary is unchanged.
 - **Cleanup.** Fill `vCPU limit` with `8`, uncheck `Relay`, click `Save 2 changes`. The list reads `fm-integrations-bot · 8 vCPU`. Reload `/settings/integrations/vims`: `vCPU limit` `8`, `Relay` unchecked. The login `fm-integrations-bot` stays until `stop.sh`.
 
