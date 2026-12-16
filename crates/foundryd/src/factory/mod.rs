@@ -4901,25 +4901,24 @@ mod tests {
         }
 
         #[test]
-        fn a_run_whose_events_could_not_be_read_is_read_again_in_full_while_its_writers_mark_rises()
-        {
+        fn a_writer_with_a_run_event_that_cannot_be_read_keeps_its_mark_and_its_other_events_still_count()
+         {
             let (dir, store) = open_store();
             let db = dir.path().join("foundry.db");
             a_run_event_at(&store, 3, 7);
             let mut generations = EventGenerations::default();
             generations.read(&store, "rawphp/softfac").unwrap();
+            let first = stored_by(&store, me());
             a_run_event_at(&store, 4, 12);
             a_run_event_at(&store, 5, 9);
             unreadable_run_event_by(&db, me(), 4, stored_by(&store, me()) + 1);
-            assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert_eq!(generations.highest, 9);
-            assert_eq!(generations.marks.get(&me()), Some(&stored_by(&store, me())));
-            assert_eq!(generations.unread, BTreeSet::from([(run(4), me())]));
+            for _ in 0..3 {
+                assert!(generations.read(&store, "rawphp/softfac").is_err());
+                assert_eq!(generations.highest, 12);
+                assert_eq!(generations.marks.get(&me()), Some(&first));
+            }
             without_unreadable_rows(&db);
             assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 12);
-            assert!(generations.unread.is_empty());
         }
 
         #[test]
@@ -4940,40 +4939,14 @@ mod tests {
         }
 
         #[test]
-        fn no_mark_rises_while_the_writers_of_a_run_cannot_be_listed() {
-            let (dir, store) = open_store();
-            let db = dir.path().join("foundry.db");
-            a_run_event_at(&store, 5, 5);
-            let mut generations = EventGenerations::default();
-            generations.read(&store, "rawphp/softfac").unwrap();
-            a_run_event_at(&store, 3, 7);
-            rusqlite::Connection::open(&db)
-                .unwrap()
-                .execute(
-                    "INSERT INTO factory_records (kind, id, owner, version, record) \
-                     VALUES ('run_event', ?1, ?2, 1, ?3)",
-                    rusqlite::params![
-                        format!("{}/!bad/1", run(3)),
-                        me().to_string(),
-                        r#"{"kind":"run_event","later":true}"#
-                    ],
-                )
-                .unwrap();
-            assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert!(generations.marks.is_empty());
-            without_unreadable_rows(&db);
-            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 7);
-        }
-
-        #[test]
-        fn a_repo_with_no_runs_takes_no_marks_from_the_writers_of_other_repos() {
+        fn a_repo_with_no_runs_reads_no_run_event_rows_of_other_repos() {
             let (_dir, store) = open_store();
             a_run_event_at(&store, 3, 7);
             let mut generations = EventGenerations::default();
             assert_eq!(generations.read(&store, "rawphp/other").unwrap(), 0);
+            let before = Store::run_rows_read();
             assert_eq!(generations.read(&store, "rawphp/other").unwrap(), 0);
-            assert!(generations.writers.is_empty());
-            assert!(generations.marks.is_empty());
+            assert_eq!(Store::run_rows_read(), before);
         }
 
         struct Masked(Arc<FakeHost>);
@@ -5373,6 +5346,56 @@ mod tests {
             settings.projects[1].repo = "https://gitlab.com/rawphp/softfac2".into();
             let (_, left_out) = watched_and_left_out(&settings);
             assert!(left_out.is_empty(), "{left_out:?}");
+        }
+    }
+
+    mod lease_tick_reads {
+        use foundry_proto::factory::RunId;
+
+        use super::*;
+        use crate::factory::ledger::events::{Cause, CauseStep, Event};
+
+        fn a_run_event_of(store: &Arc<Mutex<Store>>, repo: &str, issue: u64, generation: u64) {
+            let run = RunId::new(repo, issue, 1).unwrap();
+            ledger::Ledger::new(
+                store.clone(),
+                me(),
+                generation,
+                Arc::new(|t: &str| t.to_owned()),
+            )
+            .write(
+                &run,
+                &Event::StepChanged {
+                    step: "a step".into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn a_tick_with_nothing_new_hands_back_no_run_event_row_however_many_runs_the_repo_has() {
+            let (_dir, store) = open_store();
+            for issue in 1..=50 {
+                a_run_event_of(&store, "rawphp/softfac", issue, issue + 3);
+            }
+            let mut generations = EventGenerations::default();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 53);
+            let before = Store::run_rows_read();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 53);
+            assert_eq!(Store::run_rows_read(), before);
+        }
+
+        #[test]
+        fn a_run_event_of_a_repo_whose_keys_fall_inside_the_repos_range_does_not_raise_its_generation()
+         {
+            let (_dir, store) = open_store();
+            a_run_event_of(&store, "rawphp/softfac", 3, 7);
+            a_run_event_of(&store, "rawphp/softfac__x", 4, 20);
+            let mut generations = EventGenerations::default();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 7);
+            a_run_event_of(&store, "rawphp/softfac__x", 5, 30);
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 7);
         }
     }
 
