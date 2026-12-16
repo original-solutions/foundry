@@ -130,6 +130,10 @@ pub struct RunProject {
 }
 
 impl RunProject {
+    pub fn claims_on(&self) -> Option<foundry_proto::factory::HostKind> {
+        self.host.or(self.overflow)
+    }
+
     pub fn owns_host_claim(&self, kind: foundry_proto::factory::HostKind, run: &RunId) -> bool {
         self.host == Some(kind)
             || self.overflow == Some(kind)

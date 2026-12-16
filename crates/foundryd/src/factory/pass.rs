@@ -935,7 +935,7 @@ fn run_settings(world: &World<'_>) -> RunSettings {
             },
         },
         machines: world.shared.machines.clone(),
-        claim_mode: claim_mode(world.shared, world.project.host.or(world.project.overflow)),
+        claim_mode: claim_mode(world.shared, world.project.claims_on()),
     }
 }
 
@@ -2002,7 +2002,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut left = false;
         // What the host says of the project is read before the loop and again after a claim,
         // which may have left a step waiting.
-        let host_kind = world.project.host.or(world.project.overflow);
+        let host_kind = world.project.claims_on();
         let mut host_state = host_kind.and(world.worker.host().and_then(|host| host.host_state()));
         let only_host = world.project.host.map(only_host_reason);
         if let Some(why) = &only_host {
