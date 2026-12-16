@@ -125,7 +125,7 @@ impl MachineSample {
             update_refused: None,
             version: None,
             update_ready: None,
-            archive_refused: Vec::new(),
+            archive_refused: vec![],
         }
     }
 }
@@ -321,9 +321,7 @@ pub(crate) mod tests {
                 free_data_volume: Bytes(512 * 1024 * 1024 * 1024),
                 sessions: 4,
                 update_refused: Some("v0.2.0".into()),
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             },
         }
     }
@@ -742,10 +740,7 @@ pub(crate) mod tests {
                         free_memory: Bytes(1),
                         free_data_volume: Bytes(2),
                         sessions: 3,
-                        update_refused: None,
-                        version: None,
-                        update_ready: None,
-                        archive_refused: Vec::new(),
+                        ..MachineSample::fixture()
                     },
                 }),
             ),
