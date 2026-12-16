@@ -16609,6 +16609,196 @@ mod review_session {
                     }
                 }
 
+                mod the_recorded_login {
+                    use super::*;
+
+                    const ASKED: &str = "foundry-arbiter";
+                    const NEW: &str = "new-arbiter";
+
+                    fn asked_under_then(after: &str) -> Flow {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.arbiter = ASKED.into();
+                        placed(&mut flow);
+                        let requested = flow
+                            .rig
+                            .steps(&flow.run)
+                            .into_iter()
+                            .find(|step| step.starts_with("ruling-requested "))
+                            .expect("a ruling-requested step");
+                        assert_eq!(requested.split(' ').count(), 5, "{requested}");
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-login 1 {ASKED}")
+                        ));
+                        flow.rig.settings.project.arbiter = after.into();
+                        flow
+                    }
+
+                    fn commented_as(flow: &Flow, author: &str) -> u64 {
+                        let rulings = [crate::factory::arbiter::Ruling {
+                            id: "F1".into(),
+                            verdict: crate::factory::arbiter::Verdict::Stands,
+                            reason: "the case is not covered".into(),
+                        }];
+                        let body = crate::factory::arbiter::comment(&flow.run, 1, HEAD, &rulings);
+                        flow.rig.sim.comment_as(author, &body)
+                    }
+
+                    fn lost(flow: &Flow) -> GateStep {
+                        flow.arbiter
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                        pass(flow)
+                    }
+
+                    fn saved_after_the_login_became(after: &str) {
+                        let flow = asked_under_then(after);
+                        let id = commented_as(&flow, ASKED);
+                        assert_eq!(lost(&flow), sent_back_at(1));
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                        ));
+                    }
+
+                    #[test]
+                    fn a_lost_answer_is_found_under_the_login_the_ruling_was_asked_under() {
+                        saved_after_the_login_became(NEW);
+                    }
+
+                    #[test]
+                    fn a_lost_answer_is_found_under_that_login_after_the_login_is_cleared() {
+                        saved_after_the_login_became("");
+                    }
+
+                    #[test]
+                    fn a_lost_answer_with_no_comment_could_not_rule_naming_every_login_it_searched()
+                    {
+                        let flow = asked_under_then(NEW);
+                        let step = lost(&flow);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(comment.contains(&format!("`{ASKED}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{NEW}`")), "{comment}");
+                        assert!(comment.contains(URL12), "{comment}");
+                    }
+
+                    #[test]
+                    fn a_lost_answer_posted_under_the_login_set_now_is_found_too() {
+                        let flow = asked_under_then(NEW);
+                        let id = commented_as(&flow, NEW);
+                        assert_eq!(lost(&flow), sent_back_at(1));
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                        ));
+                    }
+
+                    #[test]
+                    fn a_recorded_login_that_is_now_a_factory_login_is_not_read() {
+                        let mut flow = asked_under_then(NEW);
+                        flow.rig.project.logins.push(ASKED.to_uppercase());
+                        commented_as(&flow, ASKED);
+                        let step = lost(&flow);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                        assert!(!comment.contains(&format!("`{ASKED}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{NEW}`")), "{comment}");
+                    }
+
+                    #[test]
+                    fn a_ruling_asked_while_the_login_is_no_login_records_none() {
+                        for login in ["", "a_b"] {
+                            let mut flow = arbitrated();
+                            sent_back(&mut flow);
+                            let step = stops(&mut flow, STOP);
+                            let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                                panic!("the stop did not ask for a ruling: {step:?}");
+                            };
+                            flow.rig.settings.project.arbiter = login.into();
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            rule(&flow, &asked);
+                            let requested = flow
+                                .rig
+                                .steps(&flow.run)
+                                .into_iter()
+                                .find(|step| step.starts_with("ruling-requested "))
+                                .expect("a ruling-requested step");
+                            assert!(
+                                matches!(Step::parse(&requested), Step::RulingRequested { .. }),
+                                "{requested:?}"
+                            );
+                            assert!(
+                                !has_step(&flow.rig, &flow.run, "ruling-login "),
+                                "{login:?}"
+                            );
+                        }
+                    }
+
+                    fn asked_with_no_login_then_new() -> Flow {
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        flow.rig.settings.project.arbiter = String::new();
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        assert_eq!(rule(&flow, &asked), GateStep::Running);
+                        assert!(has_step(&flow.rig, &flow.run, "ruling-requested 1 "));
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-login "));
+                        fleet(&mut flow, 2, &[1], None);
+                        flow.rig.settings.project.arbiter = NEW.into();
+                        flow
+                    }
+
+                    fn could_not_rule_under_new_alone(flow: &Flow) {
+                        let step = lost(flow);
+                        let comment = stuck_as(flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                        assert!(!comment.contains(&format!("`{ASKED}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{NEW}`")), "{comment}");
+                    }
+
+                    #[test]
+                    fn an_ask_with_no_ruling_login_finds_a_comment_under_the_projects_login() {
+                        let flow = asked_with_no_login_then_new();
+                        let id = commented_as(&flow, NEW);
+                        assert_eq!(lost(&flow), sent_back_at(1));
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                        ));
+                    }
+
+                    #[test]
+                    fn an_ask_with_no_ruling_login_searches_under_the_projects_login_alone() {
+                        let flow = asked_with_no_login_then_new();
+                        commented_as(&flow, ASKED);
+                        could_not_rule_under_new_alone(&flow);
+                    }
+
+                    #[test]
+                    fn a_ruling_login_that_matches_no_ask_changes_nothing() {
+                        let flow = asked_with_no_login_then_new();
+                        flow.rig
+                            .ctx()
+                            .write_step(
+                                &flow.run,
+                                &Step::RulingLogin {
+                                    k: 2,
+                                    login: ASKED.into(),
+                                },
+                                &Cause::new(CauseStep::Gate, "ruling-login"),
+                            )
+                            .unwrap();
+                        commented_as(&flow, ASKED);
+                        could_not_rule_under_new_alone(&flow);
+                    }
+                }
+
                 #[test]
                 fn a_stop_that_names_no_open_finding_sticks_as_today() {
                     let mut flow = arbitrated();
@@ -17696,7 +17886,7 @@ mod review_session {
                             .rfind(|step| step.starts_with("ruling-requested "))
                             .unwrap();
                         assert!(requested.starts_with("ruling-requested 2 "), "{requested}");
-                        assert!(requested.ends_with("F2"), "{requested}");
+                        assert_eq!(requested.split(' ').nth(4), Some("F2"), "{requested}");
                         assert_eq!(arbiter_calls(&flow), 2);
                         assert!(
                             creates_of(&flow.rig)

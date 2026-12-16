@@ -22,6 +22,7 @@ use crate::factory::receipt;
 use crate::factory::worker::{
     CreateWorkspace, RulingRead, RulingStart, RulingState, Target, WorkerError,
 };
+use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -82,6 +83,7 @@ struct Ask {
     head: String,
     machine: String,
     ids: Vec<String>,
+    login: Option<String>,
     turn: Option<u64>,
 }
 
@@ -148,6 +150,7 @@ impl Log {
                         head,
                         machine,
                         ids,
+                        login: None,
                         turn: asked_turn(event),
                     });
                     log.read_after_ask = false;
@@ -170,6 +173,11 @@ impl Log {
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
                     log.started.insert(k);
+                }
+                Step::RulingLogin { k, login } => {
+                    if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
+                        ask.login = Some(login);
+                    }
                 }
                 Step::TurnRead { .. } => {
                     log.read_after_ask = true;
@@ -595,6 +603,10 @@ impl Arbiter<'_, '_> {
                 .cause("ruling-requested")
                 .label(&format!("turn {}", self.turn)),
         )?;
+        let login = self.login();
+        if is_login(&login) {
+            self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
+        }
         self.launch(seen, k, target, &pull.head_sha, findings)
     }
 
@@ -815,17 +827,30 @@ impl Arbiter<'_, '_> {
         })
     }
 
+    fn searched(&self, ask: &Ask) -> Vec<String> {
+        let identity = self.ctx.project.identity();
+        let mut logins: Vec<String> = Vec::new();
+        for login in ask.login.iter().cloned().chain([self.login()]) {
+            let fresh = !logins.iter().any(|seen| seen.eq_ignore_ascii_case(&login));
+            if fresh && is_login(&login) && !identity.is_own_login(&login) {
+                logins.push(login);
+            }
+        }
+        logins
+    }
+
     fn lost(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
-        let login = self.login();
+        let logins = self.searched(ask);
         let comments = self
             .ctx
             .tracker()?
             .issue_comments(self.ctx.repo(), self.pr)?;
         let found = comments.iter().rev().find_map(|comment| {
-            let by_arbiter = comment
-                .author
-                .as_deref()
-                .is_some_and(|author| author.eq_ignore_ascii_case(&login));
+            let by_arbiter = comment.author.as_deref().is_some_and(|author| {
+                logins
+                    .iter()
+                    .any(|login| author.eq_ignore_ascii_case(login))
+            });
             if !by_arbiter {
                 return None;
             }
@@ -840,7 +865,7 @@ impl Arbiter<'_, '_> {
             None => self.could_not_rule(
                 &Failure::WorkerLost,
                 Some(&Posted {
-                    login,
+                    logins,
                     pull_request: self.url.clone(),
                 }),
             ),
