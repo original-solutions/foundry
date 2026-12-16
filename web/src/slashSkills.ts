@@ -1,3 +1,4 @@
+import { useEffect, useState, type KeyboardEvent, type RefObject } from "react";
 import type { SharedSettings, Skill } from "./api";
 
 const PLUGIN = "foundry";
@@ -24,4 +25,47 @@ export function skillMatches(task: string, skills: Skill[], stamps: SharedSettin
 
 export function skillCommand(name: string): string {
   return `/${PLUGIN}:${name} `;
+}
+
+export function useSkillSuggest({
+  id,
+  task,
+  setTask,
+  settings,
+  box,
+}: {
+  id: string;
+  task: string;
+  setTask: (value: string) => void;
+  settings?: SharedSettings;
+  box: RefObject<HTMLTextAreaElement | null>;
+}) {
+  const [pick, setPick] = useState({ task: "", at: 0, hidden: false });
+  const matches = pick.task === task && pick.hidden ? [] : skillMatches(task, Object.values(settings?.skills ?? {}), settings?.stamps);
+  const at = pick.task === task ? Math.min(pick.at, matches.length - 1) : 0;
+  const optionId = (n: number) => `${id}-skill-${n}`;
+  const active = matches.length > 0 ? optionId(at) : undefined;
+  const complete = (name: string) => {
+    setTask(skillCommand(name));
+    box.current?.focus();
+  };
+  const dismiss = () => {
+    if (matches.length === 0) return false;
+    setPick({ task, at, hidden: true });
+    return true;
+  };
+  const suggesting = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (matches.length === 0 || e.nativeEvent.isComposing) return false;
+    const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") setPick({ task, at: (at + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length, hidden: false });
+    else if ((e.key === "Tab" || e.key === "Enter") && plain) complete(matches[at]!.name);
+    else if (e.key === "Escape") dismiss();
+    else return false;
+    e.preventDefault();
+    return true;
+  };
+  useEffect(() => {
+    if (active) document.getElementById(active)?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
+  return { matches, at, active, optionId, complete, dismiss, suggesting };
 }
