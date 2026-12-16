@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::state::SessionState;
 
 use super::{
@@ -18,9 +17,8 @@ use crate::factory::placing::{self, Slots};
 use crate::factory::receipt::{self, Verdict};
 use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen};
 use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_id};
-use crate::factory::worker::{CreateWorkspace, FactoryFile, Target, WorkerError, fleet_machine};
+use crate::factory::worker::{FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
-use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub(super) struct Gated {
     pub(super) attempt: u32,
@@ -738,51 +736,12 @@ impl Gate<'_, '_> {
             .machine
             .parse()
             .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
-        let name = gate::name(self.run, req.k);
         let workspace = match &req.created {
             Some(id) => workspace_id(id)?,
-            None => {
-                let found = ctx
-                    .view
-                    .workspace_named(ctx.project.id, &name)
-                    .map(|record| record.body.id);
-                let id = match found {
-                    Some(id) => id,
-                    None => {
-                        let request = CreateWorkspace {
-                            project: ctx.project.id,
-                            name,
-                            checkout: Checkout::Commit {
-                                sha: req.sha.clone(),
-                            },
-                            setup: Setup::None,
-                            tag: FactoryTag {
-                                project: ctx.project.id,
-                                run: self.run.to_string(),
-                            },
-                            turn_mode: Default::default(),
-                            login: ctx
-                                .view
-                                .protocol(target)
-                                .is_some_and(|speaks| speaks >= CREATE_LOGIN_SINCE)
-                                .then(|| ctx.project.login.clone()),
-                        };
-                        match self.create_gate(req, target, request)? {
-                            Ok(id) => id,
-                            Err(step) => return Ok(step),
-                        }
-                    }
-                };
-                self.write(
-                    &Step::GateCreated {
-                        k: req.k,
-                        workspace: id.0.to_string(),
-                    },
-                    "gate-created",
-                    Some(req.attempt),
-                )?;
-                id
-            }
+            None => match self.session_workspace(req, target)? {
+                Ok(id) => id,
+                Err(error) => return self.create_refused(req, &error),
+            },
         };
         if req.session_id.is_none()
             && let Some(found) = ctx.view.session_of(workspace)

@@ -3,6 +3,8 @@ use super::{
     Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
     session_shown,
 };
+use std::time::Duration;
+
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
@@ -197,6 +199,18 @@ impl Gate<'_, '_> {
         self.review_in_session(pass, turn, gate_req, &log)
     }
 
+    fn create_ruled(&self, req: &Req) -> Result<Result<String, String>, RunError> {
+        let target: Target = req
+            .machine
+            .parse()
+            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        Ok(match self.session_workspace(req, target)? {
+            Ok(id) => Ok(id.0.to_string()),
+            Err(error) => Err(gate::could_not_run(Some(&error), Duration::ZERO, None)
+                .unwrap_or_else(|| error.to_string())),
+        })
+    }
+
     pub(super) fn end_left_rounds(&self, log: &Log) -> Result<bool, RunError> {
         let mut wrote = false;
         for req in log
@@ -262,7 +276,25 @@ impl Gate<'_, '_> {
             }
             let (_, now) = self.fresh()?;
             let k = now.max_k + 1;
-            let Some(workspace) = gate_req.created.clone() else {
+            let created = match gate_req.created.clone() {
+                None if now.ruled_from.contains_key(&attempt) => {
+                    match self.create_ruled(gate_req)? {
+                        Ok(workspace) => Some(workspace),
+                        Err(reason) => {
+                            return self.could_not_run_as(
+                                ReqKind::Review,
+                                &now,
+                                attempt,
+                                k,
+                                &reason,
+                                None,
+                            );
+                        }
+                    }
+                }
+                created => created,
+            };
+            let Some(workspace) = created else {
                 return self.could_not_run_as(
                     ReqKind::Review,
                     &now,
