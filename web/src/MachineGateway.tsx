@@ -1,10 +1,10 @@
 import { useId, useState } from "react";
 import { outlined } from "./AddAccount";
-import { ApiError, type Capabilities, type MachineHeld } from "./api";
+import type { Capabilities, MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { machineAccess } from "./machineAccess";
 import { rove } from "./roving";
-import { clearSecret, storeSecret, Unconfirmed } from "./machineSecrets";
+import { clearSecret, failure, storeSecret } from "./machineSecrets";
 import { button, fieldLook, primaryButton } from "./Modal";
 
 const LABEL = "Route this machine's Claude sessions through a gateway";
@@ -16,12 +16,6 @@ const row = "box-content flex w-[300px] shrink-0 border-b border-(--set-border) 
 const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text-[12px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) disabled:cursor-not-allowed disabled:opacity-50 ${outlined}`;
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
-
-function failure(error: unknown, name: string): Result {
-  if (error instanceof Unconfirmed) return { text: `Save could not be confirmed. Check ${name}'s page once it reports again.`, tone: "unconfirmed" };
-  if (error instanceof ApiError) return { text: error.message, tone: "refused" };
-  return { text: "The change was not saved.", tone: "refused" };
-}
 
 function Line({ result }: { result: Result }) {
   if (!result) return null;
@@ -92,7 +86,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
       setSaved({ stored: storing, was });
       setResult({ text, tone: "ok" });
     } catch (error) {
-      setResult(failure(error, machine.name));
+      setResult(failure(error, machine.name, storing ? "save" : "clear"));
     } finally {
       setPending(false);
     }
