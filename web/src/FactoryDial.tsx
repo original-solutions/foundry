@@ -13,15 +13,15 @@ export function ClaimSwitch({ id, paused, onChange }: { id: string; paused: bool
           role="switch"
           checked={paused}
           onChange={(e) => onChange(e.target.checked)}
-          className="peer h-7 w-12 cursor-pointer appearance-none rounded-full border border-neutral-600 bg-neutral-800 transition-colors checked:border-amber-400/60 checked:bg-amber-400/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent) max-sm:h-8 max-sm:w-14 motion-reduce:transition-none"
+          className="peer h-7 w-12 cursor-pointer appearance-none rounded-full border border-(--set-border) bg-(--set-raised) transition-colors checked:border-(--set-warn)/60 checked:bg-(--set-warn)/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent) max-sm:h-8 max-sm:w-14 motion-reduce:transition-none"
         />
         <span
           aria-hidden
-          className="pointer-events-none absolute top-1 left-1 size-5 rounded-full bg-neutral-400 shadow-sm transition-transform duration-200 ease-out peer-checked:translate-x-5 peer-checked:bg-amber-300 max-sm:size-6 max-sm:peer-checked:translate-x-6 motion-reduce:transition-none"
+          className="pointer-events-none absolute top-1 left-1 size-5 rounded-full bg-(--set-muted) shadow-sm transition-transform duration-200 ease-out peer-checked:translate-x-5 peer-checked:bg-(--set-warn) max-sm:size-6 max-sm:peer-checked:translate-x-6 motion-reduce:transition-none"
         />
       </span>
-      <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${paused ? "text-amber-200" : "text-neutral-300"}`}>
-        {!paused && <span aria-hidden className="size-1.5 rounded-full bg-emerald-400" />}
+      <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${paused ? "text-(--set-warn)" : "text-(--set-text)"}`}>
+        {!paused && <span aria-hidden className="size-1.5 rounded-full bg-(--set-ok)" />}
         {paused ? "Paused" : "Claiming"}
       </span>
     </span>
@@ -31,7 +31,7 @@ export function ClaimSwitch({ id, paused, onChange }: { id: string; paused: bool
 const barLook: Record<Bar, string> = {
   kept: "bg-(--set-accent)",
   added: "bg-sky-400 motion-safe:animate-state-in",
-  dropped: "border border-neutral-500 bg-transparent",
+  dropped: "border border-(--set-dim) bg-transparent",
 };
 
 function Slots({ saved, now }: { saved: string; now: string }) {
@@ -42,7 +42,7 @@ function Slots({ saved, now }: { saved: string; now: string }) {
       {bars.map((kind, i) => (
         <span key={i} data-slot={kind} className={`h-4 w-2 rounded-[2px] ${barLook[kind]}`} />
       ))}
-      {more > 0 && <span className="ml-1 font-flow-mono text-xs text-neutral-500">+{more}</span>}
+      {more > 0 && <span className="ml-1 font-flow-mono text-xs text-(--set-dim)">+{more}</span>}
     </span>
   );
 }
@@ -89,7 +89,7 @@ export function Stepper({
         </button>
       </div>
       {reads === "slots" && <Slots saved={saved} now={value} />}
-      {every && <span className="text-xs text-neutral-400">{every}</span>}
+      {every && <span className="text-xs text-(--set-muted)">{every}</span>}
     </div>
   );
 }

@@ -12,8 +12,10 @@ export function everyWords(seconds: number): string | undefined {
 const numberIn = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
 export function stepped(typed: string, saved: string, step: number, by: 1 | -1): string {
-  const from = Number.isFinite(numberIn(typed)) ? numberIn(typed) : numberIn(saved);
-  return String(Math.max(0, (Number.isFinite(from) ? from : 0) + by * step));
+  const typedOrSaved = Number.isFinite(numberIn(typed)) ? numberIn(typed) : numberIn(saved);
+  const from = Number.isFinite(typedOrSaved) ? typedOrSaved : 0;
+  const next = by === 1 ? Math.floor(from / step) + 1 : Math.ceil(from / step) - 1;
+  return String(Math.max(0, next * step));
 }
 
 export type Bar = "kept" | "added" | "dropped";

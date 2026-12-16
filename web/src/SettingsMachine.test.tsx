@@ -867,6 +867,20 @@ describe("SettingsMachine", () => {
       await waitFor(() => expect(document.activeElement).toBe(field("Max sessions")));
     });
 
+    it("lands on the Vims token's field, and on the Vims row itself when the machine is too old to take a token from here", async () => {
+      const first = await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#vims` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New Vims token")));
+      first.unmount();
+      await show(OTHER, { capabilities: { [OTHER]: { machine_settings: true, hosts: false } }, held: { [OTHER]: octo }, path: `/settings/machines/${OTHER}#vims` });
+      await waitFor(() => expect((document.activeElement as HTMLElement).dataset.land).toBe("vims"));
+      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+    });
+
+    it("lands on Install when a release is waiting", async () => {
+      await show(OTHER, { ...online, records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })], path: `/settings/machines/${OTHER}#update` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Install" })));
+    });
+
     it("lands on each limit the jump palette finds for this machine, under the label it shows there", async () => {
       const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
       const found = settingsToFind({ machines, notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).filter((s) => s.href.startsWith(`/settings/machines/${OTHER}#`));

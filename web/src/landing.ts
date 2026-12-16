@@ -1,6 +1,7 @@
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useRef, type RefObject } from "react";
 import { integrations } from "./integrations";
+import { limitKeys } from "./machineLimits";
 
 export interface Spot {
   mark: string;
@@ -9,7 +10,7 @@ export interface Spot {
 }
 
 const kept = ["gateway", "gateway-management"];
-const shared = ["max_sessions", "max_load_per_core", "min_free_disk_gb", "update"];
+const shared: string[] = [...limitKeys, "update"];
 const github = "github:";
 
 export const loginSpot = (login: string) => `${github}${login}`;

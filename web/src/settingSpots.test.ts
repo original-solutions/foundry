@@ -77,6 +77,8 @@ describe("settingsToFind", () => {
     ]);
     expect(named(settingsToFind({ ...base, desktop: "blocked" }), "Desktop alerts")?.value).toBe("Blocked");
     expect(named(settingsToFind({ ...base, desktop: "ask" }), "Desktop alerts")?.value).toBe("Off");
+    expect(named(settingsToFind({ ...base, desktop: "unsupported" }), "Desktop alerts")?.value).toBe("Not supported");
+    expect(named(settingsToFind({ ...base, desktop: "allowed", notify: { ...base.notify, desktop: false } }), "Desktop alerts")?.value).toBe("Off");
     expect(named(all, "Theme")).toMatchObject({ where: "Appearance", value: "Dark", href: "/settings/appearance" });
   });
 

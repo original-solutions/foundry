@@ -7,6 +7,7 @@ import { useLanding } from "./landing";
 import { MachineGateway } from "./MachineGateway";
 import { MachineKept } from "./MachineKept";
 import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
+import { limitFields, limitKeys, limitTexts } from "./machineLimits";
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -67,24 +68,15 @@ function Update({ machine, machines, here }: { machine: MachineView; machines: M
 }
 
 function texts(machine: MachineView) {
-  const l = machine.limits;
-  return {
-    name: machine.name,
-    max_sessions: l ? String(l.max_sessions) : "",
-    max_load_per_core: l ? String(l.max_load_per_core) : "",
-    min_free_disk_gb: l ? String(l.min_free_disk / 1e9) : "",
-  };
+  return { name: machine.name, ...limitTexts(machine.limits) };
 }
 type Texts = ReturnType<typeof texts>;
 type Key = keyof Texts;
-const limitKeys = ["max_sessions", "max_load_per_core", "min_free_disk_gb"] as const;
 
 const blankIsNone = (v: string) => (v.trim() === "" ? "none" : v.trim());
 const defs: (Field<Texts> & { help: string; attrs?: { step: number | string } })[] = [
   { key: "name", label: "Name", help: "How every machine shows it.", show: (v) => v.trim() },
-  { key: "max_sessions", label: "Max sessions", help: "Placement skips this machine while it has this many sessions or more. 0 pauses the machine: placement starts no new runs there.", show: blankIsNone, numeric: true, attrs: { step: 1 } },
-  { key: "max_load_per_core", label: "Max load per core", help: "Placement skips it at this load per core or more.", show: blankIsNone, numeric: true, attrs: { step: "any" } },
-  { key: "min_free_disk_gb", label: "Min free disk (GB)", help: "Placement skips it with less free disk than this.", show: blankIsNone, numeric: true, attrs: { step: "any" } },
+  ...limitFields.map((f) => ({ key: f.key, label: f.label, help: f.help, show: blankIsNone, numeric: true as const, attrs: { step: f.step } })),
 ];
 
 
@@ -213,7 +205,7 @@ function Shared({ machine }: { machine: MachineView }) {
         })}
       </div>
       <div className="mt-3 flex justify-end">
-        <button type="button" className={button} disabled={!listed || blank(values)} onClick={() => set({ max_sessions: "", max_load_per_core: "", min_free_disk_gb: "" })}>
+        <button type="button" className={button} disabled={!listed || blank(values)} onClick={() => set(limitTexts(undefined))}>
           Clear limits
         </button>
       </div>

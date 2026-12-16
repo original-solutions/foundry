@@ -1,8 +1,9 @@
-import type { Limits, MachineHeld } from "./api";
+import type { MachineHeld } from "./api";
 import { rankedMachines, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
 import { loginSpot } from "./landing";
 import { isPaused } from "./machineApi";
+import { limitFields } from "./machineLimits";
 
 export type Tone = "yes" | "no" | "warn" | "unknown" | "plain";
 
@@ -44,12 +45,9 @@ function version(m: MachineView): Cell {
   return ready ? { text: `${v} · ${ready} waiting`, tone: "warn", spot: "update" } : { text: v, tone: "plain" };
 }
 
-function limit(m: MachineView, read: (l: Limits) => string): Cell {
-  return m.limits ? { text: read(m.limits), tone: "plain" } : { text: "none", tone: "no" };
-}
-
-function sessions(m: MachineView): Cell {
-  return isPaused(m.limits) ? { text: "0 · paused", tone: "warn" } : limit(m, (l) => String(l.max_sessions));
+function limit(m: MachineView, field: (typeof limitFields)[number]): Cell {
+  if (field.key === "max_sessions" && isPaused(m.limits)) return { text: "0 · paused", tone: "warn" };
+  return m.limits ? { text: field.read(m.limits), tone: "plain" } : { text: "none", tone: "no" };
 }
 
 function flag(value: boolean | null | undefined): Cell {
@@ -79,9 +77,7 @@ export function sideBySide(machines: readonly MachineView[], held: Record<string
         title: "Machine",
         lines: [
           { label: "Version", cells: ordered.map(version) },
-          { label: "Max sessions", cells: at("max_sessions", ordered.map(sessions)) },
-          { label: "Max load per core", cells: at("max_load_per_core", ordered.map((m) => limit(m, (l) => String(l.max_load_per_core)))) },
-          { label: "Min free disk (GB)", cells: at("min_free_disk_gb", ordered.map((m) => limit(m, (l) => String(l.min_free_disk / 1e9)))) },
+          ...limitFields.map((f) => ({ label: f.label, cells: at(f.key, ordered.map((m) => limit(m, f))) })),
         ],
       },
       { title: "GitHub logins", lines: names.map((name) => counted(name, loginSpot(name), reports.map((h) => login(h, name)))) },

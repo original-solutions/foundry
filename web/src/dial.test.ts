@@ -27,6 +27,13 @@ describe("stepped", () => {
     expect(stepped("900", "900", 60, 1)).toBe("960");
   });
 
+  it("lands on the next multiple of the step from a number between two, as the field's arrow keys do", () => {
+    expect(stepped("90", "90", 60, 1)).toBe("120");
+    expect(stepped("90", "90", 60, -1)).toBe("60");
+    expect(stepped("32", "30", 5, 1)).toBe("35");
+    expect(stepped("32", "30", 5, -1)).toBe("30");
+  });
+
   it("steps from the saved number when the field holds no number", () => {
     expect(stepped("", "4", 1, 1)).toBe("5");
     expect(stepped("x", "4", 1, -1)).toBe("3");

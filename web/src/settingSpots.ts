@@ -7,6 +7,7 @@ import { factoryFields, factoryTexts } from "./factoryFields";
 import type { MachineView } from "./fleet";
 import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
 import type { Spot } from "./landing";
+import { limitFields } from "./machineLimits";
 import { notifyChoices, type Notify } from "./notify";
 import { useTheme, type Theme } from "./theme";
 
@@ -58,17 +59,6 @@ export const spotOn =
     return (spots[page] as readonly string[]).includes(at) ? { mark: at, kept: false } : undefined;
   };
 
-const limits = [
-  {
-    key: "max_sessions",
-    label: "Max sessions",
-    help: "Placement skips this machine while it has this many sessions or more. 0 pauses the machine: placement starts no new runs there.",
-    value: (m: MachineView) => m.limits && String(m.limits.max_sessions),
-  },
-  { key: "max_load_per_core", label: "Max load per core", help: "Placement skips it at this load per core or more.", value: (m: MachineView) => m.limits && String(m.limits.max_load_per_core) },
-  { key: "min_free_disk_gb", label: "Min free disk (GB)", help: "Placement skips it with less free disk than this.", value: (m: MachineView) => m.limits && String(m.limits.min_free_disk / 1e9) },
-] as const;
-
 function setting(page: string, where: string, field: { key: string; label: string; help: string }, value: string | undefined, also = ""): Setting {
   return {
     label: field.label,
@@ -83,13 +73,13 @@ function setting(page: string, where: string, field: { key: string; label: strin
 export function settingsToFind(input: FindInput): Setting[] {
   const factory = input.factory && factoryTexts(input.factory);
   const vims = vimsTexts(vimsSettings(input.host));
-  const desktop = input.desktop === "blocked" ? "Blocked" : input.notify.desktop && input.desktop === "allowed" ? "On" : "Off";
+  const desktop = input.desktop === "unsupported" ? "Not supported" : input.desktop === "blocked" ? "Blocked" : input.notify.desktop && input.desktop === "allowed" ? "On" : "Off";
   const notifyValue = { cards: input.notify.cards ? "On" : "Off", desktop, away: input.notify.away ? "On" : "Off" };
   return [
     ...factoryFields.map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])))),
     ...input.machines
       .filter((m) => m.listed)
-      .flatMap((m) => limits.map((l) => setting(`/settings/machines/${m.id}`, `Machines › ${m.name}`, l, l.value(m) ?? "No limit", "limit placement"))),
+      .flatMap((m) => limitFields.map((l) => setting(`/settings/machines/${m.id}`, `Machines › ${m.name}`, l, m.limits ? l.read(m.limits) : "No limit", "limit placement"))),
     ...vimsFields.map((f) => {
       const raw = vims[f.key];
       const shown = f.show ? f.show(raw) : String(raw);
