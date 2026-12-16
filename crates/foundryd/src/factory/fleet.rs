@@ -8,15 +8,15 @@
 //! [`Workspaces::archive`](crate::workspaces::Workspaces::archive) for a workspace this machine
 //! owns, else carried to the owner the workspace's record names.
 //!
-//! The trait is blocking, as the passes run on blocking threads: each call waits on the
-//! runtime the worker was made on. A call that could not reach its machine is
-//! [`WorkerError::Unreachable`], which a run asks again next pass; a
-//! machine that answered with a refusal is [`WorkerError::Failed`], with the reason the answer
-//! gives. A turn not written yet while its session runs (`404`) is unreachable for now; one
-//! that will never be written (`410`) is [`WorkerError::NotWritten`], which is what the resume
-//! step reads as an interruption. Any other refusal of a turn read, a `5xx` included, is failed.
-//! No answer holds a token, and every reason is passed through
-//! [`redact`](crate::secrets::redact) before it is kept.
+//! The trait is blocking: each call waits on the runtime the worker was made on. A call that
+//! could not reach its machine, or whose owner is not known here yet, is
+//! [`WorkerError::Unreachable`], which a run asks again next pass, save an end or an archive whose
+//! owner is not known here yet, which is [`WorkerError::NotRouted`]. A refusal is
+//! [`WorkerError::Failed`] with the reason the answer gives, save an end or an archive whose
+//! workspace its owner does not know, which is [`WorkerError::Gone`]. A turn not written yet
+//! (`404`) is unreachable for now; one never written (`410`) is [`WorkerError::NotWritten`], which
+//! the resume step reads as an interruption. Any other refusal of a turn read is failed. No answer
+//! holds a token, and every reason is passed through [`redact`](crate::secrets::redact) first.
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use serde_json::Value;
@@ -980,6 +980,93 @@ mod tests {
                 CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
             ] {
                 assert_eq!(end_not_answered(&error), not_answered(&error), "{error}");
+            }
+        }
+
+        mod through_the_worker {
+            use std::sync::{Arc, Mutex};
+
+            use futures::future::BoxFuture;
+
+            use super::*;
+            use crate::sessions::{self, Sessions};
+            use crate::store::Store;
+            use crate::sync::{Conn, Peers};
+            use crate::terminals::Terminals;
+            use crate::workspaces::Workspaces;
+
+            struct NoDial;
+
+            impl crate::sync::Dialer for NoDial {
+                fn dial(
+                    &self,
+                    _: &foundry_proto::settings::Machine,
+                ) -> BoxFuture<'static, std::io::Result<Conn>> {
+                    Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+                }
+            }
+
+            fn worker(dir: &std::path::Path, runtime: &tokio::runtime::Runtime) -> FleetWorker {
+                let me = MachineId::random();
+                let store = Arc::new(Mutex::new(
+                    Store::open(dir.join("foundry.db")).expect("a store opens"),
+                ));
+                let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+                let terminals = Arc::new(Terminals::new(
+                    me,
+                    store.clone(),
+                    dir,
+                    dir.join("no-holder"),
+                ));
+                let workspaces =
+                    Arc::new(Workspaces::new(me, store.clone(), dir, terminals.clone()));
+                let sessions = Arc::new(Sessions::new(
+                    me,
+                    store.clone(),
+                    terminals.clone(),
+                    dir,
+                    sessions::Config {
+                        claude: vec!["claude".into()],
+                        claude_json: dir.join(".claude.json"),
+                        hook_port: 9,
+                        gateway_url: None,
+                    },
+                ));
+                let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+                FleetWorker::new(api, runtime.handle().clone())
+            }
+
+            fn runtime() -> tokio::runtime::Runtime {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+            }
+
+            #[test]
+            fn an_end_of_a_workspace_whose_record_has_not_come_is_not_routed() {
+                let dir = tempfile::tempdir().unwrap();
+                let runtime = runtime();
+                let workspace = WorkspaceId::random();
+
+                let ended = worker(dir.path(), &runtime).end_sessions(workspace);
+
+                let Err(WorkerError::NotRouted(said)) = ended else {
+                    panic!("an end with no known owner is not routed, got {ended:?}");
+                };
+                assert!(said.contains(NOT_ROUTED), "{said}");
+            }
+
+            #[test]
+            fn an_archive_of_a_workspace_whose_record_has_not_come_is_not_routed() {
+                let dir = tempfile::tempdir().unwrap();
+                let runtime = runtime();
+                let workspace = WorkspaceId::random();
+
+                assert_eq!(
+                    worker(dir.path(), &runtime).archive(workspace),
+                    Err(not_known(workspace))
+                );
             }
         }
     }
