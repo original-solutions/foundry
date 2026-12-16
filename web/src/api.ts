@@ -417,7 +417,7 @@ export async function installUpdate(machine: string, tag: string): Promise<{ sta
   }
 }
 
-export const machineQuery = { queryKey: ["machine"], queryFn: thisMachine, staleTime: Infinity };
+export const machineQuery = { queryKey: ["machine"], queryFn: thisMachine, staleTime: Infinity, retry: 3 };
 
 export async function sessionBriefs(): Promise<Briefs> {
   return (await get("/api/briefs")) as Briefs;
