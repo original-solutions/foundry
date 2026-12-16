@@ -16736,23 +16736,34 @@ mod review_session {
                         }
                     }
 
+                    fn asked_with_no_login_then_new() -> Flow {
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        flow.rig.settings.project.arbiter = String::new();
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        assert_eq!(rule(&flow, &asked), GateStep::Running);
+                        assert!(has_step(&flow.rig, &flow.run, "ruling-requested 1 "));
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-login "));
+                        fleet(&mut flow, 2, &[1], None);
+                        flow.rig.settings.project.arbiter = NEW.into();
+                        flow
+                    }
+
+                    fn could_not_rule_under_new_alone(flow: &Flow) {
+                        let step = lost(flow);
+                        let comment = stuck_as(flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                        assert!(!comment.contains(&format!("`{ASKED}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{NEW}`")), "{comment}");
+                    }
+
                     #[test]
-                    fn a_ruling_requested_with_no_login_searches_under_the_projects_login() {
-                        let flow = asked_under_then(NEW);
-                        flow.rig
-                            .ctx()
-                            .write_step(
-                                &flow.run,
-                                &Step::RulingRequested {
-                                    k: 1,
-                                    head: HEAD.into(),
-                                    machine: Target::Machine(machine()).to_string(),
-                                    ids: vec!["F1".into()],
-                                },
-                                &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 2"),
-                            )
-                            .unwrap();
-                        commented_as(&flow, ASKED);
+                    fn an_ask_with_no_ruling_login_finds_a_comment_under_the_projects_login() {
+                        let flow = asked_with_no_login_then_new();
                         let id = commented_as(&flow, NEW);
                         assert_eq!(lost(&flow), sent_back_at(1));
                         assert!(has_step(
@@ -16760,6 +16771,31 @@ mod review_session {
                             &flow.run,
                             &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
                         ));
+                    }
+
+                    #[test]
+                    fn an_ask_with_no_ruling_login_searches_under_the_projects_login_alone() {
+                        let flow = asked_with_no_login_then_new();
+                        commented_as(&flow, ASKED);
+                        could_not_rule_under_new_alone(&flow);
+                    }
+
+                    #[test]
+                    fn a_ruling_login_that_matches_no_ask_changes_nothing() {
+                        let flow = asked_with_no_login_then_new();
+                        flow.rig
+                            .ctx()
+                            .write_step(
+                                &flow.run,
+                                &Step::RulingLogin {
+                                    k: 2,
+                                    login: ASKED.into(),
+                                },
+                                &Cause::new(CauseStep::Gate, "ruling-login"),
+                            )
+                            .unwrap();
+                        commented_as(&flow, ASKED);
+                        could_not_rule_under_new_alone(&flow);
                     }
                 }
 

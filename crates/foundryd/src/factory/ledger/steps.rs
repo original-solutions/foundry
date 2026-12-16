@@ -2541,6 +2541,14 @@ mod tests {
                     assert_eq!(parsed.to_string(), text);
                 }
             }
+
+            #[test]
+            fn a_five_part_ruling_requested_line_is_unknown() {
+                let text = format!("ruling-requested 1 {HEAD} {VPS} f1 foundry-arbiter");
+                let parsed = Step::parse(&text);
+                assert_eq!(parsed, Step::Unknown(text.clone()));
+                assert_eq!(parsed.to_string(), text);
+            }
         }
 
         #[test]
