@@ -7,7 +7,7 @@ import type { FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
 import { letters } from "../face";
 import { heldUp, ME, settings } from "../test-fixtures";
-import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import { fakeDaemon, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
@@ -405,9 +405,11 @@ async function showFlow(machines: MachineView[], attention: () => Response) {
   fakeDaemon({ "GET /api/factory": () => json(500, {}), "/api/attention": attention });
   return renderApp(
     withFleet(
-      <Shell.Provider value={noShell}>
-        <FlowRoute />
-      </Shell.Provider>,
+      withBoard(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+      ),
       fleet(machines),
     ),
     "/",
@@ -714,10 +716,12 @@ describe("need you review fixes", () => {
     fakeDaemon({ "/api/attention": answer });
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <Bar />
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <Bar />
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet([machineWith([idleWorkspace("w1")])]),
       ),
       "/",
