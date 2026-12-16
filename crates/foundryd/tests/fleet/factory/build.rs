@@ -191,9 +191,6 @@ fn vims_conditions(profile: Reply, template: Reply) -> std::sync::Arc<FakeVims> 
     fake
 }
 
-/// P2c, "Claiming" and P2f, "Claiming": a Vims profile without the `factory-build` skill is a
-/// condition that fails, so it rules Vims out. With no machine either, a ready issue stays in
-/// `ready` with no claim comment and no create, and waits with P2's reason.
 #[test]
 fn a_vims_profile_without_the_skill_rules_vims_out_and_leaves_a_ready_issue_in_ready() {
     isolated(
@@ -212,9 +209,6 @@ fn a_vims_profile_without_the_skill_rules_vims_out_and_leaves_a_ready_issue_in_r
     );
 }
 
-/// P2c, "Claiming" and P2f, "Claiming": a template read Vims never answers rules Vims out, so
-/// with no machine either a ready issue stays in `ready` and waits with P2's reason. The
-/// "factory idle" rules for a project that overflows are cut 4 of P2f.
 #[test]
 fn a_template_read_vims_never_answers_rules_vims_out_and_leaves_a_ready_issue_in_ready() {
     isolated(
@@ -612,9 +606,6 @@ fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds
     );
 }
 
-/// P2c, "Claiming": room is Foundry's own count against `host:vims.vcpu_limit`. With the limit
-/// set to 4, one 4-vCPU workspace fills it: with no machine either, a second ready issue stays in
-/// `ready`, with no claim comment and no create, and waits with P2's reason.
 #[test]
 fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_first_runs() {
     isolated(

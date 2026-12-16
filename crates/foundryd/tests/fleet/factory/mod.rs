@@ -666,9 +666,6 @@ pub struct Options {
     pub max_runs: u32,
     /// The default branch's `.dw/config.yml`, with `{marks}` standing for [`Harness::marks`].
     pub config: String,
-    /// Puts the project on Vims, answered by this fake: its host setting (template `widgets`,
-    /// acting as the project's login) and its factory setting are both on, and no machine holds
-    /// the skill, so every claim overflows to Vims. The coordinator calls Vims through [`Watching`].
     pub vims: Option<Arc<FakeVims>>,
     /// Values the coordinator's secret store holds besides the project login's token, which
     /// the factory must hide wherever it writes or sends text.
