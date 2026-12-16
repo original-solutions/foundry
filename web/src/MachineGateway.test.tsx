@@ -217,6 +217,7 @@ describe("MachineGateway", () => {
 
   describe("what a clear or a store answers", () => {
     const UNCONFIRMED = "Save could not be confirmed. Check foundry-w4's page once it reports again.";
+    const CLEAR_UNCONFIRMED = "Clear could not be confirmed. Check foundry-w4's page once it reports again.";
 
     async function storeOn(url = "https://gateway.example/v1") {
       fireEvent.click(option("On · shown below"));
@@ -247,9 +248,19 @@ describe("MachineGateway", () => {
       await show({ held: held("stored") });
       fireEvent.click(option("Off · default"));
       const line = await screen.findByRole("alert");
-      expect(line.textContent).toBe(UNCONFIRMED);
+      expect(line.textContent).toBe(CLEAR_UNCONFIRMED);
       expect(line.className).toContain("text-(--set-warn)");
       expect(screen.queryByText("Gateway URL cleared.")).toBeNull();
+      expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("a clear whose request throws says the clear could not be confirmed and keeps the switch on", async () => {
+      vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
+      await show({ held: held("stored") });
+      fireEvent.click(option("Off · default"));
+      const line = await screen.findByRole("alert");
+      expect(line.textContent).toBe(CLEAR_UNCONFIRMED);
+      expect(line.className).toContain("text-(--set-warn)");
       expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
     });
 

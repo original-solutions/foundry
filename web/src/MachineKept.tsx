@@ -1,9 +1,9 @@
 import { useId, useState, type ReactNode } from "react";
-import { ApiError, type Capabilities, type MachineHeld } from "./api";
+import type { Capabilities, MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
-import { setDefaultLogin, storeSecret, Unconfirmed } from "./machineSecrets";
+import { failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN } from "./generated/limits";
 import { button, field, fieldLook, primaryButton } from "./Modal";
 
@@ -12,12 +12,6 @@ const LOGIN = new RegExp(LOGIN_PATTERN);
 const SESSIONS = "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway.";
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
-
-function failure(error: unknown, name: string): Result {
-  if (error instanceof Unconfirmed) return { text: `Save could not be confirmed. Check ${name}'s page once it reports again.`, tone: "unconfirmed" };
-  if (error instanceof ApiError) return { text: error.message, tone: "refused" };
-  return { text: "The change was not saved.", tone: "refused" };
-}
 
 function useSend(name: string) {
   const [pending, setPending] = useState(false);
@@ -29,7 +23,7 @@ function useSend(name: string) {
     try {
       setResult({ text: await call(), tone: "ok" });
     } catch (error) {
-      setResult(failure(error, name));
+      setResult(failure(error, name, "save"));
     } finally {
       setPending(false);
     }
