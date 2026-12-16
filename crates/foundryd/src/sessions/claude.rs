@@ -594,19 +594,11 @@ async fn logged_in_within(
     if let Some(dir) = dir {
         command.env(CONFIG_DIR_VAR, dir);
     }
-    let child = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
-    let Ok(child) = child else {
-        return Err(unchecked("spawn failed"));
-    };
-    let output = match tokio::time::timeout(within, child.wait_with_output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) => return Err(unchecked("wait failed")),
-        Err(_) => return Err(unchecked("timed out")),
+    command.stdin(std::process::Stdio::null());
+    let output = match crate::process::output_within(&mut command, within).await {
+        Some(Ok(output)) => output,
+        Some(Err(_)) => return Err(unchecked("spawn failed")),
+        None => return Err(unchecked("timed out")),
     };
     let Ok(Value::Object(answer)) = serde_json::from_slice(&output.stdout) else {
         return Err(unchecked("not JSON"));

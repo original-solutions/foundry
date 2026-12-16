@@ -167,23 +167,22 @@ async fn ask_status(cli: &Path, within: Duration) -> Result<Vec<u8>, AskError> {
 /// [`AskError::Failed`]; one that runs past `within` is stopped and gives [`AskError::TimedOut`].
 async fn run_cli(cli: &Path, args: &[&str], within: Duration) -> Result<Vec<u8>, AskError> {
     let asked = format!("{} {}", cli.display(), args.join(" "));
-    let run = tokio::process::Command::new(cli)
+    let mut command = tokio::process::Command::new(cli);
+    command
         .args(args)
         // The CLI inside Tailscale.app answers only when `TERM` is set; without it, as under
         // launchd, it tries to start the app's GUI and fails.
         .env("TERM", "dumb")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = match tokio::time::timeout(within, run).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(error)) => {
+        .stdin(std::process::Stdio::null());
+    let out = match crate::process::output_within(&mut command, within).await {
+        Some(Ok(out)) => out,
+        Some(Err(error)) => {
             return Err(AskError::Failed(format!(
                 "{} could not be run: {error}",
                 cli.display()
             )));
         }
-        Err(_) => {
+        None => {
             return Err(AskError::TimedOut(format!(
                 "`{asked}` did not answer within {} s",
                 within.as_secs_f32()
