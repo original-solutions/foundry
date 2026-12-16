@@ -117,7 +117,7 @@ Before anything is sent, a row per skill shows its folder, its name when that di
 
 **Import** sends the rows that are not refused, one at a time, as `2 of 5`. A skill the machine refuses shows why, and the rest go on. This browser remembers which folder each imported skill came from.
 
-Each skill in the library shows its name, the first line of its description, its size, and its command with **Copy**. When the browser does not allow copying, **Copy** selects the command for you to copy. **Remove** asks first. `Duplicate name` marks a skill when a newer one has the same name.
+Each skill in the library shows its name, the first line of its description, its size, and its command with **Copy**. **Find a skill**, above the library, stays in view while you scroll: type words from a skill's name or from what it does, and only the skills holding every word stay, with the words marked, the whole description shown, and a count such as `2 of 21 skills`. Esc or the clear button brings every skill back. When the browser does not allow copying, **Copy** selects the command for you to copy. **Remove** asks first. `Duplicate name` marks a skill when a newer one has the same name.
 
 ### Lessons
 

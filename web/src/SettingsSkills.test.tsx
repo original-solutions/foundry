@@ -597,6 +597,86 @@ describe("SettingsSkills library", () => {
   });
 });
 
+describe("SettingsSkills find", () => {
+  const findField = () => screen.getByRole("searchbox", { name: "Find a skill" }) as HTMLInputElement;
+  const type = (text: string) => fireEvent.change(findField(), { target: { value: text } });
+  const shownNames = () => within(screen.getByRole("list", { name: "Library" })).queryAllByRole("listitem").map((li) => li.getAttribute("aria-label"));
+  const three = () => [
+    skill("k1", "release-notes", { description: "Write release notes from the merged pull requests\nsince the last tag." }),
+    skill("k2", "accessibility-pass", { description: "Check a page against WCAG 2.2 AA." }),
+    skill("k3", "api-changelog", { description: "Keep the public API changelog in step with handler changes." }),
+  ];
+
+  it("has no find field for an empty library", async () => {
+    await open();
+    expect(screen.queryByRole("searchbox", { name: "Find a skill" })).toBeNull();
+  });
+
+  it("counts the library while nothing is typed", async () => {
+    await open(three());
+    expect(findField().value).toBe("");
+    expect(screen.getByRole("status", { name: "Skills shown" }).textContent).toBe("3 skills");
+    expect(shownNames()).toEqual(["accessibility-pass", "api-changelog", "release-notes"]);
+  });
+
+  it("keeps the skills whose name or description holds every word, in library order, and counts them", async () => {
+    await open(three());
+    type("CHANGE");
+    expect(shownNames()).toEqual(["api-changelog"]);
+    expect(screen.getByRole("status", { name: "Skills shown" }).textContent).toBe("1 of 3 skills");
+    type("notes tag");
+    expect(shownNames()).toEqual(["release-notes"]);
+    type("a");
+    expect(shownNames()).toEqual(["accessibility-pass", "api-changelog", "release-notes"]);
+    expect(screen.getByRole("status", { name: "Skills shown" }).textContent).toBe("3 of 3 skills");
+  });
+
+  it("marks the words found and shows a kept row's whole description", async () => {
+    await open(three());
+    const row = () => screen.getByRole("listitem", { name: "release-notes" });
+    expect(row().textContent).not.toContain("since the last tag.");
+    type("notes tag");
+    expect(row().textContent).toContain("since the last tag.");
+    expect([...row().querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["notes", "notes", "tag"]);
+  });
+
+  it("says so when no skill matches, and Clear brings every skill back", async () => {
+    await open(three());
+    type("deploy");
+    expect(screen.getByText('No skill matches "deploy".')).toBeDefined();
+    expect(shownNames()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear the find" }));
+    expect(findField().value).toBe("");
+    expect(shownNames()).toHaveLength(3);
+    expect(screen.queryByText(/No skill matches/)).toBeNull();
+  });
+
+  it("empties the field on Esc without passing the key on, and passes Esc on from an empty field", async () => {
+    await open(three());
+    const seen = vi.fn();
+    window.addEventListener("keydown", seen);
+    try {
+      type("wcag");
+      fireEvent.keyDown(findField(), { key: "Escape" });
+      expect(findField().value).toBe("");
+      expect(shownNames()).toHaveLength(3);
+      expect(seen).not.toHaveBeenCalled();
+      fireEvent.keyDown(findField(), { key: "Escape" });
+      expect(seen).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", seen);
+    }
+  });
+
+  it("keeps skills with new lessons first among the ones found", async () => {
+    lessonServer([held(1, "release-notes", "- a")]);
+    await open(three());
+    await waitFor(() => expect(shownNames()[0]).toBe("release-notes"));
+    type("e");
+    expect(shownNames()).toEqual(["release-notes", "accessibility-pass", "api-changelog"]);
+  });
+});
+
 const lessonsOf = (tree: FolderTree) => (tree.references as FolderTree | undefined)?.["field-lessons.md"];
 
 

@@ -8,6 +8,8 @@ import { canWrite, messageOf, useLessonWrites, writeText, type Written } from ".
 import { listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsRow";
+import { finds, wordsOf } from "./findSkills";
+import { FindSkill, Marked } from "./SkillFinder";
 import { heldBySkill, type HeldBy } from "./settingsNav";
 import { removeSkill, uploadSkill } from "./skillApi";
 import * as handles from "./skillHandles";
@@ -255,18 +257,25 @@ interface LibraryProps {
 }
 
 function Library({ adding, skills, flagged, held, writes, results, busy, onWrite }: LibraryProps) {
+  const [query, setQuery] = useState("");
   if (skills.length === 0) return adding ? null : <p className="mt-4 text-sm text-neutral-400">No skills yet. Choose Add skills to add one.</p>;
+  const words = wordsOf(query);
+  const shown = skills.filter((s) => finds(s, words));
   return (
-    <ul aria-label="Library" className="mt-4">
-      {skills.map((s) => (
-        <LibraryRow key={s.id} skill={s} duplicate={flagged.has(s.id)} lessons={held.get(s.name) ?? noLessons} writes={writes} result={results[s.name]} busy={busy.has(s.name)} onWrite={() => onWrite(s.name)} />
-      ))}
-    </ul>
+    <>
+      <FindSkill query={query} onQuery={setQuery} shown={shown.length} total={skills.length} />
+      <ul aria-label="Library" className="mt-1">
+        {shown.map((s) => (
+          <LibraryRow key={s.id} skill={s} words={words} duplicate={flagged.has(s.id)} lessons={held.get(s.name) ?? noLessons} writes={writes} result={results[s.name]} busy={busy.has(s.name)} onWrite={() => onWrite(s.name)} />
+        ))}
+      </ul>
+    </>
   );
 }
 
 interface RowProps {
   skill: Skill;
+  words: string[];
   duplicate: boolean;
   lessons: Lessons;
   writes: boolean;
@@ -275,7 +284,7 @@ interface RowProps {
   onWrite: () => void;
 }
 
-function LibraryRow({ skill, duplicate, lessons, writes, result, busy, onWrite }: RowProps) {
+function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, onWrite }: RowProps) {
   const [confirming, setConfirming] = useState(false);
   const [open, setOpen] = useState(false);
   const { fresh, written } = lessons;
@@ -304,14 +313,22 @@ function LibraryRow({ skill, duplicate, lessons, writes, result, busy, onWrite }
   return (
     <li aria-label={skill.name} data-skill={skill.id} className="border-b border-neutral-800 py-3.5">
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="min-w-0 flex-[1_1_15rem] space-y-0.5">
           <p className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium text-neutral-100">
-            {skill.name}
+            <span>
+              <Marked text={skill.name} words={words} />
+            </span>
             {duplicate && <span className="text-xs font-normal text-amber-300">Duplicate name</span>}
           </p>
-          <p className="truncate text-xs text-neutral-400" title={skill.description.split("\n")[0]}>
-            {skill.description.split("\n")[0]}
-          </p>
+          {words.length > 0 ? (
+            <p className="text-xs whitespace-pre-line text-neutral-400">
+              <Marked text={skill.description} words={words} />
+            </p>
+          ) : (
+            <p className="truncate text-xs text-neutral-400" title={skill.description.split("\n")[0]}>
+              {skill.description.split("\n")[0]}
+            </p>
+          )}
           <p className="text-xs text-neutral-500">{sizeText(skill.size)}</p>
           {any && (
             <p className="flex flex-wrap gap-x-3 text-xs">
