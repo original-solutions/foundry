@@ -7,6 +7,7 @@ use foundry_proto::settings::{
 
 use crate::api::files::MAX_FILE;
 use crate::factory::pass::NO_SLOT;
+use crate::secrets::LOGIN_MAX;
 use crate::sessions::STUCK_AFTER;
 use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 
@@ -36,6 +37,11 @@ fn build() -> String {
     text.push_str(&format!(
         "export const SKILL_NAME_PATTERN = {};\n",
         serde_json::to_string(&pattern).unwrap()
+    ));
+    let login = format!("^[A-Za-z0-9_-]{{1,{LOGIN_MAX}}}$");
+    text.push_str(&format!(
+        "export const LOGIN_PATTERN = {};\n",
+        serde_json::to_string(&login).unwrap()
     ));
     text.push_str(&format!(
         "export const NO_RUN_SLOT = {};\n",
