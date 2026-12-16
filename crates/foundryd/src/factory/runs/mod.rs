@@ -127,11 +127,17 @@ pub struct RunProject {
     /// `finishing`, each run there not yet finished, at the host kind it was claimed at.
     pub host: Option<foundry_proto::factory::HostKind>,
     pub finishing: BTreeMap<RunId, foundry_proto::factory::HostKind>,
+    pub host_login: Option<String>,
 }
 
 impl RunProject {
     pub fn owns_host_claim(&self, kind: foundry_proto::factory::HostKind, run: &RunId) -> bool {
         self.host == Some(kind) || self.finishing.get(run) == Some(&kind)
+    }
+
+    pub fn login_on(&self, host: Option<foundry_proto::factory::HostKind>) -> &str {
+        let _ = host;
+        &self.login
     }
 
     pub fn identity(&self) -> FactoryIdentity {
@@ -357,11 +363,15 @@ impl<'a> RunContext<'a> {
     }
 
     /// The project's login assigned to `issue`.
-    pub fn assign(&self, issue: u64) -> Result<(), RunError> {
+    pub fn assign(
+        &self,
+        issue: u64,
+        host: Option<foundry_proto::factory::HostKind>,
+    ) -> Result<(), RunError> {
         Ok(self
             .calls
             .tracker()?
-            .assign(self.repo(), issue, &self.project.login)?)
+            .assign(self.repo(), issue, self.project.login_on(host))?)
     }
 
     /// Every login of the project taken off `issue`, since a claim may have been made as
@@ -766,7 +776,10 @@ pub fn apply_actions(
                 ctx.set_state(issue, *state)?;
                 moved_to = Some(*state);
             }
-            Action::AssignToMachine => ctx.assign(issue)?,
+            Action::AssignToMachine => ctx.assign(
+                issue,
+                foundry_proto::factory::Target::claimed_host(at.seen.machine.as_deref()),
+            )?,
             Action::Unassign => ctx.unassign(issue)?,
             Action::MarkPrDraft { pr } => ctx.mark_pr_draft(*pr)?,
             Action::MarkPrReady { pr } => ctx.mark_pr_ready(*pr)?,
@@ -2665,6 +2678,7 @@ pub(crate) mod testing {
                     bot: None,
                     host: None,
                     finishing: BTreeMap::new(),
+                    host_login: None,
                 },
                 config: config(),
                 settings: RunSettings {
@@ -4395,7 +4409,7 @@ mod tests {
         };
         let results: Vec<(&str, Result<(), RunError>)> = vec![
             ("set_state", ctx.set_state(ISSUE, State::Triage)),
-            ("assign", ctx.assign(ISSUE)),
+            ("assign", ctx.assign(ISSUE, None)),
             ("unassign", ctx.unassign(ISSUE)),
             ("post_comment", ctx.post_comment(ISSUE, "x")),
             ("upsert_status", ctx.upsert_status(ISSUE, "x")),
@@ -6298,6 +6312,83 @@ mod tests {
             rig.ctx().upsert_status(ISSUE, "new").unwrap();
             assert_eq!(rig.sim.comments().len(), 2);
             assert_eq!(rig.sim.comments()[0], old);
+        }
+    }
+
+    mod each_run_as_its_own_hosts_login {
+        use foundry_proto::factory::HostKind;
+
+        use super::*;
+
+        const HOST_LOGIN: &str = "vims-login";
+
+        fn two_logins() -> Rig {
+            let mut rig = Rig::new();
+            rig.project.host = Some(HostKind::Vims);
+            rig.project.host_login = Some(HOST_LOGIN.into());
+            rig
+        }
+
+        #[test]
+        fn the_identity_covers_the_fleets_and_the_hosts_logins() {
+            let rig = two_logins();
+            let identity = rig.project.identity();
+            assert!(identity.is_own_login(LOGIN), "{identity:?}");
+            assert!(identity.is_own_login("VIMS-LOGIN"), "{identity:?}");
+            assert!(!identity.is_own_login("mallory"), "{identity:?}");
+        }
+
+        #[test]
+        fn a_login_both_keys_name_is_listed_once() {
+            let mut rig = two_logins();
+            rig.project.host_login = Some(LOGIN.to_ascii_uppercase());
+            assert_eq!(rig.project.identity().logins, vec![LOGIN.to_owned()]);
+        }
+
+        #[test]
+        fn a_run_on_the_host_acts_as_the_hosts_login_and_a_fleet_run_as_the_fleets() {
+            let rig = two_logins();
+            assert_eq!(rig.project.login_on(Some(HostKind::Vims)), HOST_LOGIN);
+            assert_eq!(rig.project.login_on(None), LOGIN);
+        }
+
+        #[test]
+        fn a_host_run_with_no_host_login_read_acts_as_the_fleets() {
+            let mut rig = two_logins();
+            rig.project.host_login = None;
+            assert_eq!(rig.project.login_on(Some(HostKind::Vims)), LOGIN);
+        }
+
+        #[test]
+        fn a_comment_by_the_hosts_login_is_the_factorys_own() {
+            let marked = format!("said\n\n{MARKER}");
+            let rig = two_logins();
+            let id = rig.sim.comment_as(HOST_LOGIN, &marked);
+            rig.sim.comment_as("mallory", &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(found.map(|own| own.id), Some(id));
+        }
+
+        #[test]
+        fn a_third_logins_comment_is_not() {
+            let marked = format!("said\n\n{MARKER}");
+            let rig = two_logins();
+            rig.sim.comment_as("mallory", &marked);
+            assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        }
+
+        #[test]
+        fn a_run_on_the_host_is_assigned_to_the_hosts_login() {
+            let rig = two_logins();
+            rig.ctx().assign(ISSUE, Some(HostKind::Vims)).unwrap();
+            assert_eq!(rig.sim.assignees(), vec![HOST_LOGIN.to_owned()]);
+        }
+
+        #[test]
+        fn a_fleet_run_is_assigned_to_the_fleets_login() {
+            let rig = two_logins();
+            rig.ctx().assign(ISSUE, None).unwrap();
+            assert_eq!(rig.sim.assignees(), vec![LOGIN.to_owned()]);
         }
     }
 

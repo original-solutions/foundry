@@ -7022,6 +7022,55 @@ mod resume_recovery_gaps {
     }
 }
 
+mod each_run_as_its_own_hosts_login {
+    use super::*;
+
+    const HOST_LOGIN: &str = "vims-login";
+
+    fn seen_on(machine: &str) -> Seen {
+        Seen {
+            claimed: true,
+            machine: Some(machine.into()),
+            ..Seen::default()
+        }
+    }
+
+    fn body(rig: &Rig, run: &RunId, seen: &Seen, branch: Option<&str>) -> String {
+        launch_message(&rig.ctx(), run, &[], seen, branch)
+            .unwrap()
+            .body
+            .unwrap()
+    }
+
+    #[test]
+    fn a_vims_runs_resume_acts_as_the_hosts_login_after_a_logins_edit() {
+        let mut rig = Rig::new();
+        rig.project.login = "edited".into();
+        rig.project.logins = vec!["edited".into()];
+        rig.project.host_login = Some(HOST_LOGIN.into());
+        let run = run_id(1);
+        let seen = seen_on("vims");
+        for branch in [Some(BRANCH), None] {
+            let text = body(&rig, &run, &seen, branch);
+            assert!(
+                text.contains(&messages::token_sentence(HOST_LOGIN)),
+                "{text}"
+            );
+            assert!(!text.contains(&messages::token_sentence("edited")));
+        }
+    }
+
+    #[test]
+    fn a_fleet_runs_resume_keeps_the_fleets_login() {
+        let mut rig = Rig::new();
+        rig.project.host_login = Some(HOST_LOGIN.into());
+        let run = run_id(1);
+        let text = body(&rig, &run, &seen_on(&m1().to_string()), Some(BRANCH));
+        assert!(text.contains(&messages::token_sentence(LOGIN)), "{text}");
+        assert!(!text.contains(&messages::token_sentence(HOST_LOGIN)));
+    }
+}
+
 mod a_claim_placed_away_from_its_archived_workspace {
     use super::foundry::claimed_not_built;
     use super::*;

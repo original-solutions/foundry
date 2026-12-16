@@ -380,7 +380,10 @@ pub(super) fn carry_on(
     let first = first()?;
     let start = FactoryStart {
         project: ctx.project.id,
-        login: ctx.project.login.clone(),
+        login: ctx
+            .project
+            .login_on(Target::claimed_host(seen.machine.as_deref()))
+            .to_owned(),
         model: model_of(ctx, seen),
         effort: ctx.settings.fleet.effort.clone(),
     };

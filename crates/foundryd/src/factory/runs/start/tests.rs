@@ -802,7 +802,7 @@ mod a_claim_cut_short {
         rig.sim.set_labels(&["factory:triage"]);
         let run = run_id(1);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE, &run, None, error).unwrap();
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
 
@@ -811,7 +811,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.set_assignees(&[LOGIN]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
     }
 
@@ -822,7 +822,7 @@ mod a_claim_cut_short {
         rig.project.logins = vec![LOGIN.into(), "second".into()];
         rig.sim.set_assignees(&[LOGIN]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
@@ -832,7 +832,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.set_labels(&[]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
@@ -863,7 +863,7 @@ mod a_claim_cut_short {
         rig.sim.set_labels(&["factory:triage"]);
         rig.sim.set_assignees(&["someone"]);
         let error = RunError::Invalid("the claim call failed".into());
-        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), error);
+        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error);
         assert!(matches!(result, Err(RunError::Invalid(_))));
         assert!(rig.sim.writes().is_empty());
     }
@@ -873,7 +873,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.fail("issue view", usize::MAX);
         let error = RunError::Invalid("the claim call failed".into());
-        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), error);
+        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error);
         assert!(matches!(result, Err(RunError::Invalid(_))));
         assert!(rig.sim.writes().is_empty());
     }
@@ -1625,6 +1625,130 @@ mod the_launch {
 
     fn launch_message() -> Message {
         messages::launch(REPO, ISSUE, LOGIN, None, BODY_PATH)
+    }
+
+    mod each_run_as_its_own_hosts_login {
+        use super::*;
+        use foundry_proto::factory::HostKind;
+
+        const HOST_LOGIN: &str = "vims-login";
+
+        fn vims() -> Target {
+            Target::Host(HostKind::Vims)
+        }
+
+        fn two_logins() -> Rig {
+            let mut rig = Rig::new();
+            rig.project.host = Some(HostKind::Vims);
+            rig.project.host_login = Some(HOST_LOGIN.into());
+            rig.worker.takes_hosts().on_create(Ok(ws_id()));
+            rig.worker.on_start_session(Ok(session()));
+            rig
+        }
+
+        fn claimed_at(rig: &Rig, target: Target) -> RunId {
+            match claim(&rig.ctx(), ISSUE, target).unwrap() {
+                ClaimOutcome::Claimed { run } => run,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn claimed_as(rig: &Rig, run: &RunId) -> String {
+            let events = rig.events(run);
+            let claimed = events
+                .iter()
+                .find(|event| event.event == "claimed")
+                .expect("a claimed line");
+            claimed.data["github_user"].as_str().unwrap().to_owned()
+        }
+
+        #[test]
+        fn a_claim_on_vims_is_recorded_and_assigned_as_the_hosts_login() {
+            let rig = two_logins();
+            let run = claimed_at(&rig, vims());
+            assert_eq!(claimed_as(&rig, &run), HOST_LOGIN);
+            assert_eq!(rig.sim.assignees(), vec![HOST_LOGIN]);
+        }
+
+        #[test]
+        fn a_claim_on_the_fleet_is_recorded_and_assigned_as_the_fleets_login() {
+            let rig = two_logins();
+            let run = claimed_at(&rig, Target::Machine(rig.machine));
+            assert_eq!(claimed_as(&rig, &run), LOGIN);
+            assert_eq!(rig.sim.assignees(), vec![LOGIN]);
+        }
+
+        #[test]
+        fn a_launch_on_vims_names_the_hosts_login_and_its_session_acts_as_it() {
+            let mut rig = two_logins();
+            let run = claimed_at(&rig, vims());
+            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            rig.view = StoreView::builder()
+                .online(elsewhere())
+                .workspace(workspace_record(elsewhere(), ws_id(), "fac/8-1"))
+                .build();
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            match &start_sessions(&rig)[..] {
+                [Call::StartSession { first, login, .. }] => {
+                    assert_eq!(
+                        first,
+                        &messages::launch(REPO, ISSUE, HOST_LOGIN, None, BODY_PATH)
+                    );
+                    assert_eq!(login, HOST_LOGIN);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_launch_on_the_fleet_names_the_fleets_login() {
+            let mut rig = two_logins();
+            let run = claimed_at(&rig, Target::Machine(rig.machine));
+            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            show_workspace(&mut rig);
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            match &start_sessions(&rig)[..] {
+                [Call::StartSession { first, login, .. }] => {
+                    assert_eq!(first, &launch_message());
+                    assert_eq!(login, LOGIN);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_finishing_vims_claim_by_the_hosts_login_is_taken_over_as_it_after_a_logins_edit() {
+            let mut rig = two_logins();
+            rig.project.host = None;
+            rig.project.login = "edited".into();
+            rig.project.logins = vec!["edited".into()];
+            rig.project.finishing.insert(run_id(1), HostKind::Vims);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[HOST_LOGIN]);
+            rig.sim.comment_as(
+                HOST_LOGIN,
+                &crate::factory::github::claim_comment(&run_id(1), &vims()),
+            );
+            let step = advance(&rig.ctx(), &run_id(1));
+            assert!(!matches!(&step, Ok(StartStep::Skipped { .. })), "{step:?}");
+            assert_eq!(claimed_as(&rig, &run_id(1)), HOST_LOGIN);
+        }
+
+        #[test]
+        fn a_claim_marker_by_a_third_login_is_not_the_factorys() {
+            let mut rig = two_logins();
+            rig.project.host = None;
+            rig.project.finishing.insert(run_id(1), HostKind::Vims);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[HOST_LOGIN]);
+            rig.sim.comment_as(
+                "mallory",
+                &crate::factory::github::claim_comment(&run_id(1), &vims()),
+            );
+            let step = advance(&rig.ctx(), &run_id(1));
+            assert!(matches!(&step, Ok(StartStep::Skipped { .. })), "{step:?}");
+            assert!(rig.ledger.read(&run_id(1)).unwrap().is_empty());
+        }
     }
 
     mod the_build_workspace {
@@ -5755,7 +5879,7 @@ mod the_launch {
             rig.sim.set_labels(&["factory:triage"]);
             rig.sim.set_assignees(&["another-factory"]);
             let error = RunError::Invalid("the claim call failed".into());
-            assert!(repair_claim(&rig.ctx(), ISSUE, &run_id(1), error).is_err());
+            assert!(repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error).is_err());
             assert!(rig.sim.writes().is_empty());
             assert_eq!(rig.sim.assignees(), vec!["another-factory"]);
             assert_eq!(rig.sim.labels(), vec!["factory:triage"]);

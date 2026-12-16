@@ -141,12 +141,17 @@ pub struct Watched {
     /// The host the project builds on, when its host setting is on and its factory is not: its
     /// `login` is then the one login of `logins`. `None` for a fleet project.
     pub host: Option<ProjectHost>,
+    pub host_login: Option<String>,
 }
 
 impl Watched {
     /// The URL the lease fetches and pushes, over https so the project's credential (a login, or `app:<owner>`) answers for it.
     pub fn remote_url(&self) -> String {
         crate::git_auth::clone_url(&self.repo)
+    }
+
+    pub fn acting_on_host(&self) -> &str {
+        self.host_login.as_deref().unwrap_or(&self.login)
     }
 }
 
@@ -253,6 +258,7 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             login: logins[0].clone(),
             logins,
             host,
+            host_login: None,
         });
     }
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
@@ -1275,7 +1281,7 @@ fn one_pass<H: Host>(
     let vims_view = host_settings.map(|host| {
         let HostOptions::Vims(options) = &host.options;
         let ask = Ask {
-            login: &watched.login,
+            login: watched.acting_on_host(),
             repo: &watched.repo,
             options,
         };
@@ -1315,7 +1321,7 @@ fn one_pass<H: Host>(
                 me: shared.me,
                 repo: watched.repo.clone(),
                 project: watched.project,
-                login: watched.login.clone(),
+                login: watched.acting_on_host().to_owned(),
                 options: options.clone(),
                 hide: shared.host.hide(),
             },
@@ -1432,6 +1438,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         bot: host.bot(owner),
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
+        host_login: None,
     }
 }
 
@@ -1984,6 +1991,7 @@ mod tests {
                 login: "bot".into(),
                 logins: vec!["bot".into()],
                 host: None,
+                host_login: None,
             }]
         );
     }
@@ -2036,6 +2044,7 @@ mod tests {
                     login: "tom".into(),
                     logins: vec!["tom".into()],
                     host: Some(vims_host("tom")),
+                    host_login: Some("tom".into()),
                 }]
             );
         }
@@ -2083,6 +2092,7 @@ mod tests {
             login: "tom".into(),
             logins: vec!["tom".into()],
             host: Some(vims_host("tom")),
+            host_login: Some("tom".into()),
         };
         let host = fake_host();
         assert_eq!(
@@ -2094,6 +2104,78 @@ mod tests {
             ..watched
         };
         assert_eq!(run_project(&*host, &fleet).host, None);
+    }
+
+    mod each_run_as_its_own_hosts_login {
+        use super::*;
+
+        fn fleet_on_and_host_off(host_login: &str) -> SharedSettings {
+            let mut settings = settings_of("https://github.com/o/one");
+            let mut host = vims_host(host_login);
+            host.on = false;
+            settings.project_host.insert(project(1), host);
+            settings.project_factory.insert(
+                project(1),
+                ProjectFactory {
+                    on: true,
+                    logins: vec!["fleet".into(), "spare".into()],
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        #[test]
+        fn a_fleet_project_keeps_its_hosts_login_while_the_host_is_off() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].login, "fleet");
+            assert_eq!(
+                found[0].logins,
+                vec!["fleet".to_owned(), "spare".to_owned()]
+            );
+            assert_eq!(found[0].host, None);
+            assert_eq!(found[0].host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn an_edit_of_the_fleets_logins_leaves_the_hosts_login() {
+            let mut settings = fleet_on_and_host_off("tom");
+            settings
+                .project_factory
+                .get_mut(&project(1))
+                .unwrap()
+                .logins = vec!["other".into()];
+            let found = watched(&settings);
+            assert_eq!(found[0].login, "other");
+            assert_eq!(found[0].host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn a_host_login_that_is_no_login_is_not_read() {
+            let found = watched(&fleet_on_and_host_off("bad/login"));
+            assert_eq!(found[0].host_login, None);
+        }
+
+        #[test]
+        fn a_passs_project_carries_the_hosts_login() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            let host = fake_host();
+            let project = run_project(&*host, &found[0]);
+            assert_eq!(project.login, "fleet");
+            assert_eq!(project.host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn what_the_host_is_asked_for_is_the_hosts_login_and_else_the_fleets() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            assert_eq!(found[0].acting_on_host(), "tom");
+            let none = Watched {
+                host_login: None,
+                ..found[0].clone()
+            };
+            assert_eq!(none.acting_on_host(), "fleet");
+        }
     }
 
     /// A secret store that cannot be read.
@@ -3162,6 +3244,7 @@ mod tests {
             login: "tomkaczocha".into(),
             logins: vec!["tomkaczocha".into()],
             host: None,
+            host_login: None,
         };
         let host = fake_host();
         host.bots.lock().unwrap().insert(
@@ -3182,6 +3265,7 @@ mod tests {
                 bot: Some("original-solutions-foundry[bot]".into()),
                 host: None,
                 finishing: BTreeMap::new(),
+                host_login: None,
             }
         );
         let elsewhere = Watched {
@@ -3277,6 +3361,7 @@ mod tests {
                 login: "bot".into(),
                 logins: vec!["bot".into()],
                 host: None,
+                host_login: None,
             }]
         );
         // A project that is off does not make its repo shared.
@@ -7473,6 +7558,7 @@ mod tests {
                 login: "softfac-bot".into(),
                 logins: vec!["softfac-bot".into()],
                 host: None,
+                host_login: None,
             };
             tokio::task::spawn_blocking(move || {
                 let (tracker, _) = host

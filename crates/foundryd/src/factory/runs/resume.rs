@@ -1816,11 +1816,14 @@ fn launch_message(
 ) -> Result<Message, RunError> {
     let base = run_base(ctx, seen);
     let named = (base != ctx.config.base).then_some(base.as_str());
+    let login = ctx
+        .project
+        .login_on(Target::claimed_host(seen.machine.as_deref()));
     let launch = match branch {
         Some(branch) => messages::resumed(
             ctx.repo(),
             run.issue(),
-            &ctx.project.login,
+            login,
             &ResumeFrom::Interrupted {
                 run: run.clone(),
                 branch: branch.to_owned(),
@@ -1828,13 +1831,7 @@ fn launch_message(
             named,
             BODY_PATH,
         ),
-        None => messages::launch(
-            ctx.repo(),
-            run.issue(),
-            &ctx.project.login,
-            named,
-            BODY_PATH,
-        ),
+        None => messages::launch(ctx.repo(), run.issue(), login, named, BODY_PATH),
     };
     let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);

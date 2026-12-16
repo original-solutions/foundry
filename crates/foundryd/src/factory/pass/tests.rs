@@ -393,6 +393,7 @@ impl Rig {
                 bot: None,
                 host: None,
                 finishing: BTreeMap::new(),
+                host_login: None,
             },
             shared,
             book: Arc::new(Book::default()),
@@ -1087,6 +1088,26 @@ mod the_arbiter {
         rig.pass();
         assert!(rig.claimed_issues().is_empty());
         assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+    }
+}
+
+mod each_run_as_its_own_hosts_login {
+    use super::*;
+
+    #[test]
+    fn an_arbiter_equal_to_the_hosts_login_leaves_the_project_idle() {
+        let mut rig = Rig::new();
+        rig.project.host_login = Some("Vims-Login".into());
+        rig.hub.lock().config = format!("{CONFIG}  arbiter: \"vims-login\"\n");
+        rig.hub.ready(5);
+        rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        let status = rig.status();
+        assert!(
+            status.idle.unwrap_or_default().contains("factory.arbiter"),
+            "{:?}",
+            rig.status()
+        );
     }
 }
 

@@ -63,7 +63,7 @@ use crate::factory::text;
 use crate::factory::worker::{CreateWorkspace, Target, WorkerError};
 use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
-use foundry_proto::factory::{RunEvent, RunId, TurnMode};
+use foundry_proto::factory::{HostKind, RunEvent, RunId, TurnMode};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -189,7 +189,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         &run,
         Event::Claimed {
             machine: target.to_string(),
-            github_user: ctx.project.login.clone(),
+            github_user: ctx.project.login_on(claimed_on(&target)).to_owned(),
         },
         &cause,
     )?;
@@ -203,10 +203,10 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
                 .map_err(RunError::from)
         })
         .and_then(|()| ctx.set_state(issue, State::Triage))
-        .and_then(|()| ctx.assign(issue));
+        .and_then(|()| ctx.assign(issue, claimed_on(&target)));
     if let Err(error) = applied {
         // The edit may have landed all the same. See `repair_claim`.
-        repair_claim(ctx, issue, &run, error)?;
+        repair_claim(ctx, issue, &run, claimed_on(&target), error)?;
     }
     ctx.record(
         &run,
@@ -449,6 +449,7 @@ fn repair_claim(
     ctx: &RunContext<'_>,
     issue: u64,
     run: &RunId,
+    host: Option<HostKind>,
     error: RunError,
 ) -> Result<(), RunError> {
     let end_run = |why: &str| {
@@ -477,7 +478,7 @@ fn repair_claim(
     if seen.closed || !swapped || !(ours || nobody) {
         return Err(error);
     }
-    let assigned = !nobody || ctx.assign(issue).is_ok();
+    let assigned = !nobody || ctx.assign(issue, host).is_ok();
     let labelled = assigned
         && (seen.state == Some(State::Triage) || ctx.set_state(issue, State::Triage).is_ok());
     if assigned && labelled {
@@ -650,11 +651,12 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             &Step::ClaimAssigning,
             &Cause::new(CauseStep::Start, "claim-resumed"),
         )?;
-        ctx.assign(issue)?;
+        ctx.assign(issue, Target::claimed_host(seen.machine.as_deref()))?;
     } else if !ours {
         return skipped(format!(
             "issue #{issue} is not assigned to {} alone",
-            ctx.project.login
+            ctx.project
+                .login_on(Target::claimed_host(seen.machine.as_deref()))
         ));
     }
     let cause = Cause::new(CauseStep::Start, "claimed");
@@ -921,11 +923,18 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         run,
         Event::Claimed {
             machine: target.to_string(),
-            github_user: ctx.project.login.clone(),
+            github_user: ctx.project.login_on(claimed_on(&target)).to_owned(),
         },
         &cause,
     )?;
     Ok(None)
+}
+
+fn claimed_on(target: &Target) -> Option<HostKind> {
+    match target {
+        Target::Host(kind) => Some(*kind),
+        Target::Machine(_) => None,
+    }
 }
 
 fn record_turn_mode(
@@ -1025,20 +1034,16 @@ fn launch_message(
     run: &RunId,
     base: &str,
     resumed: Option<&Resumed>,
+    host: Option<HostKind>,
 ) -> Message {
     let named = (base != ctx.config.base).then_some(base);
+    let login = ctx.project.login_on(host);
     let first = match resumed {
-        None => messages::launch(
-            ctx.repo(),
-            run.issue(),
-            &ctx.project.login,
-            named,
-            BODY_PATH,
-        ),
+        None => messages::launch(ctx.repo(), run.issue(), login, named, BODY_PATH),
         Some(resumed) => messages::resumed(
             ctx.repo(),
             run.issue(),
-            &ctx.project.login,
+            login,
             &resumed.resume_from(),
             named,
             BODY_PATH,
@@ -1698,7 +1703,8 @@ fn start_session(
 ) -> Result<StartStep, RunError> {
     let issue = run.issue();
     let workspace = record.body.id;
-    let message = launch_message(ctx, run, base, resumed);
+    let host = Target::claimed_host(at.seen.machine.as_deref());
+    let message = launch_message(ctx, run, base, resumed, host);
     let model = at
         .seen
         .launch_model
@@ -1741,7 +1747,7 @@ fn start_session(
     }
     let start = FactoryStart {
         project: ctx.project.id,
-        login: ctx.project.login.clone(),
+        login: ctx.project.login_on(host).to_owned(),
         model: model.clone(),
         effort: ctx.settings.fleet.effort.clone(),
     };
@@ -1848,7 +1854,13 @@ pub(super) fn launched(
         return Ok(StartStep::Started { session });
     }
     let (base, resumed) = recorded_decision(ctx, run, seen)?;
-    let message = launch_message(ctx, run, &base, resumed.as_ref());
+    let message = launch_message(
+        ctx,
+        run,
+        &base,
+        resumed.as_ref(),
+        Target::claimed_host(seen.machine.as_deref()),
+    );
     // One line for asks in a row that typed nothing: when the ledger's newest step is this one,
     // the ask before it was refused as busy or its send failed, and nothing has happened since,
     // so a view that stays behind the worker's does not grow the ledger by a line a pass.
