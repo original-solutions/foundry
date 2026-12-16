@@ -880,7 +880,6 @@ fn loopback(port: u16) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use foundry_proto::hex::Hex;
-    use std::ffi::OsString;
     use std::net::SocketAddr;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -920,27 +919,6 @@ mod tests {
                 .unwrap()
                 .contains(&"given-value-89".to_owned())
         );
-    }
-
-    fn os(text: &str) -> Option<OsString> {
-        Some(text.into())
-    }
-
-    #[test]
-    fn the_port_defaults_to_7433() {
-        assert_eq!(port_from(None), Ok(7433));
-    }
-
-    #[test]
-    fn the_port_is_foundry_port_when_set() {
-        assert_eq!(port_from(os("7500")), Ok(7500));
-    }
-
-    #[test]
-    fn a_port_that_is_not_a_number_names_foundry_port() {
-        let error = port_from(os("not-a-port")).unwrap_err();
-        assert!(error.contains("FOUNDRY_PORT"), "{error}");
-        assert!(error.contains("not-a-port"), "{error}");
     }
 
     #[test]

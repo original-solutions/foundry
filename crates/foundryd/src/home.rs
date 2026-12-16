@@ -40,4 +40,21 @@ mod tests {
     fn with_neither_set_there_is_no_data_directory() {
         assert_eq!(home_from(None, None), None);
     }
+
+    #[test]
+    fn the_port_defaults_to_7433() {
+        assert_eq!(port_from(None), Ok(7433));
+    }
+
+    #[test]
+    fn the_port_is_foundry_port_when_set() {
+        assert_eq!(port_from(os("7500")), Ok(7500));
+    }
+
+    #[test]
+    fn a_port_that_is_not_a_number_names_foundry_port() {
+        let error = port_from(os("not-a-port")).unwrap_err();
+        assert!(error.contains("FOUNDRY_PORT"), "{error}");
+        assert!(error.contains("not-a-port"), "{error}");
+    }
 }
