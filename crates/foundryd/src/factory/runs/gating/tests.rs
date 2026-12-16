@@ -14743,7 +14743,7 @@ mod review_session {
             use super::*;
 
             #[test]
-            fn a_round_left_on_a_gone_gate_machine_waits_while_its_end_is_not_routed() {
+            fn a_round_left_on_a_gone_gate_machine_waits_while_its_end_is_not_routed_yet() {
                 let mut flow = Flow::ci();
                 left_gone(&mut flow);
                 let before = ends(&flow.rig, 1);

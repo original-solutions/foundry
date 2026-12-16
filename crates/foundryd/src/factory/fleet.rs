@@ -1044,7 +1044,7 @@ mod tests {
             }
 
             #[test]
-            fn an_end_of_a_workspace_whose_record_has_not_come_is_not_routed() {
+            fn an_end_of_a_workspace_whose_record_has_not_come_is_a_not_routed_error() {
                 let dir = tempfile::tempdir().unwrap();
                 let runtime = runtime();
                 let workspace = WorkspaceId::random();
@@ -1058,7 +1058,7 @@ mod tests {
             }
 
             #[test]
-            fn an_archive_of_a_workspace_whose_record_has_not_come_is_not_routed() {
+            fn an_archive_of_a_workspace_whose_record_has_not_come_is_a_not_routed_error() {
                 let dir = tempfile::tempdir().unwrap();
                 let runtime = runtime();
                 let workspace = WorkspaceId::random();
