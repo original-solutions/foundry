@@ -1323,10 +1323,7 @@ pub const TEXT_STOP_CODES: [&str; 5] = [
 /// stuck-stop decision is recorded, reads, and has a code that is none of [`TEXT_STOP_CODES`].
 /// The code decides, not the reason: a stop can record another stop's words as its reason.
 pub fn retryable(seen: &Seen) -> bool {
-    seen.stuck_stop
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-        .is_some_and(|decision| !TEXT_STOP_CODES.contains(&decision.code.as_str()))
+    recorded_code(seen).is_some_and(|code| !TEXT_STOP_CODES.contains(&code.as_str()))
 }
 
 /// The reason as the ledger stores it and the caller gets it: the factory's words, then the session's.
@@ -1369,6 +1366,13 @@ pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, 
                 .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))
         })
         .transpose()
+}
+
+pub fn recorded_code(seen: &Seen) -> Option<String> {
+    seen.stuck_stop
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
+        .map(|decision| decision.code)
 }
 
 pub fn finish_decision(

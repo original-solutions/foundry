@@ -348,10 +348,11 @@ use super::progress::{
     read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
+use super::round::stuck_step;
 use super::{
     ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, STUCK_RESUMED, Stop,
-    StuckEnd, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
-    issue_detail, post_once, progress_from, recorded_decision, recorded_reason, ruling, session_id,
+    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after, issue_detail,
+    post_once, progress_from, recorded_decision, recorded_reason, ruling, session_id,
     without_session, workspace_id,
 };
 use crate::factory::gate::{self, CommandResult, GateResult};
@@ -692,16 +693,6 @@ pub const NO_GATE_SLOT: &str = "no gate slot is free, so the gate waits for one"
 /// Why a gate in flight on a machine that is not gone could not run when the interruption of
 /// its run's session stopped it: the words of its `gate-could-not-run` step.
 pub const GATE_CUT_OFF: &str = "the build session was interrupted";
-
-/// The step a stuck path reports for how `go_stuck_after` ended the run: `reason` when it went
-/// stuck, and the step of a closed issue's end otherwise.
-fn stuck_step(end: StuckEnd, reason: String) -> GateStep {
-    match end {
-        StuckEnd::Stuck => GateStep::Stuck { reason },
-        StuckEnd::Abandoned => GateStep::Abandoned,
-        StuckEnd::Ended => GateStep::Ended,
-    }
-}
 
 /// What [`interrupted`] made of the gate in flight.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2395,7 +2386,12 @@ impl Gate<'_, '_> {
             None,
             Ending::Ended { keep },
         )?;
-        Ok(stuck_step(end, reason))
+        Ok(stuck_step(
+            end,
+            GateStep::Stuck { reason },
+            GateStep::Abandoned,
+            GateStep::Ended,
+        ))
     }
 
     /// A stuck decision an earlier pass began, finished with the words it recorded.
