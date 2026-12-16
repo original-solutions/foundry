@@ -11,6 +11,7 @@ import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
+import { flowAttentionKey } from "./attention";
 import { useFlowBoard } from "./useFlowBoard";
 import type { FlowCard as Placed, FlowTerminal, FlowWorkspace } from "./place";
 
@@ -644,7 +645,7 @@ describe("need you review fixes", () => {
     expect(actionsOf(card)).toEqual([]);
   });
 
-  it("marks the Board's attention list stale after a Dismiss", async () => {
+  it("marks the Flow attention read stale after a Dismiss", async () => {
     fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
     const { client } = await renderApp(
       <Shell.Provider value={noShell}>
@@ -652,9 +653,9 @@ describe("need you review fixes", () => {
       </Shell.Provider>,
       "/",
     );
-    client.setQueryData(["attention"], []);
+    client.setQueryData(flowAttentionKey, []);
     fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(client.getQueryState(["attention"])?.isInvalidated).toBe(true));
+    await waitFor(() => expect(client.getQueryState(flowAttentionKey)?.isInvalidated).toBe(true));
   });
 
   it("keeps the second item's Retry, with only the first item's action primary", async () => {
