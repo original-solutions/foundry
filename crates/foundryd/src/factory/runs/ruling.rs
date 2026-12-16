@@ -144,14 +144,13 @@ impl Log {
                     head,
                     machine,
                     ids,
-                    login,
                 } => {
                     log.asks.push(Ask {
                         k,
                         head,
                         machine,
                         ids,
-                        login,
+                        login: None,
                         turn: asked_turn(event),
                     });
                     log.read_after_ask = false;
@@ -174,6 +173,11 @@ impl Log {
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
                     log.started.insert(k);
+                }
+                Step::RulingLogin { k, login } => {
+                    if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
+                        ask.login = Some(login);
+                    }
                 }
                 Step::TurnRead { .. } => {
                     log.read_after_ask = true;
@@ -594,12 +598,15 @@ impl Arbiter<'_, '_> {
                 head: pull.head_sha.clone(),
                 machine: target.to_string(),
                 ids: ids.to_vec(),
-                login: Some(self.login()).filter(|login| is_login(login)),
             },
             &self
                 .cause("ruling-requested")
                 .label(&format!("turn {}", self.turn)),
         )?;
+        let login = self.login();
+        if is_login(&login) {
+            self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
+        }
         self.launch(seen, k, target, &pull.head_sha, findings)
     }
 
