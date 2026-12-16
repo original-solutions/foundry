@@ -5367,6 +5367,102 @@ mod tests {
             a_run_event_of(&store, "rawphp/softfac__x", 5, 30);
             assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 7);
         }
+
+        fn other() -> MachineId {
+            MachineId(uuid::Uuid::from_u128(0x2))
+        }
+
+        fn third() -> MachineId {
+            MachineId(uuid::Uuid::from_u128(0x3))
+        }
+
+        fn a_run_event_by(
+            store: &Arc<Mutex<Store>>,
+            writer: MachineId,
+            version: u64,
+            issue: u64,
+            generation: u64,
+        ) {
+            ledger::testing::put(
+                store,
+                writer,
+                version,
+                &RunId::new("rawphp/softfac", issue, 1).unwrap(),
+                generation,
+                1_000,
+                "step_changed",
+                serde_json::json!({"step": "a step"}),
+                None,
+            );
+        }
+
+        fn an_unreadable_run_event_by(
+            db: &std::path::Path,
+            writer: MachineId,
+            issue: u64,
+            version: u64,
+        ) {
+            rusqlite::Connection::open(db)
+                .unwrap()
+                .execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record) \
+                     VALUES ('run_event', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        format!(
+                            "{}/{writer}/{version}",
+                            RunId::new("rawphp/softfac", issue, 1).unwrap()
+                        ),
+                        writer.to_string(),
+                        i64::try_from(version).unwrap(),
+                        r#"{"kind":"run_event","later":true}"#
+                    ],
+                )
+                .unwrap();
+        }
+
+        fn stored_by(store: &Arc<Mutex<Store>>, writer: MachineId) -> u64 {
+            store
+                .lock()
+                .unwrap()
+                .highest_factory_version(writer)
+                .unwrap()
+                .unwrap()
+        }
+
+        fn without_unreadable_rows(db: &std::path::Path) {
+            rusqlite::Connection::open(db)
+                .unwrap()
+                .execute(
+                    "DELETE FROM factory_records WHERE record LIKE '%\"later\":true%'",
+                    [],
+                )
+                .unwrap();
+        }
+
+        #[test]
+        fn a_writer_with_a_run_event_that_cannot_be_read_keeps_its_mark_while_another_writers_mark_rises()
+         {
+            let (dir, store) = open_store();
+            let db = dir.path().join("foundry.db");
+            a_run_event_of(&store, "rawphp/softfac", 3, 7);
+            a_run_event_by(&store, other(), 1, 4, 8);
+            a_run_event_by(&store, third(), 1, 8, 6);
+            let mut generations = EventGenerations::default();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 8);
+            assert_eq!(generations.marks.get(&other()), Some(&1));
+            an_unreadable_run_event_by(&db, other(), 5, 2);
+            a_run_event_by(&store, other(), 3, 6, 15);
+            a_run_event_of(&store, "rawphp/softfac", 7, 11);
+            a_run_event_by(&store, third(), 2, 9, 12);
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(generations.marks.get(&other()), Some(&1));
+            assert_eq!(generations.marks.get(&me()), Some(&stored_by(&store, me())));
+            assert_eq!(generations.marks.get(&third()), Some(&2));
+            assert_eq!(generations.highest, 15);
+            without_unreadable_rows(&db);
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 15);
+            assert_eq!(generations.marks.get(&other()), Some(&3));
+        }
     }
 
     mod skills {
