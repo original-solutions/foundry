@@ -114,6 +114,22 @@ pub struct MachineSample {
     pub archive_refused: Vec<ArchiveRefused>,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
+impl MachineSample {
+    pub fn fixture() -> Self {
+        Self {
+            load_per_core: 0.0,
+            free_memory: Bytes(0),
+            free_data_volume: Bytes(0),
+            sessions: 0,
+            update_refused: None,
+            version: None,
+            update_ready: None,
+            archive_refused: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct ArchiveRefused {
