@@ -1532,6 +1532,8 @@ mod tests {
                     "the cut-off",
                     "background fetches",
                     "workspace tidying",
+                    "the lessons queue",
+                    "the sign-in reconcile",
                 ]
             );
         }
