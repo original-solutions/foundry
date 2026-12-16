@@ -4425,4 +4425,29 @@ mod tests {
         );
         assert!(kept.0.is_some());
     }
+
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn a_gone_prints_as_a_failed_and_a_not_routed_as_an_unreachable() {
+            assert_eq!(
+                WorkerError::Gone("x".into()).to_string(),
+                WorkerError::Failed("x".into()).to_string()
+            );
+            assert_eq!(
+                WorkerError::NotRouted("x".into()).to_string(),
+                WorkerError::Unreachable("x".into()).to_string()
+            );
+        }
+
+        #[test]
+        fn the_reason_of_a_gone_or_a_not_routed_is_its_words() {
+            assert_eq!(WorkerError::Gone("gone".into()).into_reason(), "gone");
+            assert_eq!(
+                WorkerError::NotRouted("not yet".into()).into_reason(),
+                "not yet"
+            );
+        }
+    }
 }

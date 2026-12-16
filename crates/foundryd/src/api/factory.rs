@@ -2609,7 +2609,7 @@ mod review_session {
         }
     }
 
-    fn api(dir: &std::path::Path) -> Api {
+    pub(super) fn api(dir: &std::path::Path) -> Api {
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
             Store::open(dir.join("foundry.db")).expect("a store opens"),
@@ -7141,5 +7141,29 @@ mod account_refusal {
             body,
             serde_json::json!({ "error": said, "reason": "account_at_limit" })
         );
+    }
+}
+
+#[cfg(test)]
+mod gone_and_not_routed {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_call_whose_owner_is_not_known_is_refused_with_the_not_routed_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = super::review_session::api(dir.path());
+        let path = format!("/api/workspaces/{}/factory/end", WorkspaceId::random());
+        let refused = call(&api, &path, b"").await.unwrap_err();
+        let said = refused.to_string();
+        assert!(matches!(refused, CallError::Refused(_)), "{said}");
+        assert_eq!(
+            said,
+            format!(
+                "the record of what {path} names has not reached this machine yet, so its \
+                 owner is not known; nothing was sent"
+            )
+        );
+        assert!(said.contains(NOT_ROUTED), "{said}");
+        assert_eq!(NOT_ROUTED, "has not reached this machine yet");
     }
 }

@@ -834,15 +834,135 @@ mod tests {
 
     #[test]
     fn an_end_or_an_archive_is_done_on_2xx_and_keeps_the_owner_s_words_otherwise() {
-        assert_eq!(done(&answer(204, "")), Ok(()));
-        let said = r#"{"error":"workspace x is not a live workspace of this machine"}"#;
+        let id = WorkspaceId(uuid::Uuid::from_u128(0x77));
+        assert_eq!(done(&answer(204, ""), id), Ok(()));
+        let unknown = WorkspaceError::Unknown(id).to_string();
+        let said = serde_json::json!({ "error": unknown }).to_string();
         assert_eq!(
-            done(&answer(404, said)),
-            Err(WorkerError::Failed(
-                "workspace x is not a live workspace of this machine".into()
-            ))
+            done(&answer(404, &said), id),
+            Err(WorkerError::Gone(unknown))
         );
         assert_eq!(reason(&answer(500, "plain words")), "plain words");
+    }
+
+    mod gone_and_not_routed {
+        use super::*;
+
+        fn id(n: u128) -> WorkspaceId {
+            WorkspaceId(uuid::Uuid::from_u128(n))
+        }
+
+        fn not_found(said: &str) -> Answer {
+            answer(404, &serde_json::json!({ "error": said }).to_string())
+        }
+
+        #[test]
+        fn a_404_that_says_the_named_workspace_is_unknown_is_gone() {
+            let named = id(0x10);
+            let said = WorkspaceError::Unknown(named).to_string();
+            assert_eq!(
+                done(&not_found(&said), named),
+                Err(WorkerError::Gone(said.clone()))
+            );
+            assert_eq!(
+                WorkerError::Gone(said.clone()).to_string(),
+                WorkerError::Failed(said).to_string()
+            );
+        }
+
+        #[test]
+        fn a_404_with_any_other_reason_is_still_failed() {
+            let named = id(0x10);
+            let other = WorkspaceError::Unknown(id(0x11)).to_string();
+            assert_eq!(
+                done(&not_found(&other), named),
+                Err(WorkerError::Failed(other))
+            );
+            let near = format!("{} again", WorkspaceError::Unknown(named));
+            assert_eq!(
+                done(&not_found(&near), named),
+                Err(WorkerError::Failed(near))
+            );
+            assert_eq!(
+                done(&not_found("no workspace here"), named),
+                Err(WorkerError::Failed("no workspace here".into()))
+            );
+            let unknown = WorkspaceError::Unknown(named).to_string();
+            let said = serde_json::json!({ "error": unknown }).to_string();
+            assert_eq!(
+                done(&answer(422, &said), named),
+                Err(WorkerError::Failed(unknown))
+            );
+        }
+
+        #[test]
+        fn an_archive_whose_owner_is_not_known_is_not_routed_with_today_s_words() {
+            let named = id(0x12);
+            assert_eq!(
+                archive_at(None, MachineId(uuid::Uuid::from_u128(1))),
+                ArchiveAt::NotKnown
+            );
+            let not_known = not_known(named);
+            assert_eq!(
+                not_known,
+                WorkerError::NotRouted(format!(
+                    "the record of workspace {named} has not reached this machine yet"
+                ))
+            );
+            assert_eq!(
+                not_known.to_string(),
+                WorkerError::Unreachable(format!(
+                    "the record of workspace {named} has not reached this machine yet"
+                ))
+                .to_string()
+            );
+        }
+
+        #[test]
+        fn an_archive_here_of_an_unknown_workspace_is_gone_and_any_other_refusal_is_failed() {
+            let named = id(0x13);
+            assert_eq!(archived_here(Ok(())), Ok(()));
+            assert_eq!(
+                archived_here(Err(WorkspaceError::Unknown(named))),
+                Err(WorkerError::Gone(
+                    WorkspaceError::Unknown(named).to_string()
+                ))
+            );
+            let other = WorkspaceError::UnknownProject(foundry_proto::ids::ProjectId(
+                uuid::Uuid::from_u128(0x14),
+            ));
+            let said = other.to_string();
+            assert_eq!(archived_here(Err(other)), Err(WorkerError::Failed(said)));
+        }
+
+        #[test]
+        fn an_end_refused_because_its_owner_is_not_known_is_not_routed_and_other_refusals_keep_today_s_mapping()
+         {
+            let named = id(0x15);
+            let path = format!("/api/workspaces/{named}/factory/end");
+            let said = format!(
+                "the record of what {path} names {NOT_ROUTED}, so its owner is not known; \
+                 nothing was sent"
+            );
+            assert_eq!(
+                end_not_answered(&CallError::Refused(said.clone())),
+                WorkerError::NotRouted(said.clone())
+            );
+            assert_eq!(
+                WorkerError::NotRouted(said.clone()).to_string(),
+                not_answered(&CallError::Refused(said)).to_string()
+            );
+            for error in [
+                CallError::Refused("the owner could not be read: disk".into()),
+                CallError::Offline("mac".into()),
+                CallError::Down("mac".into()),
+                CallError::Lost("mac".into()),
+                CallError::Older("mac".into()),
+                CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
+            ] {
+                assert_eq!(end_not_answered(&error), not_answered(&error), "{error}");
+            }
+        }
     }
 
     #[test]
