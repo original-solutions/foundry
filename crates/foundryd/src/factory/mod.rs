@@ -4132,6 +4132,14 @@ mod tests {
         }
 
         #[test]
+        fn a_flip_of_a_fleet_projects_vims_switch_is_no_changed_project_the_service_restarts() {
+            let on = project_two_on_both_switches(false);
+            let mut off = on.clone();
+            off.project_host.get_mut(&project(2)).unwrap().on = false;
+            assert_eq!(watched(&on), watched(&off));
+        }
+
+        #[test]
         fn a_project_with_both_switches_on_overflows_in_every_pass_it_runs() {
             let settings = project_two_on_both_switches(false);
             let (watched, _) = watched_and_left_out(&settings);
