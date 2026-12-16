@@ -461,9 +461,9 @@ describe("a silent events socket", () => {
 
   it("stops watching when the hook unmounts", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    let renders = 0;
+    const renders: number[] = [];
     function CountingProbe() {
-      renders += 1;
+      renders.push(renders.length);
       return <SilenceProbe />;
     }
     const { unmount } = render(<CountingProbe />);
@@ -471,12 +471,12 @@ describe("a silent events socket", () => {
     act(() => socket.open());
     act(() => socket.deliver(stateMessage()));
     unmount();
-    const rendered = renders;
+    const rendered = renders.length;
 
     act(() => vi.advanceTimersByTime(60_000));
 
     expect(FakeSocket.all).toHaveLength(1);
-    expect(renders).toBe(rendered);
+    expect(renders).toHaveLength(rendered);
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
   });
