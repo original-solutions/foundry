@@ -313,6 +313,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_machine_sample_fixture_is_zero_and_empty() {
+        let fixture = MachineSample::fixture();
+        assert_eq!(fixture.load_per_core, 0.0);
+        assert_eq!(fixture.free_memory, Bytes(0));
+        assert_eq!(fixture.free_data_volume, Bytes(0));
+        assert_eq!(fixture.sessions, 0);
+        assert_eq!(fixture.update_refused, None);
+        assert_eq!(fixture.version, None);
+        assert_eq!(fixture.update_ready, None);
+        assert!(fixture.archive_refused.is_empty());
+    }
+
+    #[test]
     fn a_session_is_live_unless_it_is_deleted_finished_or_failed() {
         let with = |state, deleted| {
             let mut record = session();
