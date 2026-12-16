@@ -58,6 +58,57 @@ async function show(records: AnyRecord[], current?: string) {
 const row = (name: string) => screen.getByRole("link", { name });
 const more = () => screen.getByRole("button", { name: "More" });
 
+describe("the fleet it reads", () => {
+  const doneHere: AnyRecord[] = [...live, workspace(ME, "w2", "done here"), terminal(ME, "t3", "w2", "exited", { exit_code: 0 })];
+
+  it("lists a terminal's actions from the machines of the fleet view, with no machines passed to it", async () => {
+    daemon();
+    const machines = fleet(ended, settings(), {}, [ME]);
+    await renderApp(
+      withFleet(
+        <TerminalActions current={undefined} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalMenu id="t3">
+            <a href="/terminals/t3">fix login / shell 2</a>
+          </TerminalMenu>
+        </TerminalActions>,
+        { machines },
+      ),
+      "/",
+    );
+
+    fireEvent.contextMenu(row("fix login / shell 2"));
+    const items = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+    expect(items).toEqual(["Open", "Open beside", "Changes in fix login", "New session in fix login", "New shell in fix login", "Clear", "Clear 2 ended in fix login", "Archive fix login…"]);
+  });
+
+  async function archiveLabel(stale: boolean) {
+    daemon();
+    const machines = fleet(doneHere, settings(), {}, [ME]);
+    await renderApp(
+      withFleet(
+        <TerminalActions current={undefined} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <WorkspaceMenu workspace={machines[0].workspaces.find((w) => w.id === "w2")!}>
+            <article aria-label="done here" />
+          </WorkspaceMenu>
+        </TerminalActions>,
+        { machines, stale },
+      ),
+      "/",
+    );
+    fireEvent.contextMenu(screen.getByRole("article", { name: "done here" }));
+    const items = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+    return items.filter((item) => item?.startsWith("Archive"));
+  }
+
+  it("archives a workspace with nothing to lose at once while the fleet view is live", async () => {
+    expect(await archiveLabel(false)).toEqual(["Archive done here"]);
+  });
+
+  it("asks before archiving any workspace while the fleet view is stale", async () => {
+    expect(await archiveLabel(true)).toEqual(["Archive done here…"]);
+  });
+});
+
 describe("a menu of a long workspace name", () => {
   it("fits the window: each item cuts its label to one line with the whole label as its tooltip, and the menu scrolls past the room it has", async () => {
     const long = `Archive ${"a very long workspace name ".repeat(12)}…`;
