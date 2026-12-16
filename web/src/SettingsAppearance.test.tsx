@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCommands } from "./commands";
+import appCss from "./index.css?raw";
 import { jumpKey } from "./JumpPalette";
 import { SettingsAppearance } from "./SettingsAppearance";
 import { setTheme } from "./theme";
@@ -10,6 +11,10 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   delete document.documentElement.dataset.theme;
+  Reflect.deleteProperty(document, "startViewTransition");
+  document.documentElement.removeAttribute("style");
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function ThemeCommandTitle() {
@@ -52,6 +57,55 @@ describe("SettingsAppearance theme help", () => {
     setTheme("light");
     render(<SettingsAppearance {...pageProps()} />);
     expect(screen.getByText(`Kept in this browser. Switch to dark theme in the jump palette (${jumpKey}) sets the same choice.`)).toBeDefined();
+  });
+
+  it("draws each choice as a preview of Foundry in that theme's own colours", () => {
+    render(<SettingsAppearance {...pageProps()} />);
+    for (const [name, look] of [
+      ["Dark", "dark"],
+      ["Light", "light"],
+    ] as const) {
+      const card = screen.getByRole("radio", { name });
+      const preview = card.querySelector(`[data-look="${look}"]`);
+      expect(preview, name).not.toBeNull();
+      expect(preview?.getAttribute("aria-hidden")).toBe("true");
+      expect(preview?.querySelector('[class*="bg-(--set-bg)"]'), name).not.toBeNull();
+    }
+  });
+
+  it.each(["dark", "light"] as const)("gives the %s preview the settings colours that theme defines", (look) => {
+    const start = appCss.indexOf(`[data-look="${look}"],\n${look === "dark" ? ":root" : ':root[data-theme="light"]'} {\n  --set-bg`);
+    expect(start).toBeGreaterThan(-1);
+    expect(appCss.slice(start, appCss.indexOf("}", start))).toMatch(/--set-accent:/);
+  });
+
+  it("opens the chosen theme from the card that was picked, and plays nothing for the theme in use", () => {
+    const transition = vi.fn((swap: () => void) => swap());
+    Object.assign(document, { startViewTransition: transition });
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query }));
+    render(<SettingsAppearance {...pageProps()} />);
+    const light = screen.getByRole("radio", { name: "Light" });
+    vi.spyOn(light, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 400, y: 120, width: 300, height: 200 }));
+
+    fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
+    expect(transition).not.toHaveBeenCalled();
+
+    fireEvent.click(light);
+    expect(transition).toHaveBeenCalledTimes(1);
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.documentElement.style.getPropertyValue("--reveal-x")).toBe("550px");
+    expect(document.documentElement.style.getPropertyValue("--reveal-y")).toBe("220px");
+    expect(screen.getByRole("radio", { name: "Light" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("switches at once, with no reveal, when the browser asks for reduced motion", () => {
+    const transition = vi.fn((swap: () => void) => swap());
+    Object.assign(document, { startViewTransition: transition });
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", media: query }));
+    render(<SettingsAppearance {...pageProps()} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Light" }));
+    expect(transition).not.toHaveBeenCalled();
+    expect(document.documentElement.dataset.theme).toBe("light");
   });
 
   it.each(["dark", "light"] as const)("names the command the jump palette lists while the theme is %s", async (now) => {
