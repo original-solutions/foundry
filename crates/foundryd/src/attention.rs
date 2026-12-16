@@ -103,6 +103,7 @@ use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, stor
 
 /// What an item is about, one per row of the spec's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionKind"))]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     MachineOffline,
@@ -127,31 +128,16 @@ pub enum Kind {
 
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::MachineOffline => "machine_offline",
-            Self::SessionStuck => "session_stuck",
-            Self::SessionWaiting => "session_waiting",
-            Self::SessionFailed => "session_failed",
-            Self::SetupFailed => "setup_failed",
-            Self::GatewayUnhealthy => "gateway_unhealthy",
-            Self::DiskLow => "disk_low",
-            Self::PlacementWaiting => "placement_waiting",
-            Self::SettingOverwritten => "setting_overwritten",
-            Self::UpdateRefused => "update_refused",
-            Self::RunStuck => "run_stuck",
-            Self::RunNeedsInfo => "run_needs_info",
-            Self::FactoryIdle => "factory_idle",
-            Self::ForeignClaim => "foreign_claim",
-            Self::GateInfra => "gate_infra",
-            Self::SkillMissing => "skill_missing",
-            Self::ClaudeLoggedOut => "claude_logged_out",
-            Self::KeyboardHeld => "keyboard_held",
-        })
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(name)) => f.write_str(&name),
+            _ => Err(fmt::Error),
+        }
     }
 }
 
 /// One thing that needs a person.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionItem"))]
 pub struct Item {
     /// `<kind>:<what it is about>`, such as `session_waiting:<session id>`, the same on every
     /// read while the item stands.
