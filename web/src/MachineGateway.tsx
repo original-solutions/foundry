@@ -3,6 +3,7 @@ import { outlined } from "./AddAccount";
 import { ApiError, type Capabilities, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { machineAccess } from "./machineAccess";
+import { rove } from "./roving";
 import { clearSecret, storeSecret, Unconfirmed } from "./machineSecrets";
 import { button, fieldLook, primaryButton } from "./Modal";
 
@@ -48,10 +49,10 @@ function InfoIcon() {
   );
 }
 
-function Option({ on, active, label, disabled, onPick }: { on: boolean; active: boolean; label: string; disabled: boolean; onPick: () => void }) {
+function Option({ on, active, stop, label, disabled, onPick }: { on: boolean; active: boolean; stop: boolean; label: string; disabled: boolean; onPick: () => void }) {
   const track = on ? "justify-end bg-(--set-accent)" : `justify-start bg-(--set-raised) ${outlined}`;
   return (
-    <button type="button" role="radio" aria-checked={active} disabled={disabled} onClick={onPick} className={`flex shrink-0 items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50 ${active ? "" : "opacity-60"}`}>
+    <button type="button" role="radio" aria-checked={active} tabIndex={stop ? 0 : -1} disabled={disabled} onClick={onPick} className={`flex shrink-0 items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50 ${active ? "" : "opacity-60"}`}>
       <span className={`flex h-[18px] w-[30px] shrink-0 items-center rounded-[9px] p-0.5 ${track}`}>
         <span className={`h-3.5 w-3.5 shrink-0 rounded-[7px] ${on ? "bg-(--set-on-accent)" : "bg-(--set-muted)"}`} />
       </span>
@@ -66,9 +67,9 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
   const url = held?.gateway?.url;
   const known = url !== undefined;
   const install = url === "install";
-  const [saved, setSaved] = useState<{ stored: boolean; was: typeof url } | null>(null);
-  if (saved && saved.was !== url) setSaved(null);
-  const stored = saved && saved.was === url ? saved.stored : url === "stored";
+  const [saved, setSaved] = useState<{ stored: boolean; was: MachineHeld | undefined } | null>(null);
+  if (saved && saved.was !== held) setSaved(null);
+  const stored = saved && saved.was === held ? saved.stored : url === "stored";
   const on = install || stored;
   const editable = known && machineAccess(machine, capabilities, here).kept.editable && !install;
   const [editing, setEditing] = useState(false);
@@ -81,7 +82,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
   }
 
   async function run(call: () => Promise<string>, storing: boolean) {
-    const was = url;
+    const was = held;
     setPending(true);
     setResult(null);
     setEditing(false);
@@ -130,9 +131,9 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
         <p id={`${id}-switch`} className="w-full text-[13px] leading-[18px] text-(--set-text)">
           {LABEL}
         </p>
-        <div role="radiogroup" aria-labelledby={`${id}-switch`} title={install ? INSTALL : undefined} className="flex shrink-0 items-center gap-3.5">
-          <Option on={false} active={known && !on} label="Off · default" disabled={locked} onPick={pickOff} />
-          <Option on active={known && on} label="On · shown below" disabled={locked} onPick={pickOn} />
+        <div role="radiogroup" aria-labelledby={`${id}-switch`} title={install ? INSTALL : undefined} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")} className="flex shrink-0 items-center gap-3.5">
+          <Option on={false} active={known && !on} stop={!on} label="Off · default" disabled={locked} onPick={pickOff} />
+          <Option on active={known && on} stop={on} label="On · shown below" disabled={locked} onPick={pickOn} />
         </div>
       </div>
       <div role="group" aria-label="Gateway URL" className={`${row} h-[51.5px] items-center gap-3 py-[11px]`}>
