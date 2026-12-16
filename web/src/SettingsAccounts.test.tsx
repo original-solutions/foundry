@@ -981,18 +981,20 @@ describe("SettingsAccounts add account", () => {
       await shown();
       await signIn();
       const result = await screen.findByTestId("signed-in-modal");
-      act(() => {
-        focusManager.setFocused(false);
-        focusManager.setFocused(true);
-        onlineManager.setOnline(false);
-        onlineManager.setOnline(true);
-      });
+      vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
-        await act(() => new Promise((resolve) => setTimeout(resolve, 1500)));
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+          onlineManager.setOnline(false);
+          onlineManager.setOnline(true);
+        });
+        await act(() => vi.advanceTimersByTimeAsync(1500));
         expect(screen.getByTestId("signed-in-modal")).toBe(result);
         expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
       } finally {
         focusManager.setFocused(undefined);
+        vi.useRealTimers();
       }
     });
   });
@@ -1084,12 +1086,17 @@ describe("SettingsAccounts add account", () => {
     it("keeps the terminal and asks again while the link to the machine is down and the terminal is still open", async () => {
       const fake = daemon(() => json(503, { error: "the peer is down" }));
       await shown();
-      await startOn();
-      const terminal = screen.getByTestId("sign-in-terminal-modal");
-      await act(() => new Promise((resolve) => setTimeout(resolve, 3600)));
-      expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
-      expect(screen.getByTestId("sign-in-terminal-modal")).toBe(terminal);
-      expect(asks(fake)).toBeGreaterThanOrEqual(3);
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        await startOn();
+        const terminal = screen.getByTestId("sign-in-terminal-modal");
+        await act(() => vi.advanceTimersByTimeAsync(3600));
+        expect(screen.queryByTestId("sign-in-failed-modal")).toBeNull();
+        expect(screen.getByTestId("sign-in-terminal-modal")).toBe(terminal);
+        expect(asks(fake)).toBeGreaterThanOrEqual(3);
+      } finally {
+        vi.useRealTimers();
+      }
     }, 10000);
 
     it("says it is checking the sign-in and asks at once when the terminal ends", async () => {
