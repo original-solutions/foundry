@@ -54,6 +54,15 @@ describe("NewTask", () => {
     expect(created).toHaveBeenCalledWith("s9");
   });
 
+  it("starts on Cmd+Enter from the other fields too, since the hint beside Start promises it", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Harness onCreated={() => {}} />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Add search to the board." } });
+    fireEvent.keyDown(within(dialog).getByLabelText("Base"), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(calls).toHaveLength(2));
+  });
+
   describe("what it keeps", () => {
     function TwoWays() {
       const [shown, setShown] = useState(false);
@@ -936,9 +945,13 @@ describe("NewTask attachments", () => {
     expect(chips(dialog)).toEqual([]);
     expect(within(dialog).getByRole("alert").textContent).toBe("video.mov is over 25 MB");
 
-    pick(dialog, ...Array.from({ length: 11 }, (_, i) => new File(["x"], `f${i}.txt`)));
+    pick(dialog, ...Array.from({ length: 12 }, (_, i) => new File(["x"], `f${i}.txt`)));
     expect(chips(dialog)).toHaveLength(10);
-    expect(within(dialog).getByRole("alert").textContent).toBe("At most 10 files");
+    expect(within(dialog).getAllByRole("alert").map((a) => a.textContent)).toEqual(["At most 10 files. Left out f10.txt, f11.txt."]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove f0.txt" }));
+    expect(chips(dialog)).toHaveLength(9);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
   it("keeps Start off with files and no task, saying what to write, on the button and on screen", async () => {

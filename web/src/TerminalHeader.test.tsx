@@ -1,9 +1,11 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Changes, FactoryStatus, HostSession, Shipping } from "./api";
 import { changesQuery, GLANCE_EVERY } from "./changesRead";
 import { fleet, locate } from "./fleet";
 import { Keyboards } from "./HostRunCard";
+import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { headerFit, TerminalHeader } from "./TerminalHeader";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
@@ -145,6 +147,28 @@ describe("TerminalHeader", () => {
       expect(reads).toBe(3);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("TerminalHeader closing a pane", () => {
+  it("gives the keyboard back to the open terminal once Close pane has gone with its side", async () => {
+    layOut(1400);
+    const focus = vi.fn();
+    holdTerminalFocus(focus);
+    function Split() {
+      const [split, setSplit] = useState(true);
+      return <TerminalHeader id="t1" located={located()} onJump={() => {}} onChanges={() => {}} onClosePane={split ? () => setSplit(false) : undefined} />;
+    }
+    try {
+      await renderApp(<Split />);
+      const close = await screen.findByRole("button", { name: "Close pane" });
+      close.focus();
+      fireEvent.click(close);
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Close pane" })).toBeNull());
+      await waitFor(() => expect(focus).toHaveBeenCalled());
+    } finally {
+      releaseTerminalFocus(focus);
     }
   });
 });

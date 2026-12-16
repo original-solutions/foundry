@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { listMachines, type Placing } from "./api";
+import type { MachineView } from "./fleet";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
 import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
@@ -8,7 +10,7 @@ import { Page, type PageProps } from "./SettingsRow";
 
 const schedulesKey = ["schedules"];
 
-export function SettingsSchedules({ state }: PageProps) {
+export function SettingsSchedules({ state, machines }: PageProps) {
   const seq = state.settings.seq;
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
   const projects = state.settings.projects;
@@ -25,7 +27,7 @@ export function SettingsSchedules({ state }: PageProps) {
       {list.data && list.data.length > 0 && (
         <ul className="mt-3">
           {list.data.map((s) => (
-            <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} />
+            <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} />
           ))}
         </ul>
       )}
@@ -50,9 +52,11 @@ const runQuestion = "Do you want to choose the machine to run on or let Foundry 
 function Row({
   schedule: s,
   project,
+  fleet,
 }: {
   schedule: ListedSchedule;
   project: string | undefined;
+  fleet: MachineView[];
 }) {
   const client = useQueryClient();
   const reread = () => client.invalidateQueries({ queryKey: schedulesKey });
@@ -68,15 +72,24 @@ function Row({
       makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, prompt: s.prompt }, client),
     onSuccess: () => setChoice("closed"),
   });
+  const started = fleet.flatMap((m) => m.workspaces.flatMap((w) => w.sessions)).find((session) => session.id === run.data?.session);
   const busy = pause.isPending || remove.isPending || run.isPending;
   const error = pause.error ?? remove.error ?? run.error;
   const name = firstLine(s.prompt);
   const orphan = project === undefined;
   return (
-    <li aria-label={name} className="border-b border-neutral-800 py-3.5">
+    <li
+      aria-label={name}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || busy || choice === "closed") return;
+        event.stopPropagation();
+        setChoice("closed");
+      }}
+      className="border-b border-neutral-800 py-3.5"
+    >
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="truncate text-sm font-medium text-neutral-100" title={name}>
+          <p className="text-sm font-medium text-neutral-100 max-sm:line-clamp-3 sm:truncate" title={name}>
             {name}
           </p>
           <p className="text-xs text-neutral-400">
@@ -187,9 +200,14 @@ function Row({
         </p>
       )}
       {run.isSuccess && (
-        <p role="status" className="mt-1 text-xs text-neutral-400">
-          {run.data.session === null ? "Waiting for a machine with room" : run.data.warning ? `Started. ${run.data.warning}` : "Started"}
-        </p>
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-neutral-400">
+          <p role="status">{run.data.session === null ? "Waiting for a machine with room" : run.data.warning ? `Started. ${run.data.warning}` : "Started"}</p>
+          {started && (
+            <Link to="/terminals/$terminalId" params={{ terminalId: started.terminal }} className="text-sky-300 hover:underline">
+              Open its session
+            </Link>
+          )}
+        </div>
       )}
       {error && (
         <p role="alert" className="mt-1 text-xs text-red-400">

@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_FILE } from "./api";
-import { addFiles, AttachButton, FileChips, MOST_FILES, sizeText } from "./Attachments";
+import { addFiles, AttachButton, FileChips, MOST_FILES, removeFile, sizeText } from "./Attachments";
 
 const named = (name: string, size?: number) => {
   const file = new File(["x"], name, { type: name.endsWith(".png") ? "image/png" : "application/pdf" });
@@ -38,7 +39,15 @@ describe("addFiles", () => {
     const kept = Array.from({ length: MOST_FILES - 1 }, (_, i) => named(`k${i}.png`));
     const result = addFiles(kept, [named("a.png"), named("b.png"), named("c.png")]);
     expect(result.files).toHaveLength(10);
-    expect(result.refused).toEqual(["At most 10 files"]);
+    expect(result.refused).toEqual(["At most 10 files. Left out b.png, c.png."]);
+  });
+});
+
+describe("removeFile", () => {
+  it("drops the file and the line about files left out, since there is room again, and keeps a line about a file too big", () => {
+    const a = named("a.png");
+    const b = named("b.png");
+    expect(removeFile([a, b], ["video.mov is over 25 MB", "At most 10 files. Left out c.png."], a)).toEqual({ files: [b], refused: ["video.mov is over 25 MB"] });
   });
 });
 
@@ -99,5 +108,31 @@ describe("FileChips", () => {
     rerender(<FileChips files={[second]} onRemove={() => {}} />);
     expect(revoke.mock.calls).toEqual([["blob:1"]]);
     expect(make).toHaveBeenCalledTimes(2);
+  });
+
+  function Box({ start }: { start: File[] }) {
+    const [files, setFiles] = useState(start);
+    return (
+      <form>
+        <AttachButton onFiles={() => {}} />
+        {files.length > 0 && <FileChips files={files} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
+      </form>
+    );
+  }
+  const remove = (name: string) => {
+    const button = screen.getByRole("button", { name: `Remove ${name}` });
+    button.focus();
+    fireEvent.click(button);
+  };
+
+  it("puts the keyboard on the next chip's remove button, then the one before, then Attach files, as chips go", () => {
+    render(<Box start={[named("a.pdf"), named("b.pdf"), named("c.pdf")]} />);
+    remove("b.pdf");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove c.pdf" }));
+    remove("c.pdf");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove a.pdf" }));
+    remove("a.pdf");
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("Attach files"));
   });
 });

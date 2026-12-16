@@ -42,6 +42,25 @@ describe("SettingsPage integrations", () => {
   });
 });
 
+describe("SettingsPage on a phone's tab row", () => {
+  it("scrolls the open entry into view on a page under it, where its own list is hidden, and marks it open", async () => {
+    const scrolled: Element[] = [];
+    const had = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      await at("/settings/integrations/vims");
+      const integrations = within(nav()).getByRole("link", { name: /^Integrations/ });
+      expect(scrolled).toContain(integrations);
+      expect(integrations.className.split(" ")).toContain("max-[719px]:bg-(--set-raised)");
+    } finally {
+      if (had) Object.defineProperty(Element.prototype, "scrollIntoView", had);
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+});
+
 describe("SettingsPage AI accounts", () => {
   it("lists AI accounts in the Fleet group directly after Machines, summarised from the account records, and shows its page at /settings/accounts", async () => {
     mockFetch(json(200, overview), json(200, overview), json(200, overview));

@@ -80,6 +80,24 @@ async function open(fleetNow: MachineView[] = machines) {
 }
 
 describe("the jump palette's preview", () => {
+  it("keeps a very long new task inside the preview", async () => {
+    const { dialog, input } = await open();
+    const long = "x".repeat(400);
+    fireEvent.change(input, { target: { value: long } });
+    const peek = await within(dialog).findByRole("region", { name: /^Preview of New task/ });
+    expect(within(peek).getByText(/x{400}/).className).toMatch(/line-clamp-4.*break-words/);
+  });
+
+  it("names a command's key as a shortcut, with no promise that it works from a terminal", async () => {
+    await renderApp(<JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={() => {}} commands={[{ key: "keys", title: "Keyboard shortcuts", group: "Do", about: "Every key Foundry answers, by where it works.", keys: "?", icon: null, run: () => {} }]} />);
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    fireEvent.change(input, { target: { value: "Keyboard shortcuts" } });
+    const peek = await within(dialog).findByRole("region", { name: "Preview of Keyboard shortcuts" });
+    expect(peek.textContent).toContain("Shortcut: ?");
+    expect(peek.textContent).not.toContain("From anywhere");
+  });
+
   it("counts the terminals in its footer in the singular for one", async () => {
     const one = fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
     const { dialog } = await open(one);

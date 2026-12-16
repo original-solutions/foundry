@@ -45,6 +45,14 @@ describe("Utilisation", () => {
     expect(screen.getByText("Sessions on Vims are not counted here: they run on Vims, not on these machines.")).toBeDefined();
   });
 
+  it("gives each machine's name a tooltip, so a name its column cuts can still be read whole", async () => {
+    stub(() => json(200, body([0, 3600])));
+    await renderApp(<Utilisation machines={[{ id: "m1", name: "fm-machines-1 <b>a very long machine name</b>" }]} />);
+    await fleetRow();
+    const name = within(screen.getByRole("row", { name: "fm-machines-1 <b>a very long machine name</b>" })).getByRole("rowheader");
+    expect(name.getAttribute("title")).toBe("fm-machines-1 <b>a very long machine name</b>");
+  });
+
   it("shows 7 days pressed and asks for 7 days first", async () => {
     const calls = stub(() => json(200, body([0, 3600])));
     await renderApp(<Utilisation machines={machines} />);
@@ -240,7 +248,7 @@ describe("Utilisation", () => {
     stub((id) => (id === "m2" ? Promise.reject(new TypeError("Failed to fetch")) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
     const row = await screen.findByRole("row", { name: "laptop" });
-    expect(within(row).getByText("Usage could not be loaded: Failed to fetch")).toBeDefined();
+    expect(within(row).getByText(`Usage could not be loaded: Can't reach the daemon at ${location.host}. Check your connection, then try again.`)).toBeDefined();
     expect(screen.getByText("1 of 2 machines")).toBeDefined();
   });
 
@@ -352,6 +360,18 @@ describe("Utilisation axis marks", () => {
     lay({ cpu: 391, memory: 300 }, fixed);
     await open(days);
     expect(shown()).toEqual([three, three]);
+  });
+
+  it.each([1, 7, 30, 90])("shows only the start and now on the %i-day range when even the middle label would come closer than 8px to them, as on a phone", async (days) => {
+    lay({ cpu: 150, memory: 150 }, fixed);
+    await open(days);
+    expect(shown()).toEqual([["0%", "100%"], ["0%", "100%"]]);
+  });
+
+  it("shows only now on an axis too narrow even for the start and now to stay 8px apart", async () => {
+    lay({ cpu: 150, memory: 70 }, fixed);
+    await open(7);
+    expect(shown()).toEqual([["0%", "100%"], ["100%"]]);
   });
 
   it("decides each axis by its own width", async () => {

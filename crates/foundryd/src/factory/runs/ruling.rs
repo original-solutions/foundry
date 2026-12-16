@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
-use foundry_proto::messages::CREATE_LOGIN_SINCE;
+use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE};
 use foundry_proto::settings::SharedSettings;
 
 use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
@@ -12,7 +12,7 @@ use super::round::stuck_step;
 use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason, session_id};
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
 use crate::factory::gate;
-use crate::factory::github::NoPoster;
+use crate::factory::github::{NoPoster, Poster};
 use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::result_line::{self, SessionResult};
@@ -95,6 +95,7 @@ struct Log {
     asks: Vec<Ask>,
     saved: BTreeMap<u32, (Option<String>, Vec<StepRuling>)>,
     unseen: BTreeMap<u32, u32>,
+    started: BTreeSet<u32>,
     read_after_ask: bool,
     review: Option<Review>,
     sending: Option<(u32, u32)>,
@@ -167,6 +168,9 @@ impl Log {
                     log.last_queued = Some((attempt, ms));
                 }
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
+                Step::RulingStarted { k } => {
+                    log.started.insert(k);
+                }
                 Step::TurnRead { .. } => {
                     log.read_after_ask = true;
                     log.queued = None;
@@ -542,22 +546,14 @@ impl Arbiter<'_, '_> {
         }
         let findings = self.findings(ids)?;
         if findings.is_empty() {
-            let said = self.said()?;
-            let stop = Stop {
-                reason: NOT_ON_RECORD.into(),
-                session_text: said.as_deref().and_then(prepared),
-                ..Stop::default()
-            };
-            return self.stuck(arbiter::Stuck::CouldNotRule.reason(), stop);
+            return self.not_on_record();
         }
         let tracker = self.ctx.tracker()?;
         let Some(pull) = tracker.pull_request(self.ctx.repo(), self.pr)? else {
             return Err(RunError::Invalid("the run's pull request is gone".into()));
         };
-        match tracker.arbiter_poster(&self.login()) {
-            Ok(_) => {}
-            Err(NoPoster::Never(_)) => return self.could_not_rule(&Failure::TokenMissing, None),
-            Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
+        if let Err(step) = self.poster()? {
+            return Ok(step);
         }
         if slots.gates_free == 0 {
             self.queue(log, room, false)?;
@@ -610,11 +606,9 @@ impl Arbiter<'_, '_> {
         head: &str,
         findings: Vec<String>,
     ) -> Result<GateStep, RunError> {
-        let tracker = self.ctx.tracker()?;
-        let poster = match tracker.arbiter_poster(&self.login()) {
+        let poster = match self.poster()? {
             Ok(poster) => poster,
-            Err(NoPoster::Never(_)) => return self.could_not_rule(&Failure::TokenMissing, None),
-            Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
+            Err(step) => return Ok(step),
         };
         let request = CreateWorkspace {
             project: self.ctx.project.id,
@@ -641,6 +635,21 @@ impl Arbiter<'_, '_> {
             Err(RunError::Worker(_)) => return self.could_not_rule(&Failure::NoMachine, None),
             Err(error) => return Err(error),
         };
+        self.start(seen, k, target, workspace, head, findings, poster)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start(
+        &self,
+        seen: &Seen,
+        k: u32,
+        target: Target,
+        workspace: foundry_proto::ids::WorkspaceId,
+        head: &str,
+        findings: Vec<String>,
+        poster: Poster,
+    ) -> Result<GateStep, RunError> {
+        let tracker = self.ctx.tracker()?;
         let issue = tracker.issue(self.ctx.repo(), self.run.issue())?;
         let (title, pull_request_body) = tracker.pull_request_text(self.ctx.repo(), self.pr)?;
         let start = RulingStart {
@@ -663,9 +672,43 @@ impl Arbiter<'_, '_> {
             run: format!("{}-{}-a{k}", self.run.issue(), self.run.attempt()),
         };
         match self.ctx.worker()?.start_arbiter(workspace, start) {
-            Ok(()) | Err(WorkerError::Unreachable(_)) => Ok(GateStep::Running),
+            Ok(()) => {
+                self.write(&Step::RulingStarted { k }, "ruling-started")?;
+                Ok(GateStep::Running)
+            }
+            Err(WorkerError::Unreachable(_)) => self.unanswered(target),
             Err(_) => self.could_not_rule(&Failure::WorkerLost, None),
         }
+    }
+
+    fn unanswered(&self, target: Target) -> Result<GateStep, RunError> {
+        if self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER {
+            return self.could_not_rule(
+                &Failure::MachineGone {
+                    machine: target.to_string(),
+                },
+                None,
+            );
+        }
+        Ok(GateStep::Running)
+    }
+
+    fn poster(&self) -> Result<Result<Poster, GateStep>, RunError> {
+        match self.ctx.tracker()?.arbiter_poster(&self.login()) {
+            Ok(poster) => Ok(Ok(poster)),
+            Err(NoPoster::Never(_)) => Ok(Err(self.could_not_rule(&Failure::TokenMissing, None)?)),
+            Err(NoPoster::Later(error)) => Err(RunError::Tracker(error)),
+        }
+    }
+
+    fn not_on_record(&self) -> Result<GateStep, RunError> {
+        let said = self.said()?;
+        let stop = Stop {
+            reason: NOT_ON_RECORD.into(),
+            session_text: said.as_deref().and_then(prepared),
+            ..Stop::default()
+        };
+        self.stuck(arbiter::Stuck::CouldNotRule.reason(), stop)
     }
 
     fn owned(&self, seen: &Seen, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
@@ -680,29 +723,29 @@ impl Arbiter<'_, '_> {
         let Some(workspace) = self.workspace(ask.k) else {
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
-                let said = self.said()?;
-                let stop = Stop {
-                    reason: NOT_ON_RECORD.into(),
-                    session_text: said.as_deref().and_then(prepared),
-                    ..Stop::default()
-                };
-                return self.stuck(arbiter::Stuck::CouldNotRule.reason(), stop);
+                return self.not_on_record();
             }
             return self.launch(seen, ask.k, target, &ask.head, findings);
         };
+        let resends = self
+            .ctx
+            .view
+            .protocol(target)
+            .is_some_and(|since| since >= RULING_RESEND_SINCE);
+        if resends && !log.started.contains(&ask.k) {
+            let findings = self.findings(&ask.ids)?;
+            if findings.is_empty() {
+                return self.not_on_record();
+            }
+            let poster = match self.poster()? {
+                Ok(poster) => poster,
+                Err(step) => return Ok(step),
+            };
+            return self.start(seen, ask.k, target, workspace, &ask.head, findings, poster);
+        }
         let read = match self.ctx.worker()?.arbiter_state(workspace, &ask.head) {
             Ok(read) => read,
-            Err(WorkerError::Unreachable(_)) => {
-                if self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER {
-                    return self.could_not_rule(
-                        &Failure::MachineGone {
-                            machine: ask.machine.clone(),
-                        },
-                        None,
-                    );
-                }
-                return Ok(GateStep::Running);
-            }
+            Err(WorkerError::Unreachable(_)) => return self.unanswered(target),
             Err(_) => return self.unseen(log, ask),
         };
         if read.state == RulingState::Unknown {

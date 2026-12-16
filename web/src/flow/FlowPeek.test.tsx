@@ -81,7 +81,7 @@ const noShell: ShellValue = {
   notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
 };
 
-async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: () => void; shell?: Partial<ShellValue> } = {}) {
+async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: (held: boolean) => void; shell?: Partial<ShellValue> } = {}) {
   const onClose = opts.onClose ?? vi.fn();
   const shown = await renderApp(
     withFleet(
@@ -132,6 +132,20 @@ describe("flow peek header", () => {
     for (const c of ["font-flow", "text-[20px]", "font-semibold"]) expect(title.className).toContain(c);
     fireEvent.click(within(drawer).getByRole("button", { name: "Close peek" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("says on close whether the keyboard was inside it, so the board knows whether to take the keyboard back", async () => {
+    const onClose = vi.fn();
+    const { drawer } = await peek(placed(), { onClose });
+    const close = within(drawer).getByRole("button", { name: "Close peek" });
+    close.focus();
+    fireEvent.click(close);
+    expect(onClose).toHaveBeenLastCalledWith(true);
+    const outside = document.body.appendChild(document.createElement("button"));
+    outside.focus();
+    fireEvent.click(close);
+    expect(onClose).toHaveBeenLastCalledWith(false);
+    outside.remove();
   });
 
   it("closes on Esc pressed inside it and keeps the key from the terminal", async () => {
@@ -270,6 +284,12 @@ describe("flow peek workspace", () => {
     expect(within(drawer).getByText("2 sessions · foundry-studio · login-fix")).toBeDefined();
     const live = within(drawer).getByText("live");
     expect((live.parentElement?.querySelector("[data-dot]") as HTMLElement).className).toContain("bg-(--flow-ok)");
+  });
+
+  it("says 1 session for a workspace with one terminal", async () => {
+    const lead = sessionRow("working");
+    const { drawer } = await peek(placed({ terminals: [lead], lead }));
+    expect(within(drawer).getByText("1 session · foundry-studio · login-fix")).toBeDefined();
   });
 
   it("leaves the machine out of the workspace line when it is not known", async () => {
@@ -449,6 +469,12 @@ describe("flow peek changes", () => {
     expect(daemon.reads.some((r) => r.url === "/api/workspaces/w1/changes")).toBe(true);
   });
 
+  it("says 1 file when one file changed", async () => {
+    fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { ...changes, files: changes.files.slice(0, 1) }) });
+    await peek(placed());
+    await waitFor(() => expect(screen.getByText("+10 −3 · 1 file")).toBeDefined());
+  });
+
   it("reads nothing and shows nothing for a workspace on another machine", async () => {
     const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, changes) });
     await peek(placed({ workspaces: [{ workspace: view(), machine: elsewhere }] }));
@@ -485,6 +511,12 @@ describe("flow peek footer", () => {
     const hint = within(drawer).getByText("space peek · ↵ open · J/K next card");
     expect(hint.className.split(/\s+/)).toContain("font-flow-hint");
     expect(hint.className).not.toContain("JetBrains_Mono");
+  });
+
+  it("drops the key hint on a phone, where there is no keyboard to press it on, so Open workspace keeps one line", async () => {
+    const { drawer } = await peek(placed());
+    expect(within(drawer).getByText("space peek · ↵ open · J/K next card").className.split(/\s+/)).toContain("max-md:hidden");
+    expect(within(drawer).getByRole("link", { name: "Open workspace" }).className.split(/\s+/)).toContain("shrink-0");
   });
 
   it("shows Stop with today's confirm for a live run", async () => {

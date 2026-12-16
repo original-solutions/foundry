@@ -1,9 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { DropdownMenu } from "radix-ui";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { emptyState, fleet, locate, type MachineView } from "./fleet";
-import { TerminalActions, TerminalMenu, TerminalMenuButton, useTerminalActions, WorkspaceMenu, type Context } from "./TerminalMenu";
+import { ActItems, menu, TerminalActions, TerminalMenu, TerminalMenuButton, useTerminalActions, WorkspaceMenu, type Context } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
 
@@ -56,6 +57,28 @@ async function show(records: AnyRecord[], current?: string) {
 
 const row = (name: string) => screen.getByRole("link", { name });
 const more = () => screen.getByRole("button", { name: "More" });
+
+describe("a menu of a long workspace name", () => {
+  it("fits the window: each item cuts its label to one line with the whole label as its tooltip, and the menu scrolls past the room it has", async () => {
+    const long = `Archive ${"a very long workspace name ".repeat(12)}…`;
+    await renderApp(
+      <DropdownMenu.Root open modal={false}>
+        <DropdownMenu.Trigger>open</DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content className={menu}>
+            <ActItems acts={[{ key: "archive", label: long, icon: "M0 0", run: () => {}, group: "end" }]} />
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>,
+    );
+    const label = within(screen.getByRole("menuitem")).getByText(long);
+    expect(label.classList.contains("truncate")).toBe(true);
+    expect(label.getAttribute("title")).toBe(long);
+    expect(screen.getByRole("menuitem").textContent).toBe(long);
+    expect(menu.split(" ")).toEqual(expect.arrayContaining(["max-h-(--radix-dropdown-menu-content-available-height)", "overflow-y-auto"]));
+    expect(menu.split(" ")).not.toContain("overflow-hidden");
+  });
+});
 
 describe("TerminalMenu", () => {
   it("right-clicking a terminal lists what can be done with it, and clearing an exited shell needs no asking", async () => {

@@ -56,6 +56,11 @@ describe("Projects", () => {
     expect(within(row("foundry")).getByRole("button", { name: "Remove foundry" })).toBeDefined();
   });
 
+  it("carries each project's whole name in a title, since a long one is cut short on screen", async () => {
+    await show();
+    expect(within(row("foundry")).getByText("foundry").getAttribute("title")).toBe("foundry");
+  });
+
   it("opens with the keyboard in the Add form's Name, not on a project's Remove", async () => {
     await show();
 
@@ -177,6 +182,17 @@ describe("Projects", () => {
     expect(added).not.toHaveBeenCalled();
   });
 
+  it("takes a refused add's error away as soon as the name or the repo is typed again", async () => {
+    mockFetch(json(409, { error: 'a project named "demo" already exists' }));
+    await show();
+    fireEvent.change(nameField(), { target: { value: "demo" } });
+    fireEvent.change(repoField(), { target: { value: "/srv/demo2.git" } });
+    fireEvent.click(addButton());
+    await within(dialog()).findByRole("alert");
+    fireEvent.change(nameField(), { target: { value: "demo2" } });
+    await waitFor(() => expect(within(dialog()).queryByRole("alert")).toBeNull());
+  });
+
   it("clears a refused add's error when the next add goes through", async () => {
     mockFetch(json(409, { error: 'a project named "demo" already exists' }), json(201, { id: "p9" }));
     await show();
@@ -215,6 +231,16 @@ describe("Projects", () => {
 
     expect(within(row("foundry")).getByRole("button", { name: "Remove foundry" })).toBeDefined();
     expect(calls).toEqual([]);
+  });
+
+  it("backs out of the remove question on Escape and keeps the dialog open", async () => {
+    await renderApp(<Closable />);
+    fireEvent.click(within(row("demo")).getByRole("button", { name: "Remove demo" }));
+    fireEvent.keyDown(within(row("demo")).getByRole("button", { name: "Remove from every machine" }), { key: "Escape" });
+    expect(within(row("demo")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+    expect(within(row("demo")).getByRole("button", { name: "Remove demo" })).toBeDefined();
+    fireEvent.keyDown(nameField(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Projects" })).toBeNull());
   });
 
   it("posts a remove for that project once confirmed", async () => {

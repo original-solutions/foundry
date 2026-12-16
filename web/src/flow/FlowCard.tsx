@@ -42,7 +42,7 @@ export const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.r
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
-    <li className="flex min-w-0 items-center gap-1.5 py-[3px] text-xs leading-[normal]">
+    <li className="flex min-w-0 flex-wrap items-center gap-1.5 py-[3px] text-xs leading-[normal]">
       <span data-dot aria-hidden className={`size-1.5 shrink-0 rounded-full ${dot}`} />
       <span className={nameLook}>{name}</span>
       {model && <span className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim) @max-[200px]:hidden">{model}</span>}
@@ -313,6 +313,13 @@ export function MergeActions({ card }: { card: Placed }) {
 
 const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
 
+export function focusCard(root: ParentNode | null | undefined, key?: string): boolean {
+  const cards = [...(root?.querySelectorAll<HTMLElement>("article[data-card]") ?? [])];
+  const card = key === undefined ? cards[0] : cards.find((a) => a.dataset.card === key);
+  card?.focus();
+  return card !== undefined;
+}
+
 export function FlowCard({
   card,
   now,
@@ -352,6 +359,7 @@ export function FlowCard({
         <article
           ref={box}
           tabIndex={-1}
+          data-card={card.key}
           aria-label={title}
           onClick={onClick}
           className={`group/card flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
@@ -362,7 +370,9 @@ export function FlowCard({
             </div>
             {menu && <CardMenuButton acts={acts} />}
           </div>
-          <h3 className="text-[13px] leading-[18px] font-normal text-(--flow-text)">{title}</h3>
+          <h3 title={title} className="line-clamp-5 break-words text-[13px] leading-[18px] font-normal text-(--flow-text)">
+            {title}
+          </h3>
           {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
             <p data-ready-reason className="text-xs leading-[17px] text-(--flow-muted)">
               {card.ready.reason}

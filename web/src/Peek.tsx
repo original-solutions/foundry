@@ -124,7 +124,7 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
             {c.hint && <span className="text-neutral-300">{c.hint}</span>}
             {c.keys && (
               <span>
-                From anywhere: <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-300">{c.keys}</kbd>
+                Shortcut: <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-300">{c.keys}</kbd>
               </span>
             )}
           </p>
@@ -145,7 +145,7 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
   }
   return (
     <Shell label={`Preview of ${at.title}`}>
-      <p className="text-sm text-neutral-200">{at.title}</p>
+      <p className="line-clamp-4 text-sm break-words text-neutral-200">{at.title}</p>
       <p className="text-xs leading-5 text-neutral-400">Opens the task box with this as Claude's task. Start makes a workspace for it and lands you in its session, already at work.</p>
     </Shell>
   );

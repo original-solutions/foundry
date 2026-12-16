@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Skill, SharedSettings } from "./api";
 import { sizeText } from "./Attachments";
 import type { HeldLesson } from "./generated/rest";
@@ -156,7 +156,7 @@ export function SettingsSkills({ state }: PageProps) {
         </p>
       )}
       {picked && <Importing picked={picked} onClose={() => change((now) => ({ ...now, picked: null }))} />}
-      <Library skills={rows} flagged={flagged} held={held} writes={writes} results={results} busy={busy} onWrite={(name) => void writeOne(name)} />
+      <Library adding={picked !== null} skills={rows} flagged={flagged} held={held} writes={writes} results={results} busy={busy} onWrite={(name) => void writeOne(name)} />
     </Page>
   );
 }
@@ -244,6 +244,7 @@ function ReviewRow({ row, outcome }: { row: Row; outcome: Outcome | undefined })
 }
 
 interface LibraryProps {
+  adding: boolean;
   skills: Skill[];
   flagged: Set<string>;
   held: Map<string, Lessons>;
@@ -253,8 +254,8 @@ interface LibraryProps {
   onWrite: (name: string) => void;
 }
 
-function Library({ skills, flagged, held, writes, results, busy, onWrite }: LibraryProps) {
-  if (skills.length === 0) return <p className="mt-4 text-sm text-neutral-400">No skills yet. Choose Add skills to add one.</p>;
+function Library({ adding, skills, flagged, held, writes, results, busy, onWrite }: LibraryProps) {
+  if (skills.length === 0) return adding ? null : <p className="mt-4 text-sm text-neutral-400">No skills yet. Choose Add skills to add one.</p>;
   return (
     <ul aria-label="Library" className="mt-4">
       {skills.map((s) => (
@@ -281,6 +282,11 @@ function LibraryRow({ skill, duplicate, lessons, writes, result, busy, onWrite }
   const any = fresh.length + written.length > 0;
   const [copied, setCopied] = useState<"copied" | "selected" | null>(null);
   const command = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (copied !== "copied") return;
+    const back = setTimeout(() => setCopied(null), 2000);
+    return () => clearTimeout(back);
+  }, [copied]);
   const remove = useMutation({ mutationFn: () => removeSkill(skill.id), onSettled: () => setConfirming(false) });
   const text = `/foundry:${skill.name}`;
   const copy = async () => {

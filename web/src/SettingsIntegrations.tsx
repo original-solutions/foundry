@@ -1,11 +1,14 @@
 import { Link } from "@tanstack/react-router";
 import { useId, useState, type FC } from "react";
 import { ApiError, saveVimsHost, type VimsHost } from "./api";
+import type { MachineView } from "./fleet";
 import { integrationOf, integrations, vimsSettings, type IntegrationId } from "./integrations";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsRow";
+
+const VCPU_MAX = 4294967295;
 
 function texts(v: VimsHost) {
   return { login: v.login, vcpu_limit: String(v.vcpu_limit), relay: v.relay === true };
@@ -32,7 +35,7 @@ export function refusalKey(field: string | undefined): keyof Texts | undefined {
   return field === "login" || field === "vcpu_limit" || field === "relay" ? field : undefined;
 }
 
-export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, integration }) => {
+export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, machines, integration }) => {
   if (integration === undefined) {
     return (
       <Page title="Integrations">
@@ -63,12 +66,12 @@ export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({
   const Form = pages[found.id as IntegrationId];
   return (
     <Page title={found.label}>
-      <Form state={state} />
+      <Form state={state} machines={machines} />
     </Page>
   );
 };
 
-function VimsForm({ state }: { state: PageProps["state"] }) {
+function VimsForm({ state, machines }: { state: PageProps["state"]; machines: MachineView[] }) {
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [answered, setAnswered] = useState<{ value: VimsHost; seq: number }>();
@@ -96,7 +99,8 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
       return found;
     };
     const limit = values.vcpu_limit.trim() === "" ? NaN : Number(values.vcpu_limit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 4294967295) return refuse([{ key: "vcpu_limit", message: "The vCPU limit must be a whole number, 1 or more" }]);
+    if (!Number.isInteger(limit) || limit < 1) return refuse([{ key: "vcpu_limit", message: "The vCPU limit must be a whole number, 1 or more" }]);
+    if (limit > VCPU_MAX) return refuse([{ key: "vcpu_limit", message: `The vCPU limit must be a whole number, 1 or more, and at most ${VCPU_MAX.toLocaleString("en-US")}` }]);
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {
@@ -157,10 +161,27 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
             </Row>
           );
         })}
+        <Row label="Token" help="Each machine keeps its own Vims token. Set it on the machine's page, under Kept on this machine.">
+          <ul aria-label="Vims token on each machine" className="flex flex-col gap-1 text-sm">
+            {machines
+              .filter((m) => m.listed)
+              .map((m) => {
+                const set = state.held[m.id]?.vims;
+                return (
+                  <li key={m.id} className="flex items-baseline gap-2">
+                    <Link to="/settings/machines/$machine" params={{ machine: m.id }} className="text-sky-300 hover:underline">
+                      {m.name}
+                    </Link>
+                    <span className={set === true ? "text-neutral-300" : "text-neutral-500"}>{set === true ? "Set" : set === false ? "Not set" : "unknown"}</span>
+                  </li>
+                );
+              })}
+          </ul>
+        </Row>
       </div>
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
     </>
   );
 }
 
-const pages: Record<IntegrationId, FC<{ state: PageProps["state"] }>> = { vims: VimsForm };
+const pages: Record<IntegrationId, FC<{ state: PageProps["state"]; machines: MachineView[] }>> = { vims: VimsForm };

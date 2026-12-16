@@ -116,6 +116,28 @@ describe("SettingsIntegrations", () => {
       expect(calls).toHaveLength(0);
     });
 
+    it("names the largest vCPU limit it takes when a whole number is over it", async () => {
+      mockFetch();
+      await show();
+      type("vCPU limit", "99999999999");
+      save();
+      expect(await within(row("vCPU limit")).findByText("The vCPU limit must be a whole number, 1 or more, and at most 4,294,967,295")).toBeDefined();
+    });
+
+    it("says on each machine whether it holds a Vims token, linking to the machine's page where it is set", async () => {
+      const machines = [
+        { id: "m1", name: "studio", listed: true, status: "online" as const, sample: null, workspaces: [] },
+        { id: "m2", name: "laptop", listed: true, status: "online" as const, sample: null, workspaces: [] },
+        { id: "m3", name: "attic", listed: true, status: "offline" as const, sample: null, workspaces: [] },
+      ];
+      const held = (vims: boolean) => ({ logins: [], skill: true, default: null, gateway: null, vims });
+      const state = { ...emptyState, synced: true, settings: settings({ host: { vims: vims() } }), held: { m1: held(true), m2: held(false) } };
+      await renderApp(<SettingsIntegrations {...pageProps({ state, machines })} integration="vims" />);
+      const tokens = screen.getByRole("list", { name: "Vims token on each machine" });
+      expect(within(tokens).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studioSet", "laptopNot set", "atticunknown"]);
+      expect(within(tokens).getByRole("link", { name: "laptop" }).getAttribute("href")).toBe("/settings/machines/m2");
+    });
+
     it("places a refusal by the key the daemon sends and never by its words", () => {
       expect(refusalKey("owners")).toBeUndefined();
       expect(refusalKey("login")).toBe("login");

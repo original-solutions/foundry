@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { placementPreview, type FactoryStatus, type HostSession, type ManualWorkspace, type Room, type SharedSettings } from "./api";
+import { machineQuery, placementPreview, type FactoryStatus, type HostSession, type ManualWorkspace, type Room, type SharedSettings } from "./api";
 import { Link } from "@tanstack/react-router";
 import { rankedMachines, rows, type LiveMachine } from "./fleet";
-import { plural, urgency, type Glyph } from "./labels";
+import { couldNot, plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
 import { heardAgo, scaled, span, spanWords, type History, type Point } from "./samples";
@@ -58,7 +58,13 @@ export function Machines({ machines, history, here, connected, onCreate, factory
   const order = ranked.map((m) => m.id);
   const several = machines.some((m) => m.listed && m.id !== here);
   const facts = machines.map((m) => [m.id, m.status, m.sample?.load_per_core, m.sample?.sessions, m.sample?.free_disk, m.limits]);
-  const { data: next } = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false, placeholderData: (previous) => previous });
+  const preview = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false, placeholderData: (previous) => previous });
+  const next = preview.data;
+  const self = useQuery({ ...machineQuery, enabled: here === undefined, retry: false });
+  const unread = [
+    here === undefined && self.isError ? couldNot("read which machine this is", self.error) : undefined,
+    preview.isError && !next ? couldNot("read which machines have room", preview.error) : undefined,
+  ].flatMap((line) => (line ? [line] : []));
   const roomOf = (id: string): Room => next?.room[id] ?? { kind: "unknown" };
   const roomy = machines.filter((m) => ["pick", "room"].includes(roomOf(m.id).kind)).length;
   const createOn = (machine: LiveMachine) =>
@@ -70,6 +76,11 @@ export function Machines({ machines, history, here, connected, onCreate, factory
           Disconnected from the daemon: these are the last numbers this page saw, until it reconnects.
         </p>
       )}
+      {unread.map((line) => (
+        <p key={line} role="alert" className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-300">
+          {line}
+        </p>
+      ))}
       {several && next && (
         <div className="flex flex-wrap items-start justify-end gap-3">
           <NextTaskHead
@@ -179,6 +190,7 @@ function MachineCard({
               role="meter"
               aria-label="Load per core"
               aria-valuenow={sample.load_per_core}
+              aria-valuetext={`${sample.load_per_core.toFixed(2)} load per core`}
               aria-valuemin={0}
               aria-valuemax={Math.max(1, sample.load_per_core)}
               className="flex items-baseline gap-1"

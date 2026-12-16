@@ -114,4 +114,50 @@ describe("ReviewBar", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
     await act(async () => finish([]));
   });
+
+  it("writes an empty value as the word empty, on either side of the arrow", async () => {
+    await bar({ changes: [{ key: "effort", label: "Effort", before: "high", after: "" }, { key: "login", label: "Login", before: "", after: "octo" }] });
+    const region = await screen.findByRole("region", { name: "Unsaved changes" });
+    expect(region.textContent).toContain("Effort high → empty");
+    expect(region.textContent).toContain("Login empty → octo");
+  });
+
+  function Held({ refuse = false }: { refuse?: boolean }) {
+    const [changes, setChanges] = useState<Change[]>([runs]);
+    const save = async (): Promise<Refusal[]> => {
+      if (refuse) return [{ key: "max_runs", message: "Too many" }];
+      setChanges([]);
+      return [];
+    };
+    return <ReviewBar changes={changes} onSave={save} onDiscard={() => setChanges([])} stale={[]} />;
+  }
+
+  it("says the changes were saved and holds the focus there once the bar leaves, so the keyboard is not dropped on the page", async () => {
+    await renderApp(<Held />);
+    const save = await screen.findByRole("button", { name: "Save 1 change" });
+    save.focus();
+    await act(async () => fireEvent.click(save));
+    const said = await screen.findByRole("status");
+    expect(said.textContent).toBe("Changes saved.");
+    expect(document.activeElement).toBe(said);
+  });
+
+  it("says the changes were discarded and holds the focus there", async () => {
+    await renderApp(<Held />);
+    const discard = await screen.findByRole("button", { name: "Discard" });
+    discard.focus();
+    await act(async () => fireEvent.click(discard));
+    const said = await screen.findByRole("status");
+    expect(said.textContent).toBe("Changes discarded.");
+    expect(document.activeElement).toBe(said);
+  });
+
+  it("gives the focus back to Save after a refused save", async () => {
+    await renderApp(<Held refuse />);
+    const save = await screen.findByRole("button", { name: "Save 1 change" });
+    save.focus();
+    await act(async () => fireEvent.click(save));
+    await screen.findByText("Too many");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Save 1 change" }));
+  });
 });

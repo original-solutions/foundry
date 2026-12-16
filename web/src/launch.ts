@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type MachineHeld, type Placing, type SharedSettings, type Where } from "./api";
+import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
 import { onGithub } from "./integrations";
 
 export class SessionNotStarted extends ApiError {}
@@ -34,7 +34,7 @@ export function withPaths(task: string, paths: string[]): string {
   return task === "" ? paths.join(" ") : `${task}\n\n${paths.join(" ")}`;
 }
 
-export async function sendThenStart(workspace: string, model: string, prompt: string | undefined, files: File[], signal?: AbortSignal): Promise<string> {
+export async function sendThenStart(workspace: string, pick: SessionPick, prompt: string | undefined, files: File[], signal?: AbortSignal): Promise<string> {
   const paths: string[] = [];
   for (const file of files) {
     signal?.throwIfAborted();
@@ -47,7 +47,7 @@ export async function sendThenStart(workspace: string, model: string, prompt: st
     }
   }
   signal?.throwIfAborted();
-  return startSession(workspace, model, paths.length > 0 ? withPaths(prompt ?? "", paths) : prompt);
+  return startSession(workspace, pick, paths.length > 0 ? withPaths(prompt ?? "", paths) : prompt);
 }
 
 export async function makeWorkspace(
@@ -77,7 +77,7 @@ export async function makeWorkspace(
   const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
   let started: string;
   try {
-    started = await sendThenStart(workspace.id, input.model, input.prompt, input.files ?? []);
+    started = await sendThenStart(workspace.id, { model: input.model }, input.prompt, input.files ?? []);
   } catch (error) {
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${also}`);
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${error instanceof Error ? error.message : error}.${also}`);

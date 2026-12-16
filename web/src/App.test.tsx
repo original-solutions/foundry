@@ -561,6 +561,17 @@ describe("App", () => {
     expect(screen.getByText("shell", { selector: "header *" })).toBeDefined();
   });
 
+  it("puts the keyboard back on the Jump to anything button when Esc closes the palette it opened", async () => {
+    await open("/", live);
+    const jump = screen.getAllByRole("button", { name: "Jump to" }).find((b) => b.textContent?.includes("Jump to anything"))!;
+    jump.focus();
+    fireEvent.click(jump);
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(jump));
+  });
+
   it("moves the pick with the arrow keys and says when nothing matches", async () => {
     const router = await open("/", live);
     fireEvent.click(screen.getByRole("button", { name: "Jump to" }));
@@ -1532,9 +1543,9 @@ describe("App", () => {
     const router = await open("/terminals/t1", live);
     await ask();
 
-    const dialog = await screen.findByRole("dialog", { name: "New session in fix login" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(calls).toEqual([{ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus" } }]));
+    const dialog = await screen.findByRole("dialog", { name: "New session" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus", effort: "high" } }]));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(router.state.location.pathname).toBe("/terminals/t1");
 
@@ -1742,6 +1753,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^sonnet/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
 
+    expect(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }).title).toBe("More");
     fireEvent.keyDown(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }), { key: "Enter" });
     const menu = await screen.findByRole("menu");
     expect(within(menu).queryByRole("menuitem", { name: "Open" })).toBeNull();
@@ -1759,6 +1771,19 @@ describe("App", () => {
     act(() => events.deliver(JSON.stringify(gone)));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     expect(screen.queryByRole("tab", { name: /^sonnet/ })).toBeNull();
+  });
+
+  it("puts the keyboard on the board's first card when the last terminal of the open workspace goes and the board takes its place", async () => {
+    const router = await open("/terminals/t2", {
+      ...live,
+      records: [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t2", "w1", "running"), workspace(ME, "w2", "add search"), terminal(ME, "t5", "w2", "running"), session(ME, "s5", "w2", "t5", "idle", { model: "opus" })],
+    });
+    within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }).focus();
+    const events = sockets("/api/events").at(-1)!;
+    act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: terminal(ME, "t2", "w1", "exited", { deleted: true, version: 2 }) })));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    const first = (await screen.findAllByRole("article"))[0];
+    await waitFor(() => expect(document.activeElement).toBe(first));
   });
 
   it("ends a session that got a prompt and keeps its page open with its name and workspace, then Ended. once its state arrives", async () => {
@@ -2223,6 +2248,7 @@ describe("App", () => {
     const router = await open("/terminals/t1", live);
     fireEvent.click(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "Open beside" }));
     const picker = await screen.findByRole("dialog", { name: "Open beside fix login / sonnet" });
+    expect(within(picker).getByRole("combobox", { name: "Open beside fix login / sonnet" })).toBeDefined();
     expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual([
       expect.stringContaining("fix login / shell"),
       expect.stringContaining("New shell in fix login"),
@@ -2443,6 +2469,51 @@ describe("App", () => {
       expect(first.textContent).toMatch(/^#1285 find cards/);
       expect(first.textContent).toContain("demo · Building · PR #1300");
       expect(within(palette).getByText("Issues and pull requests")).toBeDefined();
+    });
+  });
+
+  describe("new session defaults and header", () => {
+    const stored = settings({ accounts: { providers: {}, defaults: { provider: "claude", model: "sonnet", effort: "high" } } });
+
+    it("opens New session from the tabs' + with the workspace's project, branch and machine in its header", async () => {
+      mockActions();
+      await open("/terminals/t1", { ...live, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }] }) });
+      fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
+
+      const dialog = await screen.findByRole("dialog", { name: "New session" });
+      expect(within(dialog).getByText("Workspace").parentElement!.textContent).toBe("Workspacedemo · fix-login · studio");
+    });
+
+    it("keeps New session open, named for its workspace, when the workspace drops out of the fleet", async () => {
+      mockActions();
+      await open("/terminals/t1", { ...live, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }] }) });
+      fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
+      await screen.findByRole("dialog", { name: "New session" });
+
+      const events = sockets("/api/events").at(-1)!;
+      act(() => events.deliver(JSON.stringify({ ...live, records: [sample(ME, 1)] })));
+
+      const dialog = await screen.findByRole("dialog", { name: "New session" });
+      expect(within(dialog).getByText("Workspace").parentElement!.textContent).toBe("Workspacefix login");
+    });
+
+    it("starts a fresh New task draft on the stored default model", async () => {
+      mockActions();
+      await open("/", { ...live, settings: stored });
+      fireEvent.click(screen.getByRole("button", { name: "New task" }));
+      const dialog = await screen.findByRole("dialog", { name: "New task" });
+      expect((within(dialog).getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
+    });
+
+    it("shows the stored default model and effort on New session's trigger for a workspace on the serving machine", async () => {
+      mockActions();
+      await open("/terminals/t1", { ...live, settings: stored });
+      fireEvent.keyDown(screen.getByRole("button", { name: "New in fix login" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session…" }));
+      const dialog = await screen.findByRole("dialog", { name: "New session" });
+      expect(within(dialog).getByText("Claude · sonnet · high")).toBeDefined();
     });
   });
 });

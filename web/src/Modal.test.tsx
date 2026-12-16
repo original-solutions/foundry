@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { DropdownMenu } from "radix-ui";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
-import { Modal } from "./Modal";
+import { Modal, useReturnFocus } from "./Modal";
 
 describe("Modal", () => {
   for (const wide of [false, true]) {
@@ -50,5 +51,39 @@ describe("Modal", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it("puts the keyboard on a menu's trigger when the menu opened a dialog and nothing outside held the keyboard before", async () => {
+    function Opener() {
+      const [open, setOpen] = useState(false);
+      const focus = useReturnFocus();
+      return (
+        <>
+          <DropdownMenu.Root modal={false}>
+            <DropdownMenu.Trigger>Card actions</DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content {...focus}>
+                <DropdownMenu.Item onSelect={() => setOpen(true)}>Changes</DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+          <Modal open={open} onOpenChange={setOpen} title="T" description="D">
+            <button type="button">Close changes</button>
+          </Modal>
+        </>
+      );
+    }
+    render(<Opener />);
+    (document.activeElement as HTMLElement | null)?.blur();
+    const trigger = screen.getByRole("button", { name: "Card actions" });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Changes" }));
+    const dialog = await screen.findByRole("dialog", { name: "T" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });
