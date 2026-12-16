@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout};
 
-use crate::home::home;
+use crate::home::{DEFAULT_PORT, home};
 use crate::lister::Lister;
 use crate::secrets::{self, IDENTITY_SECRET, KEYS_SECRET, Secrets, SecretsError};
 use crate::store::Store;
@@ -76,9 +76,6 @@ pub const REMOVAL_SENT: Duration = Duration::from_secs(2);
 
 /// The path a joining machine posts its code to.
 pub const JOIN_PATH: &str = "/api/join";
-
-/// The port a machine's daemon listens on when `FOUNDRY_PORT` is not set.
-pub const DEFAULT_PORT: u16 = 7433;
 
 /// Letters and digits a person cannot misread: no 0, O, 1 or I. 32 of them, so one random
 /// byte modulo 32 picks each without bias.

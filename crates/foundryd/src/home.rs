@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+pub const DEFAULT_PORT: u16 = 7433;
+
 pub fn home() -> Option<PathBuf> {
     home_from(std::env::var_os("FOUNDRY_HOME"), std::env::var_os("HOME"))
 }
@@ -10,6 +12,25 @@ fn home_from(foundry_home: Option<OsString>, home: Option<OsString>) -> Option<P
         Some(home) => Some(home.into()),
         None => home.map(|h| PathBuf::from(h).join(".local/share/foundry")),
     }
+}
+
+pub fn port() -> Result<u16, String> {
+    port_from(std::env::var_os("FOUNDRY_PORT"))
+}
+
+fn port_from(value: Option<OsString>) -> Result<u16, String> {
+    let Some(value) = value else {
+        return Ok(DEFAULT_PORT);
+    };
+    value
+        .to_str()
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| {
+            format!(
+                "FOUNDRY_PORT is not a port number: {}",
+                value.to_string_lossy()
+            )
+        })
 }
 
 #[cfg(test)]

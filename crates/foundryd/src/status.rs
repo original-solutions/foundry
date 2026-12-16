@@ -20,7 +20,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
 /// `foundryd status`.
 pub fn status() -> ExitCode {
-    let port = match crate::daemon::port() {
+    let port = match crate::home::port() {
         Ok(port) => port,
         Err(error) => {
             eprintln!("foundryd status: {error}");

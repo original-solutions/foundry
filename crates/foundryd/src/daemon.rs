@@ -28,6 +28,7 @@ use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::status::Freshness;
 use crate::gateway;
+use crate::home::port;
 use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
 use crate::machine;
@@ -97,27 +98,6 @@ pub(crate) enum DaemonError {
 fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
     let what = what.into();
     move |source| DaemonError::Io { what, source }
-}
-
-/// The port the daemon listens on: `FOUNDRY_PORT`, else [`join::DEFAULT_PORT`]. The error
-/// says what is wrong with the variable.
-pub fn port() -> Result<u16, String> {
-    port_from(std::env::var_os("FOUNDRY_PORT"))
-}
-
-fn port_from(value: Option<OsString>) -> Result<u16, String> {
-    let Some(value) = value else {
-        return Ok(join::DEFAULT_PORT);
-    };
-    value
-        .to_str()
-        .and_then(|text| text.parse().ok())
-        .ok_or_else(|| {
-            format!(
-                "FOUNDRY_PORT is not a port number: {}",
-                value.to_string_lossy()
-            )
-        })
 }
 
 /// `foundryd run`.
