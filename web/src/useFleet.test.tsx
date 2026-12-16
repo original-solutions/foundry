@@ -30,6 +30,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function SamplesProbe() {
@@ -482,6 +483,5 @@ describe("a silent events socket", () => {
     expect(renders).toHaveLength(rendered);
     expect(close).toHaveBeenCalledTimes(closes);
     expect(errors).not.toHaveBeenCalled();
-    errors.mockRestore();
   });
 });
