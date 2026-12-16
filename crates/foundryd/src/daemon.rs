@@ -645,7 +645,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 store.clone(),
                 me,
                 home.clone(),
-                refusals.clone(),
+                Arc::new(refusals.clone()),
             )),
         ),
         ("usage recording", Box::pin(usage::run(store.clone()))),

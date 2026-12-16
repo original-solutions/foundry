@@ -8758,8 +8758,7 @@ mod widened_archive {
         }
 
         fn refused(&self) -> Vec<WorkspaceId> {
-            self.refusals
-                .latest()
+            crate::machine::Refusals::latest(&self.refusals)
                 .into_iter()
                 .map(|r| r.workspace)
                 .collect()

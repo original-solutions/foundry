@@ -35,7 +35,6 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[(
         "join",
         "lessons",
         "lister",
-        "machine",
         "placement",
         "schedule",
         "sessions",
@@ -126,6 +125,11 @@ fn components_are_the_strongly_connected_groups_of_two_or_more() {
 }
 
 const CUT_EDGES: &[(&str, &str, &str)] = &[
+    (
+        "workspaces",
+        "machine",
+        "tidy hands its archive refusals to the machine sample through machine's Refusals port, so machine samples without naming the workspaces",
+    ),
     (
         "api",
         "attention",
