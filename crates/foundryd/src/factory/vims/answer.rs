@@ -663,3 +663,20 @@ mod workspace_id {
         }
     }
 }
+
+#[cfg(test)]
+mod op_state {
+    use super::*;
+
+    #[test]
+    fn refused_and_rejected_in_any_case_are_read_as_refused() {
+        for word in ["refused", "rejected", "REFUSED", "Rejected"] {
+            assert_eq!(OpState::read(word), OpState::Refused, "{word}");
+        }
+    }
+
+    #[test]
+    fn a_word_no_state_names_is_read_as_other() {
+        assert_eq!(OpState::read("paused"), OpState::Other("paused".to_owned()));
+    }
+}
