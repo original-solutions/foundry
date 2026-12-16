@@ -61,10 +61,33 @@ describe("MachineGateway", () => {
     expect(within(urlRow()).getByRole("button", { name: "Set" })).toBeTruthy();
   });
 
-  it("reads a machine that does not report its URL source as off", async () => {
-    await show({ held: held() });
-    expect(option("Off · default").getAttribute("aria-checked")).toBe("true");
-    expect(within(urlRow()).getByText("Not set")).toBeTruthy();
+  describe("a machine whose gateway is unknown", () => {
+    for (const [what, over] of [
+      ["does not report its URL source", { held: held() }],
+      ["reports no gateway", { held: { ...held(), gateway: null } }],
+      ["has sent no held record yet", { held: undefined }],
+    ] as const)
+      it(`checks neither option and locks the switch and the URL row when it ${what}`, async () => {
+        const calls = mockFetch(json(200, {}));
+        await show(over);
+        for (const name of ["Off · default", "On · shown below"]) {
+          expect(option(name).getAttribute("aria-checked")).toBe("false");
+          expect((option(name) as HTMLButtonElement).disabled).toBe(true);
+        }
+        expect(within(urlRow()).getByText("unknown")).toBeTruthy();
+        expect(within(urlRow()).queryByRole("button")).toBeNull();
+        expect(within(section()).getByText("foundry-w4 does not report its gateway yet, so it cannot be changed here.")).toBeTruthy();
+        fireEvent.click(option("On · shown below"));
+        fireEvent.click(option("Off · default"));
+        expect(screen.queryByLabelText("New gateway URL")).toBeNull();
+        await new Promise((done) => setTimeout(done, 0));
+        expect(calls).toEqual([]);
+      });
+
+    it("says nothing about an unknown gateway on a machine that reports one", async () => {
+      await show({ held: held("none") });
+      expect(within(section()).queryByText(/does not report its gateway/)).toBeNull();
+    });
   });
 
   it("with the URL set at install shows the switch on and disabled, with the install title", async () => {
@@ -190,5 +213,134 @@ describe("MachineGateway", () => {
     expect((option("On · shown below") as HTMLButtonElement).disabled).toBe(true);
     expect((option("Off · default") as HTMLButtonElement).disabled).toBe(true);
     expect(within(urlRow()).queryByRole("button")).toBeNull();
+  });
+
+  describe("what a clear or a store answers", () => {
+    const UNCONFIRMED = "Save could not be confirmed. Check foundry-w4's page once it reports again.";
+
+    async function storeOn(url = "https://gateway.example/v1") {
+      fireEvent.click(option("On · shown below"));
+      fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: url } });
+      fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+    }
+
+    it("a cleared URL says so in a status line", async () => {
+      mockFetch(json(200, {}));
+      await show({ held: held("stored") });
+      fireEvent.click(option("Off · default"));
+      const line = await screen.findByRole("status");
+      expect(line.textContent).toBe("Gateway URL cleared.");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("a refused clear shows the server's reason as an alert and keeps the switch on", async () => {
+      mockFetch(json(400, { error: "gateway-url is not a secret this machine keeps" }));
+      await show({ held: held("stored") });
+      fireEvent.click(option("Off · default"));
+      expect((await screen.findByRole("alert")).textContent).toBe("gateway-url is not a secret this machine keeps");
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("an unconfirmed clear says it could not be confirmed and keeps the switch on", async () => {
+      mockFetch(json(504, { error: "link dropped" }));
+      await show({ held: held("stored") });
+      fireEvent.click(option("Off · default"));
+      const line = await screen.findByRole("alert");
+      expect(line.textContent).toBe(UNCONFIRMED);
+      expect(line.className).toContain("text-(--set-warn)");
+      expect(screen.queryByText("Gateway URL cleared.")).toBeNull();
+      expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("a stored URL says so in a status line", async () => {
+      mockFetch(json(200, {}));
+      await show({ held: held("none") });
+      await storeOn();
+      expect((await screen.findByRole("status")).textContent).toBe("Gateway URL stored. Sessions started from now on use it.");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("an unconfirmed store says it could not be confirmed and leaves the switch off", async () => {
+      mockFetch(json(504, { error: "link dropped" }));
+      await show({ held: held("none") });
+      await storeOn();
+      const line = await screen.findByRole("alert");
+      expect(line.textContent).toBe(UNCONFIRMED);
+      expect(line.className).toContain("text-(--set-warn)");
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(option("Off · default").getAttribute("aria-checked")).toBe("true");
+    });
+  });
+
+  describe("the switch before the machine reports again", () => {
+    async function storeOn() {
+      fireEvent.click(option("On · shown below"));
+      fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "https://gateway.example/v1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+      await screen.findByRole("status");
+    }
+
+    it("shows a URL just stored as on, Set and Replace", async () => {
+      mockFetch(json(200, {}));
+      await show({ held: held("none") });
+      await storeOn();
+      expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+      expect(option("Off · default").getAttribute("aria-checked")).toBe("false");
+      expect(within(urlRow()).getByText("Set")).toBeTruthy();
+      expect(within(urlRow()).getByRole("button", { name: "Replace" })).toBeTruthy();
+      fireEvent.click(option("On · shown below"));
+      expect(screen.queryByLabelText("New gateway URL")).toBeNull();
+    });
+
+    it("Off right after a store clears the URL it stored", async () => {
+      const calls = mockFetch(json(200, {}));
+      await show({ held: held("none") });
+      await storeOn();
+      fireEvent.click(option("Off · default"));
+      await waitFor(() => expect(calls.at(-1)).toEqual({ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway-url" } }));
+      await waitFor(() => expect(option("Off · default").getAttribute("aria-checked")).toBe("true"));
+      expect(within(urlRow()).getByText("Not set")).toBeTruthy();
+    });
+
+    it("On right after a clear asks for a URL again", async () => {
+      mockFetch(json(200, {}));
+      await show({ held: held("stored") });
+      fireEvent.click(option("Off · default"));
+      await screen.findByRole("status");
+      expect(option("Off · default").getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(option("On · shown below"));
+      expect(screen.getByLabelText("New gateway URL")).toBeTruthy();
+    });
+
+    it("follows the machine once it reports a different URL source", async () => {
+      mockFetch(json(200, {}));
+      function Harness() {
+        const [url, setUrl] = useState<"none" | "stored">("none");
+        return (
+          <>
+            <button type="button" onClick={() => setUrl(url === "none" ? "stored" : "none")}>
+              report
+            </button>
+            <MachineGateway machine={w4} held={held(url)} capabilities={{ [OTHER]: { machine_settings: true, hosts: true } }} here={ME} />
+          </>
+        );
+      }
+      await renderApp(<Harness />);
+      await storeOn();
+      fireEvent.click(screen.getByRole("button", { name: "report" }));
+      expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "report" }));
+      expect(option("Off · default").getAttribute("aria-checked")).toBe("true");
+      expect(within(urlRow()).getByText("Not set")).toBeTruthy();
+    });
+  });
+
+  it("gives the switch and the URL row's button a disabled look", async () => {
+    await show({ held: held("none") });
+    for (const control of [option("Off · default"), option("On · shown below"), within(urlRow()).getByRole("button", { name: "Set" })]) {
+      expect(control.className).toContain("disabled:cursor-not-allowed");
+      expect(control.className).toContain("disabled:opacity-50");
+    }
   });
 });
