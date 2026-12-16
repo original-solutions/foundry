@@ -525,7 +525,7 @@ fn factory_export_into_a_file_exits_1_and_names_it() {
 #[test]
 fn secret_set_with_a_token_in_place_of_the_login_never_prints_it() {
     let home = tempfile::tempdir().unwrap();
-    let name = "github:ghp_secret_like_x_123";
+    let name = "github:ghp_secretlikex123456789abcdefghijklmnop";
 
     let out = secret_set(&home, name, "x\n");
 
@@ -534,11 +534,11 @@ fn secret_set_with_a_token_in_place_of_the_login_never_prints_it() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !stdout.contains("ghp_secret_like_x_123"),
+        !stdout.contains("ghp_secretlikex123456789abcdefghijklmnop"),
         "stdout: {stdout}"
     );
     assert!(
-        !stderr.contains("ghp_secret_like_x_123"),
+        !stderr.contains("ghp_secretlikex123456789abcdefghijklmnop"),
         "stderr: {stderr}"
     );
 }
