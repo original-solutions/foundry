@@ -17578,7 +17578,7 @@ mod review_session {
                             .rfind(|step| step.starts_with("ruling-requested "))
                             .unwrap();
                         assert!(requested.starts_with("ruling-requested 2 "), "{requested}");
-                        assert!(requested.ends_with("F2"), "{requested}");
+                        assert_eq!(requested.split(' ').nth(4), Some("F2"), "{requested}");
                         assert_eq!(arbiter_calls(&flow), 2);
                         assert!(
                             creates_of(&flow.rig)

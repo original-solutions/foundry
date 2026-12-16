@@ -22,6 +22,7 @@ use crate::factory::receipt;
 use crate::factory::worker::{
     CreateWorkspace, RulingRead, RulingStart, RulingState, Target, WorkerError,
 };
+use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -82,6 +83,7 @@ struct Ask {
     head: String,
     machine: String,
     ids: Vec<String>,
+    login: Option<String>,
     turn: Option<u64>,
 }
 
@@ -142,12 +144,14 @@ impl Log {
                     head,
                     machine,
                     ids,
+                    login,
                 } => {
                     log.asks.push(Ask {
                         k,
                         head,
                         machine,
                         ids,
+                        login,
                         turn: asked_turn(event),
                     });
                     log.read_after_ask = false;
@@ -590,6 +594,7 @@ impl Arbiter<'_, '_> {
                 head: pull.head_sha.clone(),
                 machine: target.to_string(),
                 ids: ids.to_vec(),
+                login: Some(self.login()).filter(|login| is_login(login)),
             },
             &self
                 .cause("ruling-requested")
@@ -816,7 +821,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn lost(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
-        let login = self.login();
+        let login = ask.login.clone().unwrap_or_else(|| self.login());
         let comments = self
             .ctx
             .tracker()?

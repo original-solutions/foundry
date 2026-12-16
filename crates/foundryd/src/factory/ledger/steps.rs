@@ -8,6 +8,7 @@ use foundry_proto::ids::SessionId;
 use uuid::Uuid;
 
 use crate::factory::text::is_commit_id;
+use crate::secrets::is_login;
 
 pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
     let plain = !text.is_empty()
@@ -243,6 +244,7 @@ pub enum Step {
         head: String,
         machine: String,
         ids: Vec<String>,
+        login: Option<String>,
     },
     RulingSaved {
         k: u32,
@@ -1006,8 +1008,12 @@ fn parse_gate(text: &str) -> Option<Step> {
         }),
         ("ruling-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
-            let [k, head, machine, ids] = part[..] else {
-                return None;
+            let (k, head, machine, ids, login) = match part[..] {
+                [k, head, machine, ids] => (k, head, machine, ids, None),
+                [k, head, machine, ids, login] if is_login(login) => {
+                    (k, head, machine, ids, Some(login.to_owned()))
+                }
+                _ => return None,
             };
             if !is_commit_id(head) || machine.is_empty() {
                 return None;
@@ -1017,6 +1023,7 @@ fn parse_gate(text: &str) -> Option<Step> {
                 head: head.to_owned(),
                 machine: machine.to_owned(),
                 ids: review_ids(ids)?,
+                login,
             })
         }
         ("ruling-saved", Some(rest)) => {
@@ -1356,7 +1363,14 @@ impl fmt::Display for Step {
                 head,
                 machine,
                 ids,
-            } => write!(f, "ruling-requested {k} {head} {machine} {}", ids.join(",")),
+                login,
+            } => {
+                write!(f, "ruling-requested {k} {head} {machine} {}", ids.join(","))?;
+                match login {
+                    Some(login) => write!(f, " {login}"),
+                    None => Ok(()),
+                }
+            }
             Step::RulingSaved {
                 k,
                 comment,
