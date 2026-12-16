@@ -1361,6 +1361,28 @@ mod tests {
         assert_eq!(clock.now(), Duration::from_secs(600));
     }
 
+    mod open_files {
+        use nix::sys::resource::{Resource, getrlimit};
+
+        use super::*;
+
+        #[test]
+        fn the_soft_limit_is_raised_to_10240_or_the_hard_limit_and_never_lowered() {
+            assert_eq!(open_files_target(256, u64::MAX), Some(10240));
+            assert_eq!(open_files_target(1024, 524288), Some(10240));
+            assert_eq!(open_files_target(256, 4096), Some(4096));
+            assert_eq!(open_files_target(10240, 10240), None);
+            assert_eq!(open_files_target(65536, u64::MAX), None);
+        }
+
+        #[test]
+        fn raising_the_open_files_leaves_a_soft_limit_of_at_least_the_target() {
+            raise_open_files();
+            let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+            assert!(soft >= hard.min(10240), "soft {soft}, hard {hard}");
+        }
+    }
+
     mod gateway_url_at_start {
         use super::*;
 
