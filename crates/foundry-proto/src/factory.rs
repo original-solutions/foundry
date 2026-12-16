@@ -3613,8 +3613,14 @@ pub(crate) mod tests {
         assert_eq!(old.machine, new.machine);
         assert_eq!(old.workspaces, new.workspaces);
         assert_eq!(old.sessions, new.sessions);
-        assert_eq!(read.held_up, status.held_up);
-        assert_eq!(read.finished, status.finished);
+        assert_eq!(read.held_up.len(), status.held_up.len());
+        for (old, new) in read.held_up.iter().zip(&status.held_up) {
+            assert_eq!(old.run, new.run);
+        }
+        assert_eq!(read.finished.len(), status.finished.len());
+        for (old, new) in read.finished.iter().zip(&status.finished) {
+            assert_eq!(old.run, new.run);
+        }
         let record = FactoryRecord {
             owner: MachineId::random(),
             version: 3,
@@ -3629,7 +3635,7 @@ pub(crate) mod tests {
 
         use serde::Deserialize;
 
-        use crate::factory::{FinishedRun, ForeignClaim, HeldUp, NotHolding, RunId, Waiting};
+        use crate::factory::RunId;
         use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
         #[derive(Debug, Deserialize)]
@@ -3660,6 +3666,77 @@ pub(crate) mod tests {
             pub minutes_used: u64,
             pub workspaces: Vec<WorkspaceId>,
             pub sessions: Vec<SessionId>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        pub enum NotHolding {
+            NoToken { login: String },
+            HeldBy { machine: MachineId, generation: u64 },
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Waiting {
+            pub issue: u64,
+            pub title: String,
+            pub reason: String,
+            #[serde(default)]
+            pub run: Option<RunId>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct HeldUp {
+            pub run: RunId,
+            pub kind: HeldUpKind,
+            pub reason: String,
+            #[serde(default)]
+            pub workspaces: Vec<WorkspaceId>,
+            #[serde(default)]
+            pub pr_url: Option<String>,
+            #[serde(default)]
+            pub sessions: Vec<SessionId>,
+            #[serde(default)]
+            pub retryable: bool,
+            #[serde(default)]
+            pub approved_at: Option<String>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum HeldUpKind {
+            Stuck,
+            NeedsInfo,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct FinishedRun {
+            pub run: RunId,
+            pub title: String,
+            pub outcome: RunOutcome,
+            pub pr_end: Option<PrEnd>,
+            pub pr_url: Option<String>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum RunOutcome {
+            PrOpen,
+            Stuck,
+            NeedsInfo,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum PrEnd {
+            Merged,
+            Closed,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct ForeignClaim {
+            pub issue: u64,
+            pub title: String,
+            pub state: String,
         }
     }
     mod run_activity {
@@ -3812,7 +3889,7 @@ pub(crate) mod tests {
             let json = serde_json::to_string(&status).unwrap();
             let read: before::FactoryStatus = serde_json::from_str(&json).expect(&json);
             let host = read.runs[0].host.as_ref().unwrap();
-            assert_eq!(host.kind, HostKind::Vims);
+            assert_eq!(host.kind, before::HostKind::Vims);
             assert_eq!(host.workspace, "foundry-129-build");
             assert!(host.unreachable);
             assert_eq!(
@@ -3830,8 +3907,14 @@ pub(crate) mod tests {
 
             use serde::Deserialize;
 
-            use crate::factory::{HostKind, RunId};
+            use crate::factory::RunId;
             use crate::ids::{MachineId, SessionId, WorkspaceId};
+
+            #[derive(Debug, Deserialize, PartialEq)]
+            pub enum HostKind {
+                #[serde(rename = "vims")]
+                Vims,
+            }
 
             #[derive(Debug, Deserialize)]
             pub struct FactoryStatus {
@@ -4481,8 +4564,8 @@ pub(crate) mod tests {
             #![allow(dead_code)]
             use serde::Deserialize;
 
-            use crate::factory::{FinishedRun, ForeignClaim, HeldUp, NotHolding, RunId, Waiting};
-            use crate::ids::ProjectId;
+            use crate::factory::RunId;
+            use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
             #[derive(Debug, Deserialize)]
             pub struct FactorySettings {
@@ -4505,6 +4588,77 @@ pub(crate) mod tests {
                 pub gate_infra: Vec<RunId>,
                 pub finished: Vec<FinishedRun>,
                 pub foreign: Vec<ForeignClaim>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            #[serde(tag = "kind", rename_all = "snake_case")]
+            pub enum NotHolding {
+                NoToken { login: String },
+                HeldBy { machine: MachineId, generation: u64 },
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct Waiting {
+                pub issue: u64,
+                pub title: String,
+                pub reason: String,
+                #[serde(default)]
+                pub run: Option<RunId>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct HeldUp {
+                pub run: RunId,
+                pub kind: HeldUpKind,
+                pub reason: String,
+                #[serde(default)]
+                pub workspaces: Vec<WorkspaceId>,
+                #[serde(default)]
+                pub pr_url: Option<String>,
+                #[serde(default)]
+                pub sessions: Vec<SessionId>,
+                #[serde(default)]
+                pub retryable: bool,
+                #[serde(default)]
+                pub approved_at: Option<String>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            #[serde(rename_all = "snake_case")]
+            pub enum HeldUpKind {
+                Stuck,
+                NeedsInfo,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct FinishedRun {
+                pub run: RunId,
+                pub title: String,
+                pub outcome: RunOutcome,
+                pub pr_end: Option<PrEnd>,
+                pub pr_url: Option<String>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            #[serde(rename_all = "kebab-case")]
+            pub enum RunOutcome {
+                PrOpen,
+                Stuck,
+                NeedsInfo,
+            }
+
+            #[derive(Debug, Deserialize)]
+            #[serde(rename_all = "kebab-case")]
+            pub enum PrEnd {
+                Merged,
+                Closed,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct ForeignClaim {
+                pub issue: u64,
+                pub title: String,
+                pub state: String,
             }
         }
     }
