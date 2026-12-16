@@ -1278,13 +1278,14 @@ fn one_pass<H: Host>(
             .flatten()
     });
     let vims: Option<Arc<dyn Vims>> = host_settings.and_then(|_| shared.host.vims());
+    let vims_login = watched.acting_on_host();
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
     // whether the sign-in works, then `templates show` for each template and `profile show`,
     // which with it give the conditions of P2c's "Claiming".
     let vims_view = host_settings.map(|host| {
         let HostOptions::Vims(options) = &host.options;
         let ask = Ask {
-            login: watched.acting_on_host(),
+            login: vims_login,
             repo: &watched.repo,
             options,
         };
@@ -1324,7 +1325,7 @@ fn one_pass<H: Host>(
                 me: shared.me,
                 repo: watched.repo.clone(),
                 project: watched.project,
-                login: watched.acting_on_host().to_owned(),
+                login: vims_login.to_owned(),
                 options: options.clone(),
                 hide: shared.host.hide(),
             },
@@ -5764,6 +5765,83 @@ mod tests {
         async fn a_fleet_project_whose_vims_switch_is_off_reads_vims_for_a_run_claimed_there_with_no_host_run()
          {
             assert!(vims_read(vec![claimed_at_vims()]).await);
+        }
+
+        mod each_run_as_its_own_hosts_login {
+            use super::*;
+
+            async fn asked_past_the_login(named: &str) -> bool {
+                let (_dir, store) = open_store();
+                let mut settings = settings_with(&[(1, LOGIN)]);
+                settings
+                    .project_factory
+                    .get_mut(&project(1))
+                    .unwrap()
+                    .logins = vec!["edited".into()];
+                let mut off = vims_host("vims-login");
+                off.on = false;
+                settings.project_host.insert(project(1), off);
+                store.lock().unwrap().apply_settings(settings).unwrap();
+                put(&store, host_run(Vec::new()));
+                put(&store, stepped());
+                let host = fake_host();
+                host.trackers
+                    .lock()
+                    .unwrap()
+                    .insert("edited".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+                let vims = Arc::new(FakeVims::new());
+                for _ in 0..200 {
+                    vims.on(
+                        "github",
+                        crate::factory::vims::fake::Reply::ok(
+                            crate::factory::vims::fake::real::github(&[("rawphp", named)]),
+                        ),
+                    );
+                }
+                *host.vims.lock().unwrap() = Some(vims.clone());
+                let clock = Arc::new(FakeClock::new());
+                let freshness = Arc::new(Freshness::new(clock.clone()));
+                let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+                let running = tokio::spawn(service.serve());
+                let watched = vims.clone();
+                let asked = tokio::task::spawn_blocking(move || {
+                    let templates = || {
+                        watched
+                            .calls()
+                            .iter()
+                            .any(|call| call.command() == "templates show")
+                    };
+                    let mut moved_after = 0;
+                    came(|| {
+                        if templates() {
+                            return true;
+                        }
+                        let Some(status) = status_of(&store, project(1)) else {
+                            return false;
+                        };
+                        if status.pass > moved_after {
+                            moved_after = status.pass;
+                            clock.advance(Duration::from_secs(3600));
+                        }
+                        status.pass >= 3
+                    });
+                    templates()
+                })
+                .await
+                .unwrap();
+                running.abort();
+                asked
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_finishing_vims_run_has_vims_asked_as_the_hosts_login_after_a_logins_edit() {
+                assert!(asked_past_the_login("vims-login").await);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_finishing_vims_run_has_vims_asked_as_no_fleet_login() {
+                assert!(!asked_past_the_login("edited").await);
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
