@@ -16410,7 +16410,12 @@ mod review_session {
                             .into_iter()
                             .find(|step| step.starts_with("ruling-requested "))
                             .expect("a ruling-requested step");
-                        assert!(requested.ends_with(&format!(" {ASKED}")), "{requested}");
+                        assert_eq!(requested.split(' ').count(), 5, "{requested}");
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-login 1 {ASKED}")
+                        ));
                         flow.rig.settings.project.arbiter = after.into();
                         flow
                     }
@@ -16505,12 +16510,14 @@ mod review_session {
                                 .into_iter()
                                 .find(|step| step.starts_with("ruling-requested "))
                                 .expect("a ruling-requested step");
-                            assert_eq!(requested.split(' ').count(), 5, "{requested:?}");
-                            let Step::RulingRequested { login, .. } = Step::parse(&requested)
-                            else {
-                                panic!("{requested:?} did not read as a ruling-requested step");
-                            };
-                            assert_eq!(login, None, "{requested:?}");
+                            assert!(
+                                matches!(Step::parse(&requested), Step::RulingRequested { .. }),
+                                "{requested:?}"
+                            );
+                            assert!(
+                                !has_step(&flow.rig, &flow.run, "ruling-login "),
+                                "{login:?}"
+                            );
                         }
                     }
 
@@ -16526,7 +16533,6 @@ mod review_session {
                                     head: HEAD.into(),
                                     machine: Target::Machine(machine()).to_string(),
                                     ids: vec!["F1".into()],
-                                    login: None,
                                 },
                                 &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 2"),
                             )
@@ -18676,7 +18682,6 @@ mod review_session {
                                     head: HEAD.into(),
                                     machine: Target::Machine(machine()).to_string(),
                                     ids: vec!["F9".into()],
-                                    login: None,
                                 },
                                 &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 1"),
                             )
