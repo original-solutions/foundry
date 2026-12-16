@@ -1,0 +1,32 @@
+# 112. Foundry never holds a model credential
+
+Status: accepted, 2026-12-16
+
+## Context
+
+A person with more than one Claude subscription, or with a subscription on some machines and not on others, wants Foundry to run sessions on those accounts (`docs/specs/ai-accounts.md`). The easy builds all break a vendor's terms: Foundry could store each account's token and hand it to the session that needs it, or move a start to a second account when the first hits its limit.
+
+The spec re-fetched the terms on 2026-12-13 (its "Terms this rests on"):
+
+- Anthropic, Claude Code legal and compliance: "developers may not collect, store, or intermediate Claude.ai credentials or session tokens — sign-in to a Claude account must complete through Anthropic's own flow." The same page does not prevent "an end user from signing in to the unmodified Claude Code binary with their own Claude subscription, including where a platform hosts Claude Code".
+- Anthropic, authentication: "To stay signed in to multiple accounts at once, such as work and personal accounts, give each account its own configuration directory."
+- Anthropic, Usage Policy: prohibits "create multiple accounts, to avoid detection, circumvent product guardrails", and reselling or proxying access "including services that route requests through consumer subscriptions".
+- OpenAI, Google and xAI each prohibit getting around their rate limits. OpenAI's Codex CI guide says of `auth.json`: "Do not share the same file across concurrent jobs or multiple machines."
+
+The spec's conclusion: "So an account is signed in on each machine through the vendor's flow, Foundry holds no token, and no rule picks a second account because the first hit its limit."
+
+## Decision
+
+- Claude Code holds the credential (A2). Each sign-in is its own Claude Code configuration directory, `$FOUNDRY_HOME/accounts/<local id>`, made by the unmodified `claude auth login` in an ordinary terminal with `CLAUDE_CONFIG_DIR` set to it. The person finishes the sign-in in Anthropic's flow, in their browser. Foundry starts the sign-in and reads the status. It never reads, copies or sends a token.
+- What Foundry reads from `claude auth status --json` is an allowlist: `loggedIn`, `email`, `orgId`, `subscriptionType` and `planTier`. The raw JSON is never stored or logged, and no field of an `AccountRecord` holds a secret.
+- A start uses one account, picked by one rule (A6): the account the person picked, if any. Otherwise the first identity in the preference order that is not Disabled and has a sign-in on the target machine. That sign-in must be Ready, or the start is refused with the reason. A sign-in that is Signed out, At limit or Failed is never skipped, so no start moves to a second account because the first cannot be used. The factory follows the same rule with no pick, and a refusal pauses its run.
+- At limit (A10) is set when a session on that sign-in sends `StopFailure` with `"error": "rate_limit"`, and cleared by the next completed model turn on that sign-in. "Try again" lets one start go ahead on the same account and leaves At limit in place until that turn completes. An `auth status` check never clears it. Nothing supplies a reset time, so there is no timed clear.
+- A gateway stays a per-machine mode outside the account list (A12). Its settings page says the gateway is for upstreams the person is permitted to call, and that Anthropic's Usage Policy prohibits services that route requests through consumer subscriptions.
+
+## Code
+
+- `crates/foundryd/src/accounts.rs`: `SignIns`, `CONFIG_DIR_VAR`, `sweep`
+- `crates/foundry-proto/src/factory.rs`: `read_auth_status`, `RawAuthStatus`, `AuthStatus`, `SignIn`, `AccountRecord`, `AtLimit`
+- `crates/foundryd/src/sessions/claude.rs`: `rule`, `chosen`, `judged`, `barred`, `Refusal`, `Refusal::AtLimit`, `TurnEnd`, `after_turn`, `status_after`
+- `crates/foundryd/src/sessions/hooks.rs`: `RATE_LIMIT`, `limit_by`
+- `web/src/MachineGateway.tsx`: `WARNING`

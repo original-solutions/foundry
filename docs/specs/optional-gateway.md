@@ -39,7 +39,7 @@ Out:
 
 | # | Question | Decision |
 |---|---|---|
-| G1 | Which mode a machine is in | Gateway when `FOUNDRY_GATEWAY_URL` is set and not empty. Otherwise its own login. There is no other switch |
+| G1 | Which mode a machine is in | Gateway when `FOUNDRY_GATEWAY_URL` is set and not empty. Otherwise its own login. There is no other switch. The URL may also come from the machine's `gateway-url` value, stored from its settings page; `FOUNDRY_GATEWAY_URL` wins when both are set, and G2 and G3 read "the URL" as either source ([ai-accounts.md](ai-accounts.md), A12) |
 | G2 | A URL with no `gateway` key, or a store that cannot read it | Refused, with today's sentence. A half-set gateway is a mistake. Falling back to the login would put the work on a different account without saying so |
 | G3 | A `gateway` key with no URL | Its own login. The key is not used, and the daemon logs once at start that it is set but unused |
 | G4 | What a start without a gateway adds to the child's environment | Nothing for models. The child inherits the daemon's environment, as it does today, so anything set in the service's environment reaches Claude Code. Factory variables (`GH_TOKEN` and the rest) are added as today. Two Anthropic credentials the child inherits are hidden as the gateway key is: a non-empty `ANTHROPIC_API_KEY` on every start, and a non-empty `ANTHROPIC_AUTH_TOKEN` on a start with no gateway (see "What a session was given"). No other inherited variable is held, so a `CLAUDE_CODE_OAUTH_TOKEN` set in the service's environment is not hidden |
@@ -66,7 +66,7 @@ At daemon start (`daemon.rs:250`) the same function decides what is logged. No U
 
 ### The login check
 
-Before writing any session file, a start with no gateway runs `config.claude` followed by `auth status --json`. The child gets the environment the session would get, with the factory variables left out, and stdin from `/dev/null`. Its stdout and stderr are captured, never inherited, so nothing it prints reaches the daemon's own output. It is killed if it has not exited within 10 seconds.
+Before writing any session file, a start with no gateway runs `config.claude` followed by `auth status --json`. It runs per account directory: under the sign-in directory the start chose, with `CLAUDE_CONFIG_DIR` set to it (nothing is set for a default-login account), and the 5-minute check runs once for each directory the machine holds ([ai-accounts.md](ai-accounts.md), A6 and "The account record"). The child gets the environment the session would get, with the factory variables left out, and stdin from `/dev/null`. Its stdout and stderr are captured, never inherited, so nothing it prints reaches the daemon's own output. It is killed if it has not exited within 10 seconds.
 
 The answer is read in this order, and the first match decides:
 

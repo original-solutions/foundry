@@ -187,7 +187,7 @@ The events socket sends a machine's `held` again when its held record changes, a
 
 ### Routes
 
-`POST /api/machines/{id}/secrets` with `{ "name": ..., "value": ... }`. The name is `gateway`, `gateway-management` or `github:<login>`, with the CLI's name rules. The body is read as raw bytes, at most 4 KiB, capped before the carry layer buffers it and again at the owner. Unknown fields are refused. The value must be one line, not blank, with no control characters. The handler stores the value through the secret store directly, not through `set_from`, which reads a line from stdin. Success is `204` with no body.
+`POST /api/machines/{id}/secrets` with `{ "name": ..., "value": ... }`. The name is `gateway`, `gateway-management`, `gateway-url` or `github:<login>`, with the CLI's name rules. `gateway-url` is the machine's own gateway URL, not a secret ([ai-accounts.md](ai-accounts.md), "The gateway"); `POST /api/machines/{id}/secrets/clear` with `{ "name": "gateway-url" }` clears it, and is `409` while `FOUNDRY_GATEWAY_URL` in the service's environment sets the URL. The body is read as raw bytes, at most 4 KiB, capped before the carry layer buffers it and again at the owner. Unknown fields are refused. The value must be one line, not blank, with no control characters. The handler stores the value through the secret store directly, not through `set_from`, which reads a line from stdin. Success is `204` with no body.
 
 `POST /api/machines/{id}/github/default` with `{ "login": ... }`. A login that fails `is_login` is `400`. A login the machine holds no token for is `409`. It does what `foundryd github default` does. The CLI may still name a default with no token.
 

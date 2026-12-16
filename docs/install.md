@@ -29,7 +29,7 @@ The two binaries are then in `target/release/`.
 
 ## Before you install
 
-A gateway is optional. No gateway: run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Sessions then run Claude Code on that login, and the gateway steps below are skipped.
+A gateway is optional. No gateway: sign in from Settings › AI accounts, or run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Sessions then run Claude Code on the account their start chose, and the gateway steps below are skipped. A login made with `claude auth login` is listed in Settings › AI accounts as that machine's default login.
 
 With no gateway, the daemon checks that login when it starts and every 5 minutes, and before each session starts. While Claude Code is logged out the machine lists a **Claude Code logged out** item, and no session starts on it until you log in.
 
