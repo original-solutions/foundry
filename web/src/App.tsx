@@ -139,8 +139,6 @@ function Layout() {
       <Faces.Provider value={projectFaces}>
         <SplitEnded.Provider value={setTaskWarning}>
           <TerminalActions
-            machines={machines}
-            stale={stale}
             current={terminalId}
             onOpen={show}
             onBeside={openBeside}

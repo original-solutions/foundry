@@ -38,25 +38,79 @@ async function show(records: AnyRecord[], current?: string) {
   const machines = fleet(records, settings(), {}, [ME]);
   const ids = records.flatMap((r) => (r.kind === "terminal" ? [r.body.id] : []));
   await renderApp(
-    <TerminalActions machines={machines} stale={false} current={current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
-      <nav>
-        {ids.map((id) => {
-          const found = locate(machines, id)!;
-          return (
-            <TerminalMenu key={id} id={id}>
-              <a href={`/terminals/${id}`}>{`${found.workspace.name} / ${found.name}`}</a>
-            </TerminalMenu>
-          );
-        })}
-      </nav>
-      {current && <TerminalMenuButton id={current} />}
-    </TerminalActions>,
+    withFleet(
+      <TerminalActions current={current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+        <nav>
+          {ids.map((id) => {
+            const found = locate(machines, id)!;
+            return (
+              <TerminalMenu key={id} id={id}>
+                <a href={`/terminals/${id}`}>{`${found.workspace.name} / ${found.name}`}</a>
+              </TerminalMenu>
+            );
+          })}
+        </nav>
+        {current && <TerminalMenuButton id={current} />}
+      </TerminalActions>,
+      { machines },
+    ),
     current ? `/terminals/${current}` : "/",
   );
 }
 
 const row = (name: string) => screen.getByRole("link", { name });
 const more = () => screen.getByRole("button", { name: "More" });
+
+describe("the fleet it reads", () => {
+  const doneHere: AnyRecord[] = [...live, workspace(ME, "w2", "done here"), terminal(ME, "t3", "w2", "exited", { exit_code: 0 })];
+
+  it("lists a terminal's actions from the machines of the fleet view, with no machines passed to it", async () => {
+    daemon();
+    const machines = fleet(ended, settings(), {}, [ME]);
+    await renderApp(
+      withFleet(
+        <TerminalActions current={undefined} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalMenu id="t3">
+            <a href="/terminals/t3">fix login / shell 2</a>
+          </TerminalMenu>
+        </TerminalActions>,
+        { machines },
+      ),
+      "/",
+    );
+
+    fireEvent.contextMenu(row("fix login / shell 2"));
+    const items = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+    expect(items).toEqual(["Open", "Changes in fix login", "New session in fix login", "New shell in fix login", "Clear", "Clear 2 ended in fix login", "Archive fix login…"]);
+  });
+
+  async function archiveLabel(stale: boolean) {
+    daemon();
+    const machines = fleet(doneHere, settings(), {}, [ME]);
+    await renderApp(
+      withFleet(
+        <TerminalActions current={undefined} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <WorkspaceMenu workspace={machines[0].workspaces.find((w) => w.id === "w2")!}>
+            <article aria-label="done here" />
+          </WorkspaceMenu>
+        </TerminalActions>,
+        { machines, stale },
+      ),
+      "/",
+    );
+    fireEvent.contextMenu(screen.getByRole("article", { name: "done here" }));
+    const items = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+    return items.filter((item) => item?.startsWith("Archive"));
+  }
+
+  it("archives a workspace with nothing to lose at once while the fleet view is live", async () => {
+    expect(await archiveLabel(false)).toEqual(["Archive done here"]);
+  });
+
+  it("asks before archiving any workspace while the fleet view is stale", async () => {
+    expect(await archiveLabel(true)).toEqual(["Archive done here…"]);
+  });
+});
 
 describe("a menu of a long workspace name", () => {
   it("fits the window: each item cuts its label to one line with the whole label as its tooltip, and the menu scrolls past the room it has", async () => {
@@ -237,12 +291,12 @@ describe("TerminalMenu", () => {
         rerender = () => setTick((n) => n + 1);
       }, []);
       return (
-        <TerminalActions machines={machines} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => finds.push(tick)} onNewSession={() => {}}>
+        <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => finds.push(tick)} onNewSession={() => {}}>
           <Spy />
         </TerminalActions>
       );
     }
-    await renderApp(<Parent />, "/");
+    await renderApp(withFleet(<Parent />, { machines }), "/");
     await waitFor(() => expect(seen.at(-1)?.here).toBe(ME));
     const settled = seen.at(-1);
     act(() => rerender());
@@ -284,19 +338,22 @@ function Fleet({ initial, children }: { initial: AnyRecord[]; children: (machine
 async function showCard(records: AnyRecord[], rows = ["t1"]) {
   await renderApp(
     <Fleet initial={records}>
-      {(machines) => (
-        <TerminalActions machines={machines} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
-          <WorkspaceMenu workspace={machines[0].workspaces[0]}>
-            <article aria-label="fix login">
-              {rows.map((id, i) => (
-                <TerminalMenu key={`${id}-${i}`} id={id}>
-                  <a href={`/terminals/${id}`}>{`row ${id}`}</a>
-                </TerminalMenu>
-              ))}
-            </article>
-          </WorkspaceMenu>
-        </TerminalActions>
-      )}
+      {(machines) =>
+        withFleet(
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+            <WorkspaceMenu workspace={machines[0].workspaces[0]}>
+              <article aria-label="fix login">
+                {rows.map((id, i) => (
+                  <TerminalMenu key={`${id}-${i}`} id={id}>
+                    <a href={`/terminals/${id}`}>{`row ${id}`}</a>
+                  </TerminalMenu>
+                ))}
+              </article>
+            </WorkspaceMenu>
+          </TerminalActions>,
+          { machines },
+        )
+      }
     </Fleet>,
     "/",
   );
@@ -314,7 +371,7 @@ describe("the End dialog of a session with a conversation", () => {
     const state = { ...emptyState, synced: true, records };
     await renderApp(
       withFleet(
-        <TerminalActions machines={machines} stale={false} current="t1" onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+        <TerminalActions current="t1" onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
           <TerminalMenuButton id="t1" />
         </TerminalActions>,
         { state, sent: state, machines },
