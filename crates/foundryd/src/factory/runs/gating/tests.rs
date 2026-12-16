@@ -5491,7 +5491,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         place(&mut rig, &run, 1, 1);
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 101)]);
         rig.worker.on_tail(Ok(FAIL_TAIL.into()));
-        rig.worker.on_archive(Err(WorkerError::Failed(format!(
+        rig.worker.on_archive(Err(WorkerError::Gone(format!(
             "workspace {} is not a live workspace of this machine",
             gate_ws(1).0
         ))));
@@ -5951,7 +5951,7 @@ mod review4_an_archive_is_only_what_a_call_answered {
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
         rig.worker.on_tail(Ok(PASS_TAIL.into()));
         rig.worker.on_archive(Ok(()));
-        rig.worker.on_archive(Err(WorkerError::Failed(format!(
+        rig.worker.on_archive(Err(WorkerError::Gone(format!(
             "workspace {} is not a live workspace of this machine",
             workspace().0
         ))));
@@ -14491,7 +14491,7 @@ mod review_session {
             back(&mut flow);
             flow.rig
                 .worker
-                .on_end_sessions(Err(WorkerError::Failed(format!(
+                .on_end_sessions(Err(WorkerError::Gone(format!(
                     "workspace {} is not a live workspace of this machine",
                     gate_ws(1).0
                 ))));
@@ -20159,7 +20159,7 @@ mod gating_recovery_gaps {
 
     #[test]
     fn a_review_lane_end_answered_not_live_every_pass_waits_and_counts_no_refusal() {
-        a_review_lane_end_answered_every_pass(WorkerError::Failed(
+        a_review_lane_end_answered_every_pass(WorkerError::Gone(
             "workspace 00000000-0000-0000-0000-000000000b01 is not a live workspace of this machine"
                 .into(),
         ));

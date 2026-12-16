@@ -329,6 +329,8 @@ async fn room(
     room_reply(&*view.coordinator, view.peers.me(), &body).await
 }
 
+pub(crate) const NOT_ROUTED: &str = "has not reached this machine yet";
+
 /// A run's call to the worker route `path`, with `body` as JSON when it has one, answered by the
 /// machine that owns what the path names: the machine a create names, or the owner of the
 /// workspace's, the session's or the terminal's record. It is carried there over
@@ -364,8 +366,8 @@ pub async fn call(api: &Api, path: &str, body: &[u8]) -> Result<Answer, CallErro
             api.peers.call(owner, path, content_type, &body).await
         }
         Owner::Unknown => Err(CallError::Refused(format!(
-            "the record of what {path} names has not reached this machine yet, so its owner \
-             is not known; nothing was sent"
+            "the record of what {path} names {NOT_ROUTED}, so its owner is not known; nothing \
+             was sent"
         ))),
     }
 }

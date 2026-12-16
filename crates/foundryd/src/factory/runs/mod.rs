@@ -1842,10 +1842,6 @@ pub fn workspace_id(text: &str) -> Result<WorkspaceId, RunError> {
         .map_err(|_| RunError::Invalid(format!("the ledger's workspace id {text:?} is not an id")))
 }
 
-pub(super) fn not_live(said: &str) -> bool {
-    said.contains("is not a live workspace of this machine")
-}
-
 /// What the run tests share: GitHub in memory, the worker's fake, a ledger in a store of its
 /// own and a context built from them.
 #[cfg(test)]
@@ -2497,7 +2493,7 @@ pub(crate) mod testing {
 
     pub fn refuse_the_end(rig: &Rig) {
         rig.worker
-            .on_end_sessions(Err(WorkerError::Unreachable(NOT_ROUTED.into())));
+            .on_end_sessions(Err(WorkerError::NotRouted(NOT_ROUTED.into())));
     }
 
     pub fn refusals(rig: &Rig, run: &RunId) -> Vec<u64> {

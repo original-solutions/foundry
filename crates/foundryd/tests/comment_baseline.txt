@@ -40,7 +40,7 @@ crates/foundryd/src/daemon.rs 60
 crates/foundryd/src/dashboard.rs 8
 crates/foundryd/src/factory/config.rs 33
 crates/foundryd/src/factory/cutoff.rs 55
-crates/foundryd/src/factory/fleet.rs 44
+crates/foundryd/src/factory/fleet.rs 42
 crates/foundryd/src/factory/gate.rs 128
 crates/foundryd/src/factory/github/app.rs 144
 crates/foundryd/src/factory/github/fake.rs 28
@@ -72,7 +72,7 @@ crates/foundryd/src/factory/runs/mod.rs 508
 crates/foundryd/src/factory/runs/progress.rs 437
 crates/foundryd/src/factory/runs/resume.rs 532
 crates/foundryd/src/factory/runs/start.rs 243
-crates/foundryd/src/factory/runs/stop.rs 321
+crates/foundryd/src/factory/runs/stop.rs 320
 crates/foundryd/src/factory/status.rs 79
 crates/foundryd/src/factory/text.rs 78
 crates/foundryd/src/factory/vims/answer.rs 85

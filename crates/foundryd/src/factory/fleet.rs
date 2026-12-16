@@ -9,8 +9,8 @@
 //! owns, else carried to the owner the workspace's record names.
 //!
 //! The trait is blocking, as the passes run on blocking threads: each call waits on the
-//! runtime the worker was made on. A call that could not reach its machine, or whose owner is
-//! not known here yet, is [`WorkerError::Unreachable`], which a run asks again next pass; a
+//! runtime the worker was made on. A call that could not reach its machine is
+//! [`WorkerError::Unreachable`], which a run asks again next pass; a
 //! machine that answered with a refusal is [`WorkerError::Failed`], with the reason the answer
 //! gives. A turn not written yet while its session runs (`404`) is unreachable for now; one
 //! that will never be written (`410`) is [`WorkerError::NotWritten`], which is what the resume
@@ -26,12 +26,13 @@ use super::worker::{
     CreateWorkspace, FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart,
     Target, Worker, WorkerError, fleet_machine,
 };
-use crate::api::factory::{NotSent, NotSentReason};
+use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
 use crate::api::{self, Api};
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::sync::call::{Answer, CallError};
+use crate::workspaces::WorkspaceError;
 
 /// The worker that calls the fleet.
 #[derive(Clone)]
@@ -171,14 +172,36 @@ fn turn_read(answer: &Answer) -> Result<TurnText, WorkerError> {
     })
 }
 
-/// An answer with no body to read: done when 2xx, else failed with the owner's words, which a
-/// run reads (an archive's "is not a live workspace of this machine" counts as archived).
-fn done(answer: &Answer) -> Result<(), WorkerError> {
+fn done(answer: &Answer, workspace: WorkspaceId) -> Result<(), WorkerError> {
     if success(answer) {
-        Ok(())
-    } else {
-        Err(WorkerError::Failed(reason(answer)))
+        return Ok(());
     }
+    let said = reason(answer);
+    if answer.status == 404 && said == WorkspaceError::Unknown(workspace).to_string() {
+        Err(WorkerError::Gone(said))
+    } else {
+        Err(WorkerError::Failed(said))
+    }
+}
+
+fn end_not_answered(error: &CallError) -> WorkerError {
+    match error {
+        CallError::Refused(said) if said.contains(NOT_ROUTED) => {
+            WorkerError::NotRouted(redact(&error.to_string()))
+        }
+        _ => not_answered(error),
+    }
+}
+
+fn not_known(workspace: WorkspaceId) -> WorkerError {
+    WorkerError::NotRouted(format!("the record of workspace {workspace} {NOT_ROUTED}"))
+}
+
+fn archived_here(archived: Result<(), WorkspaceError>) -> Result<(), WorkerError> {
+    archived.map_err(|e| match e {
+        WorkspaceError::Unknown(_) => WorkerError::Gone(redact(&e.to_string())),
+        _ => WorkerError::Failed(redact(&e.to_string())),
+    })
 }
 
 fn message_json(message: &Message) -> Value {
@@ -502,8 +525,10 @@ impl Worker for FleetWorker {
     }
 
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
-        let answer = self.answered(end_request(workspace))?;
-        done(&answer)
+        let answer = self
+            .call(end_request(workspace))
+            .map_err(|error| end_not_answered(&error))?;
+        done(&answer, workspace)
     }
 
     fn archive(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
@@ -523,14 +548,8 @@ impl Worker for FleetWorker {
                 WorkerError::Failed(redact(&format!("the store could not be read: {e}")))
             })?;
             match archive_at(owner, api.peers.me()) {
-                ArchiveAt::NotKnown => Err(WorkerError::Unreachable(format!(
-                    "the record of workspace {workspace} has not reached this machine yet"
-                ))),
-                ArchiveAt::Here => api
-                    .workspaces
-                    .archive(workspace, true)
-                    .await
-                    .map_err(|e| WorkerError::Failed(redact(&e.to_string()))),
+                ArchiveAt::NotKnown => Err(not_known(workspace)),
+                ArchiveAt::Here => archived_here(api.workspaces.archive(workspace, true).await),
                 ArchiveAt::Owner(owner) => {
                     let request = archive_request(workspace);
                     let body = request.body.map(|b| b.to_string()).unwrap_or_default();
@@ -544,7 +563,7 @@ impl Worker for FleetWorker {
                         )
                         .await
                         .map_err(|error| not_answered(&error))?;
-                    done(&answer)
+                    done(&answer, workspace)
                 }
             }
         })

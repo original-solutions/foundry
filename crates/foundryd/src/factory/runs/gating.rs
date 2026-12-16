@@ -587,7 +587,8 @@ fn end_sessions_where(
         }
         match ctx.end_sessions(workspace_id(created)?) {
             Ok(()) => {}
-            Err(RunError::Worker(WorkerError::Unreachable(_))) if exit => {}
+            Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)))
+                if exit => {}
             Err(RunError::Worker(_)) if !live(state) => {}
             Err(error) => return Err(error),
         }
@@ -660,7 +661,9 @@ fn end_surfacing_refusal_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunEr
         return Ok(());
     };
     match end_call(ctx, workspace_id(created)?) {
-        Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(()),
+        Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+            Ok(())
+        }
         Err(error) => Err(error),
     }
 }
@@ -1929,14 +1932,14 @@ const LEFT_CREATE_REFUSED: &str = "its create was refused";
 /// A forced archive of `id`, where P1's answer that it is not a live workspace counts as done.
 fn archive_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     match ctx.archive(id) {
-        Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => Ok(()),
+        Err(RunError::Worker(WorkerError::Gone(_))) => Ok(()),
         done => done,
     }
 }
 
 fn end_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     match ctx.end_sessions(id) {
-        Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => Ok(()),
+        Err(RunError::Worker(WorkerError::Gone(_))) => Ok(()),
         done => done,
     }
 }
@@ -2340,7 +2343,7 @@ impl Gate<'_, '_> {
             }
             match self.ctx.end_sessions(workspace) {
                 Ok(()) => {}
-                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
+                Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
                     if exit
                         || self.waited(
                             log.session_waiting,

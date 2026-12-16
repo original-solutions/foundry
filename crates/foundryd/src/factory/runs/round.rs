@@ -95,8 +95,10 @@ pub(super) fn archive_old(
     }
     if let Some(old) = old {
         match ctx.archive(old) {
-            Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
-            Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
+            Ok(())
+            | Err(RunError::Worker(
+                WorkerError::Unreachable(_) | WorkerError::NotRouted(_) | WorkerError::Gone(_),
+            )) => {}
             Err(error) => return Err(error),
         }
     }
@@ -767,7 +769,7 @@ mod tests {
                 for records in [Records::Both, Records::Asked, Records::Nothing] {
                     let rig = Rig::new();
                     let run = run_id(1);
-                    rig.worker.on_archive(Err(WorkerError::Failed(format!(
+                    rig.worker.on_archive(Err(WorkerError::Gone(format!(
                         "workspace {old} is not a live workspace of this machine"
                     ))));
                     archive_old(&rig.ctx(), &run, kind, Some(old), 1, records).unwrap();

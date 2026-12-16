@@ -61,13 +61,21 @@ pub enum WorkerError {
     /// [`Worker::turn`] answers it.
     #[error("the turn will not be written: {0}")]
     NotWritten(String),
+    #[error("the call failed: {0}")]
+    Gone(String),
+    #[error("the machine is unreachable: {0}")]
+    NotRouted(String),
 }
 
 impl WorkerError {
     /// The reason alone, whatever kind of failure it is.
     pub fn into_reason(self) -> String {
         match self {
-            Self::Unreachable(why) | Self::Failed(why) | Self::NotWritten(why) => why,
+            Self::Unreachable(why)
+            | Self::Failed(why)
+            | Self::NotWritten(why)
+            | Self::Gone(why)
+            | Self::NotRouted(why) => why,
         }
     }
 }

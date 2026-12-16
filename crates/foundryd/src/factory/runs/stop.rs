@@ -992,22 +992,11 @@ fn end_unlisted(
 fn ask_end_sessions(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<EndAsked, RunError> {
     match ctx.end_sessions(id) {
         Ok(()) => Ok(EndAsked::Done),
-        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(EndAsked::Done),
-        Err(RunError::Worker(WorkerError::Unreachable(said))) if not_routed(&said) => {
-            Ok(EndAsked::Unrouted)
-        }
+        Err(RunError::Worker(WorkerError::Gone(_))) => Ok(EndAsked::Done),
+        Err(RunError::Worker(WorkerError::NotRouted(_))) => Ok(EndAsked::Unrouted),
         Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(EndAsked::Waiting),
         Err(error) => Err(error),
     }
-}
-
-fn not_routed(said: &str) -> bool {
-    said.contains("has not reached this machine yet")
-}
-
-/// Whether the worker's answer to an archive is P1's "is not a live workspace of this machine".
-fn not_live(said: &str) -> bool {
-    said.contains("is not a live workspace of this machine")
 }
 
 /// One workspace archived by force. With `log` (a run not finished) the intent is recorded
@@ -1043,9 +1032,10 @@ fn archive_one(
         ctx.write_step(run, &archiving, &Cause::new(step, "reconcile-archiving"))?;
     }
     match ctx.archive(live.id) {
-        Ok(()) => {}
-        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {}
-        Err(RunError::Worker(WorkerError::Unreachable(_))) => return Ok(Archived::Waiting),
+        Ok(()) | Err(RunError::Worker(WorkerError::Gone(_))) => {}
+        Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+            return Ok(Archived::Waiting);
+        }
         Err(error) => return Err(error),
     }
     if let Some((_, step)) = log {
@@ -2989,7 +2979,7 @@ mod tests {
                 with_feedback_workspace(&mut rig, None);
                 rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker
-                    .on_archive(Err(crate::factory::worker::WorkerError::Failed(
+                    .on_archive(Err(crate::factory::worker::WorkerError::Gone(
                         "workspace is not a live workspace of this machine".into(),
                     )));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
@@ -4146,7 +4136,7 @@ mod tests {
                 let (mut rig, run) = stuck_while_gone();
                 rig.view = back_with(&rig, SessionState::Working);
                 rig.worker
-                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Gone(
                         "workspace is not a live workspace of this machine".into(),
                     )));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
