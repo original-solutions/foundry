@@ -378,7 +378,17 @@ impl Trackers {
         Ok(github::Poster { login, token })
     }
 
-    pub(crate) fn arbiter_poster(&self, login: &str) -> Result<github::Poster, github::NoPoster> {
+    pub(crate) fn arbiter_posting(&self, login: &str) -> github::ArbiterPosting {
+        let (trackers, login) = (self.clone(), login.to_owned());
+        Arc::new(move || trackers.arbiter_poster(&login))
+    }
+
+    fn arbiter_poster(&self, login: &str) -> Result<github::Poster, github::NoPoster> {
+        if login.is_empty() {
+            return Err(github::NoPoster::Never(
+                "the project names no arbiter login in Settings → Projects".into(),
+            ));
+        }
         match usable_token(&*self.secrets, login) {
             Ok(Some(token)) => Ok(github::Poster {
                 login: login.to_owned(),

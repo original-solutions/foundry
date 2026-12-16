@@ -1560,6 +1560,7 @@ pub struct ProjectFactory {
     pub logins: Vec<String>,
     pub paused: bool,
     pub priority: Priority,
+    pub arbiter: String,
     pub legacy_login: bool,
 }
 
@@ -1570,12 +1571,14 @@ impl PartialEq for ProjectFactory {
             logins,
             paused,
             priority,
+            arbiter,
             legacy_login: _,
         } = self;
         *on == other.on
             && *logins == other.logins
             && *paused == other.paused
             && *priority == other.priority
+            && *arbiter == other.arbiter
     }
 }
 
@@ -1593,6 +1596,7 @@ struct ProjectFactoryRead {
     logins: Option<Vec<String>>,
     paused: bool,
     priority: Priority,
+    arbiter: String,
 }
 
 #[derive(Serialize)]
@@ -1609,6 +1613,9 @@ struct ProjectFactoryWrite<'a> {
     login: Option<&'a str>,
     paused: bool,
     priority: Priority,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    arbiter: &'a str,
 }
 
 impl<'de> Deserialize<'de> for ProjectFactory {
@@ -1624,6 +1631,7 @@ impl<'de> Deserialize<'de> for ProjectFactory {
             logins,
             paused: read.paused,
             priority: read.priority,
+            arbiter: read.arbiter,
             legacy_login: false,
         })
     }
@@ -1646,6 +1654,7 @@ impl Serialize for ProjectFactory {
             login: self.legacy_login.then(|| self.first_login()),
             paused: self.paused,
             priority: self.priority,
+            arbiter: &self.arbiter,
         }
         .serialize(serializer)
     }
@@ -3274,6 +3283,7 @@ pub(crate) mod tests {
             logins: vec!["rawphp".into()],
             paused: true,
             priority: Priority::High,
+            arbiter: String::new(),
             legacy_login: false,
         };
         assert_eq!(setting.with_legacy_login(), setting);
@@ -3287,6 +3297,7 @@ pub(crate) mod tests {
             logins: vec!["rawphp".into()],
             paused: false,
             priority: Priority::Normal,
+            arbiter: String::new(),
             legacy_login: false,
         };
         let changed = [
@@ -3368,9 +3379,10 @@ pub(crate) mod tests {
             };
             let json = serde_json::to_value(&setting).unwrap();
             assert!(json.get("arbiter").is_none(), "{json}");
-            let read: ProjectFactory =
-                serde_json::from_str(r#"{"on":true,"logins":["softfac-bot"],"paused":false,"priority":"normal"}"#)
-                    .unwrap();
+            let read: ProjectFactory = serde_json::from_str(
+                r#"{"on":true,"logins":["softfac-bot"],"paused":false,"priority":"normal"}"#,
+            )
+            .unwrap();
             assert_eq!(read.arbiter, "");
             assert_eq!(read, setting);
         }

@@ -64,7 +64,7 @@
 //!   through the coordinator as every shared setting is, `200 {settings}`. A field left out or
 //!   one it does not have, a value out of range (`poll_seconds` from 10 to 60), or one Claude
 //!   Code would not take as one word (`model`, `effort`), is `422`.
-//! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority}`: the project's factory
+//! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority, arbiter}`: the factory
 //!   setting, sent through the coordinator, `200 {factory}`. `priority` is `high`, `normal` or
 //!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `logins`
 //!   is the logins in order (duplicates, compared without case, drop all but the first; `login`,
@@ -1843,6 +1843,8 @@ struct ProjectEdit {
     /// never resets it.
     #[serde(default)]
     priority: Option<Priority>,
+    #[serde(default)]
+    arbiter: Option<String>,
 }
 
 async fn project_factory(
@@ -1857,6 +1859,13 @@ async fn project_factory(
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
             rules::field::LOGINS,
+        ));
+    }
+    let arbiter = edit.arbiter.as_deref().map(str::trim);
+    if arbiter.is_some_and(|arbiter| !arbiter.is_empty() && !secrets::is_login(arbiter)) {
+        return Err(unprocessable_field(
+            format!("an arbiter login is {}", secrets::LOGIN_RULE),
+            rules::field::ARBITER,
         ));
     }
     // What a client on the previous release sends: the whole setting with `login` alone.
@@ -1968,10 +1977,32 @@ async fn project_factory(
             }
         }
     };
+    let arbiter = match arbiter {
+        Some(arbiter) => arbiter.to_owned(),
+        None => settings
+            .project_factory
+            .get(&project)
+            .map(|factory| factory.arbiter.clone())
+            .unwrap_or_default(),
+    };
+    if let Some(login) = logins
+        .iter()
+        .find(|login| login.eq_ignore_ascii_case(&arbiter))
+    {
+        return Err(unprocessable_field(
+            format!(
+                "the arbiter login of {:?} must not be {login:?}, one of its GitHub logins: \
+                 review-gate ignores a settle by the factory's own logins",
+                held_project.name
+            ),
+            rules::field::ARBITER,
+        ));
+    }
     let factory = ProjectFactory {
         on: edit.on,
         logins,
         paused: edit.paused,
+        arbiter,
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),

@@ -670,6 +670,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                     .project_host
                     .get(&project)
                     .is_some_and(|host| host.paused),
+                arbiter: arbiter_login(world),
                 ..Default::default()
             },
             None => world
@@ -928,6 +929,15 @@ fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) 
     report.status = Some(status);
 }
 
+fn arbiter_login(world: &World<'_>) -> String {
+    world
+        .shared
+        .project_factory
+        .get(&world.project.id)
+        .map(|factory| factory.arbiter.clone())
+        .unwrap_or_default()
+}
+
 /// The project's config: the copy of an unmoved head, else read at the head. `Ok(Err(why))` is
 /// a file that is missing or does not load, which leaves the project idle; `Err` is a tracker
 /// error, which ends the pass.
@@ -948,15 +958,16 @@ fn read_config(
         }
     };
     let logins = world.project.identity().logins;
-    Ok(
-        config.and_then(|config| match config::arbiter_refusal(&config, &logins) {
+    let arbiter = arbiter_login(world);
+    Ok(config.and_then(
+        |config| match config::arbiter_refusal(&config, &arbiter, &logins) {
             Some(error) => Err(format!(
                 "the {} on {branch} does not load: {error}",
                 config::PATH
             )),
             None => Ok(config),
-        }),
-    )
+        },
+    ))
 }
 
 /// One pass that holds the lease.

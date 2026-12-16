@@ -85,7 +85,7 @@ pub struct ProjectConfig {
     /// gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
     pub gate_in_ci: bool,
     pub review_gate: bool,
-    pub arbiter: Option<String>,
+    pub arbiter: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -283,20 +283,18 @@ impl Checker {
         })
     }
 
-    fn arbiter(&mut self, factory: Option<&Mapping>) -> Option<Option<String>> {
-        let found = get(factory?, "arbiter");
-        if found.is_none() {
-            return Some(None);
+    fn arbiter(&mut self, factory: Option<&Mapping>) -> Option<bool> {
+        match get(factory?, "arbiter") {
+            None => Some(false),
+            Some(Value::Bool(on)) => Some(*on),
+            Some(_) => {
+                self.err(
+                    ARBITER,
+                    "must be true or false: the arbiter's login is set in Settings → Projects",
+                );
+                None
+            }
         }
-        let login = self.non_empty_string(found, ARBITER)?;
-        if login.to_ascii_lowercase().ends_with("[bot]") {
-            self.err(
-                ARBITER,
-                "must be a person's login, and no person's login ends `[bot]`",
-            );
-            return None;
-        }
-        Some(Some(login))
     }
 
     fn project(&mut self, root: &Mapping) -> Option<ProjectConfig> {
@@ -362,17 +360,28 @@ impl Checker {
     }
 }
 
-pub fn arbiter_refusal(config: &ProjectConfig, logins: &[String]) -> Option<ConfigError> {
-    let arbiter = config.arbiter.as_deref()?;
-    let login = logins
-        .iter()
-        .find(|login| login.eq_ignore_ascii_case(arbiter))?;
+pub fn arbiter_refusal(
+    config: &ProjectConfig,
+    arbiter: &str,
+    logins: &[String],
+) -> Option<ConfigError> {
+    if !config.arbiter {
+        return None;
+    }
+    let message = if arbiter.is_empty() {
+        "is true, but the project names no arbiter login in Settings → Projects".to_string()
+    } else {
+        let login = logins
+            .iter()
+            .find(|login| login.eq_ignore_ascii_case(arbiter))?;
+        format!(
+            "is true, but the arbiter login in Settings → Projects is `{login}`, a login of the project's factory, whose settles review-gate ignores"
+        )
+    };
     Some(ConfigError {
         file: PATH.to_string(),
         field: Some(ARBITER.to_string()),
-        message: format!(
-            "must not be `{login}`, a login of the project's factory, whose settles review-gate ignores"
-        ),
+        message,
     })
 }
 
@@ -1067,7 +1076,10 @@ factory:
             #[test]
             fn off_never_refuses_whatever_the_setting_names() {
                 let ours = logins(&["softfac-bot"]);
-                for c in [project(PROJECT), project(&edit(PROJECT, |t| set(t, KEY, "false")))] {
+                for c in [
+                    project(PROJECT),
+                    project(&edit(PROJECT, |t| set(t, KEY, "false"))),
+                ] {
                     for login in ["", "softfac-bot", "SOFTFAC-BOT", ARB] {
                         assert_eq!(arbiter_refusal(&c, login, &ours), None, "{login}");
                     }

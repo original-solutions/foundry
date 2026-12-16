@@ -141,6 +141,7 @@ pub struct Watched {
     /// The host the project builds on, when its host setting is on and its factory is not: its
     /// `login` is then the one login of `logins`. `None` for a fleet project.
     pub host: Option<ProjectHost>,
+    pub arbiter: String,
 }
 
 impl Watched {
@@ -218,6 +219,9 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             })
             .unwrap_or_default();
         let factory_on = factory.is_some_and(|factory| factory.on);
+        let arbiter = factory
+            .map(|factory| factory.arbiter.clone())
+            .unwrap_or_default();
         let fleet_on = factory_on && !logins.is_empty();
         // A project whose host is on and whose factory is off is built on its host, as the
         // host's login. Both on was left out above.
@@ -253,6 +257,7 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             login: logins[0].clone(),
             logins,
             host,
+            arbiter,
         });
     }
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
@@ -1678,8 +1683,7 @@ impl Host for Daemon {
             watched.logins.clone(),
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
-        let arbiters = self.trackers.clone();
-        let arbiter: github::ArbiterPosting = Arc::new(move |login| arbiters.arbiter_poster(login));
+        let arbiter = self.trackers.arbiter_posting(&watched.arbiter);
         Some((
             Arc::new(
                 github::Hiding::new(Arc::new(gh), self.hide())
@@ -1984,6 +1988,7 @@ mod tests {
                 login: "bot".into(),
                 logins: vec!["bot".into()],
                 host: None,
+                arbiter: String::new(),
             }]
         );
     }
@@ -2036,6 +2041,7 @@ mod tests {
                     login: "tom".into(),
                     logins: vec!["tom".into()],
                     host: Some(vims_host("tom")),
+                    arbiter: String::new(),
                 }]
             );
         }
@@ -2083,6 +2089,7 @@ mod tests {
             login: "tom".into(),
             logins: vec!["tom".into()],
             host: Some(vims_host("tom")),
+            arbiter: String::new(),
         };
         let host = fake_host();
         assert_eq!(
@@ -2195,7 +2202,10 @@ mod tests {
 
         #[test]
         fn a_watched_project_carries_the_arbiter_login_its_setting_names() {
-            assert_eq!(watched(&one("foundry-arbiter"))[0].arbiter, "foundry-arbiter");
+            assert_eq!(
+                watched(&one("foundry-arbiter"))[0].arbiter,
+                "foundry-arbiter"
+            );
             assert_eq!(watched(&one(""))[0].arbiter, "");
         }
 
@@ -3196,6 +3206,7 @@ mod tests {
             login: "tomkaczocha".into(),
             logins: vec!["tomkaczocha".into()],
             host: None,
+            arbiter: String::new(),
         };
         let host = fake_host();
         host.bots.lock().unwrap().insert(
@@ -3311,6 +3322,7 @@ mod tests {
                 login: "bot".into(),
                 logins: vec!["bot".into()],
                 host: None,
+                arbiter: String::new(),
             }]
         );
         // A project that is off does not make its repo shared.
@@ -7507,6 +7519,7 @@ mod tests {
                 login: "softfac-bot".into(),
                 logins: vec!["softfac-bot".into()],
                 host: None,
+                arbiter: String::new(),
             };
             tokio::task::spawn_blocking(move || {
                 let (tracker, _) = host

@@ -22,7 +22,7 @@ export const FactoryContext = createContext<Record<string, ProjectFactory> | und
 
 export const FACTORY_OFF: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
 
-const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${(f.logins ?? [f.login]).join(",")}|${f.priority ?? "normal"}`;
+const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${(f.logins ?? [f.login]).join(",")}|${f.priority ?? "normal"}|${f.arbiter ?? ""}`;
 
 export interface KeptAnswer {
   value: ProjectFactory;

@@ -1371,10 +1371,10 @@ describe("SettingsProjects: the projects table", () => {
       "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   };
 
-  it("heads the table with the five columns, each titled with its setting's help, and explains priority under it", async () => {
+  it("heads the table with the six columns, each titled with its setting's help, and explains priority under it", async () => {
     await show();
     const headers = screen.getAllByRole("columnheader");
-    expect(headers.map((h) => h.textContent)).toEqual(["Project", "Factory", "Claims", "Priority", "GitHub logins"]);
+    expect(headers.map((h) => h.textContent)).toEqual(["Project", "Factory", "Claims", "Priority", "GitHub logins", "Arbiter"]);
     for (const [name, text] of Object.entries(help)) expect(headers.find((h) => h.textContent === name)!.getAttribute("title")).toBe(text);
     expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
     expect(screen.getByRole("table").parentElement!.className).toContain("overflow-x-auto");

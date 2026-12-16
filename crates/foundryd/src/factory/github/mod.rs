@@ -109,7 +109,7 @@ impl From<app::MintError> for NoPoster {
 
 pub type Posting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync>;
 
-pub type ArbiterPosting = Arc<dyn Fn(&str) -> Result<Poster, NoPoster> + Send + Sync>;
+pub type ArbiterPosting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync>;
 
 impl Hiding {
     /// `tracker` with every comment body it posts also through `hider`.
@@ -170,9 +170,9 @@ impl Commenting for Hiding {
         }
     }
 
-    fn arbiter_poster(&self, login: &str) -> Result<Poster, NoPoster> {
+    fn arbiter_poster(&self) -> Result<Poster, NoPoster> {
         match &self.arbiter {
-            Some(arbiter) => arbiter(login),
+            Some(arbiter) => arbiter(),
             None => Err(NoPoster::Never(
                 "this tracker names no arbiter to post a ruling".into(),
             )),
@@ -975,7 +975,7 @@ pub trait Commenting: Tracker {
         ))
     }
 
-    fn arbiter_poster(&self, _login: &str) -> Result<Poster, NoPoster> {
+    fn arbiter_poster(&self) -> Result<Poster, NoPoster> {
         Err(NoPoster::Never(
             "this tracker names no arbiter to post a ruling".into(),
         ))
