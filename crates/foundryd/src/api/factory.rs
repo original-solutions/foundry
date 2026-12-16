@@ -71,7 +71,7 @@
 //!   one login, is still read from older clients, and sending both is `422`); it may be left out,
 //!   `null` or empty, which names none. Turning a project on is `422` unless
 //!   its repo URL starts `https://github.com/` and names a repo: SSH and other hosts are out of
-//!   scope. A login is letters, digits, `-` and `_`. Turning a project on with no login named takes the
+//!   scope. A login is letters, digits and `-`. Turning a project on with no login named takes the
 //!   acting coordinator's default login at that moment (`foundryd github default`), and is `422`
 //!   when it names none, `503` when its secret store cannot be read. Only that machine's secret
 //!   store holds it, so such a request is carried there and decided there, against its copy as the
