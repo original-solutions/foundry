@@ -3189,12 +3189,42 @@ mod tests {
     }
 
     #[test]
-    fn every_action_the_release_workflow_runs_is_pinned_to_a_commit() {
-        // Every job builds or handles the archives that publish signs, not only publish itself.
-        let workflow = include_str!("../../../.github/workflows/release.yml");
+    fn every_action_the_workflows_run_is_pinned_to_a_commit() {
+        let files = [
+            (
+                ".github/workflows/release.yml",
+                include_str!("../../../.github/workflows/release.yml"),
+            ),
+            (
+                ".github/workflows/check.yml",
+                include_str!("../../../.github/workflows/check.yml"),
+            ),
+            (
+                ".github/actions/setup/action.yml",
+                include_str!("../../../.github/actions/setup/action.yml"),
+            ),
+        ];
 
-        assert!(workflow.contains("uses: "));
-        assert_eq!(unpinned_actions(workflow), Vec::<&str>::new());
+        assert_eq!(
+            unpinned_actions("      - uses: ./.github/actions/setup"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            unpinned_actions("      - uses: actions/checkout@v5"),
+            ["actions/checkout@v5"]
+        );
+        for (path, text) in files {
+            assert!(text.contains("uses: "), "{path} runs no action");
+        }
+        let unpinned: Vec<String> = files
+            .iter()
+            .flat_map(|(path, text)| {
+                unpinned_actions(text)
+                    .into_iter()
+                    .map(move |action| format!("{path}: {action}"))
+            })
+            .collect();
+        assert_eq!(unpinned, Vec::<String>::new());
     }
 
     fn unpinned_actions(workflow: &str) -> Vec<&str> {
