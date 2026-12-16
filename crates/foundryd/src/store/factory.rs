@@ -345,12 +345,15 @@ fn run_event_of(record: FactoryRecord) -> Result<RunEvent, StoreError> {
     }
 }
 
-fn run_of_key(id: &str) -> Result<RunId, StoreError> {
-    let text = match id.find('/') {
+fn run_part(id: &str) -> &str {
+    match id.find('/') {
         Some(slash) => &id[..slash],
         None => "",
-    };
-    text.parse().map_err(|e: String| {
+    }
+}
+
+fn run_of_key(id: &str) -> Result<RunId, StoreError> {
+    run_part(id).parse().map_err(|e: String| {
         StoreError::from(rusqlite::Error::FromSqlConversionFailure(
             0,
             Type::Text,
@@ -836,17 +839,11 @@ impl Store {
             query.query_row(params![from, to], |row| row.get::<_, Option<String>>(0))?
         {
             counted::add(1);
-            let text = match id.find('/') {
-                Some(slash) => &id[..slash],
-                None => "",
-            };
-            let run: RunId = text.parse().map_err(|e: String| {
-                rusqlite::Error::FromSqlConversionFailure(0, Type::Text, e.into())
-            })?;
+            let run = run_of_key(&id)?;
             if run.repo() == repo {
                 runs.insert(run);
             }
-            from = format!("{text}0");
+            from = format!("{}0", run_part(&id));
         }
         Ok(runs.into_iter().collect())
     }
