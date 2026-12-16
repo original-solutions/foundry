@@ -875,12 +875,22 @@ mod owner {
             defines("round.rs", "stuck_step"),
             "stuck_step is not in round.rs"
         );
-        for old in ["resume.rs", "feedback.rs", "start.rs", "building.rs"] {
+        for old in [
+            "resume.rs",
+            "feedback.rs",
+            "start.rs",
+            "building.rs",
+            "gating.rs",
+        ] {
             assert!(
                 !defines(old, "stuck_step"),
                 "{old} still defines stuck_step"
             );
         }
+        assert!(
+            !defines("building.rs", "limit_step"),
+            "building.rs still defines limit_step"
+        );
     }
 
     mod one_carry_on {

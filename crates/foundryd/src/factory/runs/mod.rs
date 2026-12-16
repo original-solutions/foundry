@@ -3082,6 +3082,40 @@ mod tests {
         }
     }
 
+    mod recorded_code {
+        use super::*;
+
+        fn with_stuck_stop(raw: Option<&str>) -> Seen {
+            Seen {
+                stuck_stop: raw.map(Into::into),
+                ..Seen::default()
+            }
+        }
+
+        #[test]
+        fn the_code_of_a_readable_decision_is_given() {
+            let decision = StuckStop {
+                code: "session-gone".into(),
+                stop: Stop::new("the session is gone"),
+            };
+            let raw = serde_json::to_string(&decision).unwrap();
+            assert_eq!(
+                recorded_code(&with_stuck_stop(Some(&raw))).as_deref(),
+                Some("session-gone")
+            );
+        }
+
+        #[test]
+        fn no_decision_gives_no_code() {
+            assert_eq!(recorded_code(&with_stuck_stop(None)), None);
+        }
+
+        #[test]
+        fn a_decision_that_is_not_json_gives_no_code() {
+            assert_eq!(recorded_code(&with_stuck_stop(Some("not json"))), None);
+        }
+    }
+
     mod where_a_run_stands {
         use super::*;
 
