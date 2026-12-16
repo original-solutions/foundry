@@ -9711,7 +9711,7 @@ mod the_held_up_runs_of_the_status {
 
     fn decided(rig: &Rig, run: &RunId, code: &str) {
         let decision = crate::factory::runs::StuckStop {
-            code: code.into(),
+            code: crate::factory::runs::StuckCode::from(code),
             stop: crate::factory::runs::Stop::new("why"),
         };
         let step = format!("stuck-stop {}", serde_json::to_string(&decision).unwrap());

@@ -66,7 +66,7 @@ function card(board: FlowBoard, key: string): FlowCard {
 const keys = (board: FlowBoard, column: Column) => board.columns[column].map((c) => c.key);
 
 function item(id: string, extra: Partial<AttentionItem> = {}): AttentionItem {
-  return { id, kind: "session_waiting", machine: ME, machine_name: "studio", what: `what ${id}`, todo: "", terminal: null, issue_url: null, pr_url: null, ...extra };
+  return { id, kind: "session_waiting", project: null, machine: ME, machine_name: "studio", what: `what ${id}`, todo: "", terminal: null, issue_url: null, pr_url: null, retryable: false, ...extra };
 }
 
 function hostSession(id: string, ws: string, extra: Partial<HostSession> = {}): HostSession {

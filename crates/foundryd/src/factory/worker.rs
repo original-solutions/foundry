@@ -61,13 +61,21 @@ pub enum WorkerError {
     /// [`Worker::turn`] answers it.
     #[error("the turn will not be written: {0}")]
     NotWritten(String),
+    #[error("the call failed: {0}")]
+    Gone(String),
+    #[error("the machine is unreachable: {0}")]
+    NotRouted(String),
 }
 
 impl WorkerError {
     /// The reason alone, whatever kind of failure it is.
     pub fn into_reason(self) -> String {
         match self {
-            Self::Unreachable(why) | Self::Failed(why) | Self::NotWritten(why) => why,
+            Self::Unreachable(why)
+            | Self::Failed(why)
+            | Self::NotWritten(why)
+            | Self::Gone(why)
+            | Self::NotRouted(why) => why,
         }
     }
 }
@@ -4424,5 +4432,30 @@ mod tests {
             Some(PROTOCOL - 1)
         );
         assert!(kept.0.is_some());
+    }
+
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn a_gone_prints_as_a_failed_and_a_not_routed_as_an_unreachable() {
+            assert_eq!(
+                WorkerError::Gone("x".into()).to_string(),
+                WorkerError::Failed("x".into()).to_string()
+            );
+            assert_eq!(
+                WorkerError::NotRouted("x".into()).to_string(),
+                WorkerError::Unreachable("x".into()).to_string()
+            );
+        }
+
+        #[test]
+        fn the_reason_of_a_gone_or_a_not_routed_is_its_words() {
+            assert_eq!(WorkerError::Gone("gone".into()).into_reason(), "gone");
+            assert_eq!(
+                WorkerError::NotRouted("not yet".into()).into_reason(),
+                "not yet"
+            );
+        }
     }
 }

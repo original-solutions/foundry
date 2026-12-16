@@ -166,6 +166,7 @@ mod events;
 pub mod factory;
 pub(crate) mod files;
 mod guard;
+mod jobs;
 pub mod lessons;
 mod machine;
 pub mod machine_add;
@@ -190,6 +191,8 @@ pub mod terminals;
 mod tests;
 mod trail;
 
+#[cfg(test)]
+pub(crate) use actions::Start;
 #[cfg(test)]
 pub(crate) use actions::{Chosen, Made, Resumed, Waiting};
 use actions::{
@@ -254,7 +257,7 @@ impl Api {
             workspaces.data_dir(),
             Arc::new(crate::coordinator::SystemWall),
         );
-        let store_changes = crate::sync::lock(&store).changes();
+        let store_changes = crate::lock::lock(&store).changes();
         let rounds = review_round::Rounds::new(Arc::new(review_round::LiveHost::new(
             workspaces.clone(),
             sessions.clone(),

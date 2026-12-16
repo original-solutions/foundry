@@ -296,18 +296,19 @@ use foundry_proto::state::SessionState;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    self, Current, Seen, TEXT_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, build_name, feedback_name,
-    highest_feedback_round, highest_resumes, parse_machine, pending_relaunch, read_progress,
-    resume_interrupted, resume_name, step_text,
+    self, Current, Seen, UNREACHABLE_FOR, build_name, feedback_name, highest_feedback_round,
+    highest_resumes, parse_machine, pending_relaunch, read_progress, resume_interrupted,
+    resume_name, step_text,
 };
 use super::round::{
-    self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
-    note_step, run_base, setup_failed, stuck_step, unreachable_long,
+    self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, note_step,
+    run_base, stuck_step, unreachable_long,
 };
+use super::stuck::StuckCode;
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
-    finish_building, finish_decision, finish_reason, go_stuck, progress_from, recorded_decision,
-    recorded_reason, session_id, workspace_id,
+    Closing, Progress, RunContext, RunError, Stop, abandon, closed_issue, end_own_merge,
+    finish_building, finish_decision, finish_reason, go_stuck, progress_from, recorded_code,
+    recorded_decision, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
@@ -656,20 +657,23 @@ enum Ended {
 
 impl Ended {
     /// The code of the stuck path and what the run says when the cap is used.
-    fn stop(&self) -> (&'static str, Stop) {
+    fn stop(&self) -> (StuckCode, Stop) {
         match self {
-            Ended::Gone => (STUCK_GONE, Stop::new(SESSION_GONE)),
+            Ended::Gone => (StuckCode::ThreadGone, Stop::new(SESSION_GONE)),
             Ended::Process { what, text } => (
-                STUCK_ENDED,
+                StuckCode::SessionEndedBadly,
                 Stop {
                     reason: format!("the session run ended as {what}"),
                     session_text: text.clone(),
                     ..Stop::default()
                 },
             ),
-            Ended::Unreachable => (STUCK_MACHINE, Stop::new(MACHINE_UNREACHABLE)),
+            Ended::Unreachable => (
+                StuckCode::MachineUnreachable,
+                Stop::new(MACHINE_UNREACHABLE),
+            ),
             Ended::TurnUnreadable(error) => (
-                STUCK_TURN,
+                StuckCode::TurnUnreadable,
                 Stop {
                     reason: TURN_UNREADABLE.into(),
                     detail: Some(format!("{TURN_UNREADABLE}: {error}")),
@@ -677,7 +681,7 @@ impl Ended {
                 },
             ),
             Ended::AtLaunch { session, what } => (
-                STUCK_AT_LAUNCH,
+                StuckCode::SessionFailedAtLaunch,
                 Stop {
                     reason: messages::session_failed_at_launch(session),
                     detail: Some(format!(
@@ -692,7 +696,7 @@ impl Ended {
                 what,
                 text,
             } => (
-                STUCK_AT_LAUNCH,
+                StuckCode::SessionFailedAtLaunch,
                 Stop {
                     reason: first_turn_unshown(session),
                     detail: Some(format!(
@@ -705,7 +709,7 @@ impl Ended {
                 },
             ),
             Ended::GateFailureOwed { attempt, what } => (
-                STUCK_GATE_OWED,
+                StuckCode::GateFailureUnsent,
                 Stop::new(gate_failure_unsent(what, *attempt)),
             ),
         }
@@ -1205,10 +1209,7 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
 /// at work. It reads no worker and writes nothing.
 pub fn takes_from_the_gate(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
     let seen = read_progress(events);
-    let own_stuck = seen.stuck_stop.as_deref().is_some_and(|raw| {
-        serde_json::from_str::<StuckStop>(raw)
-            .is_ok_and(|decision| OWN_STUCK_CODES.contains(&decision.code.as_str()))
-    });
+    let own_stuck = recorded_code(&seen).is_some_and(|code| OWN_STUCK_CODES.contains(&code));
     let resumed = seen.pr_reported && seen.pass.is_none() && resumed_unread(events);
     resumed
         || own_stuck
@@ -1285,36 +1286,26 @@ fn session_owner(ctx: &RunContext<'_>, seen: &Seen) -> Option<MachineId> {
         .or_else(|| seen.machine.as_deref().and_then(parse_machine))
 }
 
-/// The codes of the stuck paths this step begins. None is one `start` or `building` writes:
-/// the two that look alike are named for this step.
-const STUCK_GONE: &str = "thread-gone";
-const STUCK_ENDED: &str = "session-ended-badly";
-const STUCK_MACHINE: &str = "machine-unreachable";
-pub(super) const STUCK_UNCONFIRMED: &str = "resume-approval-unconfirmed";
-const STUCK_LAUNCH: &str = launch_failed(RoundKind::Resume);
-const STUCK_SETUP: &str = setup_failed(RoundKind::Resume);
-const STUCK_TURN: &str = "turn-unreadable";
-const STUCK_AT_LAUNCH: &str = "session-failed-at-launch";
-const STUCK_GATE_OWED: &str = "gate-failure-unsent";
 /// The codes of a run that is a person's at once, with no resume spent and nothing more asked
 /// of the session's machine: its owner refused the probe, or the session has ended before it got
 /// going. `decide` and `finish_own_stuck` both read this list, and end no sessions for it. The
 /// one call `finish_own_stuck` makes for one of them is the read again of a first turn its
 /// machine answered and whose record did not show ([`first_turn_unshown`]), as the first try
 /// read it.
-const ASK_NOTHING_MORE: [&str; 2] = [STUCK_TURN, STUCK_AT_LAUNCH];
-const OWN_STUCK_CODES: [&str; 11] = [
-    STUCK_GONE,
-    STUCK_GATE_OWED,
-    STUCK_ENDED,
-    STUCK_MACHINE,
-    STUCK_TURN,
-    STUCK_AT_LAUNCH,
-    STUCK_UNCONFIRMED,
-    STUCK_LAUNCH,
-    STUCK_SETUP,
-    TEXT_CODE,
-    UNVERIFIED_CODE,
+const ASK_NOTHING_MORE: [StuckCode; 2] =
+    [StuckCode::TurnUnreadable, StuckCode::SessionFailedAtLaunch];
+const OWN_STUCK_CODES: [StuckCode; 11] = [
+    StuckCode::ThreadGone,
+    StuckCode::GateFailureUnsent,
+    StuckCode::SessionEndedBadly,
+    StuckCode::MachineUnreachable,
+    StuckCode::TurnUnreadable,
+    StuckCode::SessionFailedAtLaunch,
+    StuckCode::ResumeApprovalUnconfirmed,
+    StuckCode::ResumeLaunchFailed,
+    StuckCode::ResumeSetupFailed,
+    StuckCode::TextChangedDuringBuild,
+    StuckCode::EditsUnverifiable,
 ];
 
 /// The machine that owns the run's newest workspace: its record's owner, else the claim's
@@ -1385,17 +1376,17 @@ fn finish_own_stuck(
         }
         return Ok(None);
     };
-    if !resume_owed && !OWN_STUCK_CODES.contains(&decision.code.as_str()) {
+    if !resume_owed && !OWN_STUCK_CODES.contains(&decision.code) {
         return Ok(None);
     }
-    let detail = decision_detail(events, &decision.code);
+    let detail = decision_detail(events, decision.code.as_str());
     let mut session_text = None;
     let round = read_round(events).filter(|_| resume_owed);
     // The resume workspace the decision was made in, when one was recorded.
     let resume_record = round
         .as_ref()
         .and_then(|round| resume_record(ctx.view, ctx.project.id, run, round));
-    if decision.code == STUCK_SETUP
+    if decision.code == StuckCode::ResumeSetupFailed
         && let Some(terminal) = resume_record.and_then(|record| record.body.setup)
     {
         match ctx.tail(terminal) {
@@ -1408,7 +1399,7 @@ fn finish_own_stuck(
         }
     }
     // What the session said, read again from its newest unread turn as the first try read it.
-    if decision.code == STUCK_ENDED
+    if decision.code == StuckCode::SessionEndedBadly
         && let Some(thread) = &seen.thread_id
     {
         let session = session_id(thread)?;
@@ -1420,7 +1411,7 @@ fn finish_own_stuck(
     }
     // A first turn its machine answered and whose record did not show, read again as the first
     // try read it (#614). A session that failed at launch otherwise is asked nothing more.
-    if decision.code == STUCK_AT_LAUNCH
+    if decision.code == StuckCode::SessionFailedAtLaunch
         && let Some(thread) = &seen.thread_id
     {
         let session = session_id(thread)?;
@@ -1438,8 +1429,8 @@ fn finish_own_stuck(
         (Some(round), record) if round.workspace.is_some() => record
             .filter(|record| !unreachable_long(ctx, record.owner))
             .map(|record| record.body.id.to_string()),
-        _ if decision.code == STUCK_MACHINE
-            || ASK_NOTHING_MORE.contains(&decision.code.as_str())
+        _ if decision.code == StuckCode::MachineUnreachable
+            || ASK_NOTHING_MORE.contains(&decision.code)
             || old_machine_gone(ctx, run, events, seen) =>
         {
             None
@@ -1901,7 +1892,7 @@ fn stuck(
     ctx: &RunContext<'_>,
     run: &RunId,
     at: &mut Progress,
-    code: &str,
+    code: StuckCode,
     stop: Stop,
 ) -> Result<ResumeStep, RunError> {
     let reason = stop.reason.clone();
@@ -2022,7 +2013,7 @@ fn decide(
             detail: Some(recorded_reason(&stop)),
             ..Stop::default()
         };
-        return stuck(ctx, run, at, STUCK_UNCONFIRMED, stop);
+        return stuck(ctx, run, at, StuckCode::ResumeApprovalUnconfirmed, stop);
     }
     let branch = match choose_branch(ctx, issue, seen)? {
         Branch::Use(branch) => branch,
@@ -2032,7 +2023,7 @@ fn decide(
                 detail: Some(BRANCH_REFUSED.into()),
                 ..Stop::default()
             };
-            return stuck(ctx, run, at, STUCK_LAUNCH, stop);
+            return stuck(ctx, run, at, StuckCode::ResumeLaunchFailed, stop);
         }
     };
     let k = resumes + 1;

@@ -11,7 +11,7 @@ import type { MachineView, SessionView, WorkspaceView } from "../fleet";
 import { menu, TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
-import { fakeDaemon, json, renderApp } from "../test-utils";
+import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { button, primaryButton } from "../Modal";
 import { FlowCard, Head, leadOf } from "./FlowCard";
 import { clearFlowFilter, setFlowFilter } from "./filter";
@@ -385,7 +385,7 @@ describe("copy link buttons", () => {
   });
 
   it("leaves an alert card's head without one", async () => {
-    const one = { id: "i1", kind: "factory_stuck", machine: ME, machine_name: "foundry-studio", project: "p0", what: "Stuck: why", todo: "look", terminal: null, issue_url: "https://github.com/o/r/issues/42", pr_url: prUrl };
+    const one = { id: "i1", kind: "factory_stuck", machine: ME, machine_name: "foundry-studio", project: "p0", what: "Stuck: why", todo: "look", terminal: null, issue_url: "https://github.com/o/r/issues/42", pr_url: prUrl, retryable: false };
     const card = await showNeed(placed({ key: "a1", kind: "alert", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", prUrl, items: [one] }));
     expect(within(card).queryByRole("button", { name: /link to/ })).toBeNull();
   });
@@ -689,11 +689,13 @@ describe("flow card progress", () => {
 });
 
 describe("flow card menu", () => {
-  const actions = (ui: ReactNode) => (
-    <TerminalActions machines={[studio]} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
-      {ui}
-    </TerminalActions>
-  );
+  const actions = (ui: ReactNode) =>
+    withFleet(
+      <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+        {ui}
+      </TerminalActions>,
+      { machines: [studio] },
+    );
   const fleetWorkspace = view({ id: "w1", name: "login-fix" });
   const onFleet: MachineView = { ...studio, workspaces: [fleetWorkspace] };
   const entries = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
@@ -770,11 +772,13 @@ describe("flow card menu", () => {
 });
 
 describe("flow card menu issue and pull request links", () => {
-  const actions = (ui: ReactNode) => (
-    <TerminalActions machines={[studio]} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
-      {ui}
-    </TerminalActions>
-  );
+  const actions = (ui: ReactNode) =>
+    withFleet(
+      <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+        {ui}
+      </TerminalActions>,
+      { machines: [studio] },
+    );
   const issueUrl = "https://github.com/o/r/issues/42";
   const prUrl = "https://github.com/o/r/pull/77";
   const exited = view({ id: "w1", name: "login-fix", shells: [{ id: "t2", name: "shell", state: "exited", exitCode: 0 }] });
@@ -963,11 +967,13 @@ describe("flow card menu issue and pull request links", () => {
 });
 
 describe("flow card shared menu, long-press and keyboard", () => {
-  const actions = (ui: ReactNode) => (
-    <TerminalActions machines={[studio]} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
-      {ui}
-    </TerminalActions>
-  );
+  const actions = (ui: ReactNode) =>
+    withFleet(
+      <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+        {ui}
+      </TerminalActions>,
+      { machines: [studio] },
+    );
   const fleetWorkspace = view({ id: "w1", name: "login-fix" });
   const onFleet: MachineView = { ...studio, workspaces: [fleetWorkspace] };
   const entries = () => screen.getAllByRole("menuitem").map((m) => m.textContent);

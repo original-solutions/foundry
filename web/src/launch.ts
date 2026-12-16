@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
+import { ApiError, createWorkspace, sendWorkspaceFile, startSession, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
 import { onGithub } from "./integrations";
+import { placementsKey } from "./placement/placementsRead";
 
 export class SessionNotStarted extends ApiError {}
 

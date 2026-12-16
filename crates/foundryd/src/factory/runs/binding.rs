@@ -3,8 +3,6 @@ use super::progress::Seen;
 use crate::factory::github::PullRequest;
 use crate::factory::messages::prepare_session_text;
 
-pub(super) const NOT_BOUND_CODE: &str = "pr-not-bound";
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Unbound {
     pub(super) public: String,
@@ -93,10 +91,10 @@ pub(super) fn check(
 
 #[cfg(test)]
 mod tests {
-    use super::{NOT_BOUND_CODE, Unbound, check, does_not_exist, not_a_draft};
+    use super::{Unbound, check, does_not_exist, not_a_draft};
     use crate::factory::github::{Mergeable, PullRequest};
-    use crate::factory::runs::Stop;
     use crate::factory::runs::progress::Seen;
+    use crate::factory::runs::{Stop, StuckCode};
 
     fn pull(head: &str, base: &str, cross: bool) -> PullRequest {
         PullRequest {
@@ -129,7 +127,7 @@ mod tests {
 
     #[test]
     fn the_stuck_code_is_pr_not_bound() {
-        assert_eq!(NOT_BOUND_CODE, "pr-not-bound");
+        assert_eq!(StuckCode::PrNotBound.as_str(), "pr-not-bound");
     }
 
     #[test]

@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ring::rand::SystemRandom;
@@ -29,6 +29,7 @@ use serde::de::DeserializeOwned;
 
 use crate::base64::encode_url;
 use crate::factory::ledger::{WallClock, parse_ts, system_ms};
+use crate::lock::lock;
 use crate::secrets::{self, GithubApp, Secrets};
 
 /// GitHub's REST API, which the daemon's minter calls.
@@ -577,11 +578,6 @@ impl AppTokens {
             call,
         })
     }
-}
-
-/// `mutex` taken, also after a panic while it was held: what it keeps is whole at every step.
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A fingerprint of `app`, which tells a replaced App from the one a token was minted with.

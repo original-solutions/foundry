@@ -253,11 +253,16 @@ describe("the jump palette's preview", () => {
 
   it("asks another machine for nothing, and says where it runs", async () => {
     const { dialog, input } = await open();
-    fireEvent.change(input, { target: { value: "far away" } });
-    const peek = within(dialog).getByRole("region", { name: "Preview of far away / opus" });
-    expect(within(peek).getByText(/runs on laptop/)).toBeDefined();
-    await new Promise((r) => setTimeout(r, 400));
-    expect(urls.filter((u) => u.includes("w9") || u.includes("s9"))).toEqual([]);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.change(input, { target: { value: "far away" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of far away / opus" });
+      expect(within(peek).getByText(/runs on laptop/)).toBeDefined();
+      await act(() => vi.advanceTimersByTimeAsync(2 * PEEK_REST));
+      expect(urls.filter((u) => u.includes("w9") || u.includes("s9"))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("previews a new shell's workspace with its terminals", async () => {
@@ -329,9 +334,14 @@ describe("the jump palette's preview", () => {
 
   it("has no preview on a narrow screen, and reads nothing for one", async () => {
     wide = false;
-    const { dialog } = await open();
-    await new Promise((r) => setTimeout(r, 400));
-    expect(within(dialog).queryByRole("region", { name: /Preview/ })).toBeNull();
-    expect(urls.filter((u) => u.includes("/trail") || u.includes("/changes"))).toEqual([]);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { dialog } = await open();
+      await act(() => vi.advanceTimersByTimeAsync(2 * PEEK_REST));
+      expect(within(dialog).queryByRole("region", { name: /Preview/ })).toBeNull();
+      expect(urls.filter((u) => u.includes("/trail") || u.includes("/changes"))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

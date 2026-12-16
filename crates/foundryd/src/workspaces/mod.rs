@@ -108,7 +108,7 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -117,6 +117,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Clock;
 use crate::git_auth::{GitAuth, NoToken};
+use crate::lock::lock;
 use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
@@ -145,21 +146,56 @@ pub const REVIEW_REVIEWED: &str = ".factory/review-reviewed.txt";
 pub const REVIEW_RESULT: &str = ".factory/review-result.txt";
 
 pub mod review_result {
-    pub const DONE: u8 = 0;
-    pub const NOT_STARTED: u8 = 2;
-    pub const DIFF_FAILED: u8 = 3;
-    pub const STATE_FAILED: u8 = 4;
-    pub const BRANCH_FAILED: u8 = 5;
-    pub const REVIEW_FAILED: u8 = 6;
-    pub const POST_FAILED: u8 = 7;
-    pub const TIMED_OUT: u8 = 8;
-    pub const WRITE_FAILED: u8 = 9;
-    pub const OPEN: u8 = 10;
-    pub const INCOMPLETE: u8 = 11;
-    pub const HANDED_OFF: u8 = 12;
-    pub const FILE_CHANGED: u8 = 13;
-    pub const NO_CHANGE: u8 = 14;
-    pub const STALE: u8 = 15;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum ReviewExit {
+        Done = 0,
+        NotStarted = 2,
+        DiffFailed = 3,
+        StateFailed = 4,
+        BranchFailed = 5,
+        ReviewFailed = 6,
+        PostFailed = 7,
+        TimedOut = 8,
+        WriteFailed = 9,
+        Open = 10,
+        Incomplete = 11,
+        HandedOff = 12,
+        FileChanged = 13,
+        NoChange = 14,
+        Stale = 15,
+    }
+
+    impl From<ReviewExit> for u8 {
+        fn from(exit: ReviewExit) -> u8 {
+            exit as u8
+        }
+    }
+
+    impl TryFrom<u8> for ReviewExit {
+        type Error = u8;
+
+        fn try_from(code: u8) -> Result<Self, u8> {
+            Ok(match code {
+                0 => Self::Done,
+                2 => Self::NotStarted,
+                3 => Self::DiffFailed,
+                4 => Self::StateFailed,
+                5 => Self::BranchFailed,
+                6 => Self::ReviewFailed,
+                7 => Self::PostFailed,
+                8 => Self::TimedOut,
+                9 => Self::WriteFailed,
+                10 => Self::Open,
+                11 => Self::Incomplete,
+                12 => Self::HandedOff,
+                13 => Self::FileChanged,
+                14 => Self::NoChange,
+                15 => Self::Stale,
+                _ => return Err(code),
+            })
+        }
+    }
 
     pub const COMMIT_LINE: &str = "commit: ";
     pub const EXIT_LINE: &str = "exit: ";
@@ -1535,16 +1571,6 @@ impl Inner {
 /// commands of its `.dw/config.yml`, or a setup that fails saying why the file could not be
 /// read. `None` when there is no file or no command in it.
 async fn setup(worktree: &Path) -> Option<Vec<String>> {
-    #[derive(Deserialize)]
-    struct Config {
-        factory: Option<Factory>,
-    }
-    #[derive(Deserialize)]
-    struct Factory {
-        #[serde(default)]
-        provision: Vec<String>,
-    }
-
     let unreadable = |e: &dyn fmt::Display| {
         let reason = format!(".dw/config.yml could not be read: {e}");
         sh(SETUP_UNREADABLE, [reason])
@@ -1554,13 +1580,29 @@ async fn setup(worktree: &Path) -> Option<Vec<String>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
         Err(e) => return Some(unreadable(&e)),
     };
-    match serde_yaml_ng::from_str::<Config>(&text) {
-        Ok(Config {
-            factory: Some(Factory { provision }),
-        }) if !provision.is_empty() => Some(sh(SETUP, provision)),
+    match provision_of(&text) {
+        Ok(provision) if !provision.is_empty() => Some(sh(SETUP, provision)),
         Ok(_) => None,
         Err(e) => Some(unreadable(&e)),
     }
+}
+
+pub fn provision_of(text: &str) -> Result<Vec<String>, serde_yaml_ng::Error> {
+    #[derive(Deserialize)]
+    struct Checkout {
+        factory: Option<FactoryBlock>,
+    }
+    #[derive(Deserialize)]
+    struct FactoryBlock {
+        #[serde(default)]
+        provision: Vec<String>,
+    }
+
+    let checkout: Checkout = serde_yaml_ng::from_str(text)?;
+    Ok(checkout
+        .factory
+        .map(|block| block.provision)
+        .unwrap_or_default())
 }
 
 /// One worktree as `git worktree list --porcelain` gives it.
@@ -1691,10 +1733,6 @@ fn holds_project(store: &mut Store, project: ProjectId) -> Result<bool, StoreErr
         .projects
         .iter()
         .any(|p| p.id == project))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {

@@ -212,18 +212,20 @@ pub const GITHUB_DEFAULT: &str = "github-default";
 pub const HIDDEN_UNREADABLE: &str = "[hidden: the secret store could not be read]";
 
 /// The longest GitHub login. A 40-character string is a legacy token, never a login.
-const LOGIN_MAX: usize = 39;
+pub const LOGIN_MAX: usize = 39;
 
 /// What [`is_login`] takes, in words, for every message that refuses a login and for the help
 /// of `secret set`. A test ties it to [`LOGIN_MAX`].
-pub const LOGIN_RULE: &str = "letters, digits and -, at most 39 characters";
+pub const LOGIN_RULE: &str = "letters, digits, - and _, at most 39 characters";
 
-/// Whether `login` is a GitHub login as foundry takes it: letters, digits and `-`, not empty and
+/// Whether `login` is a GitHub login as foundry takes it: letters, digits, `-` and `_`, not empty and
 /// at most 39 characters (GitHub's own limit).
 pub fn is_login(login: &str) -> bool {
     !login.is_empty()
         && login.len() <= LOGIN_MAX
-        && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && login
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// The logins a GitHub token is held for, sorted. A `github:` name whose rest is no login is
@@ -4176,7 +4178,12 @@ mod tests {
             store_value(&secrets, name, "sk-ok").unwrap();
             assert_eq!(secrets.get(name).unwrap().as_deref(), Some("sk-ok"));
         }
-        let bad_names = ["machine", GITHUB_DEFAULT, "github:ghp_x", "github:a_b"];
+        let bad_names = [
+            "machine",
+            GITHUB_DEFAULT,
+            "github:ghp_0123456789abcdefghijABCDEFGHIJ012345",
+            "github:a.b",
+        ];
         let bad_values = ["", "  ", "a\nb", "a\tb", "a\0b", "a\rb"];
         for name in bad_names {
             let error = store_value(&secrets, name, "tok-secret-7").unwrap_err();
@@ -4201,7 +4208,7 @@ mod tests {
         let error = store_value(&secrets, VIMS, "a\nb").unwrap_err();
         assert!(matches!(error, StoreError::LineBreak));
         assert_eq!(secrets.get(VIMS).unwrap().as_deref(), Some("sk-ok"));
-        let error = store_value(&secrets, "github:ghp_x", "a\nb").unwrap_err();
+        let error = store_value(&secrets, "github:ghp_x.y", "a\nb").unwrap_err();
         assert!(!error.to_string().contains("ghp_x"));
     }
 
@@ -4587,3 +4594,6 @@ mod perf_secrets_cache {
         assert_eq!(hider.hide(url), redact(url));
     }
 }
+
+#[cfg(test)]
+mod login_underscore_tests;

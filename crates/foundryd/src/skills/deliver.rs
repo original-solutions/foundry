@@ -701,10 +701,10 @@ pub(crate) mod fixture {
 
     use futures::future::BoxFuture;
 
+    use crate::lock::lock;
     use crate::skills::bundle::{self, Bundle};
     use crate::skills::fetch::{Chunk, Chunks};
     use crate::store::Store;
-    use crate::sync::lock;
 
     pub struct NoPeer;
 

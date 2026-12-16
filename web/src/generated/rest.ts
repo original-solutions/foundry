@@ -1,4 +1,10 @@
-import type { FactorySettings, FactoryStatus, LessonId, MachineId, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
+import type { Day, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
+
+export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
+
+export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, };
+
+export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "skill_missing" | "claude_logged_out" | "keyboard_held";
 
 export type Blockers = { error: string, uncommitted: Array<string>, unpushed: Array<string>, submodules: Array<string>, detached: boolean, factory_sessions: Array<SessionId>, };
 
@@ -58,7 +64,11 @@ export type PlacementWaiting = { request: string, reasons: Array<string>, };
 
 export type PrState = "open" | "merged" | "closed";
 
+export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, };
+
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
+
+export type ProjectHostAsk = { kind: string, on: boolean, paused: boolean, template: string, gate_template: string, login?: string, };
 
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
 
@@ -67,6 +77,10 @@ export type Resumed = { terminal: TerminalId, };
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "unknown" };
+
+export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, };
+
+export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
 

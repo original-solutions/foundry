@@ -1,10 +1,61 @@
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
-import { useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { MachineHeld, Project, SharedSettings } from "./api";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { SparkIcon } from "./FirstPrompt";
 import { useReturnFocus } from "./Modal";
 import type { WorkspaceView } from "./fleet";
+import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
+
+export function useNewTask({
+  projects,
+  workspaces,
+  settings,
+  held,
+  onCreated,
+}: {
+  projects: Project[];
+  workspaces: WorkspaceView[];
+  settings?: SharedSettings;
+  held?: MachineHeld;
+  onCreated: (session: string) => void;
+}) {
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string }>({ open: false, task: "", machine: undefined });
+  const navigate = useNavigate();
+  const openCreate = useCallback((task = "", machine?: string) => setCreate({ open: true, task, machine }), [setCreate]);
+  const shared = useSearch({ from: "__root__", select: (search) => search.share });
+  useEffect(() => {
+    if (shared === undefined) return;
+    let live = true;
+    void readShare(shared).then((share) => {
+      if (!live) return;
+      if (share === "failed") return setCreate({ open: true, task: "", machine: undefined, note: SHARE_FAILED });
+      setCreate(share === "gone" ? { open: true, task: "", machine: undefined, note: SHARE_GONE } : { open: true, task: share.task, machine: undefined, files: share.files, share: shared });
+      void navigate({ to: ".", search: (search) => ({ ...search, share: undefined }), replace: true });
+    });
+    return () => {
+      live = false;
+    };
+  }, [shared, navigate]);
+  const dialog = (
+    <NewTask
+      projects={projects}
+      workspaces={workspaces}
+      open={create.open}
+      onOpenChange={(open) => setCreate((c) => ({ ...c, open }))}
+      task={create.task}
+      machine={create.machine}
+      files={create.files}
+      note={create.note}
+      share={create.share}
+      settings={settings}
+      held={held}
+      onCreated={onCreated}
+    />
+  );
+  return { openCreate, dialog };
+}
 
 export function NewTask({
   projects,

@@ -4,9 +4,10 @@ import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
 import { failure, setDefaultLogin, storeSecret } from "./machineSecrets";
+import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { button, field, fieldLook, primaryButton } from "./Modal";
 
-const LOGIN = /^[A-Za-z0-9-]{1,39}$/;
+const LOGIN = new RegExp(LOGIN_PATTERN);
 
 const SESSIONS = "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway.";
 
@@ -175,7 +176,7 @@ function AddToken({ machine, editable, logins }: { machine: MachineView; editabl
       </label>
       {bad && (
         <p role="alert" className="text-xs text-red-300">
-          A GitHub login is letters, digits and -, at most 39 characters.
+          A GitHub login is {LOGIN_RULE}.
         </p>
       )}
       {!bad && logins.includes(names) && <p className="text-xs text-amber-300">{names} already has a token here; Add token replaces it.</p>}

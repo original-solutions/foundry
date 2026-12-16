@@ -143,7 +143,7 @@ describe("MachineKept", () => {
     await show();
     type("Login", "Fm.User");
     type("Token", "ghp_secret");
-    expect(screen.getByRole("alert").textContent).toBe("A GitHub login is letters, digits and -, at most 39 characters.");
+    expect(screen.getByRole("alert").textContent).toBe("A GitHub login is letters, digits, - and _, at most 39 characters.");
     const add = screen.getByRole("button", { name: "Add token" }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     fireEvent.submit(add.closest("form")!);
@@ -153,6 +153,19 @@ describe("MachineKept", () => {
     expect(screen.getByRole("alert")).toBeTruthy();
     type("Login", "Fm-User-1");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes a login with an underscore, as an Enterprise Managed User's, and files its token under it", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show();
+    type("Login", "octo_acme");
+    expect(screen.queryByRole("alert")).toBeNull();
+    type("Token", "ghp_secret");
+    const add = screen.getByRole("button", { name: "Add token" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
+    fireEvent.click(add);
+    await screen.findByText("Token stored for octo_acme.");
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:octo_acme", value: "ghp_secret" } }]);
   });
 
   it("warns that adding a token for a login already held replaces its token", async () => {

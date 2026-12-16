@@ -294,10 +294,11 @@ use super::progress::{
 };
 use super::resume::BRANCH_REFUSED;
 use super::round::{
-    self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
-    note_step, setup_failed, stuck_step,
+    self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, note_step,
+    stuck_step,
 };
 use super::start::FIRST_PROMPT_COUNT;
+use super::stuck::StuckCode;
 use super::{
     ActionPayload, Closing, Forward, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, finish_decision, go_stuck,
@@ -326,11 +327,6 @@ pub const NO_MACHINE: &str = "no machine can take the round";
 /// differ from ours and a read can lag behind a write, so a review submitted just before that
 /// start may not have been there to read.
 const CLEAN_READ_MARGIN_MS: u64 = 60_000;
-
-/// The codes of the stuck paths this step begins once a round is decided.
-const STUCK_SETUP: &str = setup_failed(RoundKind::Feedback);
-const STUCK_LAUNCH: &str = launch_failed(RoundKind::Feedback);
-const STUCK_BRANCH: &str = "launch-failed";
 
 /// What a pass of [`advance`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1222,7 +1218,7 @@ fn read_and_decide(
             detail: Some(BRANCH_REFUSED.into()),
             ..Stop::default()
         };
-        return stuck(ctx, run, &mut at, STUCK_BRANCH, stop);
+        return stuck(ctx, run, &mut at, StuckCode::LaunchFailed, stop);
     }
     let placed = match placed {
         Target::Host(_) => Ok(placed),
@@ -1437,7 +1433,7 @@ fn stuck(
     ctx: &RunContext<'_>,
     run: &RunId,
     at: &mut Progress,
-    code: &str,
+    code: StuckCode,
     stop: Stop,
 ) -> Result<FeedbackStep, RunError> {
     let reason = recorded_reason(&stop);
@@ -1467,13 +1463,13 @@ fn finish_stuck(
     // workspace is asked for.
     let read = seen.state == Some(State::PrOpen);
     let owned = round.is_some_and(|round| !round.launched())
-        || decision.code == STUCK_SETUP
-        || decision.code == STUCK_LAUNCH
+        || decision.code == StuckCode::FeedbackSetupFailed
+        || decision.code == StuckCode::FeedbackLaunchFailed
         || read;
     if !owned {
         return Ok(None);
     }
-    let detail = decision_detail(events, &decision.code);
+    let detail = decision_detail(events, decision.code.as_str());
     // A path begun from `pr-open` ends no session, as when it was begun: the build's ended at
     // the gate, and an earlier round's workspace is not this path's.
     let nothing_live;
@@ -4010,7 +4006,7 @@ mod tests {
             assert_eq!(world.counted_of(Op::MarkPrDraft, Some("12")), 1);
             assert_eq!(
                 world.events().pop().unwrap().cause.unwrap()["reason"],
-                crate::factory::runs::UNVERIFIED_CODE
+                StuckCode::EditsUnverifiable.as_str()
             );
             assert!(world.rig.finished(&world.run));
         }
@@ -5212,7 +5208,11 @@ mod tests {
         #[test]
         fn a_failed_setup_of_a_round_cut_after_the_move_to_stuck_is_finished_by_the_next_pass() {
             let world = a_round_in_setup();
-            stuck_path_cut_after_the_move(&world, STUCK_SETUP, "the setup failed");
+            stuck_path_cut_after_the_move(
+                &world,
+                StuckCode::FeedbackSetupFailed.as_str(),
+                "the setup failed",
+            );
             assert_finished_once_and_nothing_said_again(&world);
         }
 
@@ -7890,7 +7890,8 @@ mod tests {
             world.rig.step(
                 &world.run,
                 &format!(
-                    "stuck-stop {{\"code\":\"{STUCK_SETUP}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}"
+                    "stuck-stop {{\"code\":\"{}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}",
+                    StuckCode::FeedbackSetupFailed
                 ),
             );
             assert!(matches!(
@@ -7906,7 +7907,8 @@ mod tests {
             world.rig.step(
                 &world.run,
                 &format!(
-                    "stuck-stop {{\"code\":\"{STUCK_SETUP}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}"
+                    "stuck-stop {{\"code\":\"{}\",\"stop\":{{\"reason\":\"the setup failed\"}}}}",
+                    StuckCode::FeedbackSetupFailed
                 ),
             );
             assert!(matches!(

@@ -17,6 +17,7 @@ use crate::factory::messages::{
     prepare_output_tail,
 };
 use crate::factory::runs::progress::Seen;
+use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{
     ActionPayload, RunContext, RunError, SendPayload, Stop, apply_actions, resume,
 };
@@ -74,14 +75,14 @@ impl Gate<'_, '_> {
         attempt: u32,
         kind: Kind,
         since: u32,
-    ) -> Result<(&'static str, Stop), RunError> {
+    ) -> Result<(StuckCode, Stop), RunError> {
         let failed_after = format!("the gate failed after {}", attempts(since));
         match kind {
             Kind::Command => {
                 let (failure, how) = self.command_failure(log, attempt)?;
                 let text = messages::failure_text(&failure);
                 Ok((
-                    "gate-retries-used-up",
+                    StuckCode::GateRetriesUsedUp,
                     Stop {
                         reason: format!(
                             "{failed_after}: {} failed ({how})",
@@ -96,7 +97,7 @@ impl Gate<'_, '_> {
                 let base = self.base(seen).to_owned();
                 let text = messages::merge_conflict_text(&base, &[]);
                 Ok((
-                    "gate-retries-used-up",
+                    StuckCode::GateRetriesUsedUp,
                     Stop {
                         reason: format!(
                             "{failed_after}: the branch conflicts with the base branch {}",
@@ -115,7 +116,7 @@ impl Gate<'_, '_> {
                 let text = messages::checks_failure_text(&failed.sha, &list);
                 let prepared = prepare_output_tail(&text);
                 Ok((
-                    "checks-retries-used-up",
+                    StuckCode::ChecksRetriesUsedUp,
                     Stop {
                         reason: format!("the required checks failed after {}", attempts(since)),
                         session_text: (!prepared.is_empty()).then_some(prepared),
@@ -130,7 +131,7 @@ impl Gate<'_, '_> {
                 let text = self.receipt_text(log, attempt)?;
                 let prepared = prepare_output_tail(&text);
                 Ok((
-                    "review-rounds-spent",
+                    StuckCode::ReviewRoundsSpent,
                     Stop {
                         reason:
                             "the acceptance receipt was rejected and the review rounds are spent"
@@ -405,7 +406,7 @@ impl Gate<'_, '_> {
         let (seen, log) = self.fresh()?;
         if log.session_done() {
             return self
-                .stuck("session-ended", Stop::new(SESSION_ENDED))
+                .stuck(StuckCode::SessionEnded, Stop::new(SESSION_ENDED))
                 .map(Reach::Done);
         }
         let state = self.ctx.view.session_state(self.session);
@@ -422,7 +423,7 @@ impl Gate<'_, '_> {
         }
         let Some(state) = state else {
             return self
-                .stuck("session-gone", Stop::new(SESSION_GONE))
+                .stuck(StuckCode::SessionGone, Stop::new(SESSION_GONE))
                 .map(Reach::Done);
         };
         if self.builder_out_of_reach(&seen, state)? {

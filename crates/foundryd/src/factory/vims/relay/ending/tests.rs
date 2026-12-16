@@ -570,6 +570,48 @@ mod archive {
         assert!(rig.workspace(plan.workspace).removed);
     }
 
+    #[test]
+    fn a_removal_operation_vims_refused_or_rejected_is_sent_again() {
+        for word in ["refused", "rejected"] {
+            let operation = Operation {
+                id: "op_rm".to_owned(),
+                state: OpState::read(word),
+                exit_code: None,
+                error: None,
+                error_message: None,
+                workspace: None,
+            };
+
+            assert_eq!(Removal::of(&operation), Removal::Again, "{word}");
+        }
+    }
+
+    #[test]
+    fn a_removal_answered_rejected_is_sent_again_under_the_next_attempt_as_a_refused_one_is() {
+        for word in ["refused", "rejected"] {
+            let rig = Rig::new();
+            let (relay, plan) = launched(&rig);
+            rig.vims
+                .on(
+                    "remove",
+                    Reply::ok(json!({"id": "op_rm", "status": word}).to_string()),
+                )
+                .on("remove", removed());
+
+            relay.archive(plan.workspace, true).unwrap();
+            assert!(!rig.workspace(plan.workspace).removed, "{word}");
+            rig.clock.advance(std::time::Duration::from_secs(30));
+            relay.adopt();
+
+            assert_eq!(
+                keyed(&rig.calls_of("remove")),
+                [remove_key(&plan, 1), remove_key(&plan, 2)],
+                "{word}"
+            );
+            assert!(rig.workspace(plan.workspace).removed, "{word}");
+        }
+    }
+
     fn remove_key(plan: &Plan, attempt: u32) -> String {
         keys::workspace_key(plan.workspace, &WorkspaceStep::Remove, attempt)
     }

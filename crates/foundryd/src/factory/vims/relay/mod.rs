@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, HostSession, Power, RunId};
@@ -25,6 +25,7 @@ use crate::factory::ledger::Hide;
 use crate::factory::ledger::events::names;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::Asker;
+use crate::lock::lock;
 use crate::secrets::Secrets;
 use crate::store::{Store, StoreError};
 use crate::sync::RelaySessions;
@@ -384,8 +385,4 @@ impl Relay {
         }
         due
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

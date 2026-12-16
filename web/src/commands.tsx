@@ -5,13 +5,15 @@ import { FleetViewContext } from "./FleetView";
 import { BoardIcon, MachinesIcon } from "./icons";
 import { SparkIcon } from "./FirstPrompt";
 import type { Command } from "./jump";
+import { jumpKey } from "./JumpPalette";
 import type { Needing } from "./needing";
-import { nextKey } from "./NextUp";
 import { categories } from "./settingsNav";
 import { settingsKey } from "./shortcut";
 import { StateGlyph } from "./StateGlyph";
 import { SettingsIcon } from "./ThemeButton";
 import { setTheme, useTheme, type Theme } from "./theme";
+
+const nextKey = jumpKey === "⌘K" ? "⌘J" : "Ctrl J";
 
 interface Options {
   screen: "terminal" | "board" | "machines" | "settings";

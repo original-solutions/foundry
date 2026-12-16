@@ -24,7 +24,6 @@ const NO_SESSION: &str = "no session has run on this workspace, so its work cann
 const NO_CHECKOUT: &str = "the checkout of this workspace is not known on this machine";
 const NOT_SIGNED_IN: &str = "Vims is not signed in on this machine";
 const MARKED: &str = "the workspace is being archived";
-const REFUSED: &str = "refused";
 const AT_WORK: &str = "the workspace's session is still at work; stop it first, or archive anyway";
 const STARTING: &str =
     "the workspace is still being set up; archive it once its start has finished";
@@ -48,8 +47,7 @@ impl Removal {
     fn of(operation: &Operation) -> Self {
         match &operation.state {
             OpState::Finished => Self::Done,
-            OpState::Failed | OpState::Cancelled => Self::Again,
-            OpState::Other(word) if word == REFUSED => Self::Again,
+            OpState::Failed | OpState::Cancelled | OpState::Refused => Self::Again,
             OpState::Running | OpState::Other(_) => Self::Pending,
         }
     }
@@ -321,7 +319,7 @@ impl Relay {
             (OpState::Running, _) => Err(Refusal::anyway(
                 "the check of the workspace did not end in time",
             )),
-            (OpState::Failed | OpState::Cancelled | OpState::Other(_), _) => {
+            (OpState::Failed | OpState::Cancelled | OpState::Refused | OpState::Other(_), _) => {
                 let said = operation
                     .error_message
                     .or(operation.error)
