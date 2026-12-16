@@ -84,3 +84,4 @@ export function pollEvery(every: number, live: boolean) {
 }
 
 export const BOARD_BUSY_EVERY = 30_000;
+export const PREVIEW_EVERY = 15_000;
