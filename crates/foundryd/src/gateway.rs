@@ -21,6 +21,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use foundry_proto::factory::GatewayUrlSource;
 use serde::Deserialize;
 use tokio::time::MissedTickBehavior;
 
@@ -268,7 +269,7 @@ pub struct Reader {
 impl Reader {
     /// Reads the gateway at `url` (`FOUNDRY_GATEWAY_URL`), else the stored `gateway-url`, with the management key in `secrets`.
     pub fn new(url: Option<String>, secrets: Arc<dyn Secrets>) -> Self {
-        let install = crate::sessions::gateway_url(url);
+        let install = gateway_url(url);
         Self {
             url: Mutex::new(install.clone()),
             install,
@@ -391,8 +392,7 @@ impl Reader {
     }
 
     fn read_url(&self) -> Result<Option<String>, SecretsError> {
-        let read = crate::sessions::url_now(self.install.clone(), Some(&*self.secrets))?
-            .map(|(url, _)| url);
+        let read = url_now(self.install.clone(), Some(&*self.secrets))?.map(|(url, _)| url);
         let mut url = self.url.lock().unwrap_or_else(PoisonError::into_inner);
         if *url != read {
             *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Key::Unread;
@@ -546,6 +546,41 @@ fn minutes(wait: Duration) -> String {
     } else {
         format!("{minutes} minutes")
     }
+}
+
+pub(crate) fn url_now(
+    install: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
+    url_from(install, secrets).or_else(|error| {
+        let held_none = secrets
+            .and_then(Secrets::last_gateway_url)
+            .is_some_and(|last| gateway_url(last).is_none());
+        if !held_none {
+            return Err(error);
+        }
+        tracing::warn!(
+            "the secret {GATEWAY_URL} cannot be read, and it held no URL when last read, so no gateway URL is used: {error}"
+        );
+        Ok(None)
+    })
+}
+
+pub(crate) fn url_from(
+    install: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
+    if let Some(url) = gateway_url(install) {
+        return Ok(Some((url, GatewayUrlSource::Install)));
+    }
+    let Some(secrets) = secrets else {
+        return Ok(None);
+    };
+    Ok(gateway_url(secrets.get(GATEWAY_URL)?).map(|url| (url, GatewayUrlSource::Stored)))
+}
+
+pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
+    url.filter(|url| !url.is_empty())
 }
 
 #[cfg(test)]

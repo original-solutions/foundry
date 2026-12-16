@@ -6744,6 +6744,7 @@ mod at_limit_from_its_hooks {
 
 mod gateway_url_source {
     use super::*;
+    use crate::gateway::url_from;
     use crate::secrets::{Edit, GATEWAY_URL};
     use foundry_proto::factory::GatewayUrlSource;
 

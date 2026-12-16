@@ -124,6 +124,11 @@ fn components_are_the_strongly_connected_groups_of_two_or_more() {
 
 const CUT_EDGES: &[(&str, &str, &str)] = &[
     (
+        "sessions",
+        "gateway",
+        "the gateway owns where its URL comes from, and sessions read it there, so the gateway reads its URL without naming sessions",
+    ),
+    (
         "workspaces",
         "machine",
         "tidy hands its archive refusals to the machine sample through machine's Refusals port, so machine samples without naming the workspaces",
