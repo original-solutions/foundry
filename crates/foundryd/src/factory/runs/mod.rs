@@ -2448,10 +2448,7 @@ pub(crate) mod testing {
                 free_memory: Bytes(8_000_000_000),
                 free_data_volume: Bytes(100_000_000_000),
                 sessions,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             },
         }
     }

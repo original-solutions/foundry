@@ -327,10 +327,7 @@ mod tests {
                 free_memory: Bytes(12_300_000_000),
                 free_data_volume: Bytes(120_500_000_000),
                 sessions,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             },
         })
     }

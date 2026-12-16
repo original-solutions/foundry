@@ -1995,11 +1995,8 @@ mod tests {
                 load_per_core: 0.1,
                 free_memory: Bytes(8 * GB),
                 free_data_volume: Bytes(free_disk),
-                sessions: 0,
                 update_refused: refused.map(str::to_owned),
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             };
             let record = self.record(owner, false, body);
             self.put(AnyRecord::MachineSample(record));
@@ -2301,10 +2298,7 @@ mod tests {
             free_memory: Bytes(8 * GB),
             free_data_volume: Bytes(100 * GB),
             sessions: 9,
-            update_refused: None,
-            version: None,
-            update_ready: None,
-            archive_refused: Vec::new(),
+            ..MachineSample::fixture()
         };
         let record = world.record(peer, false, body);
         world.put(AnyRecord::MachineSample(record));
