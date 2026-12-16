@@ -7,6 +7,7 @@ use foundry_proto::settings::{
 
 use crate::api::files::MAX_FILE;
 use crate::factory::pass::NO_SLOT;
+use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 
@@ -37,11 +38,39 @@ fn build() -> String {
         "export const SKILL_NAME_PATTERN = {};\n",
         serde_json::to_string(&pattern).unwrap()
     ));
+    let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", login_class());
+    text.push_str(&format!(
+        "export const LOGIN_PATTERN = {};\n",
+        serde_json::to_string(&login).unwrap()
+    ));
+    text.push_str(&format!(
+        "export const LOGIN_RULE = {};\n",
+        serde_json::to_string(LOGIN_RULE).unwrap()
+    ));
     text.push_str(&format!(
         "export const NO_RUN_SLOT = {};\n",
         serde_json::to_string(NO_SLOT).unwrap()
     ));
     text
+}
+
+fn login_class() -> String {
+    let taken: Vec<char> = (0..=127u8)
+        .map(char::from)
+        .filter(|c| is_login(&c.to_string()))
+        .collect();
+    let atom = |c: char| match c {
+        '\\' | ']' | '[' | '^' | '-' => format!("\\{c}"),
+        c => c.to_string(),
+    };
+    let mut class = String::new();
+    for run in taken.chunk_by(|a, b| u32::from(*a) + 1 == u32::from(*b)) {
+        match run {
+            [low, _, .., high] => class.push_str(&format!("{}-{}", atom(*low), atom(*high))),
+            run => run.iter().for_each(|c| class.push_str(&atom(*c))),
+        }
+    }
+    class
 }
 
 fn path() -> PathBuf {
@@ -114,4 +143,98 @@ fn the_run_slot_wait_reason_reaches_the_web_as_the_pass_words_it() {
             .any(|l| l == "export const NO_RUN_SLOT = \"no run slot is free\";"),
         "{text}"
     );
+}
+
+#[test]
+fn the_github_login_pattern_reaches_the_web_as_is_login_takes_it() {
+    let text = build();
+    assert!(
+        text.lines()
+            .any(|l| l == "export const LOGIN_PATTERN = \"^[\\\\-0-9A-Z_a-z]{1,39}$\";"),
+        "{text}"
+    );
+}
+
+mod login_pattern {
+    use super::build;
+    use crate::secrets::{LOGIN_RULE, is_login};
+
+    fn emitted(text: &str, name: &str) -> String {
+        let prefix = format!("export const {name} = ");
+        let line = text
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("{name} in {text}"));
+        serde_json::from_str(line.strip_suffix(';').unwrap()).unwrap()
+    }
+
+    fn class_and_max(pattern: &str) -> (Vec<(char, char)>, usize) {
+        let rest = pattern.strip_prefix("^[").expect(pattern);
+        let (class, tail) = rest.split_once("]{1,").expect(pattern);
+        let max = tail.strip_suffix("}$").expect(pattern).parse().unwrap();
+        let mut atoms = Vec::new();
+        let mut chars = class.chars().peekable();
+        while let Some(c) = chars.next() {
+            let low = if c == '\\' { chars.next().unwrap() } else { c };
+            let mut ahead = chars.clone();
+            if ahead.next() == Some('-') && ahead.peek().is_some() {
+                chars.next();
+                let high = match chars.next().unwrap() {
+                    '\\' => chars.next().unwrap(),
+                    high => high,
+                };
+                atoms.push((low, high));
+            } else {
+                atoms.push((low, low));
+            }
+        }
+        (atoms, max)
+    }
+
+    fn matches(pattern: &str, text: &str) -> bool {
+        let (class, max) = class_and_max(pattern);
+        let count = text.encode_utf16().count();
+        (1..=max).contains(&count)
+            && text
+                .chars()
+                .all(|c| class.iter().any(|&(low, high)| (low..=high).contains(&c)))
+    }
+
+    #[test]
+    fn the_web_login_pattern_answers_as_is_login_for_every_character_and_each_sample() {
+        let pattern = emitted(&build(), "LOGIN_PATTERN");
+        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let text = c.to_string();
+            assert_eq!(
+                matches(&pattern, &text),
+                is_login(&text),
+                "{c:?} in {pattern}"
+            );
+        }
+        let samples = [
+            String::new(),
+            "octo_acme".to_string(),
+            "Fm.User".to_string(),
+            "a b".to_string(),
+            "é_a".to_string(),
+            "a__b".to_string(),
+            "-a_".to_string(),
+            "a".repeat(39),
+            "a".repeat(40),
+            "_".repeat(39),
+            "é".repeat(20),
+        ];
+        for sample in samples {
+            assert_eq!(
+                matches(&pattern, &sample),
+                is_login(&sample),
+                "{sample:?} in {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_login_rule_reaches_the_web_in_the_daemon_words() {
+        assert_eq!(emitted(&build(), "LOGIN_RULE"), LOGIN_RULE);
+    }
 }

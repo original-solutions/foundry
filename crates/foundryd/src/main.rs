@@ -67,8 +67,8 @@ enum SecretCommand {
     /// `{ echo 5972789; cat key.pem; } | foundryd secret set github-app:original-solutions`.
     Set {
         /// The secret's name: `gateway`, `gateway-management`, `gateway-url`, `vims`, `github:<login>` or
-        /// `github-app:<owner>`, where a login, and an owner, is letters, digits and -, at most
-        /// 39 characters.
+        /// `github-app:<owner>`, where a login, and an owner, is letters, digits, - and _, at
+        /// most 39 characters.
         name: String,
     },
     #[command(

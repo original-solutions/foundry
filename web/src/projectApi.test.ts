@@ -186,7 +186,7 @@ describe("factoryRefusalField", () => {
     expect(factoryRefusalField(undefined)).toBeUndefined();
     expect(factoryRefusalField("")).toBeUndefined();
     expect(factoryRefusalField("template")).toBeUndefined();
-    expect(factoryRefusalField("a login is letters, digits and -")).toBeUndefined();
+    expect(factoryRefusalField("a login is letters, digits, - and _")).toBeUndefined();
   });
 });
 

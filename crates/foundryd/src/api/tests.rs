@@ -5907,7 +5907,11 @@ async fn a_value_the_store_refuses_is_400_with_its_fixed_text_that_never_holds_w
     let daemon = Daemon::new(TURN).await;
     let cases = [
         ("unknown-name", "tok-1", Refused::UnknownName),
-        ("github:ghp_x", "tok-2", Refused::UnknownName),
+        (
+            "github:ghp_0123456789abcdefghijABCDEFGHIJ012345",
+            "tok-2",
+            Refused::UnknownName,
+        ),
         ("github:octocat", "", Refused::Blank),
         ("github:octocat", "   ", Refused::Blank),
         ("github:octocat", "a\nb", Refused::LineBreak),
@@ -5984,7 +5988,13 @@ async fn the_default_login_is_204_when_its_token_is_held_409_when_not_and_400_fo
 
     let logged = Logged::default();
     let _capture = logged.capture();
-    for login in ["", "a b", "ghp_x", "has\nbreak", &"a".repeat(40)] {
+    for login in [
+        "",
+        "a b",
+        "ghp_0123456789abcdefghijABCDEFGHIJ012345",
+        "has\nbreak",
+        &"a".repeat(40),
+    ] {
         let body = serde_json::json!({ "login": login }).to_string();
         let reply = daemon.settings(&path, &body, false).await;
         assert_eq!(reply.status, 400, "{login:?}: {}", reply.body);
@@ -7400,5 +7410,24 @@ mod gateway_url {
         let reply = daemon.settings(&path, &clear(GATEWAY_URL), true).await;
         assert_eq!(reply.status, 421, "{}", reply.body);
         assert_eq!(daemon.held(GATEWAY_URL).as_deref(), Some(URL));
+    }
+}
+
+mod login_underscore {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_default_login_with_an_underscore_whose_token_is_held_is_204_and_stored() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.secrets.set("github:octo_acme", TOKEN).unwrap();
+        let reply = daemon
+            .settings(
+                &daemon.store_path("github/default"),
+                r#"{"login":"octo_acme"}"#,
+                false,
+            )
+            .await;
+        assert_eq!(reply.status, 204, "{}", reply.body);
+        assert_eq!(daemon.held("github-default").as_deref(), Some("octo_acme"));
     }
 }
