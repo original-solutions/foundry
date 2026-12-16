@@ -1,22 +1,19 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
-import { useId, useRef, useState, type FC } from "react";
+import { useRef, useState, type FC } from "react";
 import { rankedMachines, type MachineView } from "./fleet";
 import { addMachine, movePriority } from "./machineApi";
 import { MachinesSideBySide } from "./MachinesSideBySide";
 import { button, field, Modal, primaryButton } from "./Modal";
-import { Page, type PageProps } from "./SettingsRow";
+import { Page, pageAction, Section, type PageProps } from "./SettingsRow";
 import { UpdateChecklist } from "./UpdateChecklist";
 
 export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
-  <Page title="Machines">
+  <Page title="Machines" intro="What spans the fleet. Each machine's name, limits, logins and keys are on its own page." action={<AddMachine machines={machines} />}>
     <div className="flex flex-col gap-8">
       <MachinesSideBySide machines={machines} held={state.held} />
       <CoordinatorOrder machines={machines} />
-      <div className="flex justify-start">
-        <AddMachine machines={machines} />
-      </div>
       <UpdateChecklist machines={machines} here={here} />
     </div>
   </Page>
@@ -41,19 +38,14 @@ function CoordinatorOrder({ machines }: { machines: MachineView[] }) {
     },
   });
   const moving = move.isPending || posted?.from === shown;
-  const heading = useId();
   return (
-    <section aria-labelledby={heading}>
-      <h3 id={heading} className="text-sm font-semibold text-neutral-100">
-        Coordinator order
-      </h3>
-      <p className="mt-0.5 text-xs text-neutral-500">The first machine online in this order coordinates the fleet.</p>
+    <Section title="Coordinator order" sub="The first machine online in this order coordinates the fleet.">
       {move.error && (
         <p role="alert" className="mt-2 rounded-lg border border-red-400/30 bg-red-400/10 px-3 py-2 text-xs text-red-300">
           {move.error.message}
         </p>
       )}
-      <ol aria-label="Coordinator order" className="mt-3 flex flex-col divide-y divide-neutral-800 border-y border-neutral-800">
+      <ol aria-label="Coordinator order" className="flex flex-col divide-y divide-neutral-800 border-b border-neutral-800">
         {ranked.map((machine, i) => (
           <li key={machine.id} aria-label={machine.name} className="flex items-center gap-3 py-2 text-sm">
             <span className="w-5 text-right text-xs text-neutral-500 tabular-nums">{i + 1}</span>
@@ -86,7 +78,7 @@ function CoordinatorOrder({ machines }: { machines: MachineView[] }) {
           </li>
         ))}
       </ol>
-    </section>
+    </Section>
   );
 }
 
@@ -124,7 +116,11 @@ function AddMachine({ machines }: { machines: MachineView[] }) {
     <Modal
       open={open}
       onOpenChange={change}
-      trigger="Add machine"
+      trigger={
+        <button type="button" className={pageAction}>
+          Add machine
+        </button>
+      }
       title="Add machine"
       description={added ? `Run this on ${added.name}, where foundryd is installed.` : "Type the new machine's Tailscale name to get the command to run on it."}
     >

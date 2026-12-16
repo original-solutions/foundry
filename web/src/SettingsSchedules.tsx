@@ -4,10 +4,10 @@ import { useState } from "react";
 import { listMachines, type Placing } from "./api";
 import type { MachineView } from "./fleet";
 import { makeWorkspace, whereOf } from "./launch";
-import { button, dangerButton, inlineField, primaryButton } from "./Modal";
+import { button, dangerButton, inlineField } from "./Modal";
 import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleWeek } from "./ScheduleWeek";
-import { Page, type PageProps } from "./SettingsRow";
+import { Page, pageAction, type PageProps } from "./SettingsRow";
 
 const schedulesKey = ["schedules"];
 
@@ -20,15 +20,15 @@ export function SettingsSchedules({ state, machines, onSchedule }: PageProps) {
   return (
     <Page
       title="Schedules"
+      intro="Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still be waiting for room."
       action={
         onSchedule && (
-          <button type="button" onClick={() => onSchedule({ every: "day", hour: 9, minute: 0 })} className={primaryButton}>
+          <button type="button" onClick={() => onSchedule({ every: "day", hour: 9, minute: 0 })} className={pageAction}>
             Add a schedule
           </button>
         )
       }
     >
-      <p className="text-sm text-neutral-400">Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still be waiting for room.</p>
       {list.isError && (
         <p role="alert" className="mt-3 text-sm text-red-400">
           Could not read the schedules: {list.error.message}

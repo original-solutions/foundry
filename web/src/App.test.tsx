@@ -1300,7 +1300,7 @@ describe("App", () => {
       expect(screen.getByRole("list", { name: "Coordinator order" })).toBeDefined();
       expect(screen.getByRole("region", { name: "Install the waiting release" })).toBeDefined();
       await r.navigate({ to: "/settings/machines/$machine", params: { machine: ME } });
-      await waitFor(() => expect(document.querySelector("section[aria-label='studio']")).not.toBeNull());
+      expect(await screen.findByRole("region", { name: "studio" })).toBeDefined();
       expect(screen.getByRole("heading", { name: "In the shared settings" })).toBeDefined();
     });
 

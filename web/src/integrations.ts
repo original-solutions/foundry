@@ -30,6 +30,7 @@ export const vimsFields: (Field<VimsTexts> & { name: string; help: string; kind?
 export interface Integration {
   id: string;
   label: string;
+  intro: string;
   token: string;
   capability: keyof Capabilities;
   summary: (host: SharedSettings["host"]) => string;
@@ -41,6 +42,7 @@ const entries = [
   {
     id: "vims",
     label: "Vims",
+    intro: "The Vims account the factory builds on for every project whose Vims switch is on.",
     token: "vims",
     capability: "hosts",
     summary: (host) => {

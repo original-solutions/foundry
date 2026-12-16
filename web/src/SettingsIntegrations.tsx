@@ -23,9 +23,8 @@ export function refusalKey(field: string | undefined): keyof VimsTexts | undefin
 export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, machines, integration }) => {
   if (integration === undefined) {
     return (
-      <Page title="Integrations">
-        <p className="text-sm text-neutral-400">The hosts runs can build on besides the fleet.</p>
-        <ul aria-label="Integrations" className="mt-4 flex flex-col divide-y divide-neutral-800 border-y border-neutral-800">
+      <Page title="Integrations" intro="The hosts runs can build on besides the fleet.">
+        <ul aria-label="Integrations" className="flex flex-col divide-y divide-neutral-800 border-y border-neutral-800">
           {integrations.map((i) => (
             <li key={i.id}>
               <Link to="/settings/integrations/$integration" params={{ integration: i.id }} className="block py-2.5 text-sm hover:bg-neutral-900">
@@ -41,16 +40,15 @@ export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({
   const found = integrationOf(integration);
   if (!found)
     return (
-      <Page title={integration}>
-        <p className="text-sm text-neutral-400">No integration {integration}</p>
-        <Link to="/settings/$category" params={{ category: "integrations" }} className="mt-2 inline-block text-sm text-sky-300 hover:underline">
+      <Page title={integration} intro={`No integration ${integration}`}>
+        <Link to="/settings/$category" params={{ category: "integrations" }} className="inline-block text-sm text-sky-300 hover:underline">
           Settings → Integrations
         </Link>
       </Page>
     );
   const Form = pages[found.id as IntegrationId];
   return (
-    <Page title={found.label}>
+    <Page title={found.label} intro={found.intro}>
       <Form state={state} machines={machines} />
     </Page>
   );

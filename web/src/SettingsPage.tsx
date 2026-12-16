@@ -137,7 +137,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
         {category === "accounts" ? (
           <SettingsAccounts {...props} />
         ) : (
-          <div className="mx-auto max-w-3xl px-6 pt-5">
+          <div className="max-w-[1208px] px-10 py-7 font-flow max-md:px-4 max-md:py-5">
             <PageFor category={category} machine={machine} integration={integration} props={props} />
           </div>
         )}

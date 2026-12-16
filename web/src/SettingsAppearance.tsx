@@ -14,7 +14,7 @@ export const SettingsAppearance: FC<PageProps> = () => {
   const theme = useTheme();
   const next: Theme = theme === "dark" ? "light" : "dark";
   return (
-    <Page title="Appearance">
+    <Page title="Appearance" intro="How Foundry looks in this browser.">
       <Row stacked label="Theme" help={`Kept in this browser. Switch to ${next} theme in the jump palette (${jumpKey}) sets the same choice.`}>
         <div role="radiogroup" aria-label="Theme" onKeyDown={(event) => rove(event, "[role=radio]")?.click()} className="grid max-w-2xl grid-cols-2 gap-3 sm:gap-5">
           {themes.map((t) => {

@@ -1,10 +1,11 @@
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { Capabilities, MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
 import { failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { button, field, fieldLook, primaryButton } from "./Modal";
+import { Section } from "./SettingsRow";
 
 const LOGIN = /^[A-Za-z0-9-]{1,39}$/;
 
@@ -42,18 +43,14 @@ function Line({ result }: { result: Result }) {
 
 export function MachineKept(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string; login?: string }) {
   const { machine, held, capabilities, here, login } = props;
-  const id = useId();
   const access = machineAccess(machine, capabilities, here).kept;
   return (
-    <section aria-labelledby={id}>
-      <h3 id={id} className="text-sm font-semibold text-neutral-100">
-        Kept on this machine
-      </h3>
+    <Section title="Kept on this machine">
       {!access.editable && <Banner machine={machine} reason={access.reason} />}
       <Logins machine={machine} held={held} editable={access.editable} prefill={login} />
       <Keys machine={machine} held={held} editable={access.editable} />
       <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
-    </section>
+    </Section>
   );
 }
 

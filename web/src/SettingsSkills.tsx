@@ -7,7 +7,7 @@ import { plural } from "./labels";
 import { canWrite, messageOf, useLessonWrites, writeText, type Written } from "./lessonWrite";
 import { listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
-import { Page, type PageProps } from "./SettingsRow";
+import { Page, pageAction, type PageProps } from "./SettingsRow";
 import { finds, wordsOf } from "./findSkills";
 import { FindSkill, Marked } from "./SkillFinder";
 import { heldBySkill, type HeldBy } from "./settingsNav";
@@ -119,14 +119,16 @@ export function SettingsSkills({ state }: PageProps) {
   };
 
   return (
-    <Page title="Skills">
-      <p className="text-sm text-neutral-400">Skills you add here are kept for the whole fleet, each named by its slash command. Each new session starts with every skill kept here. Add one skill folder, or a library folder holding several.</p>
-      <div className="mt-3 flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => void add()} disabled={!supported || reading || picked !== null} className={button}>
+    <Page
+      title="Skills"
+      intro="Skills you add here are kept for the whole fleet, each named by its slash command. Each new session starts with every skill kept here. Add one skill folder, or a library folder holding several."
+      action={
+        <button type="button" onClick={() => void add()} disabled={!supported || reading || picked !== null} className={pageAction}>
           Add skills
         </button>
-        {!supported && <p className="text-xs text-neutral-500">{NEEDS_CHROME}</p>}
-      </div>
+      }
+    >
+      {!supported && <p className="mb-3 text-xs text-neutral-500">{NEEDS_CHROME}</p>}
       {none && (
         <p role="status" className="mt-3 text-sm text-amber-300">
           {NO_SKILL}

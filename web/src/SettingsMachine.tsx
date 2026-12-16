@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState } from "react";
 import { refusedField } from "./api";
 import type { MachineView } from "./fleet";
 import { useLanding } from "./landing";
@@ -10,7 +10,7 @@ import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
-import { Page, Row, type PageProps } from "./SettingsRow";
+import { Page, Row, Section, type PageProps } from "./SettingsRow";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 
 export function SettingsMachine({ state, machines, here, machineId }: PageProps & { machineId: string }) {
@@ -19,15 +19,14 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
   const spot = useLanding(root, machineId);
   if (!machine)
     return (
-      <Page title={machineId}>
-        <p className="text-sm text-neutral-400">No machine {machineId} in this fleet</p>
-        <Link to="/settings/$category" params={{ category: "machines" }} className="mt-2 inline-block text-sm text-sky-300 hover:underline">
+      <Page title={machineId} intro={`No machine ${machineId} in this fleet`}>
+        <Link to="/settings/$category" params={{ category: "machines" }} className="inline-block text-sm text-sky-300 hover:underline">
           Settings → Machines
         </Link>
       </Page>
     );
   return (
-    <Page title={machine.name}>
+    <Page title={machine.name} intro={`${machine.name}'s name and limits are fleet settings. Its logins and keys are kept on ${machine.name} itself.`}>
       <div key={machine.id} ref={root} className="flex flex-col gap-8">
         <Update machine={machine} machines={machines} here={here} />
         <Shared machine={machine} />
@@ -36,17 +35,6 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
         {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
       </div>
     </Page>
-  );
-}
-
-function Section({ id, title, land, children }: { id: string; title: string; land?: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={id} data-land={land}>
-      <h3 id={id} className="text-sm font-semibold text-neutral-100">
-        {title}
-      </h3>
-      {children}
-    </section>
   );
 }
 

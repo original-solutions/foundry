@@ -157,3 +157,63 @@ describe("SettingsPage notifications", () => {
     expect(document.activeElement).toBe(document.body);
   });
 });
+
+describe("SettingsPage's one frame", () => {
+  const studio = { load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null };
+  const pages: [string, string][] = [
+    ["/settings/factory", "Factory"],
+    ["/settings/projects", "Projects"],
+    ["/settings/schedules", "Schedules"],
+    ["/settings/skills", "Skills"],
+    ["/settings/machines", "Machines"],
+    ["/settings/machines/machine-1", "studio"],
+    ["/settings/integrations", "Integrations"],
+    ["/settings/integrations/vims", "Vims"],
+    ["/settings/notifications", "Notifications"],
+    ["/settings/appearance", "Appearance"],
+    ["/settings/keyboard", "Keyboard"],
+  ];
+
+  async function open(path: string) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => (url === "/api/schedules" ? json(200, { schedules: [] }) : url.startsWith("/api/lessons") ? json(200, { lessons: [] }) : json(200, overview))),
+    );
+    const state = { ...emptyState, synced: true, settings: settings() };
+    const machines = [{ id: "machine-1", name: "studio", listed: true, status: "online" as const, sample: studio, workspaces: [] }];
+    return renderApp(<SettingsPage {...pageProps({ state, machines, here: "machine-1", onSchedule: () => {} })} />, path);
+  }
+
+  const head = (page: HTMLElement) => page.querySelector("header")!;
+
+  it.each(pages)("%s opens with its name as the page heading and one sentence on what the page holds", async (path, title) => {
+    await open(path);
+    const page = screen.getByRole("region", { name: title });
+    expect(within(head(page)).getByRole("heading", { level: 2 }).textContent).toBe(title);
+    const described = page.getAttribute("aria-describedby");
+    expect(described).not.toBeNull();
+    const intro = document.getElementById(described!);
+    expect(head(page).contains(intro)).toBe(true);
+    expect(intro!.textContent).toMatch(/^\S.*\.$/);
+  });
+
+  it.each([
+    ["/settings/projects", "Projects", "Add project"],
+    ["/settings/schedules", "Schedules", "Add a schedule"],
+    ["/settings/skills", "Skills", "Add skills"],
+    ["/settings/machines", "Machines", "Add machine"],
+  ])("%s keeps its add button in the page head, beside the heading", async (path, title, action) => {
+    await open(path);
+    const page = screen.getByRole("region", { name: title });
+    expect(within(head(page)).getByRole("button", { name: action })).toBeDefined();
+    expect(within(page).getAllByRole("button", { name: action })).toHaveLength(1);
+  });
+
+  it.each(pages)("%s draws its heads, section heads and rows in the Settings palette, not the neutral one", async (path, title) => {
+    await open(path);
+    const page = screen.getByRole("region", { name: title });
+    const heads = [head(page), ...page.querySelectorAll("section > header"), ...page.querySelectorAll("[data-row] > div:first-child")];
+    const classes = heads.flatMap((element) => [element, ...element.querySelectorAll("*")]).map((element) => element.getAttribute("class") ?? "");
+    expect(classes.filter((c) => /neutral-/.test(c))).toEqual([]);
+  });
+});

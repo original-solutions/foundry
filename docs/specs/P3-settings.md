@@ -38,7 +38,7 @@ Out:
 
 | # | Topic | Decision |
 |---|-------|----------|
-| S1 | Layout | Categories on the left in two groups, Fleet and This browser. A page of rows on the right: label and help on the left of each row, control on the right |
+| S1 | Layout | Categories on the left in two groups, Fleet and This browser. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
 | S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it |
 | S3 | Machines | A page per machine, listed under Machines in the nav. The Machines page itself holds only what spans the fleet |
 | S4 | Login coverage | Each project row in Projects says which machines report holding its login |
@@ -118,7 +118,7 @@ Each project whose factory is on and has a login gets a coverage line under the 
 
 When every known machine holds the login, the line is the compact "held on 3/3 machines" instead, with the login as its title. The line comes from `held` on the events state (see "What reaches the browser"). It uses the saved login, matched with the same case as placement, until a changed login is saved. A machine with no held record shows as "unknown", not "not on". Each machine name links to that machine's page. When no online machine reports holding the login, the line is amber and reads "No online machine reports holding this login.", unless every known machine holds it, when the compact line shows, in amber. A project with no login has no line.
 
-Machines: the priority order with up and down buttons, Add machine, and the update checklist, all as today. The checklist still installs on the machine serving the page last, and keeps its waiting and restart feedback.
+Machines: the priority order with up and down buttons, Add machine at the top right, and the update checklist, all as today. The checklist still installs on the machine serving the page last, and keeps its waiting and restart feedback.
 
 Above them, Side by side is a read-only table with one column per machine, in coordinator order, so a gap on one machine shows without opening each page. Each column's heading is the machine's name, linking to its page, marked `coordinator`, `offline` or `paused` when one applies. The rows are the version, with a waiting release as `0.64.0 · 0.65.0 waiting`, the three limits (`none` with no limits, `0 · paused` for a pause), one row per GitHub login any machine reports (`default`, `held`, `not held`, or `default, no token`), the gateway key and the gateway management key, and each integration token (`Set` or `Not set`). It reads the machine list and `held`, and fetches nothing. A machine with no held record reads `unknown`, and an offline machine's column shows what it last reported. Each login, key and token row counts the machines that hold it, such as `2/3`. With no login reported anywhere, the logins read "No machine reports a GitHub login." Each cell of a limit, login, key or token row, and a version with a waiting release, links to the control that changes it on that machine's page (see "Landing on a control").
 

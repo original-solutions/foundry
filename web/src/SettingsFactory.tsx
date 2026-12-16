@@ -18,7 +18,7 @@ const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
 export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   return (
-    <Page title="Factory">
+    <Page title="Factory" intro="How the factory claims issues and builds them, for every project at once.">
       {error && !overview && (
         <p role="alert" className="text-sm text-red-400">
           {couldNot("read the factory settings", error)}

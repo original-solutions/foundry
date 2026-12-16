@@ -8,9 +8,8 @@ const permission: Record<DesktopStatus, string> = { unsupported: "not supported"
 export const SettingsNotifications: FC<PageProps> = ({ notify: { notify, desktop, onChoose } }) => {
   const desktopOn = notify.desktop && desktop === "allowed";
   return (
-    <Page title="Notifications">
-      <p className="text-xs leading-4 text-neutral-500">When a session you are not looking at finishes its turn or needs you. Each one reaches you once.</p>
-      <div className="mt-3 flex flex-col gap-1 rounded-lg border border-neutral-800 p-1.5">
+    <Page title="Notifications" intro="When a session you are not looking at finishes its turn or needs you. Each one reaches you once.">
+      <div className="flex flex-col gap-1 rounded-lg border border-neutral-800 p-1.5">
         <Choice label={notifyChoices.cards.label} land="cards" checked={notify.cards} onChange={(cards) => onChoose({ cards })} disabled={false}>
           {notifyChoices.cards.help}
         </Choice>

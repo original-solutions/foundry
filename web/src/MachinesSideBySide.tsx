@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { useId } from "react";
 import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
+import { Section } from "./SettingsRow";
 import { sideBySide, type Cell, type Line, type Mark } from "./sideBySide";
 
 const markTone: Record<Mark, string> = {
@@ -33,16 +33,11 @@ function Count({ held }: { held: NonNullable<Line["held"]> }) {
 }
 
 export function MachinesSideBySide({ machines, held }: { machines: MachineView[]; held: Record<string, MachineHeld> }) {
-  const id = useId();
   const { columns, groups } = sideBySide(machines, held);
   const offline = columns.map((c) => c.marks.includes("offline"));
   const span = columns.length + 1;
   return (
-    <section aria-labelledby={id}>
-      <h3 id={id} className="text-sm font-semibold text-neutral-100">
-        Side by side
-      </h3>
-      <p className="mt-0.5 text-xs text-neutral-500">What each machine reports, in coordinator order. An offline machine shows what it last reported. Pick a cell to change it on that machine's page.</p>
+    <Section title="Side by side" sub="What each machine reports, in coordinator order. An offline machine shows what it last reported. Pick a cell to change it on that machine's page.">
       <div className="mt-3 overflow-x-auto rounded-lg border border-(--set-border)">
         <table aria-label="Machines side by side" className="w-full border-collapse font-flow text-xs">
           <thead>
@@ -110,6 +105,6 @@ export function MachinesSideBySide({ machines, held }: { machines: MachineView[]
           ))}
         </table>
       </div>
-    </section>
+    </Section>
   );
 }
