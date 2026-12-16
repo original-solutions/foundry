@@ -672,6 +672,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         titles: BTreeMap::new(),
         notes: BTreeMap::new(),
         ticket,
+        claimed_on: None,
     };
     match one.go() {
         Ok(()) => {
@@ -983,6 +984,7 @@ struct Pass<'a, 'w> {
     notes: BTreeMap<RunId, String>,
     /// The pass's hold on the book, taken before the lease was checked.
     ticket: Ticket,
+    claimed_on: Option<HostKind>,
 }
 
 const NOTE_CHARS: usize = 200;
@@ -1546,6 +1548,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             .project
             .host
             .or_else(|| world.project.finishing.values().next().copied())
+            .or(self.claimed_on)
         else {
             return;
         };
@@ -2233,6 +2236,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                     // Its machine is held now, whatever the ledger shows of it later. A host
                     // has no machine to hold.
                     book.claimed(ticket, &run);
+                    if let Target::Host(kind) = target {
+                        self.claimed_on = Some(kind);
+                    }
                     let ctx = self.ctx(self.config);
                     let started = start::advance(&ctx, &run);
                     let said = match started {
