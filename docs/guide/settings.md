@@ -9,6 +9,7 @@ Settings holds what you can change in Foundry, in one place. Some settings belon
 - Click **Settings** in the top bar, on every page, or in the bottom bar on a phone.
 - Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
+- In the jump palette, type what you want to change, such as `poll`, `max sessions` or `desktop`. Each matching setting is listed under **Settings** with its page and its value now. Pick one and its page opens at that field, scrolled into view, with the field focused and its row lit for a moment.
 
 Some links open one category or page directly. While a release waits, **Settings** in the top bar carries a dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Flow board, **Open Settings** on a **Factory idle** or **Foreign claim** card opens **Factory**.
 

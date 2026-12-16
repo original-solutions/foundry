@@ -42,6 +42,7 @@ export function Row({
   stale = false,
   note,
   stacked = false,
+  land,
   children,
 }: {
   label: string;
@@ -51,12 +52,13 @@ export function Row({
   stale?: boolean;
   note?: ReactNode;
   stacked?: boolean;
+  land?: string;
   children: ReactNode;
 }) {
   const mark = changeMark({ changed, stale });
   const columns = stacked ? "gap-y-3" : "gap-y-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]";
   return (
-    <div {...mark.attributes} className={`grid gap-x-8 border-b border-b-neutral-800 py-3.5 pl-3 ${columns} ${mark.className}`}>
+    <div {...mark.attributes} data-land={land} className={`grid gap-x-8 border-b border-b-neutral-800 py-3.5 pl-3 ${columns} ${mark.className}`}>
       <div className="min-w-0">
         {htmlFor ? (
           <label htmlFor={htmlFor} className="block text-sm font-medium text-neutral-200">

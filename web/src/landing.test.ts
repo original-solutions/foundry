@@ -73,6 +73,12 @@ describe("land", () => {
     expect(document.activeElement).toBe(root.querySelector('[data-land="locked"]'));
   });
 
+  it("focuses the select in a marked settings row", () => {
+    const root = page(`<div data-row data-land="pool"><label>When the model pool is spent</label><select aria-label="Pool"><option>a</option></select></div>`);
+    expect(land(root, { mark: "pool", kept: false })).toBe(root.querySelector("[data-row]"));
+    expect(document.activeElement).toBe(root.querySelector("select"));
+  });
+
   it("does not land until the marked control is on the page", () => {
     const root = page(`<p>loading</p>`);
     expect(land(root, { mark: "update", kept: false })).toBeUndefined();

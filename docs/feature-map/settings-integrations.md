@@ -24,6 +24,7 @@ Source: web/src/SettingsIntegrations.tsx, web/src/integrations.ts, web/src/setti
 - URL `/settings/integrations` for the list, `/settings/integrations/vims` for Vims.
 - Link `Settings` in the top bar (role `banner`), then `Integrations` in the settings list (fleet group), then link `Vims` in list `Integrations` or under `Integrations` in the settings list. On a narrow screen the categories are a row above the page, with no entries under `Integrations`; use list `Integrations` on the page.
 - Button `Jump to`, then the settings row for Integrations if listed.
+- Button `Jump to`, then type `vcpu`: option `vCPU limit` under section `Settings`, reading `Integrations › Vims` and the limit, opens `/settings/integrations/vims#vcpu_limit` with that field focused. `Login` and `Relay` open `#login` and `#relay` the same way.
 
 ## Driving it
 

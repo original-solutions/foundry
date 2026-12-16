@@ -7,10 +7,12 @@ import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, foundRows, newWorkspace, numberQuery, search, type Command, type Destination } from "./jump";
+import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, type Command, type Destination } from "./jump";
 import { Peek, useWide } from "./Peek";
+import { pickSetting, type Setting } from "./settingSpots";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
+import { SettingsIcon } from "./ThemeButton";
 
 const SEARCH_AT_MOST = 200;
 
@@ -40,9 +42,10 @@ interface Props {
   board?: FlowBoard;
   headings?: Record<Column, string>;
   projects?: Project[];
+  settings?: Setting[];
 }
 
-export function JumpPalette({ machines, open, onOpenChange, onCreate, current, besideOnly = false, onBeside, commands = [], board, headings, projects = [] }: Props) {
+export function JumpPalette({ machines, open, onOpenChange, onCreate, current, besideOnly = false, onBeside, commands = [], board, headings, projects = [], settings = [] }: Props) {
   const picked = useRef(false);
   const wide = useWide();
   const back = useRef<() => boolean>(() => false);
@@ -78,6 +81,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
             backRef={back}
             wide={wide}
             commands={besideOnly && current ? [] : commands}
+            settings={besideOnly && current ? [] : settings}
             board={besideOnly && current ? undefined : board}
             headings={headings}
             projects={projects}
@@ -103,6 +107,7 @@ function Panel({
   board,
   headings,
   projects,
+  settings,
 }: {
   machines: MachineView[];
   close: () => void;
@@ -118,6 +123,7 @@ function Panel({
   board?: FlowBoard;
   headings?: Record<Column, string>;
   projects: Project[];
+  settings: Setting[];
 }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
@@ -129,11 +135,13 @@ function Panel({
   const actable = !!terminals && !besideOnly;
   const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
   const all = useMemo(
-    () =>
-      destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
+    () => [
+      ...destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
         (d) => !(besideOnly && ((d.kind === "terminal" && d.terminal === current) || d.kind === "settled")),
       ),
-    [machines, commands, board, headings, projects, besideOnly, current],
+      ...settingRows(settings),
+    ],
+    [machines, commands, board, headings, projects, besideOnly, current, settings],
   );
   const q = query.trim();
   const said = q.length > 60 ? `${q.slice(0, 60)}…` : q;
@@ -171,7 +179,7 @@ function Panel({
     () => (besideOnly ? found : [...(strip ? found.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : found), ...(missing === undefined ? newWorkspace(query) : [])]),
     [found, query, besideOnly, strip, missing],
   );
-  const sorted = shown.some((d) => d.kind === "command" || d.kind === "card" || d.kind === "found");
+  const sorted = shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found");
   const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
   const filters = q !== "" && !besideOnly && !acts;
   const filtered = projects.find((p) => p.id === project)?.name;
@@ -225,6 +233,11 @@ function Panel({
     if (d.kind === "command") {
       close();
       d.command.run();
+      return;
+    }
+    if (d.kind === "setting") {
+      close();
+      void navigate(pickSetting(d.setting.href));
       return;
     }
     if (d.kind === "card") {
@@ -421,6 +434,8 @@ function Panel({
                       </span>
                     ) : d.kind === "command" ? (
                       <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>
+                    ) : d.kind === "setting" ? (
+                      <SettingsIcon className="size-4 shrink-0 text-neutral-500" />
                     ) : d.kind === "card" || d.kind === "found" ? (
                       <HashIcon className="size-4 shrink-0 text-neutral-500" />
                     ) : d.kind === "settled" ? (
@@ -433,9 +448,15 @@ function Panel({
                       {d.kind === "terminal" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                       {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
                       {(d.kind === "card" || d.kind === "found") && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
+                      {d.kind === "setting" && <span className="block truncate text-xs text-neutral-500">{d.setting.where}</span>}
                     </span>
                     {d.kind === "terminal" && (
                       <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />
+                    )}
+                    {d.kind === "setting" && d.setting.value !== undefined && (
+                      <span title={d.setting.value} className="max-w-40 shrink-0 truncate rounded border border-neutral-700 px-1.5 py-0.5 font-mono text-[11px] text-neutral-300">
+                        {d.setting.value}
+                      </span>
                     )}
                     {d.kind === "settled" && d.unreachable && <span className="shrink-0 text-xs text-neutral-400">Unreachable</span>}
                     {d.kind === "command" && d.command.hint && (
@@ -530,6 +551,7 @@ function section(d: Destination | undefined): string | undefined {
   if (d.kind === "shell") return "New shell";
   if (d.kind === "card") return "Issues and pull requests";
   if (d.kind === "found") return "On GitHub";
+  if (d.kind === "setting") return "Settings";
   return undefined;
 }
 

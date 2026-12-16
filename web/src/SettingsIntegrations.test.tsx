@@ -20,6 +20,8 @@ function Harness({ start, integration }: { start?: VimsHost; integration?: strin
   const state = { ...emptyState, synced: true, settings: settings({ ...(host && { host: { vims: host } }) }) };
   return <SettingsIntegrations {...pageProps({ state })} integration={integration} />;
 }
+const landOn = (hash: string) => renderApp(<SettingsIntegrations {...pageProps()} integration="vims" />, `/settings/integrations/vims#${hash}`);
+
 const show = (start?: VimsHost, integration: string | null = "vims") => renderApp(<Harness start={start} integration={integration ?? undefined} />);
 const incoming = (host: VimsHost | undefined) => act(() => setHost(host));
 
@@ -256,5 +258,12 @@ describe("SettingsIntegrations", () => {
       expect(row("Login").getAttribute("data-stale")).toBeNull();
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("12");
     });
+  });
+});
+
+describe("a link that names a Vims field", () => {
+  it("lands on that field", async () => {
+    await landOn("relay");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Relay")));
   });
 });

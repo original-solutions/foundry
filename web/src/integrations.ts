@@ -1,5 +1,6 @@
 import type { Capabilities, MachineHeld, SharedSettings, VimsHost } from "./api";
 import type { Repo } from "./factory";
+import type { Field } from "./reviewDiff";
 
 export const VIMS_DEFAULTS: VimsHost = { kind: "vims", login: "", vcpu_limit: 8 };
 
@@ -7,6 +8,24 @@ export function vimsSettings(host: SharedSettings["host"]): VimsHost {
   const set = host?.vims;
   return set ? { ...VIMS_DEFAULTS, ...set } : { ...VIMS_DEFAULTS };
 }
+
+export function vimsTexts(v: VimsHost) {
+  return { login: v.login, vcpu_limit: String(v.vcpu_limit), relay: v.relay === true };
+}
+export type VimsTexts = ReturnType<typeof vimsTexts>;
+
+export const vimsFields: (Field<VimsTexts> & { name: string; help: string; kind?: "switch" })[] = [
+  { key: "login", label: "Vims login", name: "Login", help: "The one GitHub login Vims runs act as." },
+  { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "Vims's account quota: the vCPU every Vims project's running workspaces are counted against.", numeric: true },
+  {
+    key: "relay",
+    label: "Vims relay",
+    name: "Relay",
+    help: "Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.",
+    kind: "switch",
+    show: (v) => (v ? "on" : "off"),
+  },
+];
 
 export interface Integration {
   id: string;

@@ -43,7 +43,7 @@ export function land(root: HTMLElement, spot: Spot): HTMLElement | undefined {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
   const box = target.closest<HTMLElement>("[data-row]") ?? target;
   box.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
-  const control = target.matches("input, button") ? target : (target.querySelector<HTMLElement>("input[type=password]") ?? target.querySelector<HTMLElement>("input, button:not(:disabled)"));
+  const control = target.matches("input, select, button") ? target : (target.querySelector<HTMLElement>("input[type=password]") ?? target.querySelector<HTMLElement>("input, select, button:not(:disabled)"));
   if (control) control.focus({ preventScroll: true });
   else {
     if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
@@ -53,12 +53,13 @@ export function land(root: HTMLElement, spot: Spot): HTMLElement | undefined {
   return target;
 }
 
-export function useLanding(root: RefObject<HTMLElement | null>, page: string): Spot | undefined {
+export function useLanding(root: RefObject<HTMLElement | null>, page: string, read: (hash: string) => Spot | undefined = readSpot): Spot | undefined {
   const hash = useLocation({ select: (l) => l.hash });
-  const spot = readSpot(hash);
+  const entry = useLocation({ select: (l) => l.state.__TSR_key });
+  const spot = read(hash);
   const landed = useRef<{ at: string; on: HTMLElement } | undefined>(undefined);
   useEffect(() => {
-    const at = `${page}#${hash}`;
+    const at = `${page}#${hash}@${entry ?? ""}`;
     const was = landed.current;
     if (!spot || !root.current) return;
     if (was?.at === at && (was.on.dataset.land !== "locked" || was.on.isConnected)) return;

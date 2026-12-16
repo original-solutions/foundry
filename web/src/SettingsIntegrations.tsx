@@ -1,37 +1,22 @@
 import { Link } from "@tanstack/react-router";
-import { useId, useState, type FC } from "react";
+import { useId, useRef, useState, type FC } from "react";
 import { ApiError, saveVimsHost, type VimsHost } from "./api";
 import type { MachineView } from "./fleet";
-import { integrationOf, integrations, vimsSettings, type IntegrationId } from "./integrations";
+import { integrationOf, integrations, vimsFields, vimsSettings, vimsTexts, type IntegrationId, type VimsTexts } from "./integrations";
+import { useLanding } from "./landing";
 import { field } from "./Modal";
-import { diff, type Field, type Refusal } from "./reviewDiff";
+import { diff, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsRow";
+import { spotOn } from "./settingSpots";
 
 const VCPU_MAX = 4294967295;
 
-function texts(v: VimsHost) {
-  return { login: v.login, vcpu_limit: String(v.vcpu_limit), relay: v.relay === true };
-}
-type Texts = ReturnType<typeof texts>;
-type TextKey = Exclude<keyof Texts, "relay">;
+type TextKey = Exclude<keyof VimsTexts, "relay">;
 
-const normal = (t: Texts): Texts => ({ login: t.login.trim(), vcpu_limit: t.vcpu_limit.trim(), relay: t.relay });
+const normal = (t: VimsTexts): VimsTexts => ({ login: t.login.trim(), vcpu_limit: t.vcpu_limit.trim(), relay: t.relay });
 
-const defs: (Field<Texts> & { name: string; help: string; kind?: "switch" })[] = [
-  { key: "login", label: "Vims login", name: "Login", help: "The one GitHub login Vims runs act as." },
-  { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "Vims's account quota: the vCPU every Vims project's running workspaces are counted against.", numeric: true },
-  {
-    key: "relay",
-    label: "Vims relay",
-    name: "Relay",
-    help: "Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.",
-    kind: "switch",
-    show: (v) => (v ? "on" : "off"),
-  },
-];
-
-export function refusalKey(field: string | undefined): keyof Texts | undefined {
+export function refusalKey(field: string | undefined): keyof VimsTexts | undefined {
   return field === "login" || field === "vcpu_limit" || field === "relay" ? field : undefined;
 }
 
@@ -73,20 +58,22 @@ export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({
 
 function VimsForm({ state, machines }: { state: PageProps["state"]; machines: MachineView[] }) {
   const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  useLanding(root, "vims", spotOn("vims"));
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [answered, setAnswered] = useState<{ value: VimsHost; seq: number }>();
   const saved = answered && answered.seq === state.settings.seq ? answered.value : vimsSettings(state.settings.host);
-  const now = texts(saved);
-  const compare = (a: Texts, b: Texts) => diff(normal(a), normal(b), defs);
+  const now = vimsTexts(saved);
+  const compare = (a: VimsTexts, b: VimsTexts) => diff(normal(a), normal(b), vimsFields);
   const draft = useReviewDraft(now, compare, (key, value) => compare(now, { ...now, [key]: value }).length === 0);
   const { values } = draft;
   const changes = compare(now, values);
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
 
-  const set = <K extends keyof Texts>(key: K, value: Texts[K]) => {
+  const set = <K extends keyof VimsTexts>(key: K, value: VimsTexts[K]) => {
     setRefusals((r) => r.filter((x) => x.key !== key && x.key !== undefined));
-    draft.set({ [key]: value } as Partial<Texts>);
+    draft.set({ [key]: value } as Partial<VimsTexts>);
   };
   const discard = () => {
     draft.discard();
@@ -101,13 +88,13 @@ function VimsForm({ state, machines }: { state: PageProps["state"]; machines: Ma
     const limit = values.vcpu_limit.trim() === "" ? NaN : Number(values.vcpu_limit);
     if (!Number.isInteger(limit) || limit < 1) return refuse([{ key: "vcpu_limit", message: "The vCPU limit must be a whole number, 1 or more" }]);
     if (limit > VCPU_MAX) return refuse([{ key: "vcpu_limit", message: `The vCPU limit must be a whole number, 1 or more, and at most ${VCPU_MAX.toLocaleString("en-US")}` }]);
-    const sent = Object.keys(draft.edits) as (keyof Texts)[];
+    const sent = Object.keys(draft.edits) as (keyof VimsTexts)[];
     const settle = draft.send(sent);
     try {
       const answer = await saveVimsHost({ login: values.login.trim(), vcpu_limit: limit, relay: values.relay });
       setAnswered({ value: answer, seq: state.settings.seq });
-      const landed = texts(answer);
-      settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<Texts>);
+      const landed = vimsTexts(answer);
+      settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<VimsTexts>);
       return refuse([]);
     } catch (e) {
       settle({});
@@ -123,8 +110,8 @@ function VimsForm({ state, machines }: { state: PageProps["state"]; machines: Ma
           {r.message}
         </p>
       ))}
-      <div>
-        {defs.map((def) => {
+      <div ref={root}>
+        {vimsFields.map((def) => {
           const key = def.key;
           const control = `${id}-${key}`;
           const note = refusals.find((r) => r.key === key);
@@ -132,6 +119,7 @@ function VimsForm({ state, machines }: { state: PageProps["state"]; machines: Ma
           return (
             <Row
               key={key}
+              land={key}
               label={def.name}
               help={def.help}
               htmlFor={control}

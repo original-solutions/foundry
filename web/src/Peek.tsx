@@ -132,6 +132,24 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
       </Shell>
     );
   }
+  if (at.kind === "setting") {
+    const s = at.setting;
+    return (
+      <Shell label={`Preview of ${s.label}`}>
+        <header className="space-y-1.5">
+          <p className="text-[11px] font-medium tracking-wide text-neutral-500 uppercase">Settings › {s.where}</p>
+          <h3 className="text-base font-semibold text-neutral-50">{s.label}</h3>
+        </header>
+        <p className="text-xs leading-5 text-neutral-400">{s.help}</p>
+        {s.value !== undefined && (
+          <p className="text-xs text-neutral-500">
+            Now: <span className="font-mono text-neutral-200">{s.value}</span>
+          </p>
+        )}
+        <p className="text-xs leading-5 text-neutral-500">Opens its page at this field, ready to change.</p>
+      </Shell>
+    );
+  }
   if (at.kind === "card") {
     return (
       <Shell label={`Preview of ${at.title}`}>

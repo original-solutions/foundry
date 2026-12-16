@@ -1,6 +1,7 @@
 import { Link, useParams } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { useFactoryOverview } from "./factory";
+import { useLanding } from "./landing";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsFactory } from "./SettingsFactory";
@@ -14,7 +15,10 @@ import { SettingsSchedules } from "./SettingsSchedules";
 import type { PageProps } from "./SettingsRow";
 import { SettingsSkills } from "./SettingsSkills";
 import { categoryOf, navEntries, type Category, type NavEntry } from "./settingsNav";
+import { spotOn } from "./settingSpots";
 import { useTheme } from "./theme";
+
+const nowhere = () => undefined;
 
 const testIds: Partial<Record<Category, string>> = { accounts: "ai-accounts-nav-item" };
 
@@ -104,6 +108,8 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
   });
   const props: PageProps = { state, machines, here, notify };
   const nav = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  useLanding(content, "notifications", category === "notifications" ? spotOn("notifications") : nowhere);
   useEffect(() => {
     nav.current?.querySelector("[data-open]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     const open = nav.current?.querySelectorAll('[aria-current="page"]');
@@ -127,7 +133,7 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
           </div>
         ))}
       </nav>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <div ref={content} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {category === "accounts" ? (
           <SettingsAccounts {...props} />
         ) : (

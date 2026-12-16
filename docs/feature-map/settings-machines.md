@@ -24,6 +24,7 @@ Source: web/src/SettingsMachines.tsx, web/src/SettingsMachine.tsx, web/src/Machi
 
 - The sliders icon at the right of the top bar, then `Machines` in the Settings list. URL `/settings/machines`.
 - `Cmd+,` (Mac) or `Ctrl+,` opens Settings. In the jump palette, `Settings: Machines`.
+- In the jump palette, type `max sessions` (or `load`, `disk`): one option per listed machine under section `Settings`, reading `Machines › <name>` and its limit or `No limit`, opens `/settings/machines/<id>#max_sessions` (`#max_load_per_core`, `#min_free_disk_gb`) with that field focused.
 - The sliders icon opens `Machines` directly while a release waits (a blue dot shows).
 - A machine's page: click its name in list `Coordinator order`, or link `Settings` on its card at `/machines`, or URL `/settings/machines/<id>`.
 

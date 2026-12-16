@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
-import { destinations, foundRows, newWorkspace, search, type Command, type Destination } from "./jump";
+import { destinations, foundRows, newWorkspace, search, settingRows, type Command, type Destination } from "./jump";
+import { settingsToFind } from "./settingSpots";
 import type { AnyRecord, FoundIssue } from "./api";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
@@ -108,6 +109,37 @@ describe("views and actions in the palette", () => {
     expect(search(all, "turns").map((d) => d.title)).toEqual(["Timeline"]);
     expect(search(all, "factory").map((d) => d.title)).toEqual(["Factory", "fix the factory floor / opus", "New shell in fix the factory floor"]);
     expect(search(all, "").map((d) => d.title)).toEqual(["fix the factory floor / opus", "Timeline", "Factory", "New shell in fix the factory floor"]);
+  });
+});
+
+describe("settings in the palette", () => {
+  const commands: Command[] = [{ key: "settings-factory", title: "Settings: Factory", group: "Do", about: "Open the Factory page of Settings.", run: () => {} }];
+  const settingsFound = settingsToFind({ machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" });
+  const withFactory = fleet([workspace(ME, "w1", "poll the factory"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
+  const all = [...destinations(withFactory, commands), ...settingRows(settingsFound)];
+
+  it("makes a row for each setting, titled by its label and keyed by where it opens", () => {
+    const rows = settingRows(settingsFound);
+    expect(rows).toHaveLength(settingsFound.length);
+    expect(rows.find((d) => d.title === "Poll interval")).toMatchObject({ kind: "setting", key: "setting:/settings/factory#poll_seconds", machine: "" });
+  });
+
+  it("keeps them out of the list until something is typed", () => {
+    expect(search(all, "").some((d) => d.kind === "setting")).toBe(false);
+  });
+
+  it("puts a setting whose label holds the words after the views and actions and before the terminals", () => {
+    expect(search(all, "poll").map((d) => d.title)).toEqual(["Poll interval", "poll the factory / opus", "New shell in poll the factory"]);
+    expect(search(all, "catch-up").map((d) => d.title)).toEqual(["Catch-up when you come back"]);
+  });
+
+  it("puts a setting found only by its page or its help after the terminals and shells", () => {
+    const titles = search(all, "factory").map((d) => d.title);
+    expect(titles.slice(0, 3)).toEqual(["Settings: Factory", "poll the factory / opus", "New shell in poll the factory"]);
+    expect(titles).toContain("Pause claims");
+    const runs = search(all, "runs").filter((d) => d.kind === "setting").map((d) => d.title);
+    expect(runs[0]).toBe("Runs at once");
+    expect(runs.indexOf("Pause claims")).toBeGreaterThan(0);
   });
 });
 

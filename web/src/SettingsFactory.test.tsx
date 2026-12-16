@@ -7,6 +7,7 @@ import { factoryKey } from "./factory";
 import { emptyState, fleet } from "./fleet";
 import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { SettingsFactory } from "./SettingsFactory";
+import { pickSetting } from "./settingSpots";
 import { ME, sample, settings, workspace } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
@@ -48,6 +49,27 @@ async function showHeld() {
 }
 
 describe("SettingsFactory", () => {
+  it("lands on the field a link names, once the settings arrive", async () => {
+    mockFetch(json(200, overview()));
+    await renderApp(<SettingsFactory {...pageProps()} />, "/settings/factory#poll_seconds");
+    await waitFor(() => expect(document.activeElement).toBe(control("Poll seconds")));
+  });
+
+  it("lands again when the same field is picked again later", async () => {
+    mockFetch(json(200, overview()));
+    const { router } = await renderApp(<SettingsFactory {...pageProps()} />, "/settings/factory#poll_seconds");
+    await waitFor(() => expect(document.activeElement).toBe(control("Poll seconds")));
+    control("Model").focus();
+    await act(() => router.navigate(pickSetting("/settings/factory#poll_seconds")));
+    await waitFor(() => expect(document.activeElement).toBe(control("Poll seconds")));
+  });
+
+  it("lands on the model pool's select", async () => {
+    mockFetch(json(200, overview()));
+    await renderApp(<SettingsFactory {...pageProps()} />, "/settings/factory#pool");
+    await waitFor(() => expect(document.activeElement?.tagName).toBe("SELECT"));
+  });
+
   it("shows today's fields from the overview, and no review bar until the first edit", async () => {
     await show();
     expect(control("Runs at once").value).toBe("3");

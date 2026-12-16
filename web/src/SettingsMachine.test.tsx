@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, Capabilities, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { SettingsMachine } from "./SettingsMachine";
+import { settingsToFind } from "./settingSpots";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
@@ -864,6 +865,17 @@ describe("SettingsMachine", () => {
       first.unmount();
       await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#max_sessions` });
       await waitFor(() => expect(document.activeElement).toBe(field("Max sessions")));
+    });
+
+    it("lands on each limit the jump palette finds for this machine, under the label it shows there", async () => {
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
+      const found = settingsToFind({ machines, notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).filter((s) => s.href.startsWith(`/settings/machines/${OTHER}#`));
+      expect(found.length).toBe(3);
+      for (const setting of found) {
+        const view = await show(OTHER, { ...online, path: setting.href });
+        await waitFor(() => expect(document.activeElement).toBe(field(setting.label)));
+        view.unmount();
+      }
     });
 
     it("scrolls the landed control into view once, not again on the next state", async () => {

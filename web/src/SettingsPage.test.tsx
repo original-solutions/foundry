@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState } from "./fleet";
 import { SettingsPage } from "./SettingsPage";
@@ -139,5 +139,21 @@ describe("SettingsPage skills", () => {
     const state = { ...emptyState, synced: true, settings: settings({ skills: { a: skill("a") }, lessons: { l1: lesson("l1", false), l2: lesson("l2", false), l3: lesson("l3", true) } }) };
     await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/factory");
     expect(within(nav()).getByRole("link", { name: /^Skills/ }).textContent).toContain("1 skill · 2 new lessons");
+  });
+});
+
+describe("SettingsPage notifications", () => {
+  it("lands on the choice a link names", async () => {
+    await at("/settings/notifications#away");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("switch", { name: "Catch-up when you come back" })));
+  });
+
+  it("lands on nothing for a name that is not one of its choices, or on another page", async () => {
+    const first = await at("/settings/notifications#poll_seconds");
+    expect(screen.getByRole("switch", { name: "Cards in the page" })).toBeDefined();
+    expect(document.activeElement).toBe(document.body);
+    first.unmount();
+    await at("/settings/keyboard#away");
+    expect(document.activeElement).toBe(document.body);
   });
 });

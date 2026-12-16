@@ -18,6 +18,7 @@ Source: web/src/SettingsNotifications.tsx, web/src/SettingsAppearance.tsx, web/s
 - Link `Notifications`, `Appearance` or `Keyboard` under `This browser` in navigation `Settings`, once Settings is open.
 - Settings opens from the sliders link `Settings` in the top bar, `Cmd+,` (`Ctrl+,` on a non-Mac keyboard) with focus outside a field, or the jump palette (`Settings`, `Settings: Notifications` and so on).
 - URLs `/settings/notifications`, `/settings/appearance`, `/settings/keyboard`.
+- In the jump palette, type a choice's words (`desktop`, `catch-up`): option `Desktop alerts` under section `Settings`, reading `Notifications` and `On`, `Off` or `Blocked`, opens `/settings/notifications#desktop` with its switch focused. `#cards` and `#away` land on the other two. Option `Theme` (`Appearance`, `Dark` or `Light`) opens `/settings/appearance`.
 - Theme also switches from the jump palette command `Switch to light theme` or `Switch to dark theme`.
 - Keyboard list also opens as dialog `Keyboard` by pressing `?` with focus outside a field, or from the jump palette command `Keyboard shortcuts`.
 
