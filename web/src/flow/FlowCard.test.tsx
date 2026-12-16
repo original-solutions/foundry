@@ -385,7 +385,7 @@ describe("copy link buttons", () => {
   });
 
   it("leaves an alert card's head without one", async () => {
-    const one = { id: "i1", kind: "factory_stuck", machine: ME, machine_name: "foundry-studio", project: "p0", what: "Stuck: why", todo: "look", terminal: null, issue_url: "https://github.com/o/r/issues/42", pr_url: prUrl };
+    const one = { id: "i1", kind: "factory_stuck", machine: ME, machine_name: "foundry-studio", project: "p0", what: "Stuck: why", todo: "look", terminal: null, issue_url: "https://github.com/o/r/issues/42", pr_url: prUrl, retryable: false };
     const card = await showNeed(placed({ key: "a1", kind: "alert", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", prUrl, items: [one] }));
     expect(within(card).queryByRole("button", { name: /link to/ })).toBeNull();
   });

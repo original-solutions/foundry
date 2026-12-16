@@ -9,6 +9,7 @@ use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
 use super::gating::{GateStep, UNSEEN_PASSES};
 use super::progress::{Seen, read_progress, resume_interrupted, step_text};
 use super::round::stuck_step;
+use super::stuck::StuckCode;
 use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason, session_id};
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
 use crate::factory::gate;
@@ -22,6 +23,7 @@ use crate::factory::receipt;
 use crate::factory::worker::{
     CreateWorkspace, RulingRead, RulingStart, RulingState, Target, WorkerError,
 };
+use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -82,6 +84,7 @@ struct Ask {
     head: String,
     machine: String,
     ids: Vec<String>,
+    login: Option<String>,
     turn: Option<u64>,
 }
 
@@ -148,6 +151,7 @@ impl Log {
                         head,
                         machine,
                         ids,
+                        login: None,
                         turn: asked_turn(event),
                     });
                     log.read_after_ask = false;
@@ -170,6 +174,11 @@ impl Log {
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
                     log.started.insert(k);
+                }
+                Step::RulingLogin { k, login } => {
+                    if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
+                        ask.login = Some(login);
+                    }
                 }
                 Step::TurnRead { .. } => {
                     log.read_after_ask = true;
@@ -506,7 +515,7 @@ impl Arbiter<'_, '_> {
             .map(|record| record.body.id)
     }
 
-    fn stuck(&self, code: &str, stop: Stop) -> Result<GateStep, RunError> {
+    fn stuck(&self, code: StuckCode, stop: Stop) -> Result<GateStep, RunError> {
         let seen = self.ctx.seen(self.run)?;
         let mut at = progress_from(self.run, CauseStep::Gate, &seen, State::Building);
         let reason = recorded_reason(&stop);
@@ -529,7 +538,7 @@ impl Arbiter<'_, '_> {
             session_text: said.as_deref().and_then(prepared),
             ..Stop::default()
         };
-        self.stuck(arbiter::Stuck::CouldNotRule.reason(), stop)
+        self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
     fn ask(
@@ -595,6 +604,10 @@ impl Arbiter<'_, '_> {
                 .cause("ruling-requested")
                 .label(&format!("turn {}", self.turn)),
         )?;
+        let login = self.login();
+        if is_login(&login) {
+            self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
+        }
         self.launch(seen, k, target, &pull.head_sha, findings)
     }
 
@@ -708,7 +721,7 @@ impl Arbiter<'_, '_> {
             session_text: said.as_deref().and_then(prepared),
             ..Stop::default()
         };
-        self.stuck(arbiter::Stuck::CouldNotRule.reason(), stop)
+        self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
     fn owned(&self, seen: &Seen, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
@@ -815,17 +828,30 @@ impl Arbiter<'_, '_> {
         })
     }
 
+    fn searched(&self, ask: &Ask) -> Vec<String> {
+        let identity = self.ctx.project.identity();
+        let mut logins: Vec<String> = Vec::new();
+        for login in ask.login.iter().cloned().chain([self.login()]) {
+            let fresh = !logins.iter().any(|seen| seen.eq_ignore_ascii_case(&login));
+            if fresh && is_login(&login) && !identity.is_own_login(&login) {
+                logins.push(login);
+            }
+        }
+        logins
+    }
+
     fn lost(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
-        let login = self.login();
+        let logins = self.searched(ask);
         let comments = self
             .ctx
             .tracker()?
             .issue_comments(self.ctx.repo(), self.pr)?;
         let found = comments.iter().rev().find_map(|comment| {
-            let by_arbiter = comment
-                .author
-                .as_deref()
-                .is_some_and(|author| author.eq_ignore_ascii_case(&login));
+            let by_arbiter = comment.author.as_deref().is_some_and(|author| {
+                logins
+                    .iter()
+                    .any(|login| author.eq_ignore_ascii_case(login))
+            });
             if !by_arbiter {
                 return None;
             }
@@ -840,7 +866,7 @@ impl Arbiter<'_, '_> {
             None => self.could_not_rule(
                 &Failure::WorkerLost,
                 Some(&Posted {
-                    login,
+                    logins,
                     pull_request: self.url.clone(),
                 }),
             ),
@@ -888,7 +914,7 @@ impl Arbiter<'_, '_> {
                     session_text: prepared(&format!("{said}\n\n{}", arbiter::unsure_text(rulings))),
                     ..Stop::default()
                 };
-                self.stuck(arbiter::Stuck::Unsure.reason(), stop)
+                self.stuck(arbiter::Stuck::Unsure.into(), stop)
             }
             arbiter::End::SendBack => {
                 self.archive(ask.k)?;

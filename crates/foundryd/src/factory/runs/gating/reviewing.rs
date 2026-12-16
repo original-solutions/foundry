@@ -17,13 +17,15 @@ use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::progress::{PassRecord, parse_machine};
+use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
     FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::BODY_PATH;
-use crate::workspaces::{ReviewSetup, review_result};
+use crate::workspaces::ReviewSetup;
+use crate::workspaces::review_result::ReviewExit;
 
 fn words(stuck: Stuck) -> &'static str {
     match stuck {
@@ -42,18 +44,29 @@ fn words(stuck: Stuck) -> &'static str {
 }
 
 fn exit_reason(code: i32) -> String {
-    let step = u8::try_from(code).ok().and_then(|code| match code {
-        review_result::NOT_STARTED => Some("the review round did not start"),
-        review_result::DIFF_FAILED => Some("the review round could not build the diff to review"),
-        review_result::STATE_FAILED => Some("the review round could not read the review state"),
-        review_result::BRANCH_FAILED => Some("the review round could not set up its branch"),
-        review_result::REVIEW_FAILED => Some("the review did not run to its end"),
-        review_result::POST_FAILED => Some("the review round could not post its result"),
-        review_result::TIMED_OUT => Some("the review round ran out of time"),
-        review_result::WRITE_FAILED => Some("the review round could not write its result"),
-        review_result::INCOMPLETE => Some("the review ended incomplete"),
-        _ => None,
-    });
+    let exit = u8::try_from(code)
+        .ok()
+        .and_then(|code| ReviewExit::try_from(code).ok());
+    let step = match exit {
+        Some(ReviewExit::NotStarted) => Some("the review round did not start"),
+        Some(ReviewExit::DiffFailed) => Some("the review round could not build the diff to review"),
+        Some(ReviewExit::StateFailed) => Some("the review round could not read the review state"),
+        Some(ReviewExit::BranchFailed) => Some("the review round could not set up its branch"),
+        Some(ReviewExit::ReviewFailed) => Some("the review did not run to its end"),
+        Some(ReviewExit::PostFailed) => Some("the review round could not post its result"),
+        Some(ReviewExit::TimedOut) => Some("the review round ran out of time"),
+        Some(ReviewExit::WriteFailed) => Some("the review round could not write its result"),
+        Some(ReviewExit::Incomplete) => Some("the review ended incomplete"),
+        Some(
+            ReviewExit::Done
+            | ReviewExit::Open
+            | ReviewExit::HandedOff
+            | ReviewExit::FileChanged
+            | ReviewExit::NoChange
+            | ReviewExit::Stale,
+        )
+        | None => None,
+    };
     match step {
         Some(step) => format!("{step} (exit {code})"),
         None => format!("the review round exited {code}"),
@@ -186,7 +199,7 @@ impl Gate<'_, '_> {
                     )?;
                     if gate_req.end_refused + 1 >= ARCHIVE_TRIES {
                         return self.archive_stuck(
-                            "gate-end-refused",
+                            StuckCode::GateEndRefused,
                             "a gate session could not be ended",
                             &error.to_string(),
                         );
@@ -731,7 +744,7 @@ impl Gate<'_, '_> {
         let findings = file.as_ref().map_or(&[][..], |file| &file.findings[..]);
         let stale = file
             .as_ref()
-            .is_some_and(|file| file.exit == i64::from(review_result::STALE));
+            .is_some_and(|file| file.exit == i64::from(u8::from(ReviewExit::Stale)));
         let outcome = outcome.map(|outcome| match outcome {
             Outcome::CouldNotRun { saved: Some(saved) }
                 if !stale && saved.head.eq_ignore_ascii_case(&req.sha) =>
@@ -884,7 +897,7 @@ impl Gate<'_, '_> {
             .map(|(saved, findings)| prepare_output_tail(&summary(saved, findings)))
             .filter(|text| !text.is_empty());
         self.stuck(
-            stuck.reason(),
+            stuck.into(),
             Stop {
                 reason: reason.clone(),
                 detail: detail.map(|detail| format!("{reason}: {detail}")),
@@ -992,50 +1005,50 @@ impl RunContext<'_> {
 #[cfg(test)]
 mod review_exit_reasons {
     use super::exit_reason;
-    use crate::workspaces::review_result;
+    use crate::workspaces::review_result::ReviewExit;
 
     #[test]
     fn each_review_result_names_its_step_with_the_code_after_it() {
         let rows = [
             (
-                review_result::NOT_STARTED,
+                ReviewExit::NotStarted,
                 "the review round did not start (exit 2)",
             ),
             (
-                review_result::DIFF_FAILED,
+                ReviewExit::DiffFailed,
                 "the review round could not build the diff to review (exit 3)",
             ),
             (
-                review_result::STATE_FAILED,
+                ReviewExit::StateFailed,
                 "the review round could not read the review state (exit 4)",
             ),
             (
-                review_result::BRANCH_FAILED,
+                ReviewExit::BranchFailed,
                 "the review round could not set up its branch (exit 5)",
             ),
             (
-                review_result::REVIEW_FAILED,
+                ReviewExit::ReviewFailed,
                 "the review did not run to its end (exit 6)",
             ),
             (
-                review_result::POST_FAILED,
+                ReviewExit::PostFailed,
                 "the review round could not post its result (exit 7)",
             ),
             (
-                review_result::TIMED_OUT,
+                ReviewExit::TimedOut,
                 "the review round ran out of time (exit 8)",
             ),
             (
-                review_result::WRITE_FAILED,
+                ReviewExit::WriteFailed,
                 "the review round could not write its result (exit 9)",
             ),
             (
-                review_result::INCOMPLETE,
+                ReviewExit::Incomplete,
                 "the review ended incomplete (exit 11)",
             ),
         ];
         for (code, reason) in rows {
-            assert_eq!(exit_reason(i32::from(code)), reason);
+            assert_eq!(exit_reason(i32::from(u8::from(code))), reason);
         }
     }
 
@@ -1043,5 +1056,11 @@ mod review_exit_reasons {
     fn an_unlisted_code_reads_as_the_exit_code() {
         assert_eq!(exit_reason(1), "the review round exited 1");
         assert_eq!(exit_reason(137), "the review round exited 137");
+    }
+
+    #[test]
+    fn a_stale_exit_and_a_number_no_variant_has_read_as_the_exit_code() {
+        assert_eq!(exit_reason(15), "the review round exited 15");
+        assert_eq!(exit_reason(99), "the review round exited 99");
     }
 }

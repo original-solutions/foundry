@@ -71,7 +71,7 @@
 //!   one login, is still read from older clients, and sending both is `422`); it may be left out,
 //!   `null` or empty, which names none. Turning a project on is `422` unless
 //!   its repo URL starts `https://github.com/` and names a repo: SSH and other hosts are out of
-//!   scope. A login is letters, digits and `-`. Turning a project on with no login named takes the
+//!   scope. A login is letters, digits, `-` and `_`. Turning a project on with no login named takes the
 //!   acting coordinator's default login at that moment (`foundryd github default`), and is `422`
 //!   when it names none, `503` when its secret store cannot be read. Only that machine's secret
 //!   store holds it, so such a request is carried there and decided there, against its copy as the
@@ -7124,6 +7124,33 @@ mod view_tests {
             assert_eq!(first.hub.calls(), []);
             assert_eq!(second.hub.calls(), [], "the carried merge went no further");
             assert!(!merged(second));
+        }
+    }
+
+    mod login_underscore {
+        use super::*;
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn logins_and_an_arbiter_with_an_underscore_are_stored() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({
+                        "on": true, "paused": false,
+                        "logins": ["octo_acme"], "arbiter": "rev_bot",
+                    })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["logins"], json!(["octo_acme"]));
+            assert_eq!(answer["factory"]["arbiter"], "rev_bot");
+            until(|| {
+                factory_of(alone)
+                    .is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter == "rev_bot")
+            })
+            .await;
         }
     }
 }

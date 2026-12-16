@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::progress::{Seen, UNREACHABLE_FOR, step_text, text_stop};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
-use super::{Progress, RunContext, RunError, Stop, StuckEnd, session_id};
+use super::{Progress, RunContext, RunError, Stop, StuckCode, StuckEnd, session_id};
 use crate::factory::ledger::events::{Cause, Event, ModelOption, OptionValue, ResumedFrom};
 use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
@@ -129,20 +129,6 @@ const fn label(kind: RoundKind) -> &'static str {
     }
 }
 
-pub(super) const fn setup_failed(kind: RoundKind) -> &'static str {
-    match kind {
-        RoundKind::Resume => "resume-setup-failed",
-        RoundKind::Feedback => "feedback-setup-failed",
-    }
-}
-
-pub(super) const fn launch_failed(kind: RoundKind) -> &'static str {
-    match kind {
-        RoundKind::Resume => "resume-launch-failed",
-        RoundKind::Feedback => "feedback-launch-failed",
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NoApproval {
     Invalid,
@@ -204,7 +190,7 @@ fn give_up_archived(
         .count();
     if tries >= WORKSPACE_TRIES {
         return Ok(RoundStep::Stuck {
-            code: launch_failed(kind),
+            code: StuckCode::launch_failed(kind),
             stop: Stop {
                 reason: LAUNCH_FAILED.into(),
                 detail: Some(format!(
@@ -225,7 +211,7 @@ pub(super) enum RoundStep {
     Started { session: SessionId },
     Resent { session: SessionId },
     Taken,
-    Stuck { code: &'static str, stop: Stop },
+    Stuck { code: StuckCode, stop: Stop },
 }
 
 pub(super) fn carry_on(
@@ -345,7 +331,7 @@ pub(super) fn carry_on(
                     Err(error) => return Err(error),
                 };
                 return Ok(RoundStep::Stuck {
-                    code: setup_failed(kind),
+                    code: StuckCode::setup_failed(kind),
                     stop,
                 });
             }
@@ -424,7 +410,7 @@ pub(super) fn carry_on(
                 what
             };
             Ok(RoundStep::Stuck {
-                code: launch_failed(kind),
+                code: StuckCode::launch_failed(kind),
                 stop: Stop {
                     reason: LAUNCH_FAILED.into(),
                     detail: Some(detail),

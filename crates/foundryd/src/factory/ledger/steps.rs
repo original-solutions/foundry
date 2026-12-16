@@ -8,6 +8,7 @@ use foundry_proto::ids::SessionId;
 use uuid::Uuid;
 
 use crate::factory::text::is_commit_id;
+use crate::secrets::is_login;
 
 pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
     let plain = !text.is_empty()
@@ -254,6 +255,10 @@ pub enum Step {
     },
     RulingStarted {
         k: u32,
+    },
+    RulingLogin {
+        k: u32,
+        login: String,
     },
     RulingGateRequested {
         attempt: u32,
@@ -1039,6 +1044,16 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-started", Some(rest)) => Some(Step::RulingStarted {
             k: canonical(rest)?,
         }),
+        ("ruling-login", Some(rest)) => {
+            let (k, login) = rest.split_once(' ')?;
+            if !is_login(login) {
+                return None;
+            }
+            Some(Step::RulingLogin {
+                k: canonical(k)?,
+                login: login.to_owned(),
+            })
+        }
         ("ruling-gate-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [attempt, k, head, target, from] = part[..] else {
@@ -1368,6 +1383,7 @@ impl fmt::Display for Step {
             }
             Step::RulingUnseen { k } => write!(f, "ruling-unseen {k}"),
             Step::RulingStarted { k } => write!(f, "ruling-started {k}"),
+            Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
             Step::RulingGateRequested {
                 attempt,
                 k,
@@ -1656,6 +1672,7 @@ mod tests {
                 Step::RulingSaved { .. } => "RulingSaved",
                 Step::RulingUnseen { .. } => "RulingUnseen",
                 Step::RulingStarted { .. } => "RulingStarted",
+                Step::RulingLogin { .. } => "RulingLogin",
                 Step::RulingGateRequested { .. } => "RulingGateRequested",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
@@ -2382,6 +2399,13 @@ mod tests {
                 ("ruling-unseen 1".to_owned(), Step::RulingUnseen { k: 1 }),
                 ("ruling-started 2".to_owned(), Step::RulingStarted { k: 2 }),
                 (
+                    "ruling-login 2 foundry-arbiter".to_owned(),
+                    Step::RulingLogin {
+                        k: 2,
+                        login: "foundry-arbiter".to_owned(),
+                    },
+                ),
+                (
                     format!("ruling-gate-requested 2 3 {HEAD} {VPS} 1"),
                     Step::RulingGateRequested {
                         attempt: 2,
@@ -2452,6 +2476,14 @@ mod tests {
                 "ruling-started 01".to_owned(),
                 "ruling-started x".to_owned(),
                 "ruling-started 1 2".to_owned(),
+                "ruling-login".to_owned(),
+                "ruling-login 1".to_owned(),
+                "ruling-login 1 ".to_owned(),
+                "ruling-login 01 foundry-arbiter".to_owned(),
+                "ruling-login x foundry-arbiter".to_owned(),
+                "ruling-login 1 a.b".to_owned(),
+                "ruling-login 1 a/b".to_owned(),
+                "ruling-login 1 foundry-arbiter x".to_owned(),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 2"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 3"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 0"),
@@ -2464,6 +2496,68 @@ mod tests {
             for text in rejected {
                 let parsed = Step::parse(&text);
                 assert_eq!(parsed, Step::Unknown(text.clone()), "{text:?}");
+                assert_eq!(parsed.to_string(), text);
+            }
+        }
+
+        mod the_recorded_login {
+            use super::super::super::Step;
+            use super::{HEAD, VPS};
+
+            #[test]
+            fn a_ruling_login_round_trips_byte_for_byte() {
+                let text = "ruling-login 1 foundry-arbiter";
+                let step = Step::RulingLogin {
+                    k: 1,
+                    login: "foundry-arbiter".to_owned(),
+                };
+                assert_eq!(Step::parse(text), step);
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn a_ruling_login_with_an_underscore_round_trips() {
+                let text = "ruling-login 1 a_b";
+                let step = Step::RulingLogin {
+                    k: 1,
+                    login: "a_b".to_owned(),
+                };
+                assert_eq!(Step::parse(text), step);
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn a_ruling_requested_line_keeps_its_four_parts() {
+                let text = format!("ruling-requested 1 {HEAD} {VPS} f1,F2");
+                let step = Step::RulingRequested {
+                    k: 1,
+                    head: HEAD.to_owned(),
+                    machine: VPS.to_owned(),
+                    ids: vec!["f1".to_owned(), "F2".to_owned()],
+                };
+                assert_eq!(Step::parse(&text), step);
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn a_ruling_login_whose_login_is_no_login_is_unknown() {
+                for text in [
+                    "ruling-login 1 ",
+                    "ruling-login 1 not.a.login",
+                    "ruling-login 1 a/b",
+                    "ruling-login 1 foundry-arbiter x",
+                ] {
+                    let parsed = Step::parse(text);
+                    assert_eq!(parsed, Step::Unknown(text.to_owned()), "{text:?}");
+                    assert_eq!(parsed.to_string(), text);
+                }
+            }
+
+            #[test]
+            fn a_five_part_ruling_requested_line_is_unknown() {
+                let text = format!("ruling-requested 1 {HEAD} {VPS} f1 foundry-arbiter");
+                let parsed = Step::parse(&text);
+                assert_eq!(parsed, Step::Unknown(text.clone()));
                 assert_eq!(parsed.to_string(), text);
             }
         }
@@ -2481,6 +2575,7 @@ mod tests {
                     }
                     | Step::RulingUnseen { k: _ }
                     | Step::RulingStarted { k: _ }
+                    | Step::RulingLogin { k: _, login: _ }
                     | Step::RulingGateRequested {
                         attempt: _,
                         k: _,
@@ -2525,6 +2620,7 @@ mod tests {
                             | Step::RulingSaved { .. }
                             | Step::RulingUnseen { .. }
                             | Step::RulingStarted { .. }
+                            | Step::RulingLogin { .. }
                             | Step::RulingGateRequested { .. }
                             | Step::Unknown(_)
                     ),

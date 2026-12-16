@@ -1117,7 +1117,7 @@ describe("selecting a card and the peek", () => {
   });
 
   it("does an alert card's primary action on click and opens no peek", async () => {
-    const offline: AttentionItem = { id: "i1", kind: "machine_offline", machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null };
+    const offline: AttentionItem = { id: "i1", kind: "machine_offline", project: null, machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false };
     const { router } = await showBoard({ "/api/attention": () => json(200, { items: [offline] }) });
     const need = screen.getByRole("region", { name: "Need you" });
     const alert = await within(need).findByRole("article");
@@ -1127,7 +1127,7 @@ describe("selecting a card and the peek", () => {
   });
 
   it("runs an alert card's primary button on click, as its Retry does", async () => {
-    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
+    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", project: null, machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
     const { daemon } = await showBoard({ "/api/attention": () => json(200, { items: [stuck] }), "POST /api/attention/:id/retry": () => json(200, {}) });
     const need = screen.getByRole("region", { name: "Need you" });
     fireEvent.click(await within(need).findByRole("article"));
@@ -1136,7 +1136,7 @@ describe("selecting a card and the peek", () => {
   });
 
   it("opens an alert card's terminal on click when Open is its primary", async () => {
-    const waiting: AttentionItem = { id: "i2", kind: "session_waiting", machine: "m1", machine_name: "studio", what: "Waiting: t7", todo: "answer it", terminal: "t7", issue_url: null, pr_url: null };
+    const waiting: AttentionItem = { id: "i2", kind: "session_waiting", project: null, machine: "m1", machine_name: "studio", what: "Waiting: t7", todo: "answer it", terminal: "t7", issue_url: null, pr_url: null, retryable: false };
     const { router } = await showBoard({ "/api/attention": () => json(200, { items: [waiting] }) });
     const need = screen.getByRole("region", { name: "Need you" });
     fireEvent.click(await within(need).findByRole("article"));
@@ -1278,7 +1278,7 @@ describe("selecting a card and the peek", () => {
   });
 
   it("leaves Space and Enter to a link or button on the board", async () => {
-    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
+    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", project: null, machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
     const { router } = await showBoard({ "/api/attention": () => json(200, { items: [stuck] }) });
     const retry = await within(screen.getByRole("region", { name: "Need you" })).findByRole("button", { name: "Retry" });
     fireEvent.click(card("one"));
@@ -1389,7 +1389,7 @@ describe("opening a card from the jump palette", () => {
   });
 
   it("selects an alert card without a peek and without running its action", async () => {
-    const offline: AttentionItem = { id: "i1", kind: "machine_offline", machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null };
+    const offline: AttentionItem = { id: "i1", kind: "machine_offline", project: null, machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false };
     const { router } = await showAt("/", { "/api/attention": () => json(200, { items: [offline] }) });
     await within(screen.getByRole("region", { name: "Need you" })).findByRole("article");
     await act(() => router.navigate({ to: "/", search: { card: "i1" } }));
@@ -2076,8 +2076,8 @@ describe("flow filter", () => {
   });
 
   it("counts every card on the Flow link while the board is filtered", async () => {
-    const offline: AttentionItem = { id: "i1", kind: "machine_offline", machine: OTHER, machine_name: "foundry-mini", what: "Machine offline: foundry-mini", todo: "start it", terminal: null, issue_url: null, pr_url: null };
-    const stuck: AttentionItem = { id: "i2", kind: "machine_offline", machine: ME, machine_name: "studio", what: "Machine offline: studio", todo: "start it", terminal: null, issue_url: null, pr_url: null, project: "p1" };
+    const offline: AttentionItem = { id: "i1", kind: "machine_offline", project: null, machine: OTHER, machine_name: "foundry-mini", what: "Machine offline: foundry-mini", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false };
+    const stuck: AttentionItem = { id: "i2", kind: "machine_offline", machine: ME, machine_name: "studio", what: "Machine offline: studio", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false, project: "p1" };
     localStorage.setItem(KEY, JSON.stringify({ project: "p2" }));
     fakeDaemon({ "GET /api/factory": () => json(200, overview()), "/api/attention": () => json(200, { items: [offline, stuck] }) });
     await renderApp(
