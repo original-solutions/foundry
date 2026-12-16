@@ -13,9 +13,7 @@ use std::time::Duration;
 use foundryd::clock::{self, Clock};
 use foundryd::process::{drain, kill_group};
 use foundryd::workspaces::review_result::{
-    BRANCH_FAILED, COMMIT_LINE, DIFF_FAILED, DONE, EXIT_LINE, FILE_CHANGED, FINDING_LINE,
-    HANDED_OFF, INCOMPLETE, LAST_LINE, NO_CHANGE, NOT_STARTED, OPEN, POST_FAILED, REVIEW_FAILED,
-    STALE, STATE_FAILED, STATE_LINE, TIMED_OUT, WRITE_FAILED,
+    COMMIT_LINE, EXIT_LINE, FINDING_LINE, LAST_LINE, ReviewExit, STATE_LINE,
 };
 use foundryd::workspaces::{
     REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
@@ -295,7 +293,7 @@ pub fn command(args: &[String]) -> ExitCode {
         }
         Err(why) => {
             eprintln!("foundryd review-round: {why}");
-            ExitCode::from(NOT_STARTED)
+            ExitCode::from(u8::from(ReviewExit::NotStarted))
         }
     }
 }
@@ -305,12 +303,12 @@ fn round_here(mode: Mode, request: &Path, tree: Option<&Path>, tools: &Tools) ->
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("foundryd review-round: the working directory cannot be read: {error}");
-            return NOT_STARTED;
+            return u8::from(ReviewExit::NotStarted);
         }
     };
     if let Err(error) = watch() {
         eprintln!("foundryd review-round: the watchdog cannot be started: {error}");
-        return NOT_STARTED;
+        return u8::from(ReviewExit::NotStarted);
     }
     run_mode(
         mode,
@@ -395,7 +393,7 @@ fn run_mode(
 ) -> u8 {
     if let Err(error) = plain_dir(dir, Path::new(SCRATCH)) {
         eprintln!("foundryd review-round: {SCRATCH} is not a plain folder: {error}");
-        return WRITE_FAILED;
+        return u8::from(ReviewExit::WriteFailed);
     }
     let result = dir.join(RESULT);
     let reviewed = dir.join(REVIEWED);
@@ -408,29 +406,29 @@ fn run_mode(
     for path in stale {
         if let Err(error) = remove(path) {
             eprintln!("foundryd review-round: an earlier result cannot be removed: {error}");
-            return WRITE_FAILED;
+            return u8::from(ReviewExit::WriteFailed);
         }
     }
     let request = match read_request(&dir.join(request)) {
         Ok(request) => request,
         Err(why) => {
             eprintln!("foundryd review-round: {why}");
-            return NOT_STARTED;
+            return u8::from(ReviewExit::NotStarted);
         }
     };
     if tree.is_some() == request.base_sha.is_empty() {
         eprintln!("foundryd review-round: a base_sha and a clean worktree come together");
-        return NOT_STARTED;
+        return u8::from(ReviewExit::NotStarted);
     }
     if tree.is_some_and(|tree| !tree.is_absolute()) {
         eprintln!("foundryd review-round: the clean worktree is not an absolute path");
-        return NOT_STARTED;
+        return u8::from(ReviewExit::NotStarted);
     }
     if mode == Mode::Whole && tree.is_some() {
         eprintln!(
             "foundryd review-round: a clean worktree needs the prepare, review and post steps"
         );
-        return NOT_STARTED;
+        return u8::from(ReviewExit::NotStarted);
     }
     let round = Round {
         request: &request,
@@ -446,7 +444,7 @@ fn run_mode(
             (ended.code, ended.render(&request.head), Some(&result))
         }
         Mode::Prepare => match round.prepare() {
-            Ok(()) => (DONE, "ready\n".to_string(), None),
+            Ok(()) => (u8::from(ReviewExit::Done), "ready\n".to_string(), None),
             Err(ended) => (ended.code, ended.render(&request.head), Some(&result)),
         },
         Mode::Review => {
@@ -464,11 +462,11 @@ fn run_mode(
         && let Err(error) = write_result(target, &text)
     {
         eprintln!("foundryd review-round: the result cannot be written: {error}");
-        return WRITE_FAILED;
+        return u8::from(ReviewExit::WriteFailed);
     }
     if let Err(error) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         eprintln!("foundryd review-round: the result cannot be printed: {error}");
-        return WRITE_FAILED;
+        return u8::from(ReviewExit::WriteFailed);
     }
     code
 }
@@ -593,7 +591,7 @@ impl Round<'_> {
         }
         match self.review_file_changed() {
             Ok(false) => {}
-            Ok(true) => return Err(Ended::before_state(FILE_CHANGED)),
+            Ok(true) => return Err(Ended::before_state(u8::from(ReviewExit::FileChanged))),
             Err(code) => return Err(Ended::before_state(code)),
         }
         let state = self.pr_state().map_err(Ended::before_state)?;
@@ -616,7 +614,13 @@ impl Round<'_> {
         let mut git = self.git();
         git.args(["cat-file", "-e", &format!("{stored}^{{commit}}")]);
         if matches!(
-            self.execute(git, &repo, "git cat-file", DIFF_FAILED, Step::Before),
+            self.execute(
+                git,
+                &repo,
+                "git cat-file",
+                u8::from(ReviewExit::DiffFailed),
+                Step::Before
+            ),
             Ok(Exited { code: Some(0), .. })
         ) {
             return;
@@ -643,7 +647,7 @@ impl Round<'_> {
                 .iter()
                 .any(|f| open_blocker_or_action(&f.severity, &f.status))
         {
-            return Err(NO_CHANGE);
+            return Err(u8::from(ReviewExit::NoChange));
         }
         Ok(())
     }
@@ -681,7 +685,7 @@ impl Round<'_> {
     fn reviewing(&self) -> u8 {
         let branch = self.branch();
         let outcome = self
-            .resolve(&branch, BRANCH_FAILED)
+            .resolve(&branch, u8::from(ReviewExit::BranchFailed))
             .and_then(|head| {
                 if head == self.request.head {
                     Ok(())
@@ -689,7 +693,7 @@ impl Round<'_> {
                     eprintln!(
                         "foundryd review-round: {branch} names something other than the head"
                     );
-                    Err(BRANCH_FAILED)
+                    Err(u8::from(ReviewExit::BranchFailed))
                 }
             })
             .and_then(|()| self.review(&branch))
@@ -700,11 +704,11 @@ impl Round<'_> {
     fn posting(&self) -> Result<Ended, u8> {
         let text = fs::read_to_string(self.dir.join(REVIEWED)).map_err(|error| {
             eprintln!("foundryd review-round: the reviewed file cannot be read: {error}");
-            NOT_STARTED
+            u8::from(ReviewExit::NotStarted)
         })?;
         let reviewed = parse_reviewed(&text, &self.request.head).ok_or_else(|| {
             eprintln!("foundryd review-round: the reviewed file is not for this head");
-            NOT_STARTED
+            u8::from(ReviewExit::NotStarted)
         })?;
         let state = match self.saved_state() {
             Ok(state) => state,
@@ -717,7 +721,10 @@ impl Round<'_> {
     }
 
     fn after_review(&self, reviewed: u8, before: Option<&State>) -> Result<Posted, u8> {
-        let verdict = if matches!(reviewed, DONE | OPEN) {
+        let verdict = if matches!(
+            ReviewExit::try_from(reviewed),
+            Ok(ReviewExit::Done | ReviewExit::Open)
+        ) {
             self.read_verdict()
         } else {
             Err(reviewed)
@@ -738,7 +745,15 @@ impl Round<'_> {
             (Ok(reviewed), Ok(None)) => reviewed,
         };
         let (url, moved) = self.post()?;
-        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
+        Ok(summary(
+            &verdict,
+            if moved {
+                u8::from(ReviewExit::Stale)
+            } else {
+                code
+            },
+            &url,
+        ))
     }
 
     fn saved_on_head(&self, before: Option<&State>) -> Result<Option<Posted>, u8> {
@@ -754,7 +769,7 @@ impl Round<'_> {
                 eprintln!(
                     "foundryd review-round: pr-state names a round on the head that cannot be written as a result, so the round does not post"
                 );
-                Err(POST_FAILED)
+                Err(u8::from(ReviewExit::PostFailed))
             }
         }
     }
@@ -762,7 +777,7 @@ impl Round<'_> {
     fn saved_state(&self) -> Result<Option<State>, u8> {
         let bytes = fs::read(self.dir.join(STATE)).map_err(|error| {
             eprintln!("foundryd review-round: the state file cannot be read: {error}");
-            STATE_FAILED
+            u8::from(ReviewExit::StateFailed)
         })?;
         parse_state(&bytes)
     }
@@ -801,7 +816,7 @@ impl Round<'_> {
     fn make_clean_repo(&self, tree: &Path) -> Result<(), u8> {
         let Some(folder) = tree.parent().filter(|folder| folder.is_dir()) else {
             eprintln!("foundryd review-round: the clean worktree's folder is not there");
-            return Err(DIFF_FAILED);
+            return Err(u8::from(ReviewExit::DiffFailed));
         };
         let repo = clean_repo(folder);
         for path in [tree, repo.as_path()] {
@@ -810,7 +825,7 @@ impl Round<'_> {
                     "foundryd review-round: {} is left from an earlier round",
                     path.display()
                 );
-                return Err(DIFF_FAILED);
+                return Err(u8::from(ReviewExit::DiffFailed));
             }
         }
         let mut git = self.git();
@@ -828,13 +843,13 @@ impl Round<'_> {
             eprintln!(
                 "foundryd review-round: the fetch of {base} and {head} from the shared clone failed"
             );
-            return Err(DIFF_FAILED);
+            return Err(u8::from(ReviewExit::DiffFailed));
         }
         let mut git = self.git();
         git.args(["rev-parse", "--is-shallow-repository"]);
         if self.checked(git, &repo, "git rev-parse")?.trim_ascii() != b"false" {
             eprintln!("foundryd review-round: the clean repo is shallow");
-            return Err(DIFF_FAILED);
+            return Err(u8::from(ReviewExit::DiffFailed));
         }
         let mut git = self.git();
         git.args(["merge-base", base, head]);
@@ -858,11 +873,16 @@ impl Round<'_> {
     }
 
     fn checked(&self, command: Command, at: &Path, name: &str) -> Result<Vec<u8>, u8> {
-        let Exited { code, stdout, .. } =
-            self.execute(command, at, name, DIFF_FAILED, Step::Before)?;
+        let Exited { code, stdout, .. } = self.execute(
+            command,
+            at,
+            name,
+            u8::from(ReviewExit::DiffFailed),
+            Step::Before,
+        )?;
         if code != Some(0) {
             eprintln!("foundryd review-round: {name} exited {code:?}");
-            return Err(DIFF_FAILED);
+            return Err(u8::from(ReviewExit::DiffFailed));
         }
         Ok(stdout)
     }
@@ -871,22 +891,31 @@ impl Round<'_> {
         if self.request.base_sha.is_empty() {
             let short = format!("origin/{}", self.request.base);
             let full = format!("refs/remotes/origin/{}", self.request.base);
-            if self.resolve(&short, DIFF_FAILED)? != self.resolve(&full, DIFF_FAILED)? {
+            if self.resolve(&short, u8::from(ReviewExit::DiffFailed))?
+                != self.resolve(&full, u8::from(ReviewExit::DiffFailed))?
+            {
                 eprintln!("foundryd review-round: {short} names something other than {full}");
-                return Err(DIFF_FAILED);
+                return Err(u8::from(ReviewExit::DiffFailed));
             }
-        } else if self.resolve(&self.request.base_sha, DIFF_FAILED)? != self.request.base_sha {
+        } else if self.resolve(&self.request.base_sha, u8::from(ReviewExit::DiffFailed))?
+            != self.request.base_sha
+        {
             eprintln!("foundryd review-round: the base commit is not in this clone");
-            return Err(DIFF_FAILED);
+            return Err(u8::from(ReviewExit::DiffFailed));
         }
         let range = format!("{}...{}", self.base_ref(), self.request.head);
         let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
-        let Exited { code, stdout, .. } =
-            self.execute(git, self.work(), "git diff", DIFF_FAILED, Step::Before)?;
+        let Exited { code, stdout, .. } = self.execute(
+            git,
+            self.work(),
+            "git diff",
+            u8::from(ReviewExit::DiffFailed),
+            Step::Before,
+        )?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git diff exited {code:?}");
-            return Err(DIFF_FAILED);
+            return Err(u8::from(ReviewExit::DiffFailed));
         }
         Ok(String::from_utf8_lossy(&stdout)
             .lines()
@@ -897,7 +926,7 @@ impl Round<'_> {
         let stdout = self.read_pr_state(Step::Before)?;
         if let Err(error) = write_new(&self.dir.join(STATE), &stdout) {
             eprintln!("foundryd review-round: the state file cannot be written: {error}");
-            return Err(STATE_FAILED);
+            return Err(u8::from(ReviewExit::StateFailed));
         }
         parse_state(&stdout)
     }
@@ -913,14 +942,19 @@ impl Round<'_> {
             "--poster",
             &self.request.login,
         ]);
-        let Exited { code, stdout, .. } =
-            self.execute(command, self.dir, "pr-state", STATE_FAILED, step)?;
+        let Exited { code, stdout, .. } = self.execute(
+            command,
+            self.dir,
+            "pr-state",
+            u8::from(ReviewExit::StateFailed),
+            step,
+        )?;
         match code {
             Some(0) => {}
-            Some(3) => return Err(HANDED_OFF),
+            Some(3) => return Err(u8::from(ReviewExit::HandedOff)),
             _ => {
                 eprintln!("foundryd review-round: pr-state exited {code:?}");
-                return Err(STATE_FAILED);
+                return Err(u8::from(ReviewExit::StateFailed));
             }
         }
         Ok(stdout)
@@ -929,15 +963,20 @@ impl Round<'_> {
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
         let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
-        let Exited { code, .. } =
-            self.execute(git, self.work(), "git branch", BRANCH_FAILED, Step::Before)?;
+        let Exited { code, .. } = self.execute(
+            git,
+            self.work(),
+            "git branch",
+            u8::from(ReviewExit::BranchFailed),
+            Step::Before,
+        )?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git branch exited {code:?}");
-            return Err(BRANCH_FAILED);
+            return Err(u8::from(ReviewExit::BranchFailed));
         }
-        if self.resolve(branch, BRANCH_FAILED)? != self.request.head {
+        if self.resolve(branch, u8::from(ReviewExit::BranchFailed))? != self.request.head {
             eprintln!("foundryd review-round: {branch} names something other than the head");
-            return Err(BRANCH_FAILED);
+            return Err(u8::from(ReviewExit::BranchFailed));
         }
         Ok(())
     }
@@ -969,7 +1008,7 @@ impl Round<'_> {
             Ok(verdict) => verdict,
             Err(error) => {
                 eprintln!("foundryd review-round: the output folder cannot be made ready: {error}");
-                return Err(REVIEW_FAILED);
+                return Err(u8::from(ReviewExit::ReviewFailed));
             }
         };
         let pr = self.request.pr.to_string();
@@ -997,11 +1036,16 @@ impl Round<'_> {
             OsStr::new(&title),
             OsStr::new(&body),
         ]);
-        let Exited { code, .. } =
-            self.execute(command, self.work(), "review", REVIEW_FAILED, Step::Before)?;
+        let Exited { code, .. } = self.execute(
+            command,
+            self.work(),
+            "review",
+            u8::from(ReviewExit::ReviewFailed),
+            Step::Before,
+        )?;
         if !matches!(code, Some(0 | 1)) {
             eprintln!("foundryd review-round: review exited {code:?}");
-            return Err(REVIEW_FAILED);
+            return Err(u8::from(ReviewExit::ReviewFailed));
         }
         read_verdict_file(&verdict)
     }
@@ -1011,7 +1055,7 @@ impl Round<'_> {
             .map(|out| out.join("verdict.json"))
             .map_err(|error| {
                 eprintln!("foundryd review-round: the output folder cannot be read: {error}");
-                REVIEW_FAILED
+                u8::from(ReviewExit::ReviewFailed)
             })?;
         read_verdict_file(&path)
     }
@@ -1029,8 +1073,13 @@ impl Round<'_> {
             OsStr::new("--out"),
             self.request.out.as_os_str(),
         ]);
-        let Exited { code, stdout, .. } =
-            self.execute(command, self.dir, "post", POST_FAILED, Step::Post)?;
+        let Exited { code, stdout, .. } = self.execute(
+            command,
+            self.dir,
+            "post",
+            u8::from(ReviewExit::PostFailed),
+            Step::Post,
+        )?;
         let stdout = String::from_utf8_lossy(&stdout);
         let first = stdout.split_whitespace().next();
         if says_moved(&stdout) {
@@ -1038,18 +1087,18 @@ impl Round<'_> {
                 Some(url) if is_url(url) && !says_superseded(&stdout) => {
                     Ok((url.to_string(), true))
                 }
-                _ => Err(STALE),
+                _ => Err(u8::from(ReviewExit::Stale)),
             };
         }
         if code != Some(0) {
             eprintln!("foundryd review-round: post exited {code:?}");
-            return Err(POST_FAILED);
+            return Err(u8::from(ReviewExit::PostFailed));
         }
         match first {
             Some(url) if is_url(url) => Ok((url.to_string(), false)),
             _ => {
                 eprintln!("foundryd review-round: post printed no comment URL");
-                Err(POST_FAILED)
+                Err(u8::from(ReviewExit::PostFailed))
             }
         }
     }
@@ -1086,7 +1135,7 @@ impl Round<'_> {
         let left = budget.saturating_sub(spent);
         if left.is_zero() {
             eprintln!("foundryd review-round: the round ran out of time before {name}");
-            return Err(TIMED_OUT);
+            return Err(u8::from(ReviewExit::TimedOut));
         }
         command
             .current_dir(at)
@@ -1122,7 +1171,7 @@ impl Round<'_> {
             }
             Waited::TimedOut => {
                 eprintln!("foundryd review-round: {name} ran out of time");
-                Err(TIMED_OUT)
+                Err(u8::from(ReviewExit::TimedOut))
             }
         }
     }
@@ -1148,18 +1197,18 @@ fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {
     }
     serde_json::from_slice::<Option<State>>(stdout).map_err(|error| {
         eprintln!("foundryd review-round: the state does not parse: {error}");
-        STATE_FAILED
+        u8::from(ReviewExit::StateFailed)
     })
 }
 
 fn read_verdict_file(path: &Path) -> Result<Verdict, u8> {
     let bytes = fs::read(path).map_err(|error| {
         eprintln!("foundryd review-round: review wrote no verdict: {error}");
-        REVIEW_FAILED
+        u8::from(ReviewExit::ReviewFailed)
     })?;
     serde_json::from_slice(&bytes).map_err(|error| {
         eprintln!("foundryd review-round: the verdict does not parse: {error}");
-        REVIEW_FAILED
+        u8::from(ReviewExit::ReviewFailed)
     })
 }
 
@@ -1168,20 +1217,20 @@ fn verdict_code(verdict: &Verdict) -> Result<u8, u8> {
         return Ok(code);
     }
     match verdict.status.as_str() {
-        "incomplete" => Err(INCOMPLETE),
+        "incomplete" => Err(u8::from(ReviewExit::Incomplete)),
         _ => {
             eprintln!(
                 "foundryd review-round: review wrote a status that is neither done at 5/5, open nor incomplete"
             );
-            Err(REVIEW_FAILED)
+            Err(u8::from(ReviewExit::ReviewFailed))
         }
     }
 }
 
 fn round_code(status: &str, score: &str) -> Option<u8> {
     match status {
-        "done" if score == "5" => Some(DONE),
-        "open" => Some(OPEN),
+        "done" if score == "5" => Some(u8::from(ReviewExit::Done)),
+        "open" => Some(u8::from(ReviewExit::Open)),
         _ => None,
     }
 }
@@ -1417,9 +1466,11 @@ fn saved_summary(state: &State) -> Option<Posted> {
         .filter(|score| is_word(score))?;
     let tally = Tally::of(state.findings.iter().map(StateFinding::view));
     let code = match round_code(status, &score) {
-        Some(OPEN) if tally.blockers + tally.actions == 0 => return None,
+        Some(code) if code == u8::from(ReviewExit::Open) && tally.blockers + tally.actions == 0 => {
+            return None;
+        }
         Some(code) => code,
-        None => POST_FAILED,
+        None => u8::from(ReviewExit::PostFailed),
     };
     Some(tally.posted(
         code,
@@ -1434,9 +1485,9 @@ fn saved_summary(state: &State) -> Option<Posted> {
 }
 
 fn unread_round(state: &State) -> Option<Posted> {
-    let posted = saved_summary(state).filter(|posted| posted.code == OPEN)?;
+    let posted = saved_summary(state).filter(|posted| posted.code == u8::from(ReviewExit::Open))?;
     Some(Posted {
-        code: NO_CHANGE,
+        code: u8::from(ReviewExit::NoChange),
         ..posted
     })
 }
@@ -1974,12 +2025,13 @@ exit 0
             let started = std::time::Instant::now();
             let (code, printed) = f.run_with(f.request(), &tools);
             assert!(started.elapsed() < Duration::from_secs(20));
-            assert_eq!(code, TIMED_OUT);
+            assert_eq!(code, u8::from(ReviewExit::TimedOut));
             assert_eq!(
                 printed,
                 format!(
-                    "commit: {}\nexit: {TIMED_OUT}\nreview-gate-state: none\n",
-                    f.head
+                    "commit: {}\nexit: {}\nreview-gate-state: none\n",
+                    f.head,
+                    u8::from(ReviewExit::TimedOut)
                 )
             );
             assert_eq!(f.result_file(), printed);
@@ -2138,7 +2190,7 @@ exit 0
             let mut request = f.request();
             request["base_sha"] = json!(base);
             let (code, printed) = f.run_with(request, &f.tools());
-            assert_eq!(code, NOT_STARTED);
+            assert_eq!(code, u8::from(ReviewExit::NotStarted));
             assert_eq!(printed, "");
             assert!(f.calls().is_empty(), "{:?}", f.calls());
             assert!(!f.ws.join(".factory/review-result.txt").exists());
@@ -2440,7 +2492,7 @@ exit 0
                 fs::create_dir_all(f.ws.join(".factory")).unwrap();
                 fs::write(f.ws.join(".factory/review-result.txt"), "commit: old\n").unwrap();
                 let (code, printed) = f.run_with(request, &f.tools());
-                assert_eq!(code, NOT_STARTED);
+                assert_eq!(code, u8::from(ReviewExit::NotStarted));
                 assert_eq!(printed, "");
                 assert!(!f.ws.join(".factory/review-result.txt").exists());
                 assert!(f.calls().is_empty());
@@ -2565,7 +2617,7 @@ exit 0
             tamper(&g);
             g.done();
             let (code, _) = g.run();
-            assert_eq!(code, FILE_CHANGED);
+            assert_eq!(code, u8::from(ReviewExit::FileChanged));
             assert!(g.calls().is_empty(), "{:?}", g.calls());
         }
 
@@ -2675,7 +2727,10 @@ exit 0
             });
             let orphan = fs::read_to_string(&orphan_file).unwrap().trim().to_string();
             let status = child.wait().unwrap();
-            assert_eq!(status.code(), Some(i32::from(TIMED_OUT)));
+            assert_eq!(
+                status.code(),
+                Some(i32::from(u8::from(ReviewExit::TimedOut)))
+            );
             wait_for("review to be stopped", || gone(&pid));
             wait_for("what review started to be stopped", || gone(&orphan));
         }
@@ -2708,12 +2763,13 @@ exit 0
             let mut tools = f.tools();
             tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(8);
             let (code, printed) = f.run_with(f.request(), &tools);
-            assert_eq!(code, TIMED_OUT);
+            assert_eq!(code, u8::from(ReviewExit::TimedOut));
             assert_eq!(
                 printed,
                 format!(
-                    "commit: {}\nexit: {TIMED_OUT}\nreview-gate-state: none\n",
-                    f.head
+                    "commit: {}\nexit: {}\nreview-gate-state: none\n",
+                    f.head,
+                    u8::from(ReviewExit::TimedOut)
                 )
             );
             assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
@@ -2854,12 +2910,13 @@ exit 0
                 f.done();
                 f.canned("post.out", &format!("{out}{URL}\n"));
                 let (code, printed) = f.run();
-                assert_eq!(code, POST_FAILED, "{out}");
+                assert_eq!(code, u8::from(ReviewExit::PostFailed), "{out}");
                 assert_eq!(
                     printed,
                     format!(
-                        "commit: {}\nexit: {POST_FAILED}\nreview-gate-state: none\n",
-                        f.head
+                        "commit: {}\nexit: {}\nreview-gate-state: none\n",
+                        f.head,
+                        u8::from(ReviewExit::PostFailed)
                     ),
                     "{out}"
                 );
@@ -2872,31 +2929,31 @@ exit 0
             let cases: Vec<(&str, u8, bool, Change)> = vec![
                 (
                     "pr-state exits 1",
-                    STATE_FAILED,
+                    u8::from(ReviewExit::StateFailed),
                     false,
                     Box::new(|f| f.canned("pr-state.code", "1")),
                 ),
                 (
                     "pr-state prints no json",
-                    STATE_FAILED,
+                    u8::from(ReviewExit::StateFailed),
                     false,
                     Box::new(|f| f.canned("pr-state.out", "not json")),
                 ),
                 (
                     "review exits 2",
-                    REVIEW_FAILED,
+                    u8::from(ReviewExit::ReviewFailed),
                     true,
                     Box::new(|f| f.canned("review.code", "2")),
                 ),
                 (
                     "review writes no verdict",
-                    REVIEW_FAILED,
+                    u8::from(ReviewExit::ReviewFailed),
                     true,
                     Box::new(|f| fs::remove_file(f.stub.join("verdict.json")).unwrap()),
                 ),
                 (
                     "an unknown status",
-                    REVIEW_FAILED,
+                    u8::from(ReviewExit::ReviewFailed),
                     true,
                     Box::new(|f| {
                         f.verdict(
@@ -2906,13 +2963,13 @@ exit 0
                 ),
                 (
                     "post exits 1",
-                    POST_FAILED,
+                    u8::from(ReviewExit::PostFailed),
                     true,
                     Box::new(|f| f.canned("post.code", "1")),
                 ),
                 (
                     "post prints no url",
-                    POST_FAILED,
+                    u8::from(ReviewExit::PostFailed),
                     true,
                     Box::new(|f| f.canned("post.out", "")),
                 ),
@@ -2940,10 +2997,14 @@ exit 0
             let mut request = f.request();
             request["base"] = json!("nope");
             let (code, printed) = f.run_with(request, &f.tools());
-            assert_eq!(code, DIFF_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::DiffFailed));
             assert_eq!(
                 printed,
-                format!("commit: {}\nexit: {DIFF_FAILED}\n", f.head)
+                format!(
+                    "commit: {}\nexit: {}\n",
+                    f.head,
+                    u8::from(ReviewExit::DiffFailed)
+                )
             );
             assert!(f.calls().is_empty());
         }
@@ -2954,10 +3015,14 @@ exit 0
             f.done();
             git(&f.ws, &["tag", "origin/main", &f.head]);
             let (code, printed) = f.run();
-            assert_eq!(code, DIFF_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::DiffFailed));
             assert_eq!(
                 printed,
-                format!("commit: {}\nexit: {DIFF_FAILED}\n", f.head)
+                format!(
+                    "commit: {}\nexit: {}\n",
+                    f.head,
+                    u8::from(ReviewExit::DiffFailed)
+                )
             );
             assert!(f.calls().is_empty());
 
@@ -2968,12 +3033,13 @@ exit 0
                 &["tag", "review/954-1-2", "refs/remotes/origin/main"],
             );
             let (code, printed) = g.run();
-            assert_eq!(code, BRANCH_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::BranchFailed));
             assert_eq!(
                 printed,
                 format!(
-                    "commit: {}\nexit: {BRANCH_FAILED}\nreview-gate-state: none\n",
-                    g.head
+                    "commit: {}\nexit: {}\nreview-gate-state: none\n",
+                    g.head,
+                    u8::from(ReviewExit::BranchFailed)
                 )
             );
             assert_eq!(g.subs(), ["pr-state"]);
@@ -3017,7 +3083,7 @@ exit 0
             });
             f.done();
             let (code, printed) = f.run_outside_scratch();
-            assert_eq!(code, WRITE_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::WriteFailed));
             assert_eq!(printed, "");
             assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
             assert!(f.calls().is_empty());
@@ -3037,11 +3103,11 @@ exit 0
             let mut request = f.request();
             request["out"] = json!(".factory/linked/out");
             let (code, printed) = f.run_with(request.clone(), &f.tools());
-            assert_eq!(code, REVIEW_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::ReviewFailed));
             assert!(printed.ends_with("review-gate-state: none\n"));
             request["out"] = json!(".factory/linked");
             let (code, _) = f.run_with(request, &f.tools());
-            assert_eq!(code, REVIEW_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::ReviewFailed));
             assert_eq!(
                 fs::read_to_string(outside.join("verdict.json")).unwrap(),
                 "keep"
@@ -3187,12 +3253,13 @@ exit 0
                 f.canned("review.sleep", "0.3");
                 let tools = f.jumping(LIMIT, &[(1, LIMIT - POST_TIME - Duration::from_secs(30))]);
                 let (code, printed) = f.run_with(f.request(), &tools);
-                assert_eq!(code, TIMED_OUT);
+                assert_eq!(code, u8::from(ReviewExit::TimedOut));
                 assert_eq!(
                     printed,
                     format!(
-                        "commit: {}\nexit: {TIMED_OUT}\nreview-gate-state: none\n",
-                        f.head
+                        "commit: {}\nexit: {}\nreview-gate-state: none\n",
+                        f.head,
+                        u8::from(ReviewExit::TimedOut)
                     )
                 );
                 assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
@@ -3231,7 +3298,7 @@ exit 0
                     ],
                 );
                 let (code, _) = f.run_with(f.request(), &tools);
-                assert_eq!(code, TIMED_OUT);
+                assert_eq!(code, u8::from(ReviewExit::TimedOut));
                 assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
             }
         }
@@ -3430,7 +3497,7 @@ exit 0
                 ..g.tools()
             };
             let (code, printed) = go_with(&g, Mode::Prepare, &tools);
-            assert_eq!(code, BRANCH_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::BranchFailed));
             assert!(!printed.contains(token), "{printed}");
             assert!(
                 printed.contains("review-gate-state: round 1 head [hidden] settled 0"),
@@ -3451,7 +3518,7 @@ exit 0
             let started = std::time::Instant::now();
             let (code, printed) = go_with(&f, Mode::Prepare, &tools);
             assert!(started.elapsed() < Duration::from_secs(20));
-            assert_eq!(code, TIMED_OUT);
+            assert_eq!(code, u8::from(ReviewExit::TimedOut));
             assert_eq!(printed, format!("commit: {}\nexit: 8\n", f.head));
             assert_eq!(f.result_file(), printed);
             assert_eq!(PREPARE_TIME, Duration::from_secs(10 * 60));
@@ -3510,7 +3577,7 @@ exit 0
             f.canned("review.code", "0");
             fs::remove_file(f.stub.join("verdict.json")).unwrap();
             let (code, _) = go(&f, Mode::Review);
-            assert_eq!(code, REVIEW_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::ReviewFailed));
             assert_eq!(reviewed_file(&f), format!("commit: {}\nexit: 6\n", f.head));
         }
 
@@ -3540,7 +3607,7 @@ exit 0
             let (code, _) = go(&f, Mode::Prepare);
             assert_eq!(code, 0);
             let (code, printed) = go(&f, Mode::Review);
-            assert_eq!(code, REVIEW_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::ReviewFailed));
             assert!(printed.ends_with("exit: 6\n"));
         }
 
@@ -3558,7 +3625,7 @@ exit 0
             let started = std::time::Instant::now();
             let (code, printed) = go_with(&f, Mode::Review, &tools);
             assert!(started.elapsed() < Duration::from_secs(20));
-            assert_eq!(code, TIMED_OUT);
+            assert_eq!(code, u8::from(ReviewExit::TimedOut));
             assert_eq!(printed, format!("commit: {}\nexit: 8\n", f.head));
         }
 
@@ -3578,7 +3645,7 @@ exit 0
                 ],
             );
             let (code, printed) = go(&f, Mode::Review);
-            assert_eq!(code, BRANCH_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::BranchFailed));
             assert_eq!(printed, format!("commit: {}\nexit: 5\n", f.head));
             assert_eq!(f.subs(), ["pr-state"]);
         }
@@ -3769,7 +3836,7 @@ exit 0
                     fs::write(f.ws.join(".factory/review-reviewed.txt"), text).unwrap();
                 }
                 let (code, printed) = go(&f, Mode::Post);
-                assert_eq!(code, NOT_STARTED);
+                assert_eq!(code, u8::from(ReviewExit::NotStarted));
                 assert_eq!(printed, "");
                 assert!(!f.ws.join(".factory/review-result.txt").exists());
                 assert!(f.calls().is_empty());
@@ -3783,7 +3850,7 @@ exit 0
             reviewed(&f);
             fs::write(f.state_file(), "not json").unwrap();
             let (code, printed) = go(&f, Mode::Post);
-            assert_eq!(code, STATE_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::StateFailed));
             assert_eq!(printed, format!("commit: {}\nexit: 4\n", f.head));
             assert_eq!(f.subs(), ["pr-state", "review"]);
         }
@@ -3860,14 +3927,14 @@ exit 0
                 let (code, _) = go(&f, Mode::Prepare);
                 assert_eq!(code, 0);
                 let (code, _) = go(&f, Mode::Review);
-                assert_eq!(code, OPEN);
+                assert_eq!(code, u8::from(ReviewExit::Open));
                 fs::write(
                     f.ws.join(".factory/review-reviewed.txt"),
                     format!("commit: {}\nexit: 0\n", f.head),
                 )
                 .unwrap();
                 let (code, printed) = go(&f, Mode::Post);
-                assert_eq!(code, OPEN);
+                assert_eq!(code, u8::from(ReviewExit::Open));
                 assert!(
                     printed.starts_with(&format!("commit: {}\nexit: 10\n", f.head)),
                     "{printed}"
@@ -3974,7 +4041,7 @@ exit 0
                     ),
                 );
                 let (code, printed) = go(&f, Mode::Post);
-                assert_eq!(code, OPEN);
+                assert_eq!(code, u8::from(ReviewExit::Open));
                 assert_eq!(
                     printed,
                     format!(
@@ -3987,13 +4054,14 @@ exit 0
 
             fn lost(f: &Fixture) {
                 let (code, printed) = go(f, Mode::Post);
-                assert_eq!(code, POST_FAILED, "{printed}");
+                assert_eq!(code, u8::from(ReviewExit::PostFailed), "{printed}");
                 assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
                 assert_eq!(
                     printed,
                     format!(
-                        "commit: {}\nexit: {POST_FAILED}\nreview-gate-state: none\n",
-                        f.head
+                        "commit: {}\nexit: {}\nreview-gate-state: none\n",
+                        f.head,
+                        u8::from(ReviewExit::PostFailed)
                     )
                 );
                 assert_eq!(f.result_file(), printed);
@@ -4092,12 +4160,13 @@ exit 0
                     &[(2, REREAD_TIME + Duration::from_secs(5))],
                 );
                 let (code, printed) = go_with(&f, Mode::Post, &tools);
-                assert_eq!(code, TIMED_OUT);
+                assert_eq!(code, u8::from(ReviewExit::TimedOut));
                 assert_eq!(
                     printed,
                     format!(
-                        "commit: {}\nexit: {TIMED_OUT}\nreview-gate-state: none\n",
-                        f.head
+                        "commit: {}\nexit: {}\nreview-gate-state: none\n",
+                        f.head,
+                        u8::from(ReviewExit::TimedOut)
                     )
                 );
                 assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
@@ -4110,7 +4179,7 @@ exit 0
                 reviewed(&f);
                 f.canned("pr-state.out", &saved_round(&f.head, "done", 4, json!([])));
                 let (code, printed) = go(&f, Mode::Post);
-                assert_eq!(code, POST_FAILED);
+                assert_eq!(code, u8::from(ReviewExit::PostFailed));
                 assert_eq!(
                     printed,
                     format!(
@@ -4159,9 +4228,9 @@ exit 0
             fn prepare_on_a_head_whose_saved_round_is_settled_ends_with_that_result_and_makes_no_branch()
              {
                 for (status, score, expected) in [
-                    ("done", 5, DONE),
-                    ("done", 4, POST_FAILED),
-                    ("incomplete", 3, POST_FAILED),
+                    ("done", 5, u8::from(ReviewExit::Done)),
+                    ("done", 4, u8::from(ReviewExit::PostFailed)),
+                    ("incomplete", 3, u8::from(ReviewExit::PostFailed)),
                 ] {
                     let f = fixture();
                     f.done();
@@ -4200,7 +4269,7 @@ exit 0
                     ),
                 );
                 let (code, printed) = go(&f, Mode::Prepare);
-                assert_eq!(code, NO_CHANGE, "{printed}");
+                assert_eq!(code, u8::from(ReviewExit::NoChange), "{printed}");
                 assert!(!printed.contains("last:"), "{printed}");
                 assert_eq!(f.subs(), ["pr-state"]);
                 assert_eq!(review_branches(&f), "");
@@ -4237,7 +4306,7 @@ exit 0
                     f.done();
                     f.canned("pr-state.out", &read(&f.head));
                     let (code, printed) = go(&f, Mode::Prepare);
-                    assert_eq!(code, DONE, "{name} {printed}");
+                    assert_eq!(code, u8::from(ReviewExit::Done), "{name} {printed}");
                     assert_eq!(printed, "ready\n", "{name}");
                     assert!(!f.ws.join(".factory/review-result.txt").exists(), "{name}");
                     assert_eq!(f.subs(), ["pr-state"], "{name}");
@@ -4268,9 +4337,9 @@ exit 0
             fn a_whole_round_on_a_head_whose_saved_round_is_settled_ends_with_that_result_as_prepare_does()
              {
                 for (status, score, expected) in [
-                    ("done", 5, DONE),
-                    ("done", 4, POST_FAILED),
-                    ("incomplete", 3, POST_FAILED),
+                    ("done", 5, u8::from(ReviewExit::Done)),
+                    ("done", 4, u8::from(ReviewExit::PostFailed)),
+                    ("incomplete", 3, u8::from(ReviewExit::PostFailed)),
                 ] {
                     let p = fixture();
                     p.done();
@@ -4327,37 +4396,37 @@ exit 0
                     (
                         "none",
                         &none,
-                        DONE,
+                        u8::from(ReviewExit::Done),
                         &["pr-state", "review", "pr-state", "post"],
                     ),
                     (
                         "open",
                         &open,
-                        DONE,
+                        u8::from(ReviewExit::Done),
                         &["pr-state", "review", "pr-state", "post"],
                     ),
                     (
                         "elsewhere",
                         &elsewhere,
-                        DONE,
+                        u8::from(ReviewExit::Done),
                         &["pr-state", "review", "pr-state", "post"],
                     ),
                     (
                         "no status",
                         &no_status,
-                        DONE,
+                        u8::from(ReviewExit::Done),
                         &["pr-state", "review", "pr-state", "post"],
                     ),
                     (
                         "no comment",
                         &no_comment,
-                        POST_FAILED,
+                        u8::from(ReviewExit::PostFailed),
                         &["pr-state", "review", "pr-state"],
                     ),
                     (
                         "no score",
                         &no_score,
-                        POST_FAILED,
+                        u8::from(ReviewExit::PostFailed),
                         &["pr-state", "review", "pr-state"],
                     ),
                 ];
@@ -4392,11 +4461,12 @@ exit 0
                         ),
                     );
                     let (code, printed) = f.run();
-                    assert_eq!(code, NO_CHANGE, "{severity} {printed}");
+                    assert_eq!(code, u8::from(ReviewExit::NoChange), "{severity} {printed}");
                     assert_eq!(
                         printed,
                         format!(
-                            "commit: {head}\nexit: {NO_CHANGE}\nreview-gate-state: round 1 head {head} settled 0\n",
+                            "commit: {head}\nexit: {}\nreview-gate-state: round 1 head {head} settled 0\n",
+                            u8::from(ReviewExit::NoChange),
                             head = f.head
                         ),
                         "{severity}"
@@ -4425,7 +4495,8 @@ exit 0
 
             fn expected(head: &str) -> String {
                 format!(
-                    "commit: {head}\nexit: {NO_CHANGE}\nreview-gate-state: round 1 head {head} settled 1\nfinding: F1 | blocker | src/a.rs:1 | it breaks | fix: mend it\nlast: review-gate: open round 1 score 3/5 head {head} open 1/0 settled 1 comment {URL}\n"
+                    "commit: {head}\nexit: {}\nreview-gate-state: round 1 head {head} settled 1\nfinding: F1 | blocker | src/a.rs:1 | it breaks | fix: mend it\nlast: review-gate: open round 1 score 3/5 head {head} open 1/0 settled 1 comment {URL}\n",
+                    u8::from(ReviewExit::NoChange)
                 )
             }
 
@@ -4436,7 +4507,7 @@ exit 0
                 f.done();
                 f.canned("pr-state.out", &unread(&f.head));
                 let (code, printed) = f.run();
-                assert_eq!(code, NO_CHANGE, "{printed}");
+                assert_eq!(code, u8::from(ReviewExit::NoChange), "{printed}");
                 assert_eq!(printed, expected(&f.head));
                 assert_eq!(f.result_file(), printed);
                 assert_eq!(f.subs(), ["pr-state"]);
@@ -4449,7 +4520,7 @@ exit 0
                 f.done();
                 f.canned("pr-state.out", &unread(&f.head));
                 let (code, printed) = go(&f, Mode::Prepare);
-                assert_eq!(code, NO_CHANGE, "{printed}");
+                assert_eq!(code, u8::from(ReviewExit::NoChange), "{printed}");
                 assert_eq!(printed, expected(&f.head));
                 assert_eq!(f.result_file(), printed);
                 assert_eq!(f.subs(), ["pr-state"]);
@@ -4463,7 +4534,7 @@ exit 0
                 f.canned("pr-state.out", &unread(&f.head));
                 let (_, printed) = f.run();
                 let file = foundryd::factory::review::parse(printed.as_bytes()).unwrap();
-                assert_eq!(file.exit, i64::from(NO_CHANGE));
+                assert_eq!(file.exit, i64::from(u8::from(ReviewExit::NoChange)));
                 assert_eq!(
                     file.findings,
                     ["F1 | blocker | src/a.rs:1 | it breaks | fix: mend it"]
@@ -4583,9 +4654,13 @@ exit 0
             fn a_failed_read_before_post_posts_nothing_and_is_a_lost_round() {
                 for run in RUNS {
                     for (name, text, expected) in [
-                        ("pr-state.code", "1", STATE_FAILED),
-                        ("pr-state.code", "3", HANDED_OFF),
-                        ("pr-state.out", "not json", STATE_FAILED),
+                        ("pr-state.code", "1", u8::from(ReviewExit::StateFailed)),
+                        ("pr-state.code", "3", u8::from(ReviewExit::HandedOff)),
+                        (
+                            "pr-state.out",
+                            "not json",
+                            u8::from(ReviewExit::StateFailed),
+                        ),
                     ] {
                         let (f, code, printed) =
                             round(run, none, |_: &str| vec![(name, text.to_string())]);
@@ -4676,7 +4751,11 @@ exit 0
                             vec![("pr-state.out", saved_round(head, status, score, json!([])))]
                         };
                         let (f, code, printed) = round(run, read, none);
-                        assert_eq!(code, POST_FAILED, "{run:?} {status} {printed}");
+                        assert_eq!(
+                            code,
+                            u8::from(ReviewExit::PostFailed),
+                            "{run:?} {status} {printed}"
+                        );
                         assert_eq!(f.subs(), ["pr-state"], "{run:?}");
                         assert_eq!(
                             printed,
@@ -4723,9 +4802,18 @@ exit 0
                     .to_string()
                 };
                 [
-                    (INCOMPLETE, vec![("verdict.json", verdict("incomplete"))]),
-                    (REVIEW_FAILED, vec![("verdict.json", verdict("odd"))]),
-                    (REVIEW_FAILED, vec![("review.code", "2".to_string())]),
+                    (
+                        u8::from(ReviewExit::Incomplete),
+                        vec![("verdict.json", verdict("incomplete"))],
+                    ),
+                    (
+                        u8::from(ReviewExit::ReviewFailed),
+                        vec![("verdict.json", verdict("odd"))],
+                    ),
+                    (
+                        u8::from(ReviewExit::ReviewFailed),
+                        vec![("review.code", "2".to_string())],
+                    ),
                 ]
             }
 
@@ -4820,7 +4908,11 @@ exit 0
                     Run::Whole => f.run_with(f.request(), &tools),
                     Run::Post => match go(f, Mode::Prepare) {
                         (0, ready) if ready == "ready\n" => {
-                            assert_eq!(go_with(f, Mode::Review, &tools).0, TIMED_OUT, "{run:?}");
+                            assert_eq!(
+                                go_with(f, Mode::Review, &tools).0,
+                                u8::from(ReviewExit::TimedOut),
+                                "{run:?}"
+                            );
                             for (name, text) in reread {
                                 f.canned(name, &text);
                             }
@@ -4878,7 +4970,11 @@ exit 0
                     for field in ["comment", "score"] {
                         let read = |head: &str| without(head, field);
                         let (f, code, printed) = round(run, read, none);
-                        assert_eq!(code, POST_FAILED, "{run:?} {field} {printed}");
+                        assert_eq!(
+                            code,
+                            u8::from(ReviewExit::PostFailed),
+                            "{run:?} {field} {printed}"
+                        );
                         assert_eq!(
                             f.subs(),
                             ["pr-state", "review", "pr-state"],
@@ -4910,7 +5006,11 @@ exit 0
                         "findings": [],
                     }));
                     let (code, printed) = drive(&f, run, Vec::new());
-                    assert_eq!(code, REVIEW_FAILED, "{run:?} {printed}");
+                    assert_eq!(
+                        code,
+                        u8::from(ReviewExit::ReviewFailed),
+                        "{run:?} {printed}"
+                    );
                     assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
                     assert!(
                         printed.starts_with(&format!("commit: {}\nexit: 6\n", f.head)),
@@ -5219,7 +5319,7 @@ exit 0
             tamper(&g);
             g.done();
             let (code, _) = whole(&g, &twin);
-            assert_eq!(code, FILE_CHANGED);
+            assert_eq!(code, u8::from(ReviewExit::FileChanged));
             assert!(g.calls().is_empty(), "{:?}", g.calls());
             assert!(!ran(&g));
         }
@@ -5303,7 +5403,7 @@ exit 0
             fs::copy(loose(&base_tree), &target).unwrap();
             f.done();
             let (code, _) = whole(&f, &base(&f));
-            assert_eq!(code, DIFF_FAILED);
+            assert_eq!(code, u8::from(ReviewExit::DiffFailed));
             assert!(f.calls().is_empty(), "{:?}", f.calls());
         }
 
@@ -5313,7 +5413,10 @@ exit 0
             f.done();
             let missing = "0123456789abcdef0123456789abcdef01234567";
             let output = child(&f, "prepare", &with_base(&f, missing), &tree(&f));
-            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(u8::from(ReviewExit::DiffFailed)))
+            );
             let said = String::from_utf8_lossy(&output.stderr);
             assert!(
                 said.lines().any(|line| line.contains("fetch")
@@ -5341,7 +5444,11 @@ exit 0
             fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
             let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
             let said = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)), "{said}");
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(u8::from(ReviewExit::DiffFailed))),
+                "{said}"
+            );
             assert!(said.contains("the clean repo is shallow"), "{said}");
             assert!(!said.contains("git merge-base exited"), "{said}");
             assert!(f.calls().is_empty(), "{:?}", f.calls());
@@ -5359,7 +5466,10 @@ exit 0
             fs::write(common_dir(&f).join("shallow"), format!("{base}\n")).unwrap();
             f.done();
             let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
-            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(u8::from(ReviewExit::DiffFailed)))
+            );
             let said = String::from_utf8_lossy(&output.stderr);
             assert!(said.contains("git merge-base exited"), "{said}");
             assert!(!said.contains("from the shared clone failed"), "{said}");
@@ -5380,7 +5490,10 @@ exit 0
             );
             f.done();
             let output = child(&f, "prepare", &with_base(&f, &lone), &tree(&f));
-            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(u8::from(ReviewExit::DiffFailed)))
+            );
             let said = String::from_utf8_lossy(&output.stderr);
             assert!(said.contains("git merge-base exited"), "{said}");
             assert!(!said.contains("from the shared clone failed"), "{said}");
@@ -5539,7 +5652,7 @@ exit 0
                 fs::create_dir_all(&left).unwrap();
                 fs::write(left.join("kept"), "x").unwrap();
                 let (code, _) = whole(&f, &base(&f));
-                assert_eq!(code, DIFF_FAILED, "{leftover}");
+                assert_eq!(code, u8::from(ReviewExit::DiffFailed), "{leftover}");
                 assert!(f.calls().is_empty(), "{leftover}: {:?}", f.calls());
                 assert_eq!(
                     fs::read_dir(&left).unwrap().count(),
@@ -5567,7 +5680,7 @@ exit 0
                 }
                 for (request, tree) in cases {
                     let (code, printed) = go(&f, mode, &request, tree);
-                    assert_eq!(code, NOT_STARTED, "{mode:?} {tree:?}");
+                    assert_eq!(code, u8::from(ReviewExit::NotStarted), "{mode:?} {tree:?}");
                     assert_eq!(printed, "");
                 }
                 assert!(f.calls().is_empty(), "{mode:?}: {:?}", f.calls());
@@ -5656,12 +5769,13 @@ exit 0
                 ReviewExit::FileChanged => Some(Outcome::FileChanged),
                 ReviewExit::NoChange => Some(Outcome::NoChange),
                 ReviewExit::Done => last.filter(|_| round == Some("done")).map(Outcome::Pass),
-                ReviewExit::Open => last
-                    .filter(|_| round == Some("open"))
-                    .map(|saved| Outcome::Findings {
-                        saved,
-                        findings: findings.to_vec(),
-                    }),
+                ReviewExit::Open => {
+                    last.filter(|_| round == Some("open"))
+                        .map(|saved| Outcome::Findings {
+                            saved,
+                            findings: findings.to_vec(),
+                        })
+                }
                 ReviewExit::NotStarted
                 | ReviewExit::DiffFailed
                 | ReviewExit::StateFailed
@@ -5789,7 +5903,7 @@ exit 0
             }))
             .unwrap();
             let posted = saved_summary(&state).unwrap();
-            assert_eq!(posted.code, OPEN);
+            assert_eq!(posted.code, u8::from(ReviewExit::Open));
             let text = Ended {
                 code: posted.code,
                 state: None,

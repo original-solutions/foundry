@@ -1,8 +1,7 @@
 use crate::factory::gate_spend::{self, Open};
 use crate::factory::github::IssueComment;
 use crate::workspaces::review_result::{
-    COMMIT_LINE, DONE, EXIT_LINE, FILE_CHANGED, FINDING_LINE, HANDED_OFF, LAST_LINE, NO_CHANGE,
-    OPEN, STATE_LINE,
+    COMMIT_LINE, EXIT_LINE, FINDING_LINE, LAST_LINE, ReviewExit, STATE_LINE,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,31 +253,45 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
     if !same_head(round.head, round.gated) {
         return Some(Outcome::HeadMoved { saved: file.last });
     }
-    let code = u8::try_from(file.exit).ok();
-    let decided_by_code = matches!(code, Some(HANDED_OFF | FILE_CHANGED));
+    let exit = u8::try_from(file.exit)
+        .ok()
+        .and_then(|code| ReviewExit::try_from(code).ok());
+    let decided_by_code = matches!(exit, Some(ReviewExit::HandedOff | ReviewExit::FileChanged));
     if !decided_by_code
         && let (Some(state), Some(saved)) = (&file.state, round.state_must_name)
         && !names(state, saved, round.arbiter_settled)
     {
         return Some(Outcome::StateChanged);
     }
-    Some(match code {
-        Some(DONE) => Outcome::Pass(
+    Some(match exit {
+        Some(ReviewExit::Done) => Outcome::Pass(
             file.last
                 .filter(|last| last.status == "done" && last.score == "5")
                 .filter(|last| same_head(&last.head, &file.commit))?,
         ),
-        Some(OPEN) => Outcome::Findings {
+        Some(ReviewExit::Open) => Outcome::Findings {
             saved: file
                 .last
                 .filter(|last| last.status == "open")
                 .filter(|last| same_head(&last.head, &file.commit))?,
             findings: file.findings,
         },
-        Some(HANDED_OFF) => Outcome::HandedOff,
-        Some(FILE_CHANGED) => Outcome::FileChanged,
-        Some(NO_CHANGE) => Outcome::NoChange,
-        _ => Outcome::CouldNotRun { saved: file.last },
+        Some(ReviewExit::HandedOff) => Outcome::HandedOff,
+        Some(ReviewExit::FileChanged) => Outcome::FileChanged,
+        Some(ReviewExit::NoChange) => Outcome::NoChange,
+        Some(
+            ReviewExit::NotStarted
+            | ReviewExit::DiffFailed
+            | ReviewExit::StateFailed
+            | ReviewExit::BranchFailed
+            | ReviewExit::ReviewFailed
+            | ReviewExit::PostFailed
+            | ReviewExit::TimedOut
+            | ReviewExit::WriteFailed
+            | ReviewExit::Incomplete
+            | ReviewExit::Stale,
+        )
+        | None => Outcome::CouldNotRun { saved: file.last },
     })
 }
 
@@ -1296,15 +1309,27 @@ mod tests {
                 })
             );
             assert_eq!(
-                decide(&shared(i64::from(u8::from(ReviewExit::HandedOff)), &[], None)),
+                decide(&shared(
+                    i64::from(u8::from(ReviewExit::HandedOff)),
+                    &[],
+                    None
+                )),
                 Some(Outcome::HandedOff)
             );
             assert_eq!(
-                decide(&shared(i64::from(u8::from(ReviewExit::FileChanged)), &[], None)),
+                decide(&shared(
+                    i64::from(u8::from(ReviewExit::FileChanged)),
+                    &[],
+                    None
+                )),
                 Some(Outcome::FileChanged)
             );
             assert_eq!(
-                decide(&shared(i64::from(u8::from(ReviewExit::NoChange)), &[], None)),
+                decide(&shared(
+                    i64::from(u8::from(ReviewExit::NoChange)),
+                    &[],
+                    None
+                )),
                 Some(Outcome::NoChange)
             );
             assert_eq!(
