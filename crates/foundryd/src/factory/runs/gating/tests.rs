@@ -17233,30 +17233,88 @@ mod review_session {
                         assert!(!has_step(&flow.rig, &flow.run, "gate-could-not-run "));
                     }
 
+                    fn no_gate_machine(flow: &mut Flow) {
+                        flow.rig.view = StoreView::builder()
+                            .online(builder())
+                            .sample(sample(builder(), 0))
+                            .session(session_record(
+                                builder(),
+                                session(),
+                                workspace(),
+                                SessionState::Idle,
+                            ))
+                            .turn(SessionTurn {
+                                session: session(),
+                                workspace: workspace(),
+                                project: project_id(),
+                                turn: 2,
+                                prompts: 2,
+                                question: false,
+                            })
+                            .build();
+                    }
+
+                    #[test]
+                    fn a_ruled_gate_that_could_not_run_is_asked_again_on_its_attempt_once_a_machine_is_back()
+                     {
+                        let mut flow = arbitrated();
+                        wrong(&mut flow);
+                        no_gate_machine(&mut flow);
+                        flow.go();
+                        assert!(
+                            has_step(&flow.rig, &flow.run, "review-could-not-run 2 "),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                        no_ruled_gate(&flow);
+                        view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                        flow.rig.worker.on_create(Ok(gate_ws(4)));
+                        for _ in 0..12 {
+                            flow.go();
+                            if has_step(&flow.rig, &flow.run, "review-session-requested 2 ") {
+                                break;
+                            }
+                        }
+                        let steps = flow.rig.steps(&flow.run);
+                        let asked = steps_like(&flow, "ruling-gate-requested ");
+                        assert_eq!(asked.len(), 1, "{steps:?}");
+                        assert!(
+                            asked[0].starts_with("ruling-gate-requested 2 "),
+                            "{asked:?}"
+                        );
+                        assert!(asked[0].ends_with(" 1"), "{asked:?}");
+                        assert_eq!(gate_passed_attempt(&flow), Some(2), "{steps:?}");
+                        let position = |prefix: &str| {
+                            steps
+                                .iter()
+                                .rposition(|step| step.starts_with(prefix))
+                                .unwrap_or_else(|| panic!("no {prefix:?} in {steps:?}"))
+                        };
+                        assert!(
+                            position("review-could-not-run 2 ")
+                                < position("ruling-gate-requested 2 ")
+                        );
+                        assert!(
+                            position("gate-created ") < position("review-session-requested 2 ")
+                        );
+                        assert!(
+                            position("ruling-gate-requested 2 ")
+                                < position("review-session-requested 2 ")
+                        );
+                        assert!(!has_step(&flow.rig, &flow.run, "gate-session-requested 2 "));
+                        assert!(!has_step(&flow.rig, &flow.run, "gate-session-requested 3 "));
+                        assert!(!has_step(&flow.rig, &flow.run, "gate-could-not-run "));
+                        assert!(!has_step(&flow.rig, &flow.run, "session-stuck "));
+                        assert!(!flow.rig.finished(&flow.run), "{steps:?}");
+                    }
+
                     #[test]
                     fn no_machine_for_the_ruled_gate_sticks_as_a_review_that_could_not_run() {
                         let mut flow = arbitrated();
                         wrong(&mut flow);
                         let mut step = GateStep::NotReady;
                         for _ in 0..60 {
-                            flow.rig.view = StoreView::builder()
-                                .online(builder())
-                                .sample(sample(builder(), 0))
-                                .session(session_record(
-                                    builder(),
-                                    session(),
-                                    workspace(),
-                                    SessionState::Idle,
-                                ))
-                                .turn(SessionTurn {
-                                    session: session(),
-                                    workspace: workspace(),
-                                    project: project_id(),
-                                    turn: 2,
-                                    prompts: 2,
-                                    question: false,
-                                })
-                                .build();
+                            no_gate_machine(&mut flow);
                             step = flow.go();
                             if matches!(step, GateStep::Stuck { .. }) {
                                 break;
