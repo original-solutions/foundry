@@ -287,6 +287,7 @@ export function NewSession({
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
   const sending = useRef<AbortController>(null);
+  const attachInput = useRef<HTMLInputElement>(null);
   const focus = useReturnFocus();
   const start = useMutation({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
@@ -385,12 +386,13 @@ export function NewSession({
                 autoFocus
                 disabled={start.isPending}
                 onFiles={attach}
-                adornment={<AttachButton onFiles={attach} disabled={start.isPending} />}
+                adornment={<AttachButton onFiles={attach} disabled={start.isPending} inputRef={attachInput} />}
               >
                 {files.length > 0 && (
                   <div className="min-w-0 py-1">
                     <FileChips
                       files={files}
+                      after={attachInput}
                       disabled={start.isPending}
                       onRemove={(gone) => {
                         const next = removeFile(files, refusals, gone);
