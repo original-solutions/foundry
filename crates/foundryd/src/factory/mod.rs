@@ -2059,7 +2059,7 @@ mod tests {
                 logins: vec!["fleet".into()],
                 host: None,
                 host_login: Some("tom".into()),
-                overflow: None,
+                overflow: Some(HostKind::Vims),
                 arbiter: String::new(),
             }]
         );
