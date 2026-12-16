@@ -18658,6 +18658,27 @@ mod overflow {
     }
 
     #[test]
+    fn a_vims_claim_that_leaves_a_step_waiting_rules_vims_out_for_the_next_issue() {
+        let mut rig = both_on();
+        no_machine(&mut rig);
+        rig.worker.inner.on_host_state_after_create(HostState {
+            waits: Some("QUOTA_EXCEEDED: the quota is spent".into()),
+            ..HostState::default()
+        });
+        rig.hub.ready(5);
+        rig.hub.ready(6);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+        assert_eq!(targets(&rig), vec![VIMS]);
+        assert_eq!(rig.worker.inner.rooms(), [false]);
+        assert!(
+            waiting_reason(&report, 6).is_some_and(|r| r.starts_with("no machine can take it now")),
+            "{report:?}"
+        );
+    }
+
+    #[test]
     fn with_neither_host_the_issue_is_left_the_project_waits_and_machines_are_kept_for_it() {
         let mut rig = both_on();
         no_machine(&mut rig);
