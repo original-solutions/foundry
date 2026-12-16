@@ -421,30 +421,32 @@ describe("the placement preview's reads", () => {
   const before = [sample(ME, 2, { load: 0.5, disk: 80_000_000_000, sessions: 3 }), sample(OTHER, 9, { load: 0.3, disk: 90_000_000_000, sessions: 1 })];
   const answer = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
   let previews = 0;
-  const counting = () => {
+  const counting = (status = 200) => {
     previews = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
         if (url !== "/api/placements/preview") return json(404, {});
         previews += 1;
-        return json(200, answer);
+        return status === 200 ? json(200, answer) : json(status, { error: "no such route" });
       }),
     );
   };
   const swap = (after: AnyRecord) => before.map((r) => (r.owner === after.owner ? after : r));
-  function Resample({ after }: { after: AnyRecord[] }) {
-    const [records, setRecords] = useState(before);
+  type Fleet = { records: AnyRecord[]; given: typeof twoMachines; online: string[] };
+  const start: Fleet = { records: before, given: twoMachines, online: [ME, OTHER] };
+  function Resample({ after }: { after: Partial<Fleet> }) {
+    const [fleetNow, setFleet] = useState(start);
     return (
       <>
-        <button type="button" onClick={() => setRecords(after)}>
+        <button type="button" onClick={() => setFleet({ ...start, ...after })}>
           new sample
         </button>
-        <Machines machines={live(records, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected />
+        <Machines machines={live(fleetNow.records, fleetNow.given, {}, fleetNow.online)} history={{}} here={ME} connected />
       </>
     );
   }
-  const resampled = async (after: AnyRecord[]) => {
+  const resampled = async (after: Partial<Fleet>) => {
     counting();
     await renderApp(<Resample after={after} />);
     await waitFor(() => expect(screen.getByRole("region", { name: "Next task" }).textContent).toMatch(/laptop takes the next task/));
@@ -454,13 +456,17 @@ describe("the placement preview's reads", () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
   it("does not ask again when a new sample moves only a machine's load and free disk", async () => {
-    await resampled(swap(sample(OTHER, 10, { load: 0.9, disk: 40_000_000_000, sessions: 1 })));
+    await resampled({ records: swap(sample(OTHER, 10, { load: 0.9, disk: 40_000_000_000, sessions: 1 })) });
     await settle();
     expect(previews).toBe(1);
   });
 
-  it("asks once more when a new sample changes a machine's session count", async () => {
-    await resampled(swap(sample(OTHER, 10, { load: 0.3, disk: 90_000_000_000, sessions: 2 })));
+  it.each<[string, Partial<Fleet>]>([
+    ["session count", { records: swap(sample(OTHER, 10, { load: 0.3, disk: 90_000_000_000, sessions: 2 })) }],
+    ["status", { online: [ME] }],
+    ["limits", { given: settings({ ...twoMachines, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 1_000_000_000 } } }) }],
+  ])("asks once more when a machine's %s changes", async (_, after) => {
+    await resampled(after);
     await waitFor(() => expect(previews).toBe(2));
     await settle();
     expect(previews).toBe(2);
@@ -480,6 +486,23 @@ describe("the placement preview's reads", () => {
       view.unmount();
       await act(() => vi.advanceTimersByTimeAsync(PREVIEW_EVERY * 3));
       expect(previews).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["while the page is disconnected from the daemon", 200, false],
+    ["once a daemon built before the preview answers 404", 404, true],
+  ] as const)("does not ask again on the timer %s", async (_, status, connected) => {
+    vi.useFakeTimers();
+    try {
+      counting(status);
+      await renderApp(<Machines machines={live(before, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected={connected} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(previews).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_EVERY * 3));
+      expect(previews).toBe(1);
     } finally {
       vi.useRealTimers();
     }
