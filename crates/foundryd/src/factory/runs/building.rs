@@ -105,14 +105,12 @@ use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
-use super::binding::{self, NOT_BOUND_CODE, Unbound};
-use super::progress::{
-    self, API_ERROR_CODE, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch,
-    read_progress,
-};
+use super::binding::{self, Unbound};
+use super::progress::{self, Seen, SendTries, pending_relaunch, read_progress};
 use super::round::stuck_step;
 use super::ruling::{self, Dispute};
 use super::start::{self, StartStep};
+use super::stuck::StuckCode;
 use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, abandon, apply_actions,
     closed_issue, closed_issue_live, end_own_merge, end_run, finish_building, finish_decision,
@@ -138,17 +136,6 @@ use crate::sessions::turns::TurnText;
 
 /// The public reason of a session that stopped to wait for a person.
 pub const SESSION_WAITING: &str = "the session stopped to wait for a person";
-
-/// The code of the stuck path of a session that waited for a person.
-const WAITING_CODE: &str = "session-waiting";
-/// The code of a run stuck because the host launched no turn: its launch script failed.
-const TURN_REFUSED_CODE: &str = "turn-refused";
-/// The code of the stuck path of any other stop the session reported.
-const STUCK_CODE: &str = "session-stuck";
-/// The code of the stuck path of a session whose `gh` acted as another account.
-const WRONG_ACCOUNT_CODE: &str = "session-wrong-account";
-/// The code of the stuck path of a session that is gone when the reminder is sent.
-const GONE_CODE: &str = "session-gone";
 
 /// What one pass of [`advance`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,7 +288,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         };
         let reason = recorded_reason(&stop);
         return Ok(stuck_step(
-            go_stuck(ctx, issue, &mut at, TURN_REFUSED_CODE, stop, None)?,
+            go_stuck(ctx, issue, &mut at, StuckCode::TurnRefused, stop, None)?,
             BuildStep::Stuck { reason },
             BuildStep::Abandoned,
             BuildStep::Ended,
@@ -638,11 +625,15 @@ fn finish_begun_stuck(
 fn session_text_again(
     ctx: &RunContext<'_>,
     seen: &Seen,
-    code: &str,
+    code: &StuckCode,
 ) -> Result<Option<String>, RunError> {
     if !matches!(
         code,
-        WAITING_CODE | NOT_BOUND_CODE | STUCK_CODE | WRONG_ACCOUNT_CODE | API_ERROR_CODE
+        StuckCode::SessionWaiting
+            | StuckCode::PrNotBound
+            | StuckCode::SessionStuck
+            | StuckCode::SessionWrongAccount
+            | StuckCode::SessionApiError
     ) {
         return Ok(None);
     }
@@ -658,9 +649,9 @@ fn session_text_again(
         Err(error @ RunError::LeaseLost(_)) => return Err(error),
         Err(_) => return Ok(None),
     };
-    let said = if code == WAITING_CODE {
+    let said = if *code == StuckCode::SessionWaiting {
         text.question
-    } else if code == NOT_BOUND_CODE || code == API_ERROR_CODE {
+    } else if matches!(code, StuckCode::PrNotBound | StuckCode::SessionApiError) {
         Some(text.message)
     } else {
         match result_line::read(Some(&text.message), ctx.repo()) {
@@ -722,7 +713,7 @@ impl Step<'_, '_> {
     }
 
     /// The run goes stuck under `code`, with `stop`.
-    fn stuck(&self, at: &mut Progress, code: &str, stop: Stop) -> Result<BuildStep, RunError> {
+    fn stuck(&self, at: &mut Progress, code: StuckCode, stop: Stop) -> Result<BuildStep, RunError> {
         let reason = recorded_reason(&stop);
         Ok(stuck_step(
             go_stuck(self.ctx, self.run.issue(), at, code, stop, None)?,
@@ -747,7 +738,7 @@ impl Step<'_, '_> {
             session_text: question.as_deref().and_then(prepared),
             ..Stop::default()
         };
-        self.stuck(at, WAITING_CODE, stop)
+        self.stuck(at, StuckCode::SessionWaiting, stop)
     }
 
     /// Reads the turn that ended and acts on its result line.
@@ -791,7 +782,7 @@ impl Step<'_, '_> {
                 session_text: prepared(&message),
                 ..Stop::default()
             };
-            return self.stuck(at, API_ERROR_CODE, stop);
+            return self.stuck(at, StuckCode::SessionApiError, stop);
         }
         match result_line::read(Some(&message), self.ctx.repo()) {
             SessionResult::Done { pr, url } => self.done(at, turn, pr, &url, &message),
@@ -820,7 +811,7 @@ impl Step<'_, '_> {
                         session_text: session_text.as_deref().and_then(prepared),
                         ..Stop::default()
                     };
-                    return self.stuck(at, WRONG_ACCOUNT_CODE, stop);
+                    return self.stuck(at, StuckCode::SessionWrongAccount, stop);
                 }
                 if lacks_result_line(reason) && !reminded {
                     let key = reminder_key(turn.turn);
@@ -856,7 +847,7 @@ impl Step<'_, '_> {
                         }
                         Dispute::RuledAgain(rulings) => {
                             let stop = ruling::ruled_again_stop(&rulings, session_text.as_deref());
-                            return self.stuck(at, arbiter::Stuck::RuledAgain.reason(), stop);
+                            return self.stuck(at, arbiter::Stuck::RuledAgain.into(), stop);
                         }
                         Dispute::None => {}
                     }
@@ -866,7 +857,7 @@ impl Step<'_, '_> {
                     session_text: session_text.as_deref().and_then(prepared),
                     ..Stop::default()
                 };
-                self.stuck(at, STUCK_CODE, stop)
+                self.stuck(at, StuckCode::SessionStuck, stop)
             }
         }
     }
@@ -905,7 +896,7 @@ impl Step<'_, '_> {
             // The next pass looks again.
             Err(RunError::Send(SendRefused::NotIdle)) => Ok(BuildStep::Running),
             Err(RunError::Send(SendRefused::NoSuchSession)) => {
-                self.stuck(at, GONE_CODE, Stop::new(SESSION_GONE))
+                self.stuck(at, StuckCode::SessionGone, Stop::new(SESSION_GONE))
             }
             // The same message is refused again: the run is stuck at once.
             Err(RunError::Send(
@@ -925,7 +916,7 @@ impl Step<'_, '_> {
                     session_text: prepared(&message),
                     ..Stop::default()
                 };
-                self.stuck(at, STUCK_CODE, stop)
+                self.stuck(at, StuckCode::SessionStuck, stop)
             }
             // A send that may have typed (the key stays pending under its count), no prompt count
             // to send under, or a lost lease: an error, and the next pass sends again.
@@ -950,7 +941,7 @@ impl Step<'_, '_> {
                 session_text: prepared(message),
                 ..Stop::default()
             };
-            return self.stuck(at, API_ERROR_CODE, stop);
+            return self.stuck(at, StuckCode::SessionApiError, stop);
         }
         let failed_ms = self.ctx.ledger.now_ms();
         self.ctx.write_step(
@@ -997,7 +988,7 @@ impl Step<'_, '_> {
                 | RunError::Send(SendRefused::CountRose { .. } | SendRefused::NotIdle),
             ) => Ok(BuildStep::Running),
             Err(RunError::Send(SendRefused::NoSuchSession)) => {
-                self.stuck(at, GONE_CODE, Stop::new(SESSION_GONE))
+                self.stuck(at, StuckCode::SessionGone, Stop::new(SESSION_GONE))
             }
             Err(RunError::Send(
                 refused @ (SendRefused::BodyWithoutPath | SendRefused::SecretsUnreadable),
@@ -1010,7 +1001,7 @@ impl Step<'_, '_> {
                     session_text: prepared(&message),
                     ..Stop::default()
                 };
-                self.stuck(at, API_ERROR_CODE, stop)
+                self.stuck(at, StuckCode::SessionApiError, stop)
             }
             Err(error) => Err(error),
         }
@@ -1031,7 +1022,7 @@ impl Step<'_, '_> {
         let pull = ctx.tracker()?.pull_request(ctx.repo(), pr)?;
         let base = seen.base.as_deref().unwrap_or(&ctx.config.base);
         if let Some(unbound) = binding::check(pull.as_ref(), pr, base, seen) {
-            return self.stuck(at, NOT_BOUND_CODE, unbound_stop(unbound, message));
+            return self.stuck(at, StuckCode::PrNotBound, unbound_stop(unbound, message));
         }
         let mut pull =
             pull.ok_or_else(|| RunError::Invalid("a bound pull request is gone".into()))?;
@@ -1089,7 +1080,7 @@ impl Step<'_, '_> {
                         Some(_) => binding::not_a_draft(pr),
                         None => binding::does_not_exist(pr),
                     };
-                    return self.stuck(at, NOT_BOUND_CODE, unbound_stop(unbound, message));
+                    return self.stuck(at, StuckCode::PrNotBound, unbound_stop(unbound, message));
                 }
             }
         }
@@ -1246,7 +1237,7 @@ fn time_limit_at(
         && !detail.closed
         && let Some(code) = orphaned(ctx, &detail)
     {
-        wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code, &detail)?;
+        wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, &code, &detail)?;
         return Ok(LimitStep::Abandoned);
     }
     gating::end_gate_sessions(ctx, &events)?;
@@ -1260,7 +1251,7 @@ fn time_limit_at(
     // Called by the pass before any step, so the pass is what decided.
     let mut at = progress_from(run, CauseStep::Pass, &seen, State::Triage);
     Ok(stuck_step(
-        go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)?,
+        go_stuck(ctx, run.issue(), &mut at, StuckCode::TimeLimit, stop, None)?,
         LimitStep::Stopped { reason },
         LimitStep::Abandoned,
         LimitStep::Ended,
@@ -5498,7 +5489,7 @@ mod tests {
                     &run,
                     &seen,
                     CauseStep::Pass,
-                    "label-removed",
+                    &StuckCode::LabelRemoved,
                     &detail
                 ),
                 Err(RunError::LeaseLost(_))
@@ -5538,7 +5529,7 @@ mod tests {
                     &run,
                     &seen,
                     CauseStep::Start,
-                    "label-removed",
+                    &StuckCode::LabelRemoved,
                     &detail
                 ),
                 Err(RunError::LeaseLost(_))

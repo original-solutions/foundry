@@ -16,6 +16,7 @@ use crate::factory::messages;
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt::{self, Verdict};
 use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen};
+use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_id};
 use crate::factory::worker::{FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
@@ -443,7 +444,7 @@ impl Gate<'_, '_> {
         }
         let minutes = self.ctx.config.limits.checks_minutes;
         self.stuck(
-            "checks-timed-out",
+            StuckCode::ChecksTimedOut,
             Stop::new(format!("{what} could not be read within {minutes} minutes")),
         )
     }
@@ -497,7 +498,7 @@ impl Gate<'_, '_> {
     pub(super) fn checks_ran_out(&self, missing: bool) -> Result<GateStep, RunError> {
         let minutes = self.ctx.config.limits.checks_minutes;
         self.stuck(
-            "checks-timed-out",
+            StuckCode::ChecksTimedOut,
             Stop::new(checks_timed_out(minutes, missing)),
         )
     }
@@ -666,7 +667,7 @@ impl Gate<'_, '_> {
                 Some(req.attempt),
             )?;
         }
-        self.stuck(verdict.reason(), Stop::new(verdict.text()))
+        self.stuck(verdict.into(), Stop::new(verdict.text()))
     }
 
     fn place_session(

@@ -1,3 +1,179 @@
+use std::fmt;
+
+use crate::factory::ledger::steps::{RoundKind, SessionStuck};
+use crate::factory::{arbiter, gate_spend, review};
+
+macro_rules! stuck_codes {
+    ($($variant:ident => $text:literal,)+) => {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum StuckCode {
+            $($variant,)+
+            Other(String),
+        }
+
+        impl StuckCode {
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $(Self::$variant => $text,)+
+                    Self::Other(code) => code,
+                }
+            }
+        }
+
+        impl From<&str> for StuckCode {
+            fn from(code: &str) -> Self {
+                match code {
+                    $($text => Self::$variant,)+
+                    other => Self::Other(other.to_owned()),
+                }
+            }
+        }
+    };
+}
+
+stuck_codes! {
+    ReviewRoundsSpent => "review-rounds-spent",
+    ReviewNoProgress => "review-no-progress",
+    GateNoChange => "gate-no-change",
+    GateRetriesUsedUp => "gate-retries-used-up",
+    ChecksRetriesUsedUp => "checks-retries-used-up",
+    HeadKeptMoving => "head-kept-moving",
+    ReviewNoChange => "review-no-change",
+    ReviewFileChanged => "review-file-changed",
+    ReviewStateChanged => "review-state-changed",
+    ReviewHandedOff => "review-handed-off",
+    ReviewCouldNotRun => "review-could-not-run",
+    ArbiterRuledAgain => "arbiter-ruled-again",
+    ArbiterCouldNotRule => "arbiter-could-not-rule",
+    ArbiterUnsure => "arbiter-unsure",
+    GateSessionWrote => "gate-session-wrote",
+    GateSessionWaited => "gate-session-waited",
+    ThreadGone => "thread-gone",
+    SessionEndedBadly => "session-ended-badly",
+    MachineUnreachable => "machine-unreachable",
+    ResumeApprovalUnconfirmed => "resume-approval-unconfirmed",
+    TurnUnreadable => "turn-unreadable",
+    SessionFailedAtLaunch => "session-failed-at-launch",
+    GateFailureUnsent => "gate-failure-unsent",
+    ResumeSetupFailed => "resume-setup-failed",
+    ResumeLaunchFailed => "resume-launch-failed",
+    FeedbackSetupFailed => "feedback-setup-failed",
+    FeedbackLaunchFailed => "feedback-launch-failed",
+    LaunchFailed => "launch-failed",
+    SetupFailed => "setup-failed",
+    SessionWaiting => "session-waiting",
+    TurnRefused => "turn-refused",
+    SessionStuck => "session-stuck",
+    SessionWrongAccount => "session-wrong-account",
+    SessionGone => "session-gone",
+    SessionEnded => "session-ended",
+    SessionApiError => "session-api-error",
+    TimeLimit => "time-limit",
+    StopRequested => "stop-requested",
+    LabelRemoved => "label-removed",
+    AssigneeChanged => "assignee-changed",
+    StuckResumed => "stuck-resumed",
+    TextChangedBeforeStart => "text-changed-before-start",
+    TextChangedDuringBuild => "text-changed-during-build",
+    EditsUnverifiable => "edits-unverifiable",
+    ApprovalUnconfirmed => "approval-unconfirmed",
+    PrNotBound => "pr-not-bound",
+    GateCouldNotRun => "gate-could-not-run",
+    ChecksTimedOut => "checks-timed-out",
+    BuildArchiveFailed => "build-archive-failed",
+    GateArchiveFailed => "gate-archive-failed",
+    GateEndRefused => "gate-end-refused",
+}
+
+impl StuckCode {
+    pub const fn setup_failed(kind: RoundKind) -> Self {
+        match kind {
+            RoundKind::Resume => Self::ResumeSetupFailed,
+            RoundKind::Feedback => Self::FeedbackSetupFailed,
+        }
+    }
+
+    pub const fn launch_failed(kind: RoundKind) -> Self {
+        match kind {
+            RoundKind::Resume => Self::ResumeLaunchFailed,
+            RoundKind::Feedback => Self::FeedbackLaunchFailed,
+        }
+    }
+}
+
+impl fmt::Display for StuckCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<String> for StuckCode {
+    fn from(code: String) -> Self {
+        match Self::from(code.as_str()) {
+            Self::Other(_) => Self::Other(code),
+            known => known,
+        }
+    }
+}
+
+impl serde::Serialize for StuckCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for StuckCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::from)
+    }
+}
+
+impl From<gate_spend::Stuck> for StuckCode {
+    fn from(stuck: gate_spend::Stuck) -> Self {
+        match stuck {
+            gate_spend::Stuck::ReviewRoundsSpent => Self::ReviewRoundsSpent,
+            gate_spend::Stuck::ReviewNoProgress => Self::ReviewNoProgress,
+            gate_spend::Stuck::GateNoChange => Self::GateNoChange,
+            gate_spend::Stuck::GateRetriesUsedUp => Self::GateRetriesUsedUp,
+            gate_spend::Stuck::ChecksRetriesUsedUp => Self::ChecksRetriesUsedUp,
+            gate_spend::Stuck::HeadKeptMoving => Self::HeadKeptMoving,
+        }
+    }
+}
+
+impl From<review::Stuck> for StuckCode {
+    fn from(stuck: review::Stuck) -> Self {
+        match stuck {
+            review::Stuck::RoundsSpent => Self::ReviewRoundsSpent,
+            review::Stuck::NoProgress => Self::ReviewNoProgress,
+            review::Stuck::NoChange => Self::ReviewNoChange,
+            review::Stuck::FileChanged => Self::ReviewFileChanged,
+            review::Stuck::StateChanged => Self::ReviewStateChanged,
+            review::Stuck::HandedOff => Self::ReviewHandedOff,
+            review::Stuck::CouldNotRun => Self::ReviewCouldNotRun,
+        }
+    }
+}
+
+impl From<arbiter::Stuck> for StuckCode {
+    fn from(stuck: arbiter::Stuck) -> Self {
+        match stuck {
+            arbiter::Stuck::RuledAgain => Self::ArbiterRuledAgain,
+            arbiter::Stuck::CouldNotRule => Self::ArbiterCouldNotRule,
+            arbiter::Stuck::Unsure => Self::ArbiterUnsure,
+        }
+    }
+}
+
+impl From<SessionStuck> for StuckCode {
+    fn from(stuck: SessionStuck) -> Self {
+        match stuck {
+            SessionStuck::Wrote => Self::GateSessionWrote,
+            SessionStuck::Waited => Self::GateSessionWaited,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::StuckCode;
@@ -51,8 +227,14 @@ mod tests {
             (StuckCode::LabelRemoved, "label-removed"),
             (StuckCode::AssigneeChanged, "assignee-changed"),
             (StuckCode::StuckResumed, "stuck-resumed"),
-            (StuckCode::TextChangedBeforeStart, "text-changed-before-start"),
-            (StuckCode::TextChangedDuringBuild, "text-changed-during-build"),
+            (
+                StuckCode::TextChangedBeforeStart,
+                "text-changed-before-start",
+            ),
+            (
+                StuckCode::TextChangedDuringBuild,
+                "text-changed-during-build",
+            ),
             (StuckCode::EditsUnverifiable, "edits-unverifiable"),
             (StuckCode::ApprovalUnconfirmed, "approval-unconfirmed"),
             (StuckCode::PrNotBound, "pr-not-bound"),
@@ -71,6 +253,14 @@ mod tests {
             assert_eq!(code.to_string(), text);
             assert_eq!(StuckCode::from(code.as_str()), code, "{text}");
         }
+    }
+
+    #[test]
+    fn a_const_still_read_as_a_ledger_reason_is_its_code_text() {
+        assert_eq!(
+            crate::factory::runs::progress::CHECKS_TIMED_OUT,
+            StuckCode::ChecksTimedOut.as_str()
+        );
     }
 
     #[test]

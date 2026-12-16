@@ -5120,7 +5120,7 @@ mod the_launch {
             Earlier {
                 launched,
                 recorded,
-                reason: TIME_LIMIT,
+                reason: StuckCode::TimeLimit.as_str(),
                 ..Earlier::default()
             }
         }

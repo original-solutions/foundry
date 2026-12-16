@@ -9,6 +9,7 @@ use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
 use super::gating::{GateStep, UNSEEN_PASSES};
 use super::progress::{Seen, read_progress, resume_interrupted, step_text};
 use super::round::stuck_step;
+use super::stuck::StuckCode;
 use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason, session_id};
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
 use crate::factory::gate;
@@ -506,7 +507,7 @@ impl Arbiter<'_, '_> {
             .map(|record| record.body.id)
     }
 
-    fn stuck(&self, code: &str, stop: Stop) -> Result<GateStep, RunError> {
+    fn stuck(&self, code: StuckCode, stop: Stop) -> Result<GateStep, RunError> {
         let seen = self.ctx.seen(self.run)?;
         let mut at = progress_from(self.run, CauseStep::Gate, &seen, State::Building);
         let reason = recorded_reason(&stop);
@@ -529,7 +530,7 @@ impl Arbiter<'_, '_> {
             session_text: said.as_deref().and_then(prepared),
             ..Stop::default()
         };
-        self.stuck(arbiter::Stuck::CouldNotRule.reason(), stop)
+        self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
     fn ask(
@@ -708,7 +709,7 @@ impl Arbiter<'_, '_> {
             session_text: said.as_deref().and_then(prepared),
             ..Stop::default()
         };
-        self.stuck(arbiter::Stuck::CouldNotRule.reason(), stop)
+        self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
     fn owned(&self, seen: &Seen, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
@@ -888,7 +889,7 @@ impl Arbiter<'_, '_> {
                     session_text: prepared(&format!("{said}\n\n{}", arbiter::unsure_text(rulings))),
                     ..Stop::default()
                 };
-                self.stuck(arbiter::Stuck::Unsure.reason(), stop)
+                self.stuck(arbiter::Stuck::Unsure.into(), stop)
             }
             arbiter::End::SendBack => {
                 self.archive(ask.k)?;

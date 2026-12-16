@@ -33,10 +33,9 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
-use super::progress::{
-    API_ERROR_CODE, Seen, TIME_LIMIT, UNCONFIRMED_CODE, build_name, read_progress, step_text,
-};
+use super::progress::{Seen, build_name, read_progress, step_text};
 use super::round::stuck_step;
+use super::stuck::StuckCode;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
@@ -74,10 +73,6 @@ pub const SETUP_FAILED: &str = "the build workspace's setup failed";
 
 /// The count of prompts a session has had before its launch is typed: none.
 pub const FIRST_PROMPT_COUNT: u64 = 0;
-
-/// The code of the stuck path a run takes when its issue text was changed since the approval,
-/// or cannot be judged, just before its session starts.
-pub(super) const TEXT_BEFORE_START_CODE: &str = "text-changed-before-start";
 
 /// Who holds claims back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -678,7 +673,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             ctx,
             issue,
             &mut at,
-            UNCONFIRMED_CODE,
+            StuckCode::ApprovalUnconfirmed,
             Stop::new(messages::CANNOT_CONFIRM),
             None,
         )?;
@@ -766,10 +761,10 @@ fn released_orphan(
     ctx: &RunContext<'_>,
     run: &RunId,
     seen: &Seen,
-    code: &str,
+    code: StuckCode,
     detail: &IssueDetail,
 ) -> Result<StartStep, RunError> {
-    wind_up_orphaned(ctx, run, seen, CauseStep::Start, code, detail)?;
+    wind_up_orphaned(ctx, run, seen, CauseStep::Start, &code, detail)?;
     Ok(StartStep::Released {
         reason: format!(
             "issue #{} is no longer held by the factory ({code}), so run {run} is wound up",
@@ -803,7 +798,7 @@ fn finish_begun_path(
         let mut session_text = None;
         // The decision holds no setup output; the workspace is kept, so the tail is read again
         // as the first pass read it. A failed read posts the reason alone.
-        if decision.code == "setup-failed"
+        if decision.code == StuckCode::SetupFailed
             && let Some(target) = seen
                 .machine
                 .as_deref()
@@ -1189,9 +1184,9 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
                     == Some(code)
         })
     };
-    let stuck_after = if stuck_under(TIME_LIMIT) {
+    let stuck_after = if stuck_under(StuckCode::TimeLimit.as_str()) {
         Some(After::TimeLimit)
-    } else if stuck_under(API_ERROR_CODE) {
+    } else if stuck_under(StuckCode::SessionApiError.as_str()) {
         Some(After::ApiError)
     } else {
         None
@@ -1400,7 +1395,7 @@ fn build(
                     ctx,
                     issue,
                     at,
-                    "launch-failed",
+                    StuckCode::LaunchFailed,
                     Stop::new(reason.clone()),
                     None,
                 )?;
@@ -1505,7 +1500,7 @@ fn build(
                     Err(error) => return Err(error),
                 };
                 let reason = stop.reason.clone();
-                let end = go_stuck(ctx, issue, at, "setup-failed", stop, None)?;
+                let end = go_stuck(ctx, issue, at, StuckCode::SetupFailed, stop, None)?;
                 return Ok(stuck_step(
                     end,
                     StartStep::Stuck { reason },
@@ -1566,7 +1561,7 @@ fn build(
             ctx,
             issue,
             at,
-            TEXT_BEFORE_START_CODE,
+            StuckCode::TextChangedBeforeStart,
             Stop::new(messages::TEXT_CHANGED),
             None,
         )?;
@@ -1759,7 +1754,7 @@ fn start_session(
                 detail: Some(note),
                 ..Stop::default()
             };
-            let end = go_stuck(ctx, issue, at, "launch-failed", stop, None)?;
+            let end = go_stuck(ctx, issue, at, StuckCode::LaunchFailed, stop, None)?;
             return Ok(stuck_step(
                 end,
                 StartStep::Stuck {

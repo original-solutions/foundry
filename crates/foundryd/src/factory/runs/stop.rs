@@ -185,9 +185,10 @@ use foundry_proto::state::SessionState;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, live_workspaces,
-    pending_relaunch, read_progress, step_text, watched_text_stop,
+    Live, Seen, UNREACHABLE_FOR, live_workspaces, pending_relaunch, read_progress, step_text,
+    watched_text_stop,
 };
+use super::stuck::StuckCode;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
@@ -329,9 +330,6 @@ pub enum StopStep {
     Skipped { why: &'static str },
 }
 
-/// The code of the stuck path of a stop by hand, the runner's.
-const STOP_CODE: &str = "stop-requested";
-
 /// One pass over a run a stop was asked for: see the module's words.
 pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> {
     if !run.repo().eq_ignore_ascii_case(ctx.repo()) {
@@ -400,7 +398,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
         ctx,
         run.issue(),
         &mut at,
-        STOP_CODE,
+        StuckCode::StopRequested,
         Stop::new(STOPPED_BY_HAND),
         None,
     )?;
@@ -515,19 +513,18 @@ pub enum ReconcileStep {
     Waiting { workspaces: Vec<WorkspaceId> },
 }
 
-/// The codes of the stuck paths this step decides, the runner's `watch` and its own, beside the
-/// text checks' codes ([`TEXT_CODE`], [`UNVERIFIED_CODE`], [`UNCONFIRMED_CODE`]) that
-/// [`text_stop`](super::progress::text_stop) answers.
-const LABEL_CODE: &str = "label-removed";
-const ASSIGNEE_CODE: &str = "assignee-changed";
 /// The codes `feedback` also begins, for the same text checks, while it sets a round up.
-const SHARED_CODES: [&str; 3] = [TEXT_CODE, UNVERIFIED_CODE, UNCONFIRMED_CODE];
-const OWN_CODES: [&str; 5] = [
-    TEXT_CODE,
-    UNVERIFIED_CODE,
-    UNCONFIRMED_CODE,
-    LABEL_CODE,
-    ASSIGNEE_CODE,
+const SHARED_CODES: [StuckCode; 3] = [
+    StuckCode::TextChangedDuringBuild,
+    StuckCode::EditsUnverifiable,
+    StuckCode::ApprovalUnconfirmed,
+];
+const OWN_CODES: [StuckCode; 5] = [
+    StuckCode::TextChangedDuringBuild,
+    StuckCode::EditsUnverifiable,
+    StuckCode::ApprovalUnconfirmed,
+    StuckCode::LabelRemoved,
+    StuckCode::AssigneeChanged,
 ];
 
 /// What a person's move and the end of a run mean for it: see the module's words.
@@ -543,14 +540,12 @@ pub fn reconcile(ctx: &RunContext<'_>, run: &RunId) -> Result<ReconcileStep, Run
     if begun(&seen) {
         // A stuck path begun is its owner's to finish: this step's own is finished here.
         let code = recorded_code(&seen);
-        let own = code
-            .as_deref()
-            .is_some_and(|code| OWN_CODES.contains(&code));
+        let own = code.as_ref().is_some_and(|code| OWN_CODES.contains(code));
         // While a feedback round is decided and not launched, the stuck path of the codes
         // `feedback` shares is its own: it finishes it from the round's workspace.
         let shared = code
-            .as_deref()
-            .is_some_and(|code| SHARED_CODES.contains(&code));
+            .as_ref()
+            .is_some_and(|code| SHARED_CODES.contains(code));
         if shared && feedback::round_pending(&events) {
             return Ok(ReconcileStep::Skipped { why: "relaunching" });
         }
@@ -730,23 +725,20 @@ fn closed_step(
 
 /// The stuck path a person's move on a building run's open issue sends it down, as its code
 /// and reason: `factory:building` removed, or someone other than the login assigned.
-fn persons_move(
-    ctx: &RunContext<'_>,
-    detail: &IssueDetail,
-) -> Option<(&'static str, &'static str)> {
+fn persons_move(ctx: &RunContext<'_>, detail: &IssueDetail) -> Option<(StuckCode, &'static str)> {
     if !detail
         .labels
         .iter()
         .any(|label| label == State::Building.label())
     {
-        return Some((LABEL_CODE, LABEL_REMOVED));
+        return Some((StuckCode::LabelRemoved, LABEL_REMOVED));
     }
     if detail
         .assignees
         .iter()
         .any(|assignee| !ctx.project.identity().is_own_login(assignee))
     {
-        return Some((ASSIGNEE_CODE, ASSIGNEE_CHANGED));
+        return Some((StuckCode::AssigneeChanged, ASSIGNEE_CHANGED));
     }
     None
 }
@@ -769,7 +761,7 @@ fn stuck(
     run: &RunId,
     events: &[RunEvent],
     seen: &Seen,
-    code: &str,
+    code: StuckCode,
     reason: &str,
 ) -> Result<ReconcileStep, RunError> {
     let mut at = progress_from(run, CauseStep::Watch, seen, State::Building);
@@ -2018,7 +2010,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     finished.cause.unwrap()["reason"],
-                    crate::factory::runs::STUCK_RESUMED
+                    StuckCode::StuckResumed.as_str()
                 );
                 assert!(
                     rig.events(&run)[before..]

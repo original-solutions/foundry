@@ -3165,7 +3165,7 @@ mod stuck_paths_that_find_the_run_finished {
 
     fn decided(rig: &Rig, run: &RunId) {
         let decision = StuckStop {
-            code: "head-kept-moving".into(),
+            code: StuckCode::HeadKeptMoving,
             stop: Stop::new(HEAD_KEPT_MOVING),
         };
         rig.step(
