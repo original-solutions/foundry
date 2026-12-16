@@ -115,3 +115,13 @@ fn the_run_slot_wait_reason_reaches_the_web_as_the_pass_words_it() {
         "{text}"
     );
 }
+
+#[test]
+fn the_github_login_pattern_reaches_the_web_as_is_login_takes_it() {
+    let text = build();
+    assert!(
+        text.lines()
+            .any(|l| l == "export const LOGIN_PATTERN = \"^[A-Za-z0-9_-]{1,39}$\";"),
+        "{text}"
+    );
+}

@@ -4176,7 +4176,12 @@ mod tests {
             store_value(&secrets, name, "sk-ok").unwrap();
             assert_eq!(secrets.get(name).unwrap().as_deref(), Some("sk-ok"));
         }
-        let bad_names = ["machine", GITHUB_DEFAULT, "github:ghp_x", "github:a_b"];
+        let bad_names = [
+            "machine",
+            GITHUB_DEFAULT,
+            "github:ghp_0123456789abcdefghijABCDEFGHIJ012345",
+            "github:a.b",
+        ];
         let bad_values = ["", "  ", "a\nb", "a\tb", "a\0b", "a\rb"];
         for name in bad_names {
             let error = store_value(&secrets, name, "tok-secret-7").unwrap_err();
@@ -4201,7 +4206,7 @@ mod tests {
         let error = store_value(&secrets, VIMS, "a\nb").unwrap_err();
         assert!(matches!(error, StoreError::LineBreak));
         assert_eq!(secrets.get(VIMS).unwrap().as_deref(), Some("sk-ok"));
-        let error = store_value(&secrets, "github:ghp_x", "a\nb").unwrap_err();
+        let error = store_value(&secrets, "github:ghp_x.y", "a\nb").unwrap_err();
         assert!(!error.to_string().contains("ghp_x"));
     }
 
@@ -4585,5 +4590,41 @@ mod perf_secrets_cache {
         assert!(url.len() < hider.min_bytes);
         assert_ne!(hider.hide(url), url);
         assert_eq!(hider.hide(url), redact(url));
+    }
+}
+
+#[cfg(test)]
+mod login_underscore {
+    use super::*;
+
+    #[test]
+    fn is_login_takes_an_underscore_anywhere_and_still_refuses_any_other_character() {
+        for login in ["octo_acme", "_octo", "octo_", "a_b-c_1", "_"] {
+            assert!(is_login(login), "{login}");
+        }
+        assert!(is_login(&format!("{}a", "a_".repeat(19))));
+        for login in ["", "Fm.User", "a b", "a/b", "octo@acme", "é_a"] {
+            assert!(!is_login(login), "{login}");
+        }
+        assert!(!is_login(&"a_".repeat(20)));
+    }
+
+    #[test]
+    fn the_login_rule_names_the_underscore() {
+        assert_eq!(
+            LOGIN_RULE,
+            "letters, digits, - and _, at most 39 characters"
+        );
+    }
+
+    #[test]
+    fn a_token_for_a_login_with_an_underscore_is_stored_and_listed() {
+        let secrets = MemorySecrets::default();
+        store_value(&secrets, "github:octo_acme", "ghp_emu").unwrap();
+        assert_eq!(
+            github_token(&secrets, "octo_acme").unwrap().as_deref(),
+            Some("ghp_emu")
+        );
+        assert_eq!(github_logins(&secrets).unwrap(), vec!["octo_acme"]);
     }
 }

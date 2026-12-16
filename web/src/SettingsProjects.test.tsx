@@ -406,12 +406,12 @@ describe("SettingsProjects", () => {
     });
 
     it("places a refusal that names the logins beside them, and one that names no field where the logins were edited", async () => {
-      mockFetch(json(422, { error: "a login is letters, digits and -", field: "logins" }), json(422, { error: "no field named" }));
+      mockFetch(json(422, { error: "a login is letters, digits, - and _", field: "logins" }), json(422, { error: "no field named" }));
       await show({ factory: { ...both, p1: off } });
       flip("demo");
       type("GitHub logins for demo", "robot");
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
-      const named = await within(block("demo")).findByText("a login is letters, digits and -");
+      const named = await within(block("demo")).findByText("a login is letters, digits, - and _");
       expect(input("GitHub logins for demo").closest("[data-row]")!.contains(named)).toBe(true);
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       const unnamed = await within(block("demo")).findByText("no field named");
