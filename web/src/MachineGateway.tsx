@@ -12,7 +12,7 @@ const WARNING = "A gateway is for upstreams you are permitted to call. Anthropic
 const NOTE = "While the gateway is on, this machine's sessions use it and the AI accounts list does not apply here. Model and effort defaults still do.";
 
 const row = "box-content flex w-[300px] shrink-0 border-b border-(--set-border) -mb-[0.5px]";
-const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text-[12px] font-semibold whitespace-nowrap text-(--set-text) ${outlined}`;
+const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text-[12px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) ${outlined}`;
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
 
@@ -55,7 +55,7 @@ function Option({ on, active, label, disabled, onPick }: { on: boolean; active: 
       <span className={`flex h-[18px] w-[30px] shrink-0 items-center rounded-[9px] p-0.5 ${track}`}>
         <span className={`h-3.5 w-3.5 shrink-0 rounded-[7px] ${on ? "bg-(--set-on-accent)" : "bg-(--set-muted)"}`} />
       </span>
-      <span className={`text-[11px] leading-normal whitespace-nowrap ${active ? "text-(--set-text)" : "text-(--set-muted)"}`}>{label}</span>
+      <span className={`text-[11px] leading-[normal] whitespace-nowrap ${active ? "text-(--set-text)" : "text-(--set-muted)"}`}>{label}</span>
     </button>
   );
 }
@@ -115,7 +115,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
   return (
     <section aria-labelledby={id} data-testid="model-gateway-section" className="flex w-[300px] flex-col items-start pt-6 font-flow">
       <div className={`${row} h-[59.5px] flex-col gap-0.5 pb-2`}>
-        <h3 id={id} className="text-[13px] leading-normal font-semibold whitespace-nowrap text-(--set-text)">
+        <h3 id={id} className="text-[13px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text)">
           Model gateway
         </h3>
         <p className="w-full text-[12px] leading-[17px] text-(--set-dim)">Off by default. Sessions on {machine.name} sign in with the AI accounts list.</p>
@@ -131,8 +131,8 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
       </div>
       <div role="group" aria-label="Gateway URL" className={`${row} h-[51.5px] items-center gap-3 py-[11px]`}>
         <LinkIcon />
-        <span className="w-[110px] shrink-0 text-[13px] leading-normal text-(--set-text)">Gateway URL</span>
-        <span className="flex-1 font-flow-mono text-[12px] leading-normal text-(--set-muted)">{state}</span>
+        <span className="w-[110px] shrink-0 text-[13px] leading-[normal] text-(--set-text)">Gateway URL</span>
+        <span className="flex-1 font-flow-mono text-[12px] leading-[normal] text-(--set-muted)">{state}</span>
         {editable && (
           <button type="button" className={rowButton} disabled={pending} onClick={open}>
             {stored ? "Replace" : "Set"}
@@ -173,7 +173,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
         </form>
       )}
       <Line result={result} />
-      <p className="w-full text-[12px] leading-normal text-(--set-muted)">Gateway key: under Kept on this machine.</p>
+      <p className="w-full text-[12px] leading-[normal] text-(--set-muted)">Gateway key: under Kept on this machine.</p>
       <div className="h-2.5 w-px shrink-0" />
       <div className={`flex w-full shrink-0 items-start gap-2.5 rounded-lg bg-(--set-card) px-3 py-2.5 ${outlined}`}>
         <InfoIcon />
