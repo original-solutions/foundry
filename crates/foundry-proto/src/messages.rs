@@ -675,18 +675,7 @@ mod tests {
         fn an_arbiter_start_sent_again_needs_the_protocol_after_issue_search_and_this_build_speaks_it()
          {
             assert_eq!(RULING_RESEND_SINCE, ISSUE_SEARCH_SINCE + 1);
-            const { assert!(PROTOCOL >= RULING_RESEND_SINCE) };
-        }
-    }
-
-    mod ruling_login {
-        use super::super::*;
-
-        #[test]
-        fn a_ruling_requested_line_with_a_login_needs_the_protocol_after_ruling_resend_and_this_build_speaks_it()
-         {
-            assert_eq!(RULING_LOGIN_SINCE, RULING_RESEND_SINCE + 1);
-            assert_eq!(PROTOCOL, RULING_LOGIN_SINCE);
+            assert_eq!(PROTOCOL, RULING_RESEND_SINCE);
         }
     }
 

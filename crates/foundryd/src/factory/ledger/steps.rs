@@ -2351,7 +2351,6 @@ mod tests {
                         head: HEAD.to_owned(),
                         machine: VPS.to_owned(),
                         ids: vec!["f1".to_owned()],
-                        login: None,
                     },
                 ),
                 (
@@ -2361,17 +2360,6 @@ mod tests {
                         head: HEAD.to_owned(),
                         machine: VPS.to_owned(),
                         ids: vec!["F2".to_owned(), "F1".to_owned(), "rg-7".to_owned()],
-                        login: None,
-                    },
-                ),
-                (
-                    format!("ruling-requested 3 {HEAD} {VPS} f1 foundry-arbiter"),
-                    Step::RulingRequested {
-                        k: 3,
-                        head: HEAD.to_owned(),
-                        machine: VPS.to_owned(),
-                        ids: vec!["f1".to_owned()],
-                        login: Some("foundry-arbiter".to_owned()),
                     },
                 ),
                 (
@@ -2410,6 +2398,13 @@ mod tests {
                 ),
                 ("ruling-unseen 1".to_owned(), Step::RulingUnseen { k: 1 }),
                 ("ruling-started 2".to_owned(), Step::RulingStarted { k: 2 }),
+                (
+                    "ruling-login 2 foundry-arbiter".to_owned(),
+                    Step::RulingLogin {
+                        k: 2,
+                        login: "foundry-arbiter".to_owned(),
+                    },
+                ),
                 (
                     format!("ruling-gate-requested 2 3 {HEAD} {VPS} 1"),
                     Step::RulingGateRequested {
@@ -2461,10 +2456,7 @@ mod tests {
                 format!("ruling-requested 1 {HEAD} {VPS} f1,f1"),
                 format!("ruling-requested 1 {HEAD} {VPS} f1,"),
                 format!("ruling-requested 1 {HEAD}  f1"),
-                format!("ruling-requested 1 {HEAD} {VPS} f1 a_b"),
-                format!("ruling-requested 1 {HEAD} {VPS} f1 a/b"),
-                format!("ruling-requested 1 {HEAD} {VPS} f1 "),
-                format!("ruling-requested 1 {HEAD} {VPS} f1 foundry-arbiter x"),
+                format!("ruling-requested 1 {HEAD} {VPS} f1 f2"),
                 "ruling-requested".to_owned(),
                 "ruling-saved 1 - []".to_owned(),
                 "ruling-saved 1 -".to_owned(),
@@ -2484,6 +2476,14 @@ mod tests {
                 "ruling-started 01".to_owned(),
                 "ruling-started x".to_owned(),
                 "ruling-started 1 2".to_owned(),
+                "ruling-login".to_owned(),
+                "ruling-login 1".to_owned(),
+                "ruling-login 1 ".to_owned(),
+                "ruling-login 01 foundry-arbiter".to_owned(),
+                "ruling-login x foundry-arbiter".to_owned(),
+                "ruling-login 1 a_b".to_owned(),
+                "ruling-login 1 a/b".to_owned(),
+                "ruling-login 1 foundry-arbiter x".to_owned(),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 2"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 3"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 0"),
@@ -2505,43 +2505,39 @@ mod tests {
             use super::{HEAD, VPS};
 
             #[test]
-            fn a_ruling_requested_line_with_a_login_round_trips_byte_for_byte() {
-                let text = format!("ruling-requested 1 {HEAD} {VPS} f1,F2 foundry-arbiter");
-                let step = Step::RulingRequested {
+            fn a_ruling_login_round_trips_byte_for_byte() {
+                let text = "ruling-login 1 foundry-arbiter";
+                let step = Step::RulingLogin {
                     k: 1,
-                    head: HEAD.to_owned(),
-                    machine: VPS.to_owned(),
-                    ids: vec!["f1".to_owned(), "F2".to_owned()],
-                    login: Some("foundry-arbiter".to_owned()),
+                    login: "foundry-arbiter".to_owned(),
                 };
-                assert_eq!(Step::parse(&text), step);
+                assert_eq!(Step::parse(text), step);
                 assert_eq!(step.to_string(), text);
             }
 
             #[test]
-            fn a_ruling_requested_line_written_before_the_login_reads_with_none() {
+            fn a_ruling_requested_line_keeps_its_four_parts() {
                 let text = format!("ruling-requested 1 {HEAD} {VPS} f1,F2");
                 let step = Step::RulingRequested {
                     k: 1,
                     head: HEAD.to_owned(),
                     machine: VPS.to_owned(),
                     ids: vec!["f1".to_owned(), "F2".to_owned()],
-                    login: None,
                 };
                 assert_eq!(Step::parse(&text), step);
                 assert_eq!(step.to_string(), text);
             }
 
             #[test]
-            fn a_ruling_requested_line_whose_login_is_no_login_is_unknown() {
+            fn a_ruling_login_whose_login_is_no_login_is_unknown() {
                 for text in [
-                    format!("ruling-requested 1 {HEAD} {VPS} f1 "),
-                    format!("ruling-requested 1 {HEAD} {VPS} f1 not_a_login"),
-                    format!("ruling-requested 1 {HEAD} {VPS} f1 a/b"),
-                    format!("ruling-requested 1 {HEAD} {VPS} f1 foundry-arbiter x"),
+                    "ruling-login 1 ",
+                    "ruling-login 1 not_a_login",
+                    "ruling-login 1 a/b",
+                    "ruling-login 1 foundry-arbiter x",
                 ] {
-                    let parsed = Step::parse(&text);
-                    assert_eq!(parsed, Step::Unknown(text.clone()), "{text:?}");
+                    let parsed = Step::parse(text);
+                    assert_eq!(parsed, Step::Unknown(text.to_owned()), "{text:?}");
                     assert_eq!(parsed.to_string(), text);
                 }
             }
@@ -2557,10 +2553,10 @@ mod tests {
                         head: _,
                         machine: _,
                         ids: _,
-                        login: _,
                     }
                     | Step::RulingUnseen { k: _ }
                     | Step::RulingStarted { k: _ }
+                    | Step::RulingLogin { k: _, login: _ }
                     | Step::RulingGateRequested {
                         attempt: _,
                         k: _,
@@ -2605,6 +2601,7 @@ mod tests {
                             | Step::RulingSaved { .. }
                             | Step::RulingUnseen { .. }
                             | Step::RulingStarted { .. }
+                            | Step::RulingLogin { .. }
                             | Step::RulingGateRequested { .. }
                             | Step::Unknown(_)
                     ),

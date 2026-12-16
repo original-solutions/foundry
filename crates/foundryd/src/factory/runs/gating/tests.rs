@@ -16086,9 +16086,7 @@ mod review_session {
                 use crate::factory::runs::ruling::{self, Asked, Ruling};
                 use crate::factory::worker::{RulingRead, RulingState};
                 use crate::sessions::turns::TurnText;
-                use foundry_proto::messages::{
-                    REVIEW_SESSION_SINCE, RULING_LOGIN_SINCE, RULING_RESEND_SINCE,
-                };
+                use foundry_proto::messages::{REVIEW_SESSION_SINCE, RULING_RESEND_SINCE};
 
                 const ARB: &str = "softfac-arbiter";
                 const ARB_TOKEN: &str = "ghs_arbiter0123456789abcdefghij";
@@ -16156,7 +16154,7 @@ mod review_session {
                         gone,
                         load,
                         builder_away,
-                        RULING_LOGIN_SINCE,
+                        RULING_RESEND_SINCE,
                     );
                 }
 
@@ -16402,101 +16400,24 @@ mod review_session {
                     const ASKED: &str = "foundry-arbiter";
                     const NEW: &str = "new-arbiter";
 
-                    fn requested(flow: &Flow) -> String {
-                        flow.rig
-                            .steps(&flow.run)
-                            .into_iter()
-                            .find(|step| step.starts_with("ruling-requested "))
-                            .expect("a ruling-requested step")
-                    }
-
-                    fn login_of(flow: &Flow) -> Option<String> {
-                        let requested = requested(flow);
-                        match Step::parse(&requested) {
-                            Step::RulingRequested { login, .. } => login,
-                            other => panic!("{requested:?} read as {other:?}"),
-                        }
-                    }
-
                     fn asked_under_then(after: &str) -> Flow {
                         let mut flow = arbitrated();
                         flow.rig.settings.project.arbiter = ASKED.into();
                         placed(&mut flow);
-                        let requested = requested(&flow);
-                        assert_eq!(requested.split(' ').count(), 6, "{requested}");
-                        assert!(requested.ends_with(&format!(" {ASKED}")), "{requested}");
-                        assert_eq!(login_of(&flow).as_deref(), Some(ASKED));
+                        let requested = flow
+                            .rig
+                            .steps(&flow.run)
+                            .into_iter()
+                            .find(|step| step.starts_with("ruling-requested "))
+                            .expect("a ruling-requested step");
+                        assert_eq!(requested.split(' ').count(), 5, "{requested}");
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-login 1 {ASKED}")
+                        ));
                         flow.rig.settings.project.arbiter = after.into();
                         flow
-                    }
-
-                    fn asked_on(
-                        flow: &mut Flow,
-                        speaks: u16,
-                        shared: &foundry_proto::settings::SharedSettings,
-                    ) {
-                        flow.rig.settings.project.arbiter = ASKED.into();
-                        sent_back(flow);
-                        let step = stops(flow, STOP);
-                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
-                            panic!("the stop did not ask for a ruling: {step:?}");
-                        };
-                        fleet_speaking(
-                            flow,
-                            Some(2),
-                            SessionState::Idle,
-                            &[],
-                            None,
-                            0.0,
-                            None,
-                            speaks,
-                        );
-                        flow.rig.worker.on_create(Ok(arb_ws(1)));
-                        let step = ruling::advance(
-                            &flow.ruled().ctx(),
-                            &flow.run,
-                            shared,
-                            &mut open_slots(),
-                            &Alone,
-                            &Ruling::Ask(asked),
-                        )
-                        .unwrap();
-                        assert_eq!(step, GateStep::Running);
-                    }
-
-                    #[test]
-                    fn a_ruling_asked_while_every_listed_machine_speaks_ruling_login_since_records_the_login()
-                     {
-                        let mut flow = arbitrated();
-                        asked_on(&mut flow, RULING_LOGIN_SINCE, &shared());
-                        assert_eq!(login_of(&flow).as_deref(), Some(ASKED));
-                    }
-
-                    #[test]
-                    fn a_ruling_asked_while_a_listed_machine_speaks_below_ruling_login_since_records_none()
-                     {
-                        let mut flow = arbitrated();
-                        asked_on(&mut flow, RULING_LOGIN_SINCE - 1, &shared());
-                        let requested = requested(&flow);
-                        assert_eq!(requested.split(' ').count(), 5, "{requested}");
-                        assert_eq!(login_of(&flow), None);
-                    }
-
-                    #[test]
-                    fn a_ruling_asked_while_a_listed_machine_speaks_no_known_protocol_records_none()
-                    {
-                        let mut flow = arbitrated();
-                        let mut fleet = shared();
-                        fleet.machines.push(Machine {
-                            id: MachineId(uuid::Uuid::from_u128(0xbeef)),
-                            name: "quiet".into(),
-                            address: String::new(),
-                            key: Hex::default(),
-                        });
-                        asked_on(&mut flow, RULING_LOGIN_SINCE, &fleet);
-                        let requested = requested(&flow);
-                        assert_eq!(requested.split(' ').count(), 5, "{requested}");
-                        assert_eq!(login_of(&flow), None);
                     }
 
                     fn commented_as(flow: &Flow, author: &str) -> u64 {
@@ -16583,9 +16504,20 @@ mod review_session {
                             flow.rig.settings.project.arbiter = login.into();
                             flow.rig.worker.on_create(Ok(arb_ws(1)));
                             rule(&flow, &asked);
-                            let requested = requested(&flow);
-                            assert_eq!(requested.split(' ').count(), 5, "{requested}");
-                            assert_eq!(login_of(&flow), None, "{login:?}");
+                            let requested = flow
+                                .rig
+                                .steps(&flow.run)
+                                .into_iter()
+                                .find(|step| step.starts_with("ruling-requested "))
+                                .expect("a ruling-requested step");
+                            assert!(
+                                matches!(Step::parse(&requested), Step::RulingRequested { .. }),
+                                "{requested:?}"
+                            );
+                            assert!(
+                                !has_step(&flow.rig, &flow.run, "ruling-login "),
+                                "{login:?}"
+                            );
                         }
                     }
 
@@ -16601,7 +16533,6 @@ mod review_session {
                                     head: HEAD.into(),
                                     machine: Target::Machine(machine()).to_string(),
                                     ids: vec!["F1".into()],
-                                    login: None,
                                 },
                                 &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 2"),
                             )
@@ -18751,7 +18682,6 @@ mod review_session {
                                     head: HEAD.into(),
                                     machine: Target::Machine(machine()).to_string(),
                                     ids: vec!["F9".into()],
-                                    login: None,
                                 },
                                 &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 1"),
                             )
