@@ -130,6 +130,7 @@ export function FlowPage({
   const navigate = useNavigate();
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
+  const [stepped, setStepped] = useState<{ key: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
   const [blockedOpen, setBlockedOpen] = useState(false);
   const phone = !useMediaQuery(MD, true);
@@ -206,6 +207,7 @@ export function FlowPage({
     const at = selected === undefined ? -1 : order.findIndex((c) => c.key === selected.key);
     const next = at < 0 ? order[0] : order[Math.min(Math.max(at + step, 0), order.length - 1)];
     setChosen(next.key);
+    setStepped({ key: next.key });
   });
   useEffect(() => {
     const listen = (event: KeyboardEvent) => onKey(event);
@@ -213,6 +215,9 @@ export function FlowPage({
     return () => window.removeEventListener("keydown", listen);
   }, []);
   const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (stepped !== undefined) focusCard(page.current, stepped.key);
+  }, [stepped]);
   useEffect(() => {
     const focus = () => void focusCard(page.current);
     holdBoardFocus(focus);
