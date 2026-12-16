@@ -35,9 +35,9 @@ use std::time::Duration;
 
 use axum::response::IntoResponse;
 use foundry_proto::factory::{
-    ActingAs, FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, HostOptions, HostRunBody,
-    MachineHeld, PoolMode, ProjectFactory, ProjectHost, RunEvent, RunId, VimsOptions,
-    VimsWorkspace,
+    ActingAs, FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, HostKind, HostOptions,
+    HostRunBody, HostSettings, MachineHeld, PoolMode, ProjectFactory, ProjectHost, RunEvent, RunId,
+    VimsOptions, VimsSettings, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
@@ -666,9 +666,9 @@ pub struct Options {
     pub max_runs: u32,
     /// The default branch's `.dw/config.yml`, with `{marks}` standing for [`Harness::marks`].
     pub config: String,
-    /// Puts the project on Vims, answered by this fake: its host setting is on (template
-    /// `widgets`, acting as the project's login) and its factory setting is off. The
-    /// coordinator calls Vims through [`Watching`], which keeps what each call saw.
+    /// Puts the project on Vims, answered by this fake: its host setting (template `widgets`,
+    /// acting as the project's login) and its factory setting are both on, and no machine holds
+    /// the skill, so every claim overflows to Vims. The coordinator calls Vims through [`Watching`].
     pub vims: Option<Arc<FakeVims>>,
     /// Values the coordinator's secret store holds besides the project login's token, which
     /// the factory must hide wherever it writes or sends text.
@@ -758,6 +758,13 @@ fn vims_host() -> ProjectHost {
             template: "widgets".into(),
             gate_template: String::new(),
         }),
+    }
+}
+
+fn vims_login(settings: &foundry_proto::settings::SharedSettings) -> Option<&str> {
+    match settings.host.get(&HostKind::Vims) {
+        Some(HostSettings::Vims(vims)) => Some(vims.login.as_str()),
+        None => None,
     }
 }
 
@@ -919,12 +926,10 @@ impl Harness {
         let on_vims = options.vims.is_some();
         let holds = |settings: &foundry_proto::settings::SharedSettings| {
             settings.projects.iter().any(|p| p.id == project)
-                && if on_vims {
-                    settings.project_host.get(&project) == Some(&vims_host())
-                        && !settings.project_factory.contains_key(&project)
-                } else {
-                    settings.project_factory.get(&project) == Some(&on)
-                }
+                && settings.project_factory.get(&project) == Some(&on)
+                && (!on_vims
+                    || (settings.project_host.get(&project) == Some(&vims_host())
+                        && vims_login(settings) == Some(LOGIN)))
                 && settings.factory.as_ref() == Some(&factory)
                 && ids
                     .iter()
@@ -946,9 +951,16 @@ impl Harness {
             }
             if on_vims {
                 settings.project_host.insert(project, vims_host());
-            } else {
-                settings.project_factory.insert(project, on.clone());
+                let mut vims = match settings.host.get(&HostKind::Vims) {
+                    Some(HostSettings::Vims(vims)) => vims.clone(),
+                    None => VimsSettings::default(),
+                };
+                vims.login = LOGIN.into();
+                settings
+                    .host
+                    .insert(HostKind::Vims, HostSettings::Vims(vims));
             }
+            settings.project_factory.insert(project, on.clone());
             settings.factory = Some(factory.clone());
             for id in &ids {
                 settings.limits.insert(*id, limits.clone());
@@ -993,7 +1005,7 @@ impl Harness {
                 watching.clone().map(|w| w as Arc<dyn Vims>),
             )
             .await;
-            write_held(daemon, i == 0 || builds, builds);
+            write_held(daemon, i == 0 || builds, builds && !on_vims);
             daemon.write(sample(0));
             machines.push(machine);
         }
@@ -1146,26 +1158,6 @@ impl Harness {
                     })
             })
         })
-    }
-
-    /// What the statuses of the project that the daemons hold say now: each one's pass, whether
-    /// it lists a live run, and why it says the factory is idle, if it does.
-    pub fn statuses(&self) -> Vec<(u64, bool, Option<String>)> {
-        let mut seen = Vec::new();
-        for daemon in &self.fleet.daemons {
-            let store = lock(&daemon.store);
-            let Ok(settings) = store.settings() else {
-                continue;
-            };
-            for project in settings.project_host.keys() {
-                for (_, status) in store.statuses(*project).unwrap_or_default() {
-                    seen.push((status.pass, !status.runs.is_empty(), status.idle));
-                }
-            }
-        }
-        seen.sort();
-        seen.dedup();
-        seen
     }
 
     /// Every message the factory gave a session so far.

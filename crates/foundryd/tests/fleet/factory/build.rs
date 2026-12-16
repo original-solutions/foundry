@@ -191,14 +191,14 @@ fn vims_conditions(profile: Reply, template: Reply) -> std::sync::Arc<FakeVims> 
     fake
 }
 
-/// P2c, "Claiming": a Vims profile without the `factory-build` skill is a condition that fails.
-/// A ready issue stays in `ready` with no claim comment and no create, and the project is idle
-/// with the reason at once.
+/// P2c, "Claiming" and P2f, "Claiming": a Vims profile without the `factory-build` skill is a
+/// condition that fails, so it rules Vims out. With no machine either, a ready issue stays in
+/// `ready` with no claim comment and no create, and waits with P2's reason.
 #[test]
-fn a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why() {
+fn a_vims_profile_without_the_skill_rules_vims_out_and_leaves_a_ready_issue_in_ready() {
     isolated(
         module_path!(),
-        "a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why",
+        "a_vims_profile_without_the_skill_rules_vims_out_and_leaves_a_ready_issue_in_ready",
         || async {
             let fake = vims_conditions(Reply::ok(real::profile(&[])), Reply::ok(template()));
             let h = issue_12_ready(Options {
@@ -207,27 +207,19 @@ fn a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why() 
                 ..Options::default()
             })
             .await;
-            until(WAIT, "the project is idle with the missing skill", || {
-                h.statuses()
-                    .into_iter()
-                    .any(|(_, _, idle)| idle.is_some_and(|idle| idle.contains("factory-build")))
-            })
-            .await;
-            assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
-            assert!(h.github.comments_on(12).is_empty());
-            assert!(new_keys(&h).is_empty());
+            left_with_no_machine(&h, 12).await;
         },
     );
 }
 
-/// P2c, "Claiming" and V11: a template read Vims never answers holds a ready issue in `ready`,
-/// and the project raises "factory idle" on the third pass of it and not before, though its
-/// sign-in answers.
+/// P2c, "Claiming" and P2f, "Claiming": a template read Vims never answers rules Vims out, so
+/// with no machine either a ready issue stays in `ready` and waits with P2's reason. The
+/// "factory idle" rules for a project that overflows are cut 4 of P2f.
 #[test]
-fn a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_the_third_pass() {
+fn a_template_read_vims_never_answers_rules_vims_out_and_leaves_a_ready_issue_in_ready() {
     isolated(
         module_path!(),
-        "a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_the_third_pass",
+        "a_template_read_vims_never_answers_rules_vims_out_and_leaves_a_ready_issue_in_ready",
         || async {
             let fake = vims_conditions(Reply::ok(profile()), Reply::timeout());
             let h = issue_12_ready(Options {
@@ -236,32 +228,20 @@ fn a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_
                 ..Options::default()
             })
             .await;
-            let mut seen: Vec<(u64, Option<String>)> = Vec::new();
-            until(WAIT, "the project is idle for the unanswered reads", || {
-                let statuses = h.statuses();
-                seen.extend(statuses.iter().map(|(pass, _, idle)| (*pass, idle.clone())));
-                statuses.into_iter().any(|(_, _, idle)| idle.is_some())
-            })
-            .await;
-            let idle = seen
-                .iter()
-                .find_map(|(pass, idle)| idle.clone().map(|idle| (*pass, idle)))
-                .unwrap();
-            assert!(
-                idle.1.contains("Vims has not answered for 3 passes"),
-                "{idle:?}"
-            );
-            assert!(
-                seen.iter()
-                    .filter(|(_, idle)| idle.is_some())
-                    .all(|(pass, _)| *pass >= 3),
-                "idle before the third pass: {seen:?}"
-            );
-            assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
-            assert!(h.github.comments_on(12).is_empty());
-            assert!(new_keys(&h).is_empty());
+            left_with_no_machine(&h, 12).await;
         },
     );
+}
+
+async fn left_with_no_machine(h: &Harness, issue: u64) {
+    until(WAIT, "the issue waits with no machine to take it", || {
+        h.waiting(issue)
+            .is_some_and(|reason| reason.starts_with("no machine can take it now"))
+    })
+    .await;
+    assert_eq!(h.state(issue), BTreeSet::from(["factory:ready".to_owned()]));
+    assert!(h.github.comments_on(issue).is_empty());
+    assert!(new_keys(h).is_empty(), "{:?}", new_keys(h));
 }
 
 /// A Vims whose every step succeeds.
@@ -633,8 +613,8 @@ fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds
 }
 
 /// P2c, "Claiming": room is Foundry's own count against `host:vims.vcpu_limit`. With the limit
-/// set to 4, one 4-vCPU workspace fills it: a second ready issue stays in `ready`, with no claim
-/// comment and no create, and says why.
+/// set to 4, one 4-vCPU workspace fills it: with no machine either, a second ready issue stays in
+/// `ready`, with no claim comment and no create, and waits with P2's reason.
 #[test]
 fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_first_runs() {
     isolated(
@@ -658,10 +638,7 @@ fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_fi
             h.edit_settings(|settings| {
                 let mut vims = match settings.host.get(&HostKind::Vims) {
                     Some(HostSettings::Vims(vims)) => vims.clone(),
-                    None => VimsSettings {
-                        login: "tomkaczocha".into(),
-                        ..VimsSettings::default()
-                    },
+                    None => VimsSettings::default(),
                 };
                 vims.vcpu_limit = 4;
                 settings
@@ -671,14 +648,10 @@ fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_fi
             .await;
             h.ready(13, "Make the gadgets faster");
             until(WAIT, "issue 13 waits for room", || {
-                h.waiting(13).is_some_and(|reason| reason.contains("vCPU"))
+                h.waiting(13)
+                    .is_some_and(|reason| reason.starts_with("no machine can take it now"))
             })
             .await;
-            let reason = h.waiting(13).unwrap();
-            assert_eq!(
-                reason,
-                "host:vims.vcpu_limit: 4 of 4 vCPU in use by running workspaces, and the template takes 4"
-            );
             assert_eq!(
                 new_keys(&h),
                 ["foundry:acme__widgets__12__1:build:create:1"]
@@ -745,17 +718,7 @@ fn another_vims_projects_running_workspace_holds_a_claim_until_it_stops() {
             h.github.pull(101, "fac/12-1", 12);
             h.script(12, &builds_and_opens(101));
             h.ready(12, "Make the widgets faster");
-            until(WAIT, "issue 12 waits for room", || {
-                h.waiting(12).is_some_and(|reason| reason.contains("vCPU"))
-            })
-            .await;
-            assert_eq!(
-                h.waiting(12).unwrap(),
-                "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4"
-            );
-            assert!(new_keys(&h).is_empty(), "{:?}", new_keys(&h));
-            assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
-            assert!(h.github.comments_on(12).is_empty());
+            left_with_no_machine(&h, 12).await;
 
             gadgets_record(&h, peer, 2, serde_json::json!({"create": 1, "stop": 1}));
             until(WAIT, "issue 12's create is sent", || {

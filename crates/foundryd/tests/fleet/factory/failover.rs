@@ -416,7 +416,11 @@ impl Rig {
             let (machine, part) = rig_machine(&h, i, token, vims.clone()).await;
             // The harness's own start of the machine stops as it is dropped.
             h._machines[i] = machine;
-            write_held(&h.fleet.daemons[i], token, options.skills.contains(&i));
+            write_held(
+                &h.fleet.daemons[i],
+                token,
+                options.skills.contains(&i) && options.vims.is_none(),
+            );
             parts.push(part);
         }
         let foreign: Arc<Mutex<Vec<String>>> = Arc::default();
