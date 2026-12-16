@@ -312,6 +312,13 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
+const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
+     THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \
+     INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
+     AND id >= ?1 AND id < ?2 \
+     ORDER BY json_extract(record, '$.body.generation'), version, owner";
+
 const HAS_EVENT_OF: &str = "SELECT CASE WHEN EXISTS (SELECT 1 FROM factory_records \
      WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
@@ -529,6 +536,35 @@ impl Store {
             }
         }
         Ok(finished)
+    }
+
+    pub fn first_event_text(
+        &self,
+        repo: &str,
+        event: &str,
+        field: &str,
+    ) -> Result<BTreeMap<RunId, Option<String>>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut query = self.db.read(FIRST_TEXT)?;
+        let rows = query.query_map(params![from, to, event, field], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        let mut first = BTreeMap::new();
+        for row in rows {
+            let (id, text) = row?;
+            counted::add(1);
+            let Some(run) = id.split('/').next() else {
+                continue;
+            };
+            if let Ok(run) = run.parse::<RunId>()
+                && run.repo() == repo
+            {
+                first.entry(run).or_insert(text);
+            }
+        }
+        Ok(first)
     }
 
     /// The first `limit` factory records held from `owner` with a version above `version`,
@@ -1891,6 +1927,69 @@ mod run_read_tests {
         let before = read();
         store.run_has_event(&eight, "finished").unwrap();
         assert_eq!(read() - before, 0);
+    }
+
+    mod each_run_on_its_own_host {
+        use std::collections::BTreeMap;
+
+        use foundry_proto::ids::MachineId;
+        use serde_json::json;
+
+        use super::{open, put, run};
+
+        #[test]
+        fn a_runs_first_event_of_a_name_is_its_lowest_generation_then_version_and_other_repos_are_left_out()
+         {
+            let (_dir, mut store) = open();
+            let (a, b) = (MachineId::random(), MachineId::random());
+            let eight = run("rawphp/softfac", 8, 1);
+            let nine = run("rawphp/softfac", 9, 1);
+            let beside = run("rawphp/softfac-x", 8, 1);
+            put(
+                &mut store,
+                b,
+                1,
+                &eight,
+                2,
+                "claimed",
+                json!({"machine": "fleet"}),
+            );
+            put(
+                &mut store,
+                a,
+                5,
+                &eight,
+                1,
+                "claimed",
+                json!({"machine": "vims"}),
+            );
+            put(
+                &mut store,
+                a,
+                6,
+                &eight,
+                1,
+                "claimed",
+                json!({"machine": "later"}),
+            );
+            put(&mut store, a, 7, &nine, 1, "claimed", json!({"machine": 3}));
+            put(
+                &mut store,
+                a,
+                8,
+                &beside,
+                1,
+                "claimed",
+                json!({"machine": "vims"}),
+            );
+            let first = store
+                .first_event_text("rawphp/softfac", "claimed", "machine")
+                .unwrap();
+            assert_eq!(
+                first,
+                BTreeMap::from([(eight, Some("vims".to_owned())), (nine, None)])
+            );
+        }
     }
 }
 

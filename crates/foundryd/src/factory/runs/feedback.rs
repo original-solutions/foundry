@@ -1166,7 +1166,7 @@ fn read_and_decide(
         if !log.found {
             return Ok(FeedbackStep::None);
         }
-        match room_to_start(ctx, shared, slots, reserved) {
+        match room_to_start(ctx, seen, shared, slots, reserved) {
             Ok(target) => early = Some(target),
             Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
@@ -1189,7 +1189,7 @@ fn read_and_decide(
     }
     // A round that cannot start writes the read's step and nothing else: the items are not
     // kept, and are read again when the next read is due or a slot and a machine are free.
-    let placed = match early.map_or_else(|| room_to_start(ctx, shared, slots, reserved), Ok) {
+    let placed = match early.map_or_else(|| room_to_start(ctx, seen, shared, slots, reserved), Ok) {
         Ok(placed) => placed,
         Err(reason) => {
             record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
@@ -1226,7 +1226,7 @@ fn read_and_decide(
     }
     let placed = match placed {
         Target::Host(_) => Ok(placed),
-        Target::Machine(_) => place_round(ctx, shared, reserved),
+        Target::Machine(_) => place_round(ctx, seen, shared, reserved),
     };
     let Ok(target) = placed else {
         return Ok(FeedbackStep::Waiting {
@@ -1284,6 +1284,7 @@ fn read_and_decide(
 /// machine for its session. Nothing is taken and nothing is reserved.
 fn room_to_start(
     ctx: &RunContext<'_>,
+    seen: &Seen,
     shared: &SharedSettings,
     slots: &Slots,
     reserved: &Reserved,
@@ -1291,15 +1292,17 @@ fn room_to_start(
     if slots.runs_free == 0 {
         return Err(NO_SLOT.into());
     }
-    place_round(ctx, shared, &mut reserved.counting()).map_err(|reasons| waiting_reason(&reasons))
+    place_round(ctx, seen, shared, &mut reserved.counting())
+        .map_err(|reasons| waiting_reason(&reasons))
 }
 
 fn place_round(
     ctx: &RunContext<'_>,
+    seen: &Seen,
     shared: &SharedSettings,
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
-    let Some(kind) = ctx.project.host else {
+    let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
         return placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
     };
     if !ctx.view.online(Target::Host(kind)) {
@@ -1645,7 +1648,7 @@ fn launch_round(
     let target = match round.target {
         Some(target) => target,
         None => {
-            let target = match place_round(ctx, shared, reserved) {
+            let target = match place_round(ctx, seen, shared, reserved) {
                 Ok(target) => target,
                 Err(reasons) => {
                     return Ok(FeedbackStep::Waiting {
@@ -1724,7 +1727,7 @@ fn launch_round(
     )?;
     match step {
         RoundStep::GivenUp => {
-            let next = place_round(ctx, shared, reserved);
+            let next = place_round(ctx, seen, shared, reserved);
             match next {
                 Ok(target) => {
                     note_step(
@@ -1927,7 +1930,11 @@ mod tests {
 
     /// [`pr_open_after`] for a run whose launch recorded the base `base`.
     fn pr_open_on(rig: &Rig, run: &RunId, early: &[&str], base: &str) {
-        started(rig, run, base);
+        pr_open_at(rig, run, early, base, &Target::Machine(m1()));
+    }
+
+    fn pr_open_at(rig: &Rig, run: &RunId, early: &[&str], base: &str, claimed: &Target) {
+        started_at(rig, run, base, claimed);
         for step in early {
             rig.step(run, step);
         }
@@ -1973,11 +1980,15 @@ mod tests {
     /// A run as `start` leaves it: approved, claimed, its session launched on the build
     /// workspace, `building`.
     fn started(rig: &Rig, run: &RunId, base: &str) {
+        started_at(rig, run, base, &Target::Machine(m1()));
+    }
+
+    fn started_at(rig: &Rig, run: &RunId, base: &str, claimed: &Target) {
         rig.step(run, &format!("approved {LABELED_AT}"));
         rig.write(
             run,
             Event::Claimed {
-                machine: m1().to_string(),
+                machine: claimed.to_string(),
                 github_user: LOGIN.into(),
             },
         );
@@ -2047,10 +2058,14 @@ mod tests {
         }
 
         fn after(early: &[&str]) -> Self {
+            Self::after_at(early, &Target::Machine(m1()))
+        }
+
+        fn after_at(early: &[&str], claimed: &Target) -> Self {
             let mut rig = Rig::on_fake();
             rig.view = fleet().build();
             let run = run_id(1);
-            pr_open_after(&rig, &run, early);
+            pr_open_at(&rig, &run, early, "main", claimed);
             Self::of(rig, run)
         }
 
@@ -7573,7 +7588,8 @@ mod tests {
         }
 
         fn vims_world() -> World {
-            let mut world = World::reviewed();
+            let mut world = World::after_at(&[], &Target::Host(HostKind::Vims));
+            world.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
             world.rig.project.host = Some(HostKind::Vims);
             world
         }
@@ -7961,17 +7977,76 @@ mod tests {
             );
         }
 
-        #[test]
-        fn a_round_on_a_host_the_project_has_left_is_an_error_and_creates_nothing() {
-            let mut world = vims_world();
-            world.rig.worker.takes_hosts();
-            assert!(matches!(
-                on_vims(&world, &Host::up()).unwrap(),
-                FeedbackStep::Decided { .. }
-            ));
-            world.rig.project.host = None;
-            assert!(on_vims(&world, &Host::up()).is_err());
-            assert!(world.creates().is_empty());
+        mod each_run_on_its_own_host {
+            use super::*;
+
+            fn create_targets(world: &World) -> Vec<Target> {
+                world
+                    .creates()
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        Call::Create { target, .. } => Some(target),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            #[test]
+            fn a_vims_run_takes_its_feedback_round_on_vims_with_the_projects_vims_switch_off() {
+                let mut world = vims_world();
+                world.rig.project.host = None;
+                world.rig.worker.takes_hosts();
+                assert!(matches!(
+                    on_vims(&world, &Host::up()).unwrap(),
+                    FeedbackStep::Decided { .. }
+                ));
+                assert_eq!(
+                    world.steps_of("feedback-machine"),
+                    ["feedback-machine 1 vims"]
+                );
+                on_vims(&world, &Host::up()).unwrap();
+                assert_eq!(create_targets(&world), [Target::Host(HostKind::Vims)]);
+            }
+
+            #[test]
+            fn a_vims_run_s_round_given_up_is_placed_on_vims_again_with_the_switch_off() {
+                let mut world = vims_world();
+                world.rig.worker.takes_hosts().on_create(Ok(fresh()));
+                assert!(matches!(
+                    on_vims(&world, &Host::up()).unwrap(),
+                    FeedbackStep::Decided { .. }
+                ));
+                world.rig.project.host = None;
+                on_vims(&world, &Host::up()).unwrap();
+                world.rig.view = StoreView::builder()
+                    .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").gone())
+                    .build();
+                on_vims(&world, &Host::up()).unwrap();
+                assert_eq!(
+                    world.steps_of("feedback-machine"),
+                    [
+                        "feedback-machine 1 vims",
+                        "feedback-machine-given-up 1 vims",
+                        "feedback-machine 1 vims"
+                    ]
+                );
+            }
+
+            #[test]
+            fn a_fleet_run_of_a_project_on_vims_takes_its_feedback_round_on_a_fleet_machine() {
+                let mut world = World::reviewed();
+                world.rig.project.host = Some(HostKind::Vims);
+                world.rig.worker.takes_hosts();
+                assert!(matches!(
+                    on_vims(&world, &Host::up()).unwrap(),
+                    FeedbackStep::Decided { .. }
+                ));
+                assert_eq!(
+                    world.steps_of("feedback-machine"),
+                    [format!("feedback-machine 1 {}", m1())]
+                );
+                assert!(world.rig.worker.rooms().is_empty());
+            }
         }
 
         #[test]

@@ -89,7 +89,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, ProjectHost,
+    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, HostRunBody, ProjectHost,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
@@ -1214,30 +1214,61 @@ fn one_pass<H: Host>(
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let fleet_worker = shared.host.worker();
-    let project = run_project(&*shared.host, watched);
-    // A project on Vims reads its host runs from the store first, the lock let go before Vims is
-    // called: the store's lock is the whole daemon's. It then reads Vims once, and its worker
-    // calls it.
-    let vims: Option<Arc<dyn Vims>> = watched.host.as_ref().and_then(|_| shared.host.vims());
-    let runs = match &watched.host {
-        Some(_) => {
-            let read = lock(&shared.store).host_runs(&watched.repo);
-            match read {
-                Ok(runs) => runs,
-                Err(error) => {
-                    return Err((
-                        poll,
-                        format!("the Vims host runs could not be read: {error}"),
-                    ));
-                }
+    let mut project = run_project(&*shared.host, watched);
+    // A pass reads which unfinished runs were claimed at a host and the project's host runs from
+    // the store first, the lock let go before Vims is called: the store's lock is the whole
+    // daemon's. A project with a run on a host then reads Vims once, and its worker calls it.
+    let (claimed, read) = {
+        let store = lock(&shared.store);
+        let claimed = match pass::run_hosts(&store, &watched.repo) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                return Err((
+                    poll,
+                    format!("the hosts the runs were claimed at could not be read: {error}"),
+                ));
             }
-        }
-        None => Vec::new(),
+        };
+        (claimed, store.host_runs(&watched.repo))
     };
+    let needs_runs = watched.host.is_some() || claimed.values().any(Option::is_some);
+    let runs = match read {
+        Ok(runs) => runs,
+        Err(error) if !needs_runs => {
+            tracing::warn!(project = %watched.project, "factory: the host runs could not be read, and no run of the project is on a host: {error}");
+            Vec::new()
+        }
+        Err(error) => {
+            return Err((
+                poll,
+                format!("the Vims host runs could not be read: {error}"),
+            ));
+        }
+    };
+    project.finishing = claimed
+        .iter()
+        .filter_map(|(run, host)| {
+            let kind = host.or_else(|| {
+                runs.iter()
+                    .find(|host_run| &host_run.run == run)
+                    .map(|host_run| host_run.body.kind())
+            })?;
+            Some((run.clone(), kind))
+        })
+        .collect();
+    let left = runs.iter().any(|run| match &run.body {
+        HostRunBody::Vims(vims) => !vims.workspaces.is_empty(),
+    });
+    let host_settings = watched.host.as_ref().or_else(|| {
+        (!project.finishing.is_empty() || left)
+            .then(|| settings.project_host.get(&watched.project))
+            .flatten()
+    });
+    let vims: Option<Arc<dyn Vims>> = host_settings.and_then(|_| shared.host.vims());
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
     // whether the sign-in works, then `templates show` for each template and `profile show`,
     // which with it give the conditions of P2c's "Claiming".
-    let vims_view = watched.host.as_ref().map(|host| {
+    let vims_view = host_settings.map(|host| {
         let HostOptions::Vims(options) = &host.options;
         let ask = Ask {
             login: &watched.login,
@@ -1268,7 +1299,7 @@ fn one_pass<H: Host>(
             .as_ref()
             .map(|view| (HostKind::Vims, view as &dyn HostSource)),
     };
-    let vims_worker = watched.host.as_ref().map(|host| {
+    let vims_worker = host_settings.map(|host| {
         let HostOptions::Vims(options) = &host.options;
         let worker = VimsWorker::new(
             vims,
@@ -1396,6 +1427,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         logins: watched.logins.clone(),
         bot: host.bot(owner),
         host: watched.host.as_ref().map(ProjectHost::kind),
+        finishing: BTreeMap::new(),
     }
 }
 
@@ -3145,6 +3177,7 @@ mod tests {
                 logins: vec!["tomkaczocha".into()],
                 bot: Some("original-solutions-foundry[bot]".into()),
                 host: None,
+                finishing: BTreeMap::new(),
             }
         );
         let elsewhere = Watched {
@@ -5446,6 +5479,233 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_vims_pass_of_a_service_given_no_lessons_harvests_nothing() {
             assert!(!harvested(false).await);
+        }
+    }
+
+    mod each_run_on_its_own_host {
+        use foundry_proto::factory::{
+            HostRun, HostRunBody, RunEvent, RunId, TurnMode, VimsRun, VimsWorkspace, WorkspaceRole,
+        };
+        use serde_json::json;
+
+        use super::*;
+        use crate::factory::ledger::events::names::FINISHED;
+        use crate::factory::vims::FakeVims;
+
+        fn put(store: &Mutex<Store>, body: FactoryBody) {
+            let mut store = store.lock().unwrap();
+            let record = FactoryRecord {
+                owner: me(),
+                version: store.own_next_factory_version().unwrap(),
+                body,
+            };
+            store.apply_factory(&record, me()).unwrap();
+        }
+
+        fn run() -> RunId {
+            RunId::new("rawphp/softfac", 8, 1).unwrap()
+        }
+
+        fn host_run(workspaces: Vec<VimsWorkspace>) -> FactoryBody {
+            FactoryBody::HostRun(HostRun {
+                run: run(),
+                generation: 1,
+                body: HostRunBody::Vims(VimsRun {
+                    workspaces,
+                    excused: Vec::new(),
+                    turn_mode: TurnMode::Headless,
+                }),
+            })
+        }
+
+        fn build_workspace() -> VimsWorkspace {
+            serde_json::from_value(json!({
+                "role": WorkspaceRole::Build,
+                "source": "golden:abc",
+                "commit": "1111111111111111111111111111111111111111",
+                "vims_id": "wsp_1",
+            }))
+            .unwrap()
+        }
+
+        fn finished() -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: run(),
+                generation: 1,
+                ts: "2026-12-16T00:00:00Z".into(),
+                ms: 0,
+                event: FINISHED.into(),
+                data: json!({}),
+                cause: None,
+            })
+        }
+
+        async fn vims_read(records: Vec<FactoryBody>) -> bool {
+            let (_dir, store) = open_store();
+            let mut settings = settings_with(&[(1, LOGIN)]);
+            let mut off = vims_host(LOGIN);
+            off.on = false;
+            settings.project_host.insert(project(1), off);
+            store.lock().unwrap().apply_settings(settings).unwrap();
+            for body in records {
+                put(&store, body);
+            }
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let vims = Arc::new(FakeVims::new());
+            *host.vims.lock().unwrap() = Some(vims.clone());
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let watched = vims.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                let mut moved_after = 0;
+                came(|| {
+                    if !watched.calls().is_empty() {
+                        return true;
+                    }
+                    let Some(status) = status_of(&store, project(1)) else {
+                        return false;
+                    };
+                    if status.pass > moved_after {
+                        moved_after = status.pass;
+                        clock.advance(Duration::from_secs(3600));
+                    }
+                    status.pass >= 3
+                });
+                !watched.calls().is_empty()
+            })
+            .await
+            .unwrap();
+            running.abort();
+            read
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_whose_vims_switch_is_off_reads_vims_while_a_vims_run_has_not_ended()
+         {
+            assert!(vims_read(vec![host_run(Vec::new()), stepped()]).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_whose_vims_switch_is_off_reads_vims_while_a_vims_workspace_is_left()
+         {
+            assert!(vims_read(vec![host_run(vec![build_workspace()]), finished()]).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_with_no_vims_run_left_builds_no_vims_worker() {
+            assert!(!vims_read(Vec::new()).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_whose_vims_runs_ended_with_no_workspace_builds_no_vims_worker() {
+            assert!(!vims_read(vec![host_run(Vec::new()), finished()]).await);
+        }
+
+        fn stepped() -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: run(),
+                generation: 1,
+                ts: "2026-12-16T00:00:00Z".into(),
+                ms: 0,
+                event: crate::factory::ledger::events::names::STEP_CHANGED.into(),
+                data: json!({ "step": "build-session-launched" }),
+                cause: None,
+            })
+        }
+
+        fn claimed_at_vims() -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: run(),
+                generation: 1,
+                ts: "2026-12-16T00:00:00Z".into(),
+                ms: 0,
+                event: crate::factory::ledger::events::names::CLAIMED.into(),
+                data: json!({
+                    "machine": foundry_proto::factory::Target::Host(foundry_proto::factory::HostKind::Vims).to_string(),
+                    "github_user": LOGIN,
+                }),
+                cause: None,
+            })
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_whose_vims_switch_is_off_reads_vims_for_a_run_claimed_there_with_no_host_run()
+         {
+            assert!(vims_read(vec![claimed_at_vims()]).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_project_s_passes_go_on_past_a_host_run_this_build_cannot_read() {
+            let (dir, store) = open_store();
+            store
+                .lock()
+                .unwrap()
+                .apply_settings(settings_with(&[(1, LOGIN)]))
+                .unwrap();
+            let mut body = serde_json::to_value(match host_run(Vec::new()) {
+                FactoryBody::HostRun(host_run) => host_run,
+                _ => unreachable!(),
+            })
+            .unwrap();
+            body["generation"] = json!("from a newer build");
+            let record = json!({
+                "owner": me().to_string(),
+                "version": 1,
+                "kind": "host_run",
+                "body": body,
+            });
+            rusqlite::Connection::open(dir.path().join("foundry.db"))
+                .unwrap()
+                .execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        "host_run",
+                        format!("{}/1", run()),
+                        me().to_string(),
+                        1,
+                        record.to_string()
+                    ],
+                )
+                .unwrap();
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let status = tokio::task::spawn_blocking(move || {
+                let mut moved_after = 0;
+                let mut last = None;
+                came(|| {
+                    let Some(status) = status_of(&store, project(1)) else {
+                        return false;
+                    };
+                    if status.pass > moved_after {
+                        moved_after = status.pass;
+                        clock.advance(Duration::from_secs(3600));
+                    }
+                    let done = status.pass >= 4;
+                    last = Some(status);
+                    done
+                });
+                last
+            })
+            .await
+            .unwrap();
+            running.abort();
+            let status = status.expect("a status");
+            assert!(status.pass >= 4, "{status:?}");
+            assert_eq!(status.idle, None, "{status:?}");
         }
     }
 

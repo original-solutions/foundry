@@ -1047,6 +1047,34 @@ struct Known {
     seen: super::runs::progress::Seen,
 }
 
+impl Known {
+    fn host(&self) -> Option<HostKind> {
+        Target::claimed_host(self.seen.machine.as_deref())
+    }
+
+    fn place(&self, worker: &dyn Worker) -> Option<HostPlace> {
+        self.host()?;
+        worker.host()?.host_place(&self.info.id)
+    }
+}
+
+pub fn run_hosts(
+    store: &Store,
+    repo: &str,
+) -> Result<BTreeMap<RunId, Option<HostKind>>, StoreError> {
+    let finished = store.runs_with_event(repo, names::FINISHED)?;
+    let claims = store.first_event_text(repo, names::CLAIMED, "machine")?;
+    Ok(store
+        .runs_of(repo)?
+        .into_iter()
+        .filter(|run| !finished.contains(run))
+        .map(|run| {
+            let machine = claims.get(&run).cloned().flatten();
+            (run, Target::claimed_host(machine.as_deref()))
+        })
+        .collect())
+}
+
 /// Sets `project`'s entry of `book` from what its runs in `ledger` hold. The service does this
 /// when it starts the project's tasks, whether the first time or after the project's token
 /// changed, so that the project's runs are counted before its first pass has read anything.
@@ -1187,7 +1215,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         view: Option<&dyn FleetView>,
         worker: Option<&dyn Worker>,
     ) -> Held {
-        let place = |k: &Known| worker.and_then(|worker| worker.host()?.host_place(&k.info.id));
+        let place = |k: &Known| worker.and_then(|worker| k.place(worker));
         Held {
             runs: count(
                 known
@@ -1343,7 +1371,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             let step = booking(Some(Step::of(k)));
             let worked =
-                self.with_retry_slot(run, |pass| pass.work_run(k, &mut Reserved::sharing(&step)));
+                self.with_retry_slot(k, |pass| pass.work_run(k, &mut Reserved::sharing(&step)));
             let said = match worked {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1356,9 +1384,8 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         for k in later {
             let step = booking(Some(Step::of(k)));
-            let fed = self.with_retry_slot(&k.info.id, |pass| {
-                pass.feedback(k, &mut Reserved::sharing(&step))
-            });
+            let fed =
+                self.with_retry_slot(k, |pass| pass.feedback(k, &mut Reserved::sharing(&step)));
             let said = match fed {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1399,9 +1426,10 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// Works `run`'s step with `step`. A run or feedback round whose create the host refused
     /// holds no slot: it takes one first, so the host may send the create again, and gives it
     /// back in the same pass when the retry was not sent.
-    fn with_retry_slot<T>(&mut self, run: &RunId, step: impl FnOnce(&mut Self) -> T) -> T {
+    fn with_retry_slot<T>(&mut self, k: &Known, step: impl FnOnce(&mut Self) -> T) -> T {
         let world = self.world;
-        let took = self.slotless(run)
+        let run = &k.info.id;
+        let took = self.slotless(k)
             && world
                 .book
                 .take_run(self.ticket, self.settings.fleet.max_runs);
@@ -1409,7 +1437,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             host.grant(run);
         }
         let stepped = step(self);
-        if took && self.slotless(run) {
+        if took && self.slotless(k) {
             world.book.give_run(self.ticket);
             // The grant goes with the slot: no later step of the pass sends on it.
             if let Some(host) = world.worker.host() {
@@ -1419,16 +1447,13 @@ impl<'a, 'w> Pass<'a, 'w> {
         stepped
     }
 
-    fn place(&self, run: &RunId) -> Option<HostPlace> {
-        self.world
-            .project
-            .host
-            .and_then(|_| self.world.worker.host()?.host_place(run))
+    fn place(&self, k: &Known) -> Option<HostPlace> {
+        k.place(self.world.worker)
     }
 
     /// Whether `run` is on a host and its create was refused, so it holds no slot.
-    fn slotless(&self, run: &RunId) -> bool {
-        refused_on_host(self.place(run).as_ref())
+    fn slotless(&self, k: &Known) -> bool {
+        refused_on_host(self.place(k).as_ref())
     }
 
     /// The runs in the order a pass works them. On a host the order is, stable: a run at rest
@@ -1436,15 +1461,13 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// pull request is reported; then the rest.
     fn in_order<'k>(&self, known: &'k [Known]) -> Vec<&'k Known> {
         let mut order: Vec<&Known> = known.iter().collect();
-        if self.world.project.host.is_some() {
+        if known.iter().any(|k| k.host().is_some()) {
             let class = |k: &&Known| {
+                if k.host().is_none() {
+                    return Turn::Round;
+                }
                 let gating = gating::gate_running(&k.events);
-                let rested = self
-                    .world
-                    .worker
-                    .host()
-                    .and_then(|host| host.host_place(&k.info.id))
-                    .is_some_and(|place| place.rested);
+                let rested = self.place(k).is_some_and(|place| place.rested);
                 if rested && !gating {
                     Turn::Wake
                 } else if gating || k.info.pr_reported {
@@ -1465,7 +1488,11 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// not answer.
     fn host_idle(&mut self) {
         let world = self.world;
-        let Some(kind) = world.project.host else {
+        let Some(kind) = world
+            .project
+            .host
+            .or_else(|| world.project.finishing.values().next().copied())
+        else {
             return;
         };
         let state = world
@@ -1567,8 +1594,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             // refuses while such a run has not ended (#555): it is carried on at that machine.
             Some(Claim::Foundry {
                 target: Target::Host(kind),
+                run,
                 ..
-            }) if world.project.host != Some(kind) => Ok(Found::Foreign),
+            }) if !world.project.owns_host_claim(kind, &run) => Ok(Found::Foreign),
             Some(Claim::Foundry { run, .. })
                 if run.repo().eq_ignore_ascii_case(repo) && run.issue() == issue.number =>
             {
@@ -1608,13 +1636,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         if !matches!(k.info.state, None | Some(State::Triage | State::Building)) {
             return Ok(None);
         }
-        let excused = self
-            .world
-            .worker
-            .host()
-            .and_then(|host| host.host_place(&k.info.id))
-            .map(|place| place.excused)
-            .unwrap_or_default();
+        let excused = self.place(k).map(|place| place.excused).unwrap_or_default();
         Ok(match building::time_limit(ctx, &k.info.id, &excused)? {
             LimitStep::Stopped { reason } => Some(format!("stuck: {reason}")),
             step @ (LimitStep::Abandoned | LimitStep::Ended) => Some(format!("limit: {step:?}")),
@@ -1660,11 +1682,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             match resume::advance(&ctx, run)? {
                 ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {}
                 ResumeStep::NeedsMachine(placing) => {
-                    if let (Some(kind), resume::Placing::Resume { .. }) =
-                        (world.project.host, &placing)
-                        && k.seen.machine.as_deref().and_then(|m| m.parse().ok())
-                            == Some(Target::Host(kind))
-                    {
+                    if let (Some(kind), resume::Placing::Resume { .. }) = (k.host(), &placing) {
                         if !world.view.online(Target::Host(kind)) {
                             return Ok(format!(
                                 "the resume waits for host {kind}: it does not answer"
@@ -2041,7 +2059,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let freed = of_issue
                 .iter()
                 .filter(|k| {
-                    holds_run_slot(&k.info, self.place(&k.info.id).as_ref())
+                    holds_run_slot(&k.info, self.place(k).as_ref())
                         && matches!(k.info.state, None | Some(State::Triage))
                         && !k.info.session
                 })
@@ -2388,16 +2406,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                 _ if !k.info.confirmed => {}
                 state => {
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
-                    let place = world
-                        .project
-                        .host
-                        .and_then(|_| world.worker.host()?.host_place(&run));
+                    let kind = k.host();
+                    let place = k.place(world.worker);
                     let mut excused = place
                         .as_ref()
                         .map(|place| place.excused.clone())
                         .unwrap_or_default();
                     excused.extend(building::server_error_waits(&k.events, now_ms));
-                    let host = world.project.host.map(|kind| {
+                    let host = kind.map(|kind| {
                         let place = place.clone();
                         RunOnHost {
                             kind,

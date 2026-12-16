@@ -122,13 +122,18 @@ pub struct RunProject {
     /// do not unless the login is an instructor. `None` when no App is held for the owner or
     /// its slug could not be read: the factory is its logins alone.
     pub bot: Option<String>,
-    /// The kind of host the project builds on, `None` for a fleet project. A claim of a run of
-    /// this project is placed at the host with no machine asked for, and a claim marker naming
-    /// the host's kind is the project's own.
+    /// The host kind new claims are placed at with no machine asked for, `None` for a fleet
+    /// project. A claim marker naming it is the project's own, and so is one that names a run of
+    /// `finishing`, each run there not yet finished, at the host kind it was claimed at.
     pub host: Option<foundry_proto::factory::HostKind>,
+    pub finishing: BTreeMap<RunId, foundry_proto::factory::HostKind>,
 }
 
 impl RunProject {
+    pub fn owns_host_claim(&self, kind: foundry_proto::factory::HostKind, run: &RunId) -> bool {
+        self.host == Some(kind) || self.finishing.get(run) == Some(&kind)
+    }
+
     pub fn identity(&self) -> FactoryIdentity {
         let mut logins: Vec<String> = Vec::new();
         for login in std::iter::once(&self.login).chain(&self.logins) {
@@ -2659,6 +2664,7 @@ pub(crate) mod testing {
                     logins: vec![LOGIN.into()],
                     bot: None,
                     host: None,
+                    finishing: BTreeMap::new(),
                 },
                 config: config(),
                 settings: RunSettings {

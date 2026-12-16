@@ -885,8 +885,9 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         }
         Some(Claim::Foundry {
             target: Target::Host(kind),
+            run: named,
             ..
-        }) if ctx.project.host != Some(kind) => {
+        }) if !ctx.project.owns_host_claim(kind, &named) => {
             return skipped("the issue's newest claim is another factory's".into());
         }
         Some(Claim::Foundry {
