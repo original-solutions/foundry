@@ -98,7 +98,7 @@ use foundry_proto::settings::SharedSettings;
 use crate::api::Api;
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
-use crate::git_auth::first_login_with_token;
+use crate::git_auth::{GITHUB_WEB, first_login_with_token};
 use crate::secrets::Secrets;
 use crate::skills::fetch::Fetcher;
 use crate::store::{Store, StoreError};
@@ -146,19 +146,23 @@ pub struct Watched {
 impl Watched {
     /// The URL the lease fetches and pushes, over https so the project's credential (a login, or `app:<owner>`) answers for it.
     pub fn remote_url(&self) -> String {
-        format!("https://github.com/{}.git", self.repo)
+        crate::git_auth::clone_url(&self.repo)
     }
 }
 
+pub fn pull_url(repo: &str, number: u64) -> String {
+    format!("{GITHUB_WEB}{repo}/pull/{number}")
+}
+
 pub fn issue_url(repo: &str, issue: u64) -> String {
-    format!("https://github.com/{repo}/issues/{issue}")
+    format!("{GITHUB_WEB}{repo}/issues/{issue}")
 }
 
 /// The `owner/name` of a GitHub repo's clone URL: `https://github.com/o/r(.git)`,
 /// `git@github.com:o/r(.git)` or `ssh://git@github.com/o/r(.git)`. `None` for any other.
 pub fn github_repo(url: &str) -> Option<String> {
     let rest = url
-        .strip_prefix("https://github.com/")
+        .strip_prefix(GITHUB_WEB)
         .or_else(|| url.strip_prefix("git@github.com:"))
         .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
     let rest = rest.strip_suffix('/').unwrap_or(rest);

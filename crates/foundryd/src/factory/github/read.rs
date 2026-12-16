@@ -1212,7 +1212,7 @@ pub fn checks<G: Gh + ?Sized>(
                     let url = run
                         .html_url
                         .as_ref()
-                        .filter(|url| url.starts_with("https://github.com/"))
+                        .filter(|url| crate::git_auth::github_page(url))
                         .cloned();
                     found = Some(CheckStatus {
                         name: name.clone(),
@@ -1357,7 +1357,7 @@ pub fn actions_checks<G: Gh + ?Sized>(
                     let url = run
                         .html_url
                         .as_ref()
-                        .filter(|url| url.starts_with("https://github.com/"))
+                        .filter(|url| crate::git_auth::github_page(url))
                         .cloned();
                     found = Some(CheckStatus {
                         name: name.clone(),

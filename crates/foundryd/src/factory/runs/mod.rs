@@ -1778,7 +1778,7 @@ pub fn end_own_merge(
 ) -> Result<(), RunError> {
     let url = match &seen.last_pr {
         Some(last) if last.pr == pull.number => last.url.clone(),
-        _ => format!("https://github.com/{}/pull/{}", run.repo(), pull.number),
+        _ => super::pull_url(run.repo(), pull.number),
     };
     end_run(
         ctx,

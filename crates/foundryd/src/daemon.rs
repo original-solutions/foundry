@@ -285,7 +285,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let holder = exe.with_file_name("foundry-holder");
     let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
     let claude_json = sessions::claude::claude_json(
-        std::env::var_os("CLAUDE_CONFIG_DIR"),
+        std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
         std::env::var_os("HOME"),
     )
     .ok_or(DaemonError::NoClaudeState)?;
@@ -439,7 +439,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         me,
         store.clone(),
         sessions::claude::default_location(
-            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
             std::env::var_os("HOME"),
         ),
     );
@@ -1592,7 +1592,7 @@ mod tests {
             assert_eq!(
                 node.sessions.login().default_dir(),
                 sessions::claude::default_location(
-                    std::env::var_os("CLAUDE_CONFIG_DIR"),
+                    std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
                     std::env::var_os("HOME"),
                 )
             );

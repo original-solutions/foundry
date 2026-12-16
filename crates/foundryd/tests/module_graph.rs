@@ -1543,7 +1543,10 @@ mod git_auth_owners {
             .filter(|path| {
                 production_strings(&fs::read_to_string(src().join(path)).unwrap())
                     .iter()
-                    .any(|text| text.contains("github.com/") && text.contains("/issues/"))
+                    .any(|text| {
+                        text.contains("/issues/")
+                            && (text.contains("github.com/") || text.contains("GITHUB_WEB"))
+                    })
             })
             .collect();
         assert_eq!(
@@ -1617,6 +1620,70 @@ mod worktree_branch {
             files_with_string("symbolic-full-name"),
             set(&["workspaces/git.rs"]),
             "ask Inner::on_branch or Inner::at_head whether a worktree is on its branch"
+        );
+    }
+}
+
+mod github_web {
+    use super::*;
+
+    #[test]
+    fn only_git_auth_spells_githubs_web_origin() {
+        assert_eq!(
+            files_with_string("https://github.com"),
+            set(&["git_auth.rs"]),
+            "name GitHub's web origin with git_auth::GITHUB_WEB, ask git_auth::github_page whether a link points at GitHub, and build a clone URL with git_auth::clone_url"
+        );
+    }
+
+    const ORIGIN_READERS: &[(&str, &str)] = &[
+        (
+            "api/factory.rs",
+            "the turn-on refusal names the origin a factory's repo URL must start with",
+        ),
+        (
+            "factory/lifecycle/result_line.rs",
+            "a pull request URL is the origin, owner, name and number",
+        ),
+        ("factory/mod.rs", "github_repo, pull_url and issue_url"),
+        ("git_auth.rs", "GITHUB_WEB, github_page and clone_url"),
+        (
+            "sessions/factory.rs",
+            "a URL rewrite of the origin would answer github.com before the askpass",
+        ),
+    ];
+
+    #[test]
+    fn only_the_listed_files_read_githubs_web_origin() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| {
+                names(path, "GITHUB_WEB")
+                    || production_strings(&fs::read_to_string(src().join(path)).unwrap())
+                        .iter()
+                        .any(|text| text.contains("GITHUB_WEB"))
+            })
+            .collect();
+        let listed: BTreeSet<String> = ORIGIN_READERS
+            .iter()
+            .map(|(path, _)| path.to_string())
+            .collect();
+        assert_eq!(
+            found, listed,
+            "ask git_auth::github_page, or build the URL with factory::pull_url, factory::issue_url or git_auth::clone_url"
+        );
+    }
+}
+
+mod claude_config {
+    use super::*;
+
+    #[test]
+    fn only_the_claude_edge_names_claude_codes_config_dir_variable() {
+        assert_eq!(
+            files_with_string("CLAUDE_CONFIG_DIR"),
+            set(&["sessions/claude.rs"]),
+            "name the variable with sessions::claude::CONFIG_DIR_VAR"
         );
     }
 }

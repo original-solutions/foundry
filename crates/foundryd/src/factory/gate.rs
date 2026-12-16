@@ -342,7 +342,7 @@ pub fn regate_results_comment(
 /// Whether `url` may stand as a link in a comment: a GitHub page, with no character that could
 /// end the link or the table cell it is in.
 fn plain_github_link(url: &str) -> bool {
-    url.starts_with("https://github.com/")
+    crate::git_auth::github_page(url)
         && url
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-._~/:?#@!$&*+,;=%".contains(c))

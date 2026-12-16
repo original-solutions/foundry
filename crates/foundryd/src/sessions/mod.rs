@@ -1442,7 +1442,7 @@ impl Inner {
         let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
         if let Some(dir) = account {
             env.push((
-                "CLAUDE_CONFIG_DIR".into(),
+                claude::CONFIG_DIR_VAR.into(),
                 dir.to_string_lossy().into_owned(),
             ));
         }
