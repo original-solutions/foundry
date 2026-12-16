@@ -1816,9 +1816,7 @@ fn launch_message(
 ) -> Result<Message, RunError> {
     let base = run_base(ctx, seen);
     let named = (base != ctx.config.base).then_some(base.as_str());
-    let login = ctx
-        .project
-        .login_on(Target::claimed_host(seen.machine.as_deref()));
+    let login = ctx.acting_login(seen);
     let launch = match branch {
         Some(branch) => messages::resumed(
             ctx.repo(),

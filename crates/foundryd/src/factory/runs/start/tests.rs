@@ -802,7 +802,7 @@ mod a_claim_cut_short {
         rig.sim.set_labels(&["factory:triage"]);
         let run = run_id(1);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run, None, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE, &run, LOGIN, error).unwrap();
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
 
@@ -811,7 +811,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.set_assignees(&[LOGIN]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
     }
 
@@ -822,7 +822,7 @@ mod a_claim_cut_short {
         rig.project.logins = vec![LOGIN.into(), "second".into()];
         rig.sim.set_assignees(&[LOGIN]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
@@ -832,7 +832,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.set_labels(&[]);
         let error = RunError::Invalid("the claim call failed".into());
-        repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error).unwrap();
+        repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error).unwrap();
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
         assert_eq!(rig.sim.assignees(), vec![LOGIN]);
     }
@@ -863,7 +863,7 @@ mod a_claim_cut_short {
         rig.sim.set_labels(&["factory:triage"]);
         rig.sim.set_assignees(&["someone"]);
         let error = RunError::Invalid("the claim call failed".into());
-        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error);
+        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error);
         assert!(matches!(result, Err(RunError::Invalid(_))));
         assert!(rig.sim.writes().is_empty());
     }
@@ -873,7 +873,7 @@ mod a_claim_cut_short {
         let rig = Rig::new();
         rig.sim.fail("issue view", usize::MAX);
         let error = RunError::Invalid("the claim call failed".into());
-        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error);
+        let result = repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error);
         assert!(matches!(result, Err(RunError::Invalid(_))));
         assert!(rig.sim.writes().is_empty());
     }
@@ -1660,6 +1660,36 @@ mod the_launch {
                 .find(|event| event.event == "claimed")
                 .expect("a claimed line");
             claimed.data["github_user"].as_str().unwrap().to_owned()
+        }
+
+        #[test]
+        fn a_vims_claim_whose_assignee_call_fails_is_repaired_as_the_hosts_login() {
+            let rig = two_logins();
+            rig.sim.fail("--add-assignee", 1);
+            claimed_at(&rig, vims());
+            assert_eq!(rig.sim.assignees(), vec![HOST_LOGIN]);
+        }
+
+        #[test]
+        fn a_vims_claim_cut_short_after_the_label_is_assigned_as_the_hosts_login_after_a_logins_edit()
+         {
+            let mut rig = two_logins();
+            rig.guard = Box::new(HeldFor::new(6));
+            assert!(matches!(
+                claim(&rig.ctx(), ISSUE, vims()),
+                Err(RunError::LeaseLost(_))
+            ));
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            assert!(rig.sim.assignees().is_empty());
+            rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
+            let run = run_id(1);
+            rig.project.host = None;
+            rig.project.finishing.insert(run.clone(), HostKind::Vims);
+            rig.project.login = "edited".into();
+            rig.project.logins = vec!["edited".into()];
+            pass(&rig, &run);
+            assert_eq!(rig.sim.assignees(), vec![HOST_LOGIN]);
+            assert!(rig.steps(&run).contains(&"claim-assigning".to_string()));
         }
 
         #[test]
@@ -5879,7 +5909,7 @@ mod the_launch {
             rig.sim.set_labels(&["factory:triage"]);
             rig.sim.set_assignees(&["another-factory"]);
             let error = RunError::Invalid("the claim call failed".into());
-            assert!(repair_claim(&rig.ctx(), ISSUE, &run_id(1), None, error).is_err());
+            assert!(repair_claim(&rig.ctx(), ISSUE, &run_id(1), LOGIN, error).is_err());
             assert!(rig.sim.writes().is_empty());
             assert_eq!(rig.sim.assignees(), vec!["another-factory"]);
             assert_eq!(rig.sim.labels(), vec!["factory:triage"]);

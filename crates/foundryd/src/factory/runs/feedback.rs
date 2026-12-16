@@ -1240,8 +1240,7 @@ fn read_and_decide(
         messages::feedback(
             ctx.repo(),
             issue,
-            ctx.project
-                .login_on(Target::claimed_host(seen.machine.as_deref())),
+            ctx.acting_login(seen),
             &pull.head_ref,
             &last.url,
             &converted,
@@ -1579,8 +1578,7 @@ fn first_message(
     let line = messages::feedback(
         ctx.repo(),
         run.issue(),
-        ctx.project
-            .login_on(Target::claimed_host(seen.machine.as_deref())),
+        ctx.acting_login(seen),
         &round.branch,
         &last.url,
         &[],
@@ -8062,6 +8060,83 @@ mod tests {
                     .as_str()
                     .expect("a decision carries its message")
                     .to_owned()
+            }
+
+            struct SetUp(Vec<Record<Workspace>>);
+
+            impl HostSource for SetUp {
+                fn workspaces_named(
+                    &self,
+                    project: ProjectId,
+                    name: &str,
+                ) -> Vec<&Record<Workspace>> {
+                    self.0
+                        .iter()
+                        .filter(|record| record.body.project == project && record.body.name == name)
+                        .collect()
+                }
+
+                fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+                    Some((TerminalState::Exited, Some(0)))
+                }
+
+                fn online(&self) -> bool {
+                    true
+                }
+
+                fn unreachable_for(&self) -> Duration {
+                    Duration::ZERO
+                }
+            }
+
+            fn started_as(world: &World) -> String {
+                let host = SetUp(vec![workspace_record(m1(), fresh(), "fac/8-1-f1").with(
+                    |w| {
+                        w.branch = BRANCH.into();
+                        w.setup = Some(setup_terminal());
+                    },
+                )]);
+                world.rig.worker.on_start_session(Ok(round_session()));
+                let view = HostedView {
+                    fleet: &world.rig.view,
+                    host: Some((HostKind::Vims, &host)),
+                };
+                for _ in 0..4 {
+                    let step = advance(
+                        &on_host(world, &view),
+                        &world.run,
+                        &shared(),
+                        &mut slots(1),
+                        &mut Reserved::default(),
+                    );
+                    if matches!(step, Ok(FeedbackStep::Started { .. })) {
+                        break;
+                    }
+                }
+                match &world.starts()[..] {
+                    [Call::StartSession { login, .. }] => login.clone(),
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            #[test]
+            fn a_vims_runs_feedback_round_starts_its_session_as_the_hosts_login() {
+                let mut world = vims_world();
+                world.rig.project.host_login = Some(HOST_LOGIN.into());
+                world.rig.worker.takes_hosts();
+                assert_eq!(started_as(&world), HOST_LOGIN);
+            }
+
+            #[test]
+            fn a_vims_runs_feedback_round_starts_its_session_as_the_hosts_login_after_a_logins_edit_with_the_host_off()
+             {
+                let mut world = vims_world();
+                world.rig.project.host = None;
+                world.rig.project.login = "edited".into();
+                world.rig.project.logins = vec!["edited".into()];
+                world.rig.project.host_login = Some(HOST_LOGIN.into());
+                world.rig.worker.takes_hosts();
+                assert_eq!(started_as(&world), HOST_LOGIN);
             }
 
             #[test]

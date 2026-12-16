@@ -367,15 +367,22 @@ impl<'a> RunContext<'a> {
     }
 
     /// The project's login assigned to `issue`.
-    pub fn assign(
-        &self,
-        issue: u64,
-        host: Option<foundry_proto::factory::HostKind>,
-    ) -> Result<(), RunError> {
-        Ok(self
-            .calls
-            .tracker()?
-            .assign(self.repo(), issue, self.project.login_on(host))?)
+    pub fn assign(&self, issue: u64, login: &str) -> Result<(), RunError> {
+        Ok(self.calls.tracker()?.assign(self.repo(), issue, login)?)
+    }
+
+    pub fn acting_login(&self, seen: &Seen) -> &str {
+        self.project
+            .login_on(foundry_proto::factory::Target::claimed_host(
+                seen.machine.as_deref(),
+            ))
+    }
+
+    pub fn claiming_login(&self, target: &Target) -> &str {
+        self.project.login_on(match target {
+            Target::Host(kind) => Some(*kind),
+            Target::Machine(_) => None,
+        })
     }
 
     /// Every login of the project taken off `issue`, since a claim may have been made as
@@ -780,10 +787,7 @@ pub fn apply_actions(
                 ctx.set_state(issue, *state)?;
                 moved_to = Some(*state);
             }
-            Action::AssignToMachine => ctx.assign(
-                issue,
-                foundry_proto::factory::Target::claimed_host(at.seen.machine.as_deref()),
-            )?,
+            Action::AssignToMachine => ctx.assign(issue, ctx.acting_login(&at.seen))?,
             Action::Unassign => ctx.unassign(issue)?,
             Action::MarkPrDraft { pr } => ctx.mark_pr_draft(*pr)?,
             Action::MarkPrReady { pr } => ctx.mark_pr_ready(*pr)?,
@@ -4413,7 +4417,7 @@ mod tests {
         };
         let results: Vec<(&str, Result<(), RunError>)> = vec![
             ("set_state", ctx.set_state(ISSUE, State::Triage)),
-            ("assign", ctx.assign(ISSUE, None)),
+            ("assign", ctx.assign(ISSUE, LOGIN)),
             ("unassign", ctx.unassign(ISSUE)),
             ("post_comment", ctx.post_comment(ISSUE, "x")),
             ("upsert_status", ctx.upsert_status(ISSUE, "x")),
@@ -6381,18 +6385,65 @@ mod tests {
             assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
         }
 
-        #[test]
-        fn a_run_on_the_host_is_assigned_to_the_hosts_login() {
-            let rig = two_logins();
-            rig.ctx().assign(ISSUE, Some(HostKind::Vims)).unwrap();
-            assert_eq!(rig.sim.assignees(), vec![HOST_LOGIN.to_owned()]);
+        fn assigned_to_machine(rig: &Rig, claim: Target) -> Vec<String> {
+            let run = run_id(1);
+            let seen = Seen {
+                machine: Some(claim.to_string()),
+                ..Seen::default()
+            };
+            let mut at = progress_from(&run, CauseStep::Start, &seen, State::Triage);
+            rig.sim.set_assignees(&[]);
+            apply_actions(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                &[Action::AssignToMachine],
+                &Cause::new(CauseStep::Start, "test"),
+                &ActionPayload::default(),
+            )
+            .unwrap();
+            rig.sim.assignees()
         }
 
         #[test]
-        fn a_fleet_run_is_assigned_to_the_fleets_login() {
+        fn a_run_claimed_on_the_host_is_assigned_to_machine_as_the_hosts_login() {
             let rig = two_logins();
-            rig.ctx().assign(ISSUE, None).unwrap();
-            assert_eq!(rig.sim.assignees(), vec![LOGIN.to_owned()]);
+            assert_eq!(
+                assigned_to_machine(&rig, Target::Host(HostKind::Vims)),
+                vec![HOST_LOGIN.to_owned()]
+            );
+        }
+
+        #[test]
+        fn a_run_claimed_on_the_host_is_assigned_to_machine_as_the_hosts_login_with_the_host_off() {
+            let mut rig = two_logins();
+            rig.project.host = None;
+            rig.project.finishing.insert(run_id(1), HostKind::Vims);
+            rig.project.login = "edited".into();
+            assert_eq!(
+                assigned_to_machine(&rig, Target::Host(HostKind::Vims)),
+                vec![HOST_LOGIN.to_owned()]
+            );
+        }
+
+        #[test]
+        fn a_fleet_run_is_assigned_to_machine_as_the_fleets_login() {
+            let rig = two_logins();
+            assert_eq!(
+                assigned_to_machine(&rig, Target::Machine(machine())),
+                vec![LOGIN.to_owned()]
+            );
+        }
+
+        #[test]
+        fn a_claim_on_the_host_acts_as_the_hosts_login_and_one_on_a_machine_as_the_fleets() {
+            let rig = two_logins();
+            let ctx = rig.ctx();
+            assert_eq!(
+                ctx.claiming_login(&Target::Host(HostKind::Vims)),
+                HOST_LOGIN
+            );
+            assert_eq!(ctx.claiming_login(&Target::Machine(machine())), LOGIN);
         }
 
         fn fleet_with_host_off() -> Rig {
