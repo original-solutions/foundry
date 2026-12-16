@@ -34,7 +34,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/file_stamp.rs` | A file's device, inode, length and change times, to tell when a cached read of it is stale. |
 | `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown, and whether the pool is spent. |
 | `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
-| `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`. |
+| `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`, and the port the daemon listens on: `FOUNDRY_PORT`, else 7433. |
 | `crates/foundryd/src/join.rs` | One-time join codes and each machine's identity and keys. |
 | `crates/foundryd/src/lessons.rs` | Skill field lessons: the lessons files a session is given, the harvest of what it appends, and the queue that adds them. |
 | `crates/foundryd/src/lister.rs` | Lists a machine that joined, through the acting coordinator. |

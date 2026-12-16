@@ -28,6 +28,7 @@ use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::status::Freshness;
 use crate::gateway;
+use crate::home::port;
 use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
 use crate::machine;
@@ -99,27 +100,6 @@ pub(crate) enum DaemonError {
 fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
     let what = what.into();
     move |source| DaemonError::Io { what, source }
-}
-
-/// The port the daemon listens on: `FOUNDRY_PORT`, else [`join::DEFAULT_PORT`]. The error
-/// says what is wrong with the variable.
-pub fn port() -> Result<u16, String> {
-    port_from(std::env::var_os("FOUNDRY_PORT"))
-}
-
-fn port_from(value: Option<OsString>) -> Result<u16, String> {
-    let Some(value) = value else {
-        return Ok(join::DEFAULT_PORT);
-    };
-    value
-        .to_str()
-        .and_then(|text| text.parse().ok())
-        .ok_or_else(|| {
-            format!(
-                "FOUNDRY_PORT is not a port number: {}",
-                value.to_string_lossy()
-            )
-        })
 }
 
 /// `foundryd run`.
@@ -910,7 +890,6 @@ fn loopback(port: u16) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use foundry_proto::hex::Hex;
-    use std::ffi::OsString;
     use std::net::SocketAddr;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -950,27 +929,6 @@ mod tests {
                 .unwrap()
                 .contains(&"given-value-89".to_owned())
         );
-    }
-
-    fn os(text: &str) -> Option<OsString> {
-        Some(text.into())
-    }
-
-    #[test]
-    fn the_port_defaults_to_7433() {
-        assert_eq!(port_from(None), Ok(7433));
-    }
-
-    #[test]
-    fn the_port_is_foundry_port_when_set() {
-        assert_eq!(port_from(os("7500")), Ok(7500));
-    }
-
-    #[test]
-    fn a_port_that_is_not_a_number_names_foundry_port() {
-        let error = port_from(os("not-a-port")).unwrap_err();
-        assert!(error.contains("FOUNDRY_PORT"), "{error}");
-        assert!(error.contains("not-a-port"), "{error}");
     }
 
     #[test]
