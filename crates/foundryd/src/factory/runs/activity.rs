@@ -149,7 +149,6 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingSaved { .. }
         | Step::RulingUnseen { .. }
         | Step::RulingStarted { .. }
-        | Step::RulingLogin { .. }
         | Step::RulingGateRequested { .. }
         | Step::Unknown(_) => None,
     }

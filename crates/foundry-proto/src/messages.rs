@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = RULING_RESEND_SINCE;
+pub const PROTOCOL: u16 = RULING_LOGIN_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -67,6 +67,8 @@ pub const RE_ADDS_SINCE: u16 = 26;
 pub const ISSUE_SEARCH_SINCE: u16 = 27;
 
 pub const RULING_RESEND_SINCE: u16 = 28;
+
+pub const RULING_LOGIN_SINCE: u16 = 29;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {

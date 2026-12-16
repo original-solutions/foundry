@@ -244,6 +244,7 @@ pub enum Step {
         head: String,
         machine: String,
         ids: Vec<String>,
+        login: Option<String>,
     },
     RulingSaved {
         k: u32,
@@ -255,10 +256,6 @@ pub enum Step {
     },
     RulingStarted {
         k: u32,
-    },
-    RulingLogin {
-        k: u32,
-        login: String,
     },
     RulingGateRequested {
         attempt: u32,
@@ -1011,8 +1008,12 @@ fn parse_gate(text: &str) -> Option<Step> {
         }),
         ("ruling-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
-            let [k, head, machine, ids] = part[..] else {
-                return None;
+            let (k, head, machine, ids, login) = match part[..] {
+                [k, head, machine, ids] => (k, head, machine, ids, None),
+                [k, head, machine, ids, login] if is_login(login) => {
+                    (k, head, machine, ids, Some(login.to_owned()))
+                }
+                _ => return None,
             };
             if !is_commit_id(head) || machine.is_empty() {
                 return None;
@@ -1022,6 +1023,7 @@ fn parse_gate(text: &str) -> Option<Step> {
                 head: head.to_owned(),
                 machine: machine.to_owned(),
                 ids: review_ids(ids)?,
+                login,
             })
         }
         ("ruling-saved", Some(rest)) => {
@@ -1044,16 +1046,6 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-started", Some(rest)) => Some(Step::RulingStarted {
             k: canonical(rest)?,
         }),
-        ("ruling-login", Some(rest)) => {
-            let (k, login) = rest.split_once(' ')?;
-            if !is_login(login) {
-                return None;
-            }
-            Some(Step::RulingLogin {
-                k: canonical(k)?,
-                login: login.to_owned(),
-            })
-        }
         ("ruling-gate-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [attempt, k, head, target, from] = part[..] else {
@@ -1371,7 +1363,14 @@ impl fmt::Display for Step {
                 head,
                 machine,
                 ids,
-            } => write!(f, "ruling-requested {k} {head} {machine} {}", ids.join(",")),
+                login,
+            } => {
+                write!(f, "ruling-requested {k} {head} {machine} {}", ids.join(","))?;
+                match login {
+                    Some(login) => write!(f, " {login}"),
+                    None => Ok(()),
+                }
+            }
             Step::RulingSaved {
                 k,
                 comment,
@@ -1383,7 +1382,6 @@ impl fmt::Display for Step {
             }
             Step::RulingUnseen { k } => write!(f, "ruling-unseen {k}"),
             Step::RulingStarted { k } => write!(f, "ruling-started {k}"),
-            Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
             Step::RulingGateRequested {
                 attempt,
                 k,
@@ -1672,7 +1670,6 @@ mod tests {
                 Step::RulingSaved { .. } => "RulingSaved",
                 Step::RulingUnseen { .. } => "RulingUnseen",
                 Step::RulingStarted { .. } => "RulingStarted",
-                Step::RulingLogin { .. } => "RulingLogin",
                 Step::RulingGateRequested { .. } => "RulingGateRequested",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",

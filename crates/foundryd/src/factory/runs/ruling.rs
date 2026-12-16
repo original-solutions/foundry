@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
-use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE};
+use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_LOGIN_SINCE, RULING_RESEND_SINCE};
 use foundry_proto::settings::SharedSettings;
 
 use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
@@ -144,13 +144,14 @@ impl Log {
                     head,
                     machine,
                     ids,
+                    login,
                 } => {
                     log.asks.push(Ask {
                         k,
                         head,
                         machine,
                         ids,
-                        login: None,
+                        login,
                         turn: asked_turn(event),
                     });
                     log.read_after_ask = false;
@@ -173,11 +174,6 @@ impl Log {
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
                     log.started.insert(k);
-                }
-                Step::RulingLogin { k, login } => {
-                    if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
-                        ask.login = Some(login);
-                    }
                 }
                 Step::TurnRead { .. } => {
                     log.read_after_ask = true;
@@ -503,6 +499,15 @@ impl Arbiter<'_, '_> {
         })
     }
 
+    fn fleet_reads_a_login(&self, shared: &SharedSettings) -> bool {
+        shared.machines.iter().all(|machine| {
+            self.ctx
+                .view
+                .protocol(Target::Machine(machine.id))
+                .is_some_and(|speaks| speaks >= RULING_LOGIN_SINCE)
+        })
+    }
+
     fn login(&self) -> String {
         self.ctx.settings.project.arbiter.clone()
     }
@@ -591,6 +596,8 @@ impl Arbiter<'_, '_> {
             Err(_) => return self.could_not_rule(&Failure::NoMachine, None),
         };
         slots.gates_free -= 1;
+        let login =
+            Some(self.login()).filter(|login| is_login(login) && self.fleet_reads_a_login(shared));
         self.ctx.write_step(
             self.run,
             &Step::RulingRequested {
@@ -598,15 +605,12 @@ impl Arbiter<'_, '_> {
                 head: pull.head_sha.clone(),
                 machine: target.to_string(),
                 ids: ids.to_vec(),
+                login,
             },
             &self
                 .cause("ruling-requested")
                 .label(&format!("turn {}", self.turn)),
         )?;
-        let login = self.login();
-        if is_login(&login) {
-            self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
-        }
         self.launch(seen, k, target, &pull.head_sha, findings)
     }
 
