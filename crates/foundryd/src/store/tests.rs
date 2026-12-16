@@ -82,10 +82,7 @@ fn sample(owner: MachineId, version: u64) -> AnyRecord {
             free_memory: Bytes(1 << 30),
             free_data_volume: Bytes(1 << 35),
             sessions: 2,
-            update_refused: None,
-            version: None,
-            update_ready: None,
-            archive_refused: Vec::new(),
+            ..MachineSample::fixture()
         },
     })
 }
@@ -1158,8 +1155,14 @@ fn store_opens_with_full_sync_and_temp_tables_in_memory() {
         .conn()
         .pragma_query_value(None, "temp_store", |row| row.get(0))
         .unwrap();
+    let fullfsync: i64 = store
+        .db
+        .conn()
+        .pragma_query_value(None, "fullfsync", |row| row.get(0))
+        .unwrap();
     assert_eq!(sync_mode, 2); // FULL
     assert_eq!(temp_store, 2); // MEMORY
+    assert_eq!(fullfsync, 1);
 }
 
 #[test]

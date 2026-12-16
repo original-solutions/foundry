@@ -11519,3 +11519,73 @@ mod review_session {
         assert!(!super::super::is_commit_id("HEAD"));
     }
 }
+
+mod review_exit {
+    use super::super::review_result::ReviewExit;
+
+    const NUMBERS: [(ReviewExit, u8); 15] = [
+        (ReviewExit::Done, 0),
+        (ReviewExit::NotStarted, 2),
+        (ReviewExit::DiffFailed, 3),
+        (ReviewExit::StateFailed, 4),
+        (ReviewExit::BranchFailed, 5),
+        (ReviewExit::ReviewFailed, 6),
+        (ReviewExit::PostFailed, 7),
+        (ReviewExit::TimedOut, 8),
+        (ReviewExit::WriteFailed, 9),
+        (ReviewExit::Open, 10),
+        (ReviewExit::Incomplete, 11),
+        (ReviewExit::HandedOff, 12),
+        (ReviewExit::FileChanged, 13),
+        (ReviewExit::NoChange, 14),
+        (ReviewExit::Stale, 15),
+    ];
+
+    #[test]
+    fn each_variant_is_its_number_and_its_number_is_the_variant() {
+        for (exit, number) in NUMBERS {
+            assert_eq!(u8::from(exit), number, "{exit:?}");
+            assert_eq!(ReviewExit::try_from(number), Ok(exit), "{number}");
+        }
+    }
+
+    #[test]
+    fn every_number_that_is_a_variant_is_in_the_table() {
+        let variants: Vec<u8> = (0..=u8::MAX)
+            .filter(|number| ReviewExit::try_from(*number).is_ok())
+            .collect();
+        assert_eq!(variants, NUMBERS.map(|(_, number)| number));
+    }
+
+    #[test]
+    fn a_number_no_variant_has_is_an_error() {
+        for number in [1, 16, 255] {
+            assert!(ReviewExit::try_from(number).is_err(), "{number}");
+        }
+    }
+}
+
+mod provision_of {
+    use super::*;
+
+    #[test]
+    fn the_provision_list_is_read_from_the_factory_block() {
+        let cases: [(&str, Option<Vec<&str>>); 5] = [
+            (
+                "factory:\n  provision:\n    - a\n    - b\n",
+                Some(vec!["a", "b"]),
+            ),
+            ("factory:\n  provision: []\n", Some(vec![])),
+            ("factory: {}\n", Some(vec![])),
+            ("other: 1\n", Some(vec![])),
+            ("factory: [", None),
+        ];
+        for (text, want) in cases {
+            let got = provision_of(text);
+            match want {
+                Some(want) => assert_eq!(got.unwrap(), want, "{text:?}"),
+                None => assert!(got.is_err(), "{text:?} gave {got:?}"),
+            }
+        }
+    }
+}

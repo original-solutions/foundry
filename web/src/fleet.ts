@@ -230,9 +230,6 @@ export function settledSessions(records: AnyRecord[], now: number): SettledRecor
 
 const settledView = ({ id, terminal, model, name, workspace, state, since }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, state, ...(since === undefined ? {} : { since }) });
 
-export const settledTerminal = (records: AnyRecord[], terminal: string, now: number): SettledSession | undefined =>
-  settledSessions(records, now).find((s) => s.terminal === terminal);
-
 export interface WorkspaceView {
   id: string;
   name: string;

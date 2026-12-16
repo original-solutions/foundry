@@ -1,8 +1,8 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { sessionBriefs, type AnyRecord, type Briefs } from "./api";
 import { addsSteps, sessionGlyph } from "./labels";
-import { pollEvery } from "./poll";
+import { pollEvery, useRereadOnChange } from "./poll";
 
 export const BRIEFS_EVERY = 2000;
 
@@ -13,7 +13,6 @@ export function useBriefs(records: AnyRecord[]): Briefs {
   const sessions = records.flatMap((r) => (r.kind === "session" && !r.deleted ? [r.body] : []));
   const states = sessions.map((s) => `${s.id}:${s.state}`).join(",");
   const working = sessions.some((s) => addsSteps.includes(sessionGlyph[s.state]));
-  const client = useQueryClient();
   const { data, isError } = useQuery({
     queryKey: key,
     queryFn: sessionBriefs,
@@ -21,12 +20,7 @@ export function useBriefs(records: AnyRecord[]): Briefs {
     refetchInterval: pollEvery(BRIEFS_EVERY, working),
     retry: false,
   });
-  const last = useRef(states);
-  useEffect(() => {
-    if (last.current === states) return;
-    last.current = states;
-    void client.invalidateQueries({ queryKey: key, exact: true });
-  }, [states, client]);
+  useRereadOnChange(key, states);
   return useMemo(() => {
     if (!data) return none;
     if (!isError) return data;

@@ -167,23 +167,22 @@ async fn ask_status(cli: &Path, within: Duration) -> Result<Vec<u8>, AskError> {
 /// [`AskError::Failed`]; one that runs past `within` is stopped and gives [`AskError::TimedOut`].
 async fn run_cli(cli: &Path, args: &[&str], within: Duration) -> Result<Vec<u8>, AskError> {
     let asked = format!("{} {}", cli.display(), args.join(" "));
-    let run = tokio::process::Command::new(cli)
+    let mut command = tokio::process::Command::new(cli);
+    command
         .args(args)
         // The CLI inside Tailscale.app answers only when `TERM` is set; without it, as under
         // launchd, it tries to start the app's GUI and fails.
         .env("TERM", "dumb")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = match tokio::time::timeout(within, run).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(error)) => {
+        .stdin(std::process::Stdio::null());
+    let out = match crate::process::output_within(&mut command, within).await {
+        Some(Ok(out)) => out,
+        Some(Err(error)) => {
             return Err(AskError::Failed(format!(
                 "{} could not be run: {error}",
                 cli.display()
             )));
         }
-        Err(_) => {
+        None => {
             return Err(AskError::TimedOut(format!(
                 "`{asked}` did not answer within {} s",
                 within.as_secs_f32()
@@ -487,5 +486,49 @@ mod tests {
 
         assert!(matches!(why, AskError::TimedOut(_)), "{why:?}");
         assert!(why.to_string().contains("did not answer"), "{why}");
+    }
+
+    fn pid_in(file: &Path) -> nix::unistd::Pid {
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < Duration::from_secs(10) {
+            if let Some(pid) = std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return nix::unistd::Pid::from_raw(pid);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no pid in {}", file.display());
+    }
+
+    fn goes_away(pid: nix::unistd::Pid) -> bool {
+        use nix::sys::signal::kill;
+        let begun = std::time::Instant::now();
+        while kill(pid, None).is_ok() && begun.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        kill(pid, None).is_err()
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_hangs_is_stopped_with_every_process_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let gpid = dir.path().join("gpid");
+        let cli = fake_cli(
+            dir.path(),
+            &format!(
+                "sleep 7.318 & echo $! > \"{}\"; exec sleep 7.317",
+                gpid.display()
+            ),
+        );
+
+        let why = ask_cli(&cli, Duration::from_millis(200)).await.unwrap_err();
+
+        let grandchild = pid_in(&gpid);
+        let gone = goes_away(grandchild);
+        let _ = nix::sys::signal::kill(grandchild, nix::sys::signal::Signal::SIGKILL);
+        assert!(matches!(why, AskError::TimedOut(_)), "{why:?}");
+        assert!(gone, "the process the CLI started outlived the limit");
     }
 }

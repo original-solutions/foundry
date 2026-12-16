@@ -571,7 +571,8 @@ mod tests {
     use crate::clock::{Clock, FakeClock};
     use crate::coordinator::Coordinator;
     use crate::factory::status::{self, Freshness, PassResults};
-    use crate::sync::{Conn, Dialer, Peers, lock};
+    use crate::lock::lock;
+    use crate::sync::{Conn, Dialer, Peers};
 
     struct NoDial;
 

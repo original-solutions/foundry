@@ -1426,10 +1426,7 @@ async fn the_daemons_peer_route_takes_a_keyed_peer_and_syncs_its_records() {
             free_memory: Bytes(1 << 30),
             free_data_volume: Bytes(1 << 35),
             sessions: 3,
-            update_refused: None,
-            version: None,
-            update_ready: None,
-            archive_refused: Vec::new(),
+            ..MachineSample::fixture()
         },
     });
     let records = PeerMessage::Records {

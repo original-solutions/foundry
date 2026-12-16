@@ -1402,7 +1402,7 @@ describe("an ended shell's footer", () => {
     const machines = fleet(records, settings(), {}, [ME]);
     await renderApp(
       withFleet(
-        <TerminalActions machines={machines} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
           <TerminalPane id="t1" running={false} name="shell" here />
         </TerminalActions>,
         { state, sent: state, machines },
@@ -1432,7 +1432,7 @@ describe("Resume beside Clear", () => {
     const state = { ...emptyState, synced: true, records };
     const view = await renderApp(
       withFleet(
-        <TerminalActions machines={fleet(records, settings(), {}, [ME])} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
           <TerminalPane id="t1" running={false} name="opus" here />
         </TerminalActions>,
         { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },

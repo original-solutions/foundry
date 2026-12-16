@@ -114,3 +114,15 @@ describe("useBriefs", () => {
     expect(result.current.s1.title).toBe("fix the login bug");
   });
 });
+
+describe("useBriefs after a briefs read is gone", () => {
+  it("does not read again on a session state change once a read answered 404", async () => {
+    answer = () => json(404, { error: "not found" });
+    const { rerender } = await watch("waiting_for_you");
+    rerender({ records: fleetIn("idle") });
+    await wait(1000);
+    rerender({ records: fleetIn("finished") });
+    await wait(1000);
+    expect(reads).toBe(1);
+  });
+});

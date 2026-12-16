@@ -3165,7 +3165,7 @@ mod stuck_paths_that_find_the_run_finished {
 
     fn decided(rig: &Rig, run: &RunId) {
         let decision = StuckStop {
-            code: "head-kept-moving".into(),
+            code: StuckCode::HeadKeptMoving,
             stop: Stop::new(HEAD_KEPT_MOVING),
         };
         rig.step(
@@ -5491,7 +5491,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         place(&mut rig, &run, 1, 1);
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 101)]);
         rig.worker.on_tail(Ok(FAIL_TAIL.into()));
-        rig.worker.on_archive(Err(WorkerError::Failed(format!(
+        rig.worker.on_archive(Err(WorkerError::Gone(format!(
             "workspace {} is not a live workspace of this machine",
             gate_ws(1).0
         ))));
@@ -5951,7 +5951,7 @@ mod review4_an_archive_is_only_what_a_call_answered {
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
         rig.worker.on_tail(Ok(PASS_TAIL.into()));
         rig.worker.on_archive(Ok(()));
-        rig.worker.on_archive(Err(WorkerError::Failed(format!(
+        rig.worker.on_archive(Err(WorkerError::Gone(format!(
             "workspace {} is not a live workspace of this machine",
             workspace().0
         ))));
@@ -6543,6 +6543,86 @@ mod leftovers_of_cycle_7 {
             1
         );
     }
+
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn a_build_archive_answered_not_routed_waits_15_minutes_on_the_clock_then_is_left() {
+            let (rig, run, hub) = at_pr_open();
+            for _ in 0..4 {
+                rig.worker.on_archive(Err(WorkerError::NotRouted(
+                    "its owner has not reached this machine yet".into(),
+                )));
+            }
+            for _ in 0..3 {
+                assert_eq!(try_go(&rig, &run).unwrap(), GateStep::NotReady);
+                rig.clock.advance(Duration::from_secs(4 * 60));
+            }
+            assert_eq!(step_count(&rig, &run, "build-archive-waiting "), 1);
+            assert_eq!(
+                step_reasons(&rig, &run, "build-archive-waiting "),
+                ["build-archive-waiting"]
+            );
+            assert!(!has_step(&rig, &run, "build-left "));
+            rig.clock.advance(Duration::from_secs(3 * 60));
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(
+                step_count(&rig, &run, &format!("build-left {LEFT_UNREACHABLE}")),
+                1
+            );
+            assert!(!has_step(&rig, &run, "build-archived"));
+            assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+            assert!(!hub.lock().pulls[&12].draft);
+        }
+
+        #[test]
+        fn a_could_not_run_gate_answered_not_routed_backs_off_then_is_left_after_5_minutes() {
+            let (mut rig, run, _hub) = built();
+            place(&mut rig, &run, 1, 1);
+            show(
+                &mut rig,
+                &run,
+                SessionState::Idle,
+                1,
+                &[G {
+                    k: 1,
+                    state: TerminalState::Exited,
+                    code: None,
+                }],
+            );
+            for _ in 0..20 {
+                rig.worker.on_archive(Err(WorkerError::NotRouted(
+                    "its owner has not reached this machine yet".into(),
+                )));
+            }
+            assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
+            for _ in 0..4 {
+                let step = try_go(&rig, &run).unwrap();
+                assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+                assert_eq!(creates(&rig), 1, "nothing is placed while g1 may be live");
+            }
+            assert_eq!(step_count(&rig, &run, "gate-archive-waiting 1 "), 1);
+            rig.clock.advance(gate::MACHINE_GONE_AFTER);
+            rig.worker.on_create(Ok(gate_ws(2)));
+            let mut placed = false;
+            for _ in 0..10 {
+                if go(&rig, &run) == GateStep::Running {
+                    placed = true;
+                    break;
+                }
+            }
+            assert!(placed, "the second gate is placed");
+            assert_eq!(
+                step_count(
+                    &rig,
+                    &run,
+                    &format!("gate-left 1 {} {LEFT_UNREACHABLE}", gate_ws(1).0)
+                ),
+                1
+            );
+        }
+    }
 }
 
 mod round1_of_the_hand_finish {
@@ -6761,6 +6841,46 @@ mod round1_of_the_hand_finish {
         );
         assert!(!has_step(&rig, &run, "build-session-ended"));
         assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+    }
+
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn an_end_of_sessions_answered_not_routed_waits_15_minutes_on_the_clock_then_is_left() {
+            let (mut rig, run, hub) = built();
+            place(&mut rig, &run, 1, 1);
+            show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            for _ in 0..4 {
+                rig.worker.on_end_sessions(Err(WorkerError::NotRouted(
+                    "its owner has not reached this machine yet".into(),
+                )));
+            }
+            for _ in 0..3 {
+                assert_eq!(try_go(&rig, &run).unwrap(), GateStep::NotReady);
+                rig.clock.advance(Duration::from_secs(4 * 60));
+            }
+            assert!(!hub.lock().pulls[&12].draft);
+            assert_eq!(rig.sim.labels(), ["factory:building"]);
+            assert_eq!(step_count(&rig, &run, "build-session-waiting "), 1);
+            assert_eq!(
+                step_reasons(&rig, &run, "build-session-waiting "),
+                ["build-session-waiting"]
+            );
+            rig.clock.advance(Duration::from_secs(3 * 60));
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(
+                step_count(
+                    &rig,
+                    &run,
+                    &format!("build-session-left {LEFT_UNREACHABLE}")
+                ),
+                1
+            );
+            assert!(!has_step(&rig, &run, "build-session-ended"));
+            assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+        }
     }
 
     #[test]
@@ -11855,6 +11975,25 @@ mod gate_session_retries_writes_and_waits {
         assert!(rig.finished(&run));
     }
 
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn a_waited_session_whose_end_is_not_routed_still_sticks_gate_session_waited() {
+            let (mut rig, run, _hub) = on();
+            waiting_for_you(&mut rig, &run);
+            for _ in 0..10 {
+                rig.worker.on_end_sessions(Err(WorkerError::NotRouted(
+                    "its owner has not reached this machine yet".into(),
+                )));
+            }
+            assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+            assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
+            assert!(ended(&rig, 1));
+            assert!(rig.finished(&run));
+        }
+    }
+
     #[test]
     fn a_waited_session_whose_end_is_refused_is_ended_next_pass_before_the_run_sticks() {
         let (mut rig, run, _hub) = on();
@@ -14491,7 +14630,7 @@ mod review_session {
             back(&mut flow);
             flow.rig
                 .worker
-                .on_end_sessions(Err(WorkerError::Failed(format!(
+                .on_end_sessions(Err(WorkerError::Gone(format!(
                     "workspace {} is not a live workspace of this machine",
                     gate_ws(1).0
                 ))));
@@ -14598,6 +14737,41 @@ mod review_session {
                 calls(&flow.rig)
             );
             assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        mod gone_and_not_routed {
+            use super::*;
+
+            #[test]
+            fn a_round_left_on_a_gone_gate_machine_waits_while_its_end_is_not_routed_yet() {
+                let mut flow = Flow::ci();
+                left_gone(&mut flow);
+                let before = ends(&flow.rig, 1);
+                for _ in 0..ARCHIVE_TRIES {
+                    back(&mut flow);
+                    flow.rig.worker.on_end_sessions(Err(WorkerError::NotRouted(
+                        "its owner has not reached this machine yet".into(),
+                    )));
+                    assert_eq!(flow.go(), GateStep::Running);
+                }
+                let tries = ARCHIVE_TRIES as usize;
+                let events = flow.rig.events(&flow.run);
+                assert_eq!(ends(&flow.rig, 1), before + tries, "{:?}", calls(&flow.rig));
+                assert!(!has_step(&flow.rig, &flow.run, "gate-archived 2"));
+                assert!(
+                    !has_step(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                    "{events:?}"
+                );
+                back(&mut flow);
+                flow.go();
+                assert_eq!(
+                    ends(&flow.rig, 1),
+                    before + tries + 1,
+                    "{:?}",
+                    calls(&flow.rig)
+                );
+                assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+            }
         }
 
         #[test]
@@ -16435,6 +16609,196 @@ mod review_session {
                     }
                 }
 
+                mod the_recorded_login {
+                    use super::*;
+
+                    const ASKED: &str = "foundry-arbiter";
+                    const NEW: &str = "new-arbiter";
+
+                    fn asked_under_then(after: &str) -> Flow {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.arbiter = ASKED.into();
+                        placed(&mut flow);
+                        let requested = flow
+                            .rig
+                            .steps(&flow.run)
+                            .into_iter()
+                            .find(|step| step.starts_with("ruling-requested "))
+                            .expect("a ruling-requested step");
+                        assert_eq!(requested.split(' ').count(), 5, "{requested}");
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-login 1 {ASKED}")
+                        ));
+                        flow.rig.settings.project.arbiter = after.into();
+                        flow
+                    }
+
+                    fn commented_as(flow: &Flow, author: &str) -> u64 {
+                        let rulings = [crate::factory::arbiter::Ruling {
+                            id: "F1".into(),
+                            verdict: crate::factory::arbiter::Verdict::Stands,
+                            reason: "the case is not covered".into(),
+                        }];
+                        let body = crate::factory::arbiter::comment(&flow.run, 1, HEAD, &rulings);
+                        flow.rig.sim.comment_as(author, &body)
+                    }
+
+                    fn lost(flow: &Flow) -> GateStep {
+                        flow.arbiter
+                            .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                        pass(flow)
+                    }
+
+                    fn saved_after_the_login_became(after: &str) {
+                        let flow = asked_under_then(after);
+                        let id = commented_as(&flow, ASKED);
+                        assert_eq!(lost(&flow), sent_back_at(1));
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                        ));
+                    }
+
+                    #[test]
+                    fn a_lost_answer_is_found_under_the_login_the_ruling_was_asked_under() {
+                        saved_after_the_login_became(NEW);
+                    }
+
+                    #[test]
+                    fn a_lost_answer_is_found_under_that_login_after_the_login_is_cleared() {
+                        saved_after_the_login_became("");
+                    }
+
+                    #[test]
+                    fn a_lost_answer_with_no_comment_could_not_rule_naming_every_login_it_searched()
+                    {
+                        let flow = asked_under_then(NEW);
+                        let step = lost(&flow);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(comment.contains(&format!("`{ASKED}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{NEW}`")), "{comment}");
+                        assert!(comment.contains(URL12), "{comment}");
+                    }
+
+                    #[test]
+                    fn a_lost_answer_posted_under_the_login_set_now_is_found_too() {
+                        let flow = asked_under_then(NEW);
+                        let id = commented_as(&flow, NEW);
+                        assert_eq!(lost(&flow), sent_back_at(1));
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                        ));
+                    }
+
+                    #[test]
+                    fn a_recorded_login_that_is_now_a_factory_login_is_not_read() {
+                        let mut flow = asked_under_then(NEW);
+                        flow.rig.project.logins.push(ASKED.to_uppercase());
+                        commented_as(&flow, ASKED);
+                        let step = lost(&flow);
+                        let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                        assert!(!comment.contains(&format!("`{ASKED}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{NEW}`")), "{comment}");
+                    }
+
+                    #[test]
+                    fn a_ruling_asked_while_the_login_is_no_login_records_none() {
+                        for login in ["", "a_b"] {
+                            let mut flow = arbitrated();
+                            sent_back(&mut flow);
+                            let step = stops(&mut flow, STOP);
+                            let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                                panic!("the stop did not ask for a ruling: {step:?}");
+                            };
+                            flow.rig.settings.project.arbiter = login.into();
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            rule(&flow, &asked);
+                            let requested = flow
+                                .rig
+                                .steps(&flow.run)
+                                .into_iter()
+                                .find(|step| step.starts_with("ruling-requested "))
+                                .expect("a ruling-requested step");
+                            assert!(
+                                matches!(Step::parse(&requested), Step::RulingRequested { .. }),
+                                "{requested:?}"
+                            );
+                            assert!(
+                                !has_step(&flow.rig, &flow.run, "ruling-login "),
+                                "{login:?}"
+                            );
+                        }
+                    }
+
+                    fn asked_with_no_login_then_new() -> Flow {
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        flow.rig.settings.project.arbiter = String::new();
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        assert_eq!(rule(&flow, &asked), GateStep::Running);
+                        assert!(has_step(&flow.rig, &flow.run, "ruling-requested 1 "));
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-login "));
+                        fleet(&mut flow, 2, &[1], None);
+                        flow.rig.settings.project.arbiter = NEW.into();
+                        flow
+                    }
+
+                    fn could_not_rule_under_new_alone(flow: &Flow) {
+                        let step = lost(flow);
+                        let comment = stuck_as(flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                        assert!(!comment.contains(&format!("`{ASKED}`")), "{comment}");
+                        assert!(comment.contains(&format!("`{NEW}`")), "{comment}");
+                    }
+
+                    #[test]
+                    fn an_ask_with_no_ruling_login_finds_a_comment_under_the_projects_login() {
+                        let flow = asked_with_no_login_then_new();
+                        let id = commented_as(&flow, NEW);
+                        assert_eq!(lost(&flow), sent_back_at(1));
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                        ));
+                    }
+
+                    #[test]
+                    fn an_ask_with_no_ruling_login_searches_under_the_projects_login_alone() {
+                        let flow = asked_with_no_login_then_new();
+                        commented_as(&flow, ASKED);
+                        could_not_rule_under_new_alone(&flow);
+                    }
+
+                    #[test]
+                    fn a_ruling_login_that_matches_no_ask_changes_nothing() {
+                        let flow = asked_with_no_login_then_new();
+                        flow.rig
+                            .ctx()
+                            .write_step(
+                                &flow.run,
+                                &Step::RulingLogin {
+                                    k: 2,
+                                    login: ASKED.into(),
+                                },
+                                &Cause::new(CauseStep::Gate, "ruling-login"),
+                            )
+                            .unwrap();
+                        commented_as(&flow, ASKED);
+                        could_not_rule_under_new_alone(&flow);
+                    }
+                }
+
                 #[test]
                 fn a_stop_that_names_no_open_finding_sticks_as_today() {
                     let mut flow = arbitrated();
@@ -17522,7 +17886,7 @@ mod review_session {
                             .rfind(|step| step.starts_with("ruling-requested "))
                             .unwrap();
                         assert!(requested.starts_with("ruling-requested 2 "), "{requested}");
-                        assert!(requested.ends_with("F2"), "{requested}");
+                        assert_eq!(requested.split(' ').nth(4), Some("F2"), "{requested}");
                         assert_eq!(arbiter_calls(&flow), 2);
                         assert!(
                             creates_of(&flow.rig)
@@ -20157,9 +20521,20 @@ mod gating_recovery_gaps {
         a_review_lane_end_answered_every_pass(WorkerError::Unreachable("asleep".into()));
     }
 
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn a_review_lane_end_answered_not_routed_every_pass_waits_and_counts_no_refusal() {
+            a_review_lane_end_answered_every_pass(WorkerError::NotRouted(
+                "its owner has not reached this machine yet".into(),
+            ));
+        }
+    }
+
     #[test]
     fn a_review_lane_end_answered_not_live_every_pass_waits_and_counts_no_refusal() {
-        a_review_lane_end_answered_every_pass(WorkerError::Failed(
+        a_review_lane_end_answered_every_pass(WorkerError::Gone(
             "workspace 00000000-0000-0000-0000-000000000b01 is not a live workspace of this machine"
                 .into(),
         ));

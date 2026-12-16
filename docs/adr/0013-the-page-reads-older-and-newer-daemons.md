@@ -8,11 +8,10 @@ A fleet updates one machine at a time, so the page meets daemons that omit field
 
 ## Decision
 
-`apply` ignores a message type it does not know. `OpenPr.pr` is absent when an older daemon's status does not name the pull request. `AttentionKind` accepts a kind this build has no label for, and the item shows the raw kind. `saveProjectFactory` sends an empty logins list as no `logins` field, since a coordinator on the previous release refuses a field it does not know.
+`apply` ignores a message type it does not know. `AttentionKind` accepts a kind this build does not know, and the Need you column shows its item in the error tone. `saveProjectFactory` sends an empty logins list as no `logins` field, since a coordinator on the previous release refuses a field it does not know.
 
 ## Code
 
 - `web/src/fleet.ts`: `apply`
-- `web/src/lanes.ts`: `OpenPr`
 - `web/src/attention/attention.ts`: `AttentionKind`
 - `web/src/projectApi.ts`: `saveProjectFactory`

@@ -11,6 +11,7 @@ import { nextSteps } from "./next";
 import { liveRun, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { AttentionItem } from "./attention/attention";
 import type { FactoryOverview, MachineList, Placement, PlacementPreview } from "./generated/rest";
+import { Backoff } from "./socket";
 import { fakeDaemon, FakeSocket, json, mockFetch, type Call, type FakeDaemon, type Routes } from "./test-utils";
 
 const xtermScreen = vi.hoisted(() => ({ text: "cargo test: 1 error", links: null as ILinkProvider | null }));
@@ -123,11 +124,16 @@ describe("App", () => {
     act(() => events.open());
     act(() => events.deliver(JSON.stringify(state)));
     const pane = sockets("/api/terminals/t1")[0];
-    act(() => pane.end(1006));
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      act(() => pane.end(1006));
+      await act(() => vi.advanceTimersByTimeAsync(new Backoff().next() + 1));
 
-    expect(sockets("/api/terminals/t1")).toHaveLength(1);
-    expect(screen.getByText(/no longer running/i)).toBeDefined();
+      expect(sockets("/api/terminals/t1")).toHaveLength(1);
+      expect(screen.getByText(/no longer running/i)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   async function open(path: string, records: UiMessage & { type: "state" }, me: string | null = ME) {
@@ -162,6 +168,7 @@ describe("App", () => {
   const diskLow = {
     id: "disk_low:" + ME,
     kind: "disk_low",
+    project: null,
     machine: ME,
     machine_name: "this-mac",
     what: "this-mac has 2 GB of disk free",
@@ -169,6 +176,7 @@ describe("App", () => {
     terminal: null,
     issue_url: null,
     pr_url: null,
+    retryable: false,
   };
   const held = {
     id: "r1",
@@ -228,19 +236,24 @@ describe("App", () => {
     await open("/", live);
     expect(screen.queryByRole("status")).toBeNull();
 
-    act(() => sockets("/api/events").at(-1)!.end(1006));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      act(() => sockets("/api/events").at(-1)!.end(1006));
 
-    expect(screen.getByRole("status").textContent).toContain("Lost the daemon");
-    expect(screen.getAllByText("fix login").length).toBeGreaterThan(0);
-    expect(document.querySelector("[data-stale]")).not.toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("Lost the daemon");
+      expect(screen.getAllByText("fix login").length).toBeGreaterThan(0);
+      expect(document.querySelector("[data-stale]")).not.toBeNull();
 
-    await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
-    const again = sockets("/api/events").at(-1)!;
-    act(() => again.open());
-    act(() => again.deliver(JSON.stringify(live)));
+      await act(() => vi.advanceTimersByTimeAsync(new Backoff().next()));
+      const again = sockets("/api/events").at(-1)!;
+      act(() => again.open());
+      act(() => again.deliver(JSON.stringify(live)));
 
-    expect(document.querySelector("[data-stale]")).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("Back after");
+      expect(document.querySelector("[data-stale]")).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("Back after");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("gives a terminal with no session the command box, numbered gates included, and a session's terminal the message box", async () => {
@@ -278,19 +291,24 @@ describe("App", () => {
     const steady = layout();
     const unmoved = () => layout().every((level, i) => level.length === steady[i].length && level.every((element, j) => element === steady[i][j]));
 
-    act(() => sockets("/api/events").at(-1)!.end(1006));
-    expect(screen.getByRole("status").textContent).toContain("Lost the daemon");
-    expect(unmoved()).toBe(true);
-    expect(screen.getByRole("button", { name: "New task" }).closest("[data-stale]")).not.toBeNull();
-    expect(screen.getByLabelText("Open terminal").closest("[data-stale]")).not.toBeNull();
-    expect(pane.closest("[data-stale]")).toBeNull();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      act(() => sockets("/api/events").at(-1)!.end(1006));
+      expect(screen.getByRole("status").textContent).toContain("Lost the daemon");
+      expect(unmoved()).toBe(true);
+      expect(screen.getByRole("button", { name: "New task" }).closest("[data-stale]")).not.toBeNull();
+      expect(screen.getByLabelText("Open terminal").closest("[data-stale]")).not.toBeNull();
+      expect(pane.closest("[data-stale]")).toBeNull();
 
-    await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
-    const again = sockets("/api/events").at(-1)!;
-    act(() => again.open());
-    act(() => again.deliver(JSON.stringify(live)));
-    expect(screen.getByRole("status").textContent).toContain("Back after");
-    expect(unmoved()).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(new Backoff().next()));
+      const again = sockets("/api/events").at(-1)!;
+      act(() => again.open());
+      act(() => again.deliver(JSON.stringify(live)));
+      expect(screen.getByRole("status").textContent).toContain("Back after");
+      expect(unmoved()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   async function before(path: string) {

@@ -1198,7 +1198,7 @@ impl Looked {
 
 fn refusal_in(operation: &Operation) -> Option<Refusal> {
     match &operation.state {
-        OpState::Other(state) if state == "refused" || state == "rejected" => Some(Refusal::new(
+        OpState::Refused => Some(Refusal::new(
             operation.error.clone().unwrap_or_default(),
             operation.error_message.clone().unwrap_or_default(),
         )),
@@ -2753,7 +2753,7 @@ impl<'a> VimsWorker<'a> {
     ) {
         match &operation.state {
             OpState::Finished => self.state.mark_done(workspace, key),
-            OpState::Running | OpState::Other(_) => {}
+            OpState::Running | OpState::Refused | OpState::Other(_) => {}
             OpState::Failed | OpState::Cancelled => self.cannot(
                 workspace,
                 role,
@@ -3169,7 +3169,7 @@ impl<'a> VimsWorker<'a> {
             Ok(())
         };
         match shown.state {
-            OpState::Running => Ok(()),
+            OpState::Running | OpState::Refused => Ok(()),
             OpState::Other(state) => {
                 tracing::warn!(
                     "factory: the {step} step of {run} is in a state this build does not know, so it is waited on: {}",

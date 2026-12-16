@@ -13,7 +13,7 @@ import type { ManualWorkspace, MachineHeld, PoolMode } from "../generated/wire";
 import type { AttentionItem } from "../attention/attention";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "../test-fixtures";
-import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
+import { fakeDaemon, FakeSocket, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { useFlowBoard } from "./useFlowBoard";
@@ -165,9 +165,11 @@ async function showFlow(over: Partial<FleetViewValue>, answer: () => Response = 
   const daemon = fakeDaemon({ "GET /api/factory": answer, ...routes });
   const shown = await renderApp(
     withFleet(
-      <Shell.Provider value={{ ...noShell, ...shell }}>
-        <FlowRoute />
-      </Shell.Provider>,
+      withBoard(
+        <Shell.Provider value={{ ...noShell, ...shell }}>
+          <FlowRoute />
+        </Shell.Provider>,
+      ),
       over,
     ),
     "/",
@@ -450,9 +452,11 @@ describe("flow launchpad", () => {
           Workspace arrives
         </button>
         {withFleet(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-          </Shell.Provider>,
+          withBoard(
+            <Shell.Provider value={noShell}>
+              <FlowRoute />
+            </Shell.Provider>,
+          ),
           arrived ? after : before,
         )}
       </>
@@ -748,15 +752,9 @@ describe("flow cards", () => {
 });
 
 describe("flow PR reads", () => {
-  function Probe() {
-    useFlowBoard();
-    return null;
-  }
-
   function Harness() {
     const [version, setVersion] = useState(1);
     const [, setTick] = useState(0);
-    const [late, setLate] = useState(false);
     const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w2", "fac", "working", { factory: { run: "o__r__1__1" } })] })];
     const records = [
       workspace(ME, "w1", "first"),
@@ -774,15 +772,12 @@ describe("flow PR reads", () => {
         <button type="button" onClick={() => setTick((t) => t + 1)}>
           Rerender
         </button>
-        <button type="button" onClick={() => setLate(true)}>
-          Mount
-        </button>
         {withFleet(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-            <Probe />
-            {late && <Probe />}
-          </Shell.Provider>,
+          withBoard(
+            <Shell.Provider value={noShell}>
+              <FlowRoute />
+            </Shell.Provider>,
+          ),
           fleet({ factory: busy, records }, { machines }),
         )}
       </>
@@ -795,13 +790,12 @@ describe("flow PR reads", () => {
     onlineManager.setOnline(true);
   });
 
-  it("reads a manual workspace's PR once for every caller, and again only when its records' version changes", async () => {
+  it("reads a manual workspace's PR once, and again only when its records' version changes", async () => {
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(<Harness />, "/");
     await waitFor(() => expect(reads("w1")).toBe(1));
     fireEvent.click(screen.getByRole("button", { name: "Rerender" }));
-    fireEvent.click(screen.getByRole("button", { name: "Mount" }));
     act(() => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
@@ -825,9 +819,11 @@ describe("flow PR reads", () => {
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: busy }, { machines }),
       ),
       "/",
@@ -848,9 +844,11 @@ describe("flow PR reads", () => {
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: undefined, settings: on }, { machines }),
       ),
       "/",
@@ -873,9 +871,11 @@ describe("flow PR reads", () => {
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: {}, settings: on }, { machines }),
       ),
       "/",
@@ -891,9 +891,11 @@ describe("flow PR reads", () => {
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: busy, settings: on }, { machines }),
       ),
       "/",
@@ -1040,9 +1042,11 @@ describe("flow PR reads", () => {
     const state = fleet({ factory: busy, hostSessions: [relay("v1", "h1"), relay("v2", "h2"), relay("v3", "h3")], hostWorkspaces: [made("h1"), made("h2", { removed: true }), made("h3", { removal_asked: true })] });
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         state,
       ),
       "/",
@@ -1060,7 +1064,7 @@ describe("selecting a card and the peek", () => {
   const factory = { p1: status("p1", { runs: [holding(1, ME, { title: "one" }), holding(2, ME, { title: "two" }), holding(3, ME, { title: "three", gating: true, holds_gate: true })], ready: [ready(10)] }) };
   const articles = () => screen.getAllByRole("article");
   const card = (name: string) => screen.getByRole("article", { name });
-  const selected = () => articles().filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+  const selected = () => articles().filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.getAttribute("aria-label"));
   const peeked = () => screen.queryByRole("complementary", { name: "Peek" })?.querySelector("span")?.textContent ?? null;
   const press = (key: string, target: Element = document.body, extra: Record<string, boolean> = {}) => fireEvent.keyDown(target, { key, ...extra });
 
@@ -1075,6 +1079,17 @@ describe("selecting a card and the peek", () => {
     expect(card("one").className).toContain("outline-[1.5px]");
     expect(card("two").className).not.toContain("outline-(--flow-accent)");
     expect(peeked()).toBe("o__r__1__1");
+  });
+
+  it("marks the selected card, and only it, with aria-current", async () => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    expect(card("one").getAttribute("aria-current")).toBe("true");
+    for (const other of articles().filter((a) => a !== card("one"))) expect(other.hasAttribute("aria-current")).toBe(false);
+    press("j");
+    expect(card("two").getAttribute("aria-current")).toBe("true");
+    expect(card("one").hasAttribute("aria-current")).toBe(false);
+    expect(articles().filter((a) => a.hasAttribute("aria-current"))).toEqual([card("two")]);
   });
 
   it("selects a manual workspace card on click and opens its peek", async () => {
@@ -1102,7 +1117,7 @@ describe("selecting a card and the peek", () => {
   });
 
   it("does an alert card's primary action on click and opens no peek", async () => {
-    const offline: AttentionItem = { id: "i1", kind: "machine_offline", machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null };
+    const offline: AttentionItem = { id: "i1", kind: "machine_offline", project: null, machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false };
     const { router } = await showBoard({ "/api/attention": () => json(200, { items: [offline] }) });
     const need = screen.getByRole("region", { name: "Need you" });
     const alert = await within(need).findByRole("article");
@@ -1112,7 +1127,7 @@ describe("selecting a card and the peek", () => {
   });
 
   it("runs an alert card's primary button on click, as its Retry does", async () => {
-    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
+    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", project: null, machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
     const { daemon } = await showBoard({ "/api/attention": () => json(200, { items: [stuck] }), "POST /api/attention/:id/retry": () => json(200, {}) });
     const need = screen.getByRole("region", { name: "Need you" });
     fireEvent.click(await within(need).findByRole("article"));
@@ -1121,7 +1136,7 @@ describe("selecting a card and the peek", () => {
   });
 
   it("opens an alert card's terminal on click when Open is its primary", async () => {
-    const waiting: AttentionItem = { id: "i2", kind: "session_waiting", machine: "m1", machine_name: "studio", what: "Waiting: t7", todo: "answer it", terminal: "t7", issue_url: null, pr_url: null };
+    const waiting: AttentionItem = { id: "i2", kind: "session_waiting", project: null, machine: "m1", machine_name: "studio", what: "Waiting: t7", todo: "answer it", terminal: "t7", issue_url: null, pr_url: null, retryable: false };
     const { router } = await showBoard({ "/api/attention": () => json(200, { items: [waiting] }) });
     const need = screen.getByRole("region", { name: "Need you" });
     fireEvent.click(await within(need).findByRole("article"));
@@ -1172,6 +1187,22 @@ describe("selecting a card and the peek", () => {
     }
     press("k");
     expect(selected()).toEqual([order[0]]);
+  });
+
+  it("moves keyboard focus to the card J or K selects", async () => {
+    await showBoard();
+    await screen.findByRole("article", { name: "first" });
+    const order = articles().map((a) => a.getAttribute("aria-label") ?? "");
+    document.body.focus();
+    expect(document.activeElement).toBe(document.body);
+    press("j");
+    expect(document.activeElement).toBe(card(order[0]));
+    press("j", document.activeElement ?? document.body);
+    expect(selected()).toEqual([order[1]]);
+    expect(document.activeElement).toBe(card(order[1]));
+    press("k", document.activeElement ?? document.body);
+    expect(selected()).toEqual([order[0]]);
+    expect(document.activeElement).toBe(card(order[0]));
   });
 
   it("moves the peek with the selection", async () => {
@@ -1247,7 +1278,7 @@ describe("selecting a card and the peek", () => {
   });
 
   it("leaves Space and Enter to a link or button on the board", async () => {
-    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
+    const stuck: AttentionItem = { id: "r1", kind: "run_stuck", project: null, machine: "m1", machine_name: "studio", what: "Run stuck: o/r#42", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
     const { router } = await showBoard({ "/api/attention": () => json(200, { items: [stuck] }) });
     const retry = await within(screen.getByRole("region", { name: "Need you" })).findByRole("button", { name: "Retry" });
     fireEvent.click(card("one"));
@@ -1298,9 +1329,11 @@ describe("selecting a card and the peek", () => {
             Run ends
           </button>
           {withFleet(
-            <Shell.Provider value={noShell}>
-              <FlowRoute />
-            </Shell.Provider>,
+            withBoard(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+            ),
             gone ? after : before,
           )}
         </>
@@ -1322,16 +1355,18 @@ describe("opening a card from the jump palette", () => {
   const studio = () => machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] });
   const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")];
   const factory = { p1: status("p1", { runs: [holding(1, ME, { title: "one" }), holding(2, ME, { title: "two" })] }) };
-  const selected = () => screen.getAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+  const selected = () => screen.getAllByRole("article").filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.getAttribute("aria-label"));
   const peeked = () => screen.queryByRole("complementary", { name: "Peek" })?.querySelector("span")?.textContent ?? null;
 
   async function showAt(path: string, routes: Parameters<typeof fakeDaemon>[0] = {}, statuses = factory) {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()), ...routes });
     return renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: statuses, records }, { machines: [studio()] }),
       ),
       path,
@@ -1354,7 +1389,7 @@ describe("opening a card from the jump palette", () => {
   });
 
   it("selects an alert card without a peek and without running its action", async () => {
-    const offline: AttentionItem = { id: "i1", kind: "machine_offline", machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null };
+    const offline: AttentionItem = { id: "i1", kind: "machine_offline", project: null, machine: "m2", machine_name: "trilogy-mac", what: "Machine offline: trilogy-mac", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false };
     const { router } = await showAt("/", { "/api/attention": () => json(200, { items: [offline] }) });
     await within(screen.getByRole("region", { name: "Need you" })).findByRole("article");
     await act(() => router.navigate({ to: "/", search: { card: "i1" } }));
@@ -1371,6 +1406,17 @@ describe("opening a card from the jump palette", () => {
     expect(within(building).getByRole("article", { name: "run 8" })).toBeDefined();
     expect(selected()).toEqual(["run 8"]);
     expect(peeked()).toBe("o__r__8__1");
+  });
+
+  it("selects the card named by card= without moving keyboard focus", async () => {
+    const { router } = await showAt("/");
+    const held = within(screen.getByRole("article", { name: "one" })).getAllByRole("button")[0];
+    held.focus();
+    expect(document.activeElement).toBe(held);
+    await act(() => router.navigate({ to: "/", search: { card: "o__r__2__1" } }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(selected()).toEqual(["two"]);
+    expect(document.activeElement).toBe(held);
   });
 
   it("selects nothing for a key that is not on the board, and still takes card out of the address", async () => {
@@ -1611,9 +1657,11 @@ describe("flow board on a phone", () => {
               Blockers merge
             </button>
             {withFleet(
-              <Shell.Provider value={noShell}>
-                <FlowRoute />
-              </Shell.Provider>,
+              withBoard(
+                <Shell.Provider value={noShell}>
+                  <FlowRoute />
+                </Shell.Provider>,
+              ),
               fleet({ factory: done ? freed : factory, settings: shared }),
             )}
           </>
@@ -1676,7 +1724,7 @@ describe("flow board on a phone", () => {
 
   describe("selection", () => {
     const board = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10), ready(11, [2]), ready(12)] }) };
-    const picked = () => screen.queryAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+    const picked = () => screen.queryAllByRole("article").filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.getAttribute("aria-label"));
     const peeked = () => screen.queryByRole("complementary", { name: "Peek" });
     const press = (key: string) => fireEvent.keyDown(document.body, { key });
 
@@ -1684,9 +1732,11 @@ describe("flow board on a phone", () => {
       fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
       const shown = await renderApp(
         withFleet(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-          </Shell.Provider>,
+          withBoard(
+            <Shell.Provider value={noShell}>
+              <FlowRoute />
+            </Shell.Provider>,
+          ),
           fleet({ factory: board }),
         ),
         "/",
@@ -1708,6 +1758,18 @@ describe("flow board on a phone", () => {
         press("k");
         expect(picked()).toEqual([name]);
       }
+    });
+
+    it("moves keyboard focus to the card J selects on a phone, as on a desktop", async () => {
+      phone();
+      await showFlow(fleet({ factory: board }));
+      document.body.focus();
+      press("j");
+      expect(picked()).toEqual(["issue 10"]);
+      expect(document.activeElement).toBe(screen.getByRole("article", { name: "issue 10" }));
+      press("j");
+      expect(picked()).toEqual(["issue 12"]);
+      expect(document.activeElement).toBe(screen.getByRole("article", { name: "issue 12" }));
     });
 
     it("steps onto blocked Up next cards with J and K at md and wider", async () => {
@@ -1776,9 +1838,11 @@ describe("flow board on a phone", () => {
       fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
       const shown = await renderApp(
         withFleet(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-          </Shell.Provider>,
+          withBoard(
+            <Shell.Provider value={noShell}>
+              <FlowRoute />
+            </Shell.Provider>,
+          ),
           fleet({ factory: board }),
         ),
         "/",
@@ -1823,7 +1887,7 @@ describe("flow filter", () => {
   const stored = () => JSON.parse(localStorage.getItem(KEY) ?? "null") as unknown;
   const list = () => screen.getByRole("list", { name: "Machines" });
   const chip = (card: string, project: string) => within(screen.getByRole("article", { name: card })).getByRole("button", { name: `Filter by ${project}` });
-  const picked = () => screen.queryAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+  const picked = () => screen.queryAllByRole("article").filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.getAttribute("aria-label"));
   const peeked = () => screen.queryByRole("complementary", { name: "Peek" });
   const wide = () => vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(min-width: 768px)", addEventListener() {}, removeEventListener() {} }));
   const phone = () => vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -2012,16 +2076,18 @@ describe("flow filter", () => {
   });
 
   it("counts every card on the Flow link while the board is filtered", async () => {
-    const offline: AttentionItem = { id: "i1", kind: "machine_offline", machine: OTHER, machine_name: "foundry-mini", what: "Machine offline: foundry-mini", todo: "start it", terminal: null, issue_url: null, pr_url: null };
-    const stuck: AttentionItem = { id: "i2", kind: "machine_offline", machine: ME, machine_name: "studio", what: "Machine offline: studio", todo: "start it", terminal: null, issue_url: null, pr_url: null, project: "p1" };
+    const offline: AttentionItem = { id: "i1", kind: "machine_offline", project: null, machine: OTHER, machine_name: "foundry-mini", what: "Machine offline: foundry-mini", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false };
+    const stuck: AttentionItem = { id: "i2", kind: "machine_offline", machine: ME, machine_name: "studio", what: "Machine offline: studio", todo: "start it", terminal: null, issue_url: null, pr_url: null, retryable: false, project: "p1" };
     localStorage.setItem(KEY, JSON.stringify({ project: "p2" }));
     fakeDaemon({ "GET /api/factory": () => json(200, overview()), "/api/attention": () => json(200, { items: [offline, stuck] }) });
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <Bar />
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <Bar />
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         view(),
       ),
       "/",
@@ -2060,9 +2126,11 @@ describe("flow filter", () => {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
     const { router } = await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         view(),
       ),
       "/?card=o__r__1__1",
@@ -2079,9 +2147,11 @@ describe("flow filter", () => {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
     const { router } = await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         view(),
       ),
       "/?card=o__r__1__1",

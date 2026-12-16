@@ -8,6 +8,9 @@ use serde_json::Value;
 
 use super::super::testing::*;
 use super::*;
+use crate::factory::github::fake::Op;
+use crate::factory::github::read::{Actor, ApprovalIssue, LabelChange, LabelName, TimelineNode};
+use crate::factory::github::{FakePull, PullRequest};
 use crate::factory::ledger::events::{Event, ResumedFrom};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, ResumeFrom, SESSION_GONE};
@@ -88,8 +91,8 @@ fn building_with(rig: &Rig, run: &RunId, launch: Event) {
     rig.step(run, "approval-rechecked");
     rig.write(run, launch);
     rig.moved(run, State::Triage, State::Building);
-    rig.sim.set_labels(&["factory:building"]);
-    rig.sim.set_assignees(&[LOGIN]);
+    rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+    rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
 }
 
 fn building(rig: &Rig, run: &RunId) {
@@ -248,7 +251,7 @@ fn interrupted() -> (Rig, RunId) {
 }
 
 fn failed_with_turns_unasked() -> (Rig, RunId) {
-    let mut rig = Rig::new();
+    let mut rig = Rig::on_fake();
     let run = run_id(1);
     building(&rig, &run);
     rig.view = failed();
@@ -296,13 +299,10 @@ fn resumed(rig: &mut Rig, run: &RunId) -> ResumeStep {
     pass(rig, run)
 }
 
-fn pr_on(head: &str, cross: bool) -> SimPull {
-    SimPull {
-        state: "OPEN",
-        draft: true,
-        head: head.into(),
-        base: "main".into(),
-        cross,
+fn pr_on(head: &str, cross: bool) -> PullRequest {
+    PullRequest {
+        cross_repository: cross,
+        ..FakePull::new(12, head, SHA).pull
     }
 }
 
@@ -351,8 +351,8 @@ fn create_request(rig: &Rig, call: &Call) -> CreateWorkspace {
 }
 
 fn the_stuck_comment(rig: &Rig) -> String {
-    rig.sim
-        .comments()
+    rig.fake
+        .comments(REPO, ISSUE)
         .into_iter()
         .find(|body| body.contains("could not finish this issue"))
         .expect("a stuck comment")
@@ -379,8 +379,8 @@ mod interrupted_a_resume {
             ]
         );
         assert_eq!(rig.worker.calls(), vec![probe(1), archived_call()]);
-        assert_eq!(rig.sim.labels(), vec!["factory:building"]);
-        assert!(rig.sim.comments().is_empty());
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:building"]);
+        assert!(rig.fake.comments(REPO, ISSUE).is_empty());
         assert!(!rig.finished(&run));
         let causes: Vec<String> = rig
             .events(&run)
@@ -406,7 +406,7 @@ mod interrupted_a_resume {
             .build();
         pass_one(&rig, &run);
         assert_eq!(interruptions(&rig, &run).len(), 1);
-        assert_eq!(rig.sim.labels(), vec!["factory:building"]);
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:building"]);
     }
 
     #[test]
@@ -581,11 +581,11 @@ mod interrupted_the_cap {
     fn a_resume_cap_of_zero_on_an_issue_a_person_closed_abandons_the_run() {
         let (mut rig, run) = interrupted();
         rig.config.limits.interruption_resumes = 0;
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
         assert!(rig.finished(&run));
-        assert!(rig.sim.writes().is_empty());
+        assert!(rig.fake.writes().is_empty());
     }
 
     #[test]
@@ -869,7 +869,7 @@ mod turn_mode {
             rig.step(&run, "turn-mode relay");
         }
         rig.view = gone();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         pass_one(&rig, &run);
         rig.view = archived();
         assert!(matches!(pass(&rig, &run), ResumeStep::NeedsMachine(_)));
@@ -925,7 +925,7 @@ mod one_carry_on {
     fn a_resume_from_its_branch_is_launched_under_the_advance_step_as_resumed_from_branch() {
         let (mut rig, run) = interrupted();
         rig.view = gone();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         launched(&mut rig, &run);
         let cause = launch_cause(&rig, &run);
         assert_eq!(cause["step"], "advance");
@@ -936,7 +936,7 @@ mod one_carry_on {
         let (mut rig, run) = archived_and_waiting_for_a_machine();
         resume_workspace_made(&mut rig, &run);
         let written = rig.events(&run);
-        let Rig { _dir, ledger, .. } = Rig::new();
+        let Rig { _dir, ledger, .. } = Rig::on_fake();
         rig.ledger = ledger;
         rig._dir = _dir;
         for event in written {
@@ -976,7 +976,7 @@ mod one_carry_on {
     fn a_resume_sent_its_first_message_again_is_caused_resume_resend() {
         let (mut rig, run) = interrupted();
         rig.view = gone();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         launched(&mut rig, &run);
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
@@ -1020,7 +1020,7 @@ mod interrupted_a_thread_that_is_gone {
             let (mut rig, run) = interrupted();
             rig.config.review_gate = on;
             rig.view = gone();
-            rig.sim.add_branch(BRANCH);
+            rig.fake.set_tip(REPO, BRANCH, SHA);
             resume_to_the_end(&mut rig, &run);
             let sent = first_message(&rig);
             assert_eq!(sent, messages::reviewed(resumed_message(&run, BRANCH), on));
@@ -1037,9 +1037,9 @@ mod interrupted_a_thread_that_is_gone {
     fn after_a_t3_outage_is_relaunched_from_its_branch_and_not_stuck() {
         let (mut rig, run) = interrupted();
         rig.view = gone();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         resume_to_the_end(&mut rig, &run);
-        assert_eq!(rig.sim.labels(), vec!["factory:building"]);
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:building"]);
         assert!(!the_comments_have_a_stuck_one(&rig));
         let request = create_request(&rig, &create_calls(&rig)[0]);
         assert_eq!(
@@ -1060,8 +1060,8 @@ mod interrupted_a_thread_that_is_gone {
     }
 
     fn the_comments_have_a_stuck_one(rig: &Rig) -> bool {
-        rig.sim
-            .comments()
+        rig.fake
+            .comments(REPO, ISSUE)
             .iter()
             .any(|body| body.contains("could not finish this issue"))
     }
@@ -1070,7 +1070,7 @@ mod interrupted_a_thread_that_is_gone {
     fn has_the_interrupted_paragraph_in_the_factorys_fixed_words() {
         let (mut rig, run) = interrupted();
         rig.view = gone();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         resume_to_the_end(&mut rig, &run);
         let message = first_message(&rig);
         let paragraph =
@@ -1088,7 +1088,7 @@ mod interrupted_a_thread_that_is_gone {
 
     #[test]
     fn relaunched_without_a_recorded_branch_starts_the_next_attempt_from_base() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building_with(&rig, &run, launch(None, Some("main")));
         rig.view = gone();
@@ -1107,7 +1107,7 @@ mod interrupted_a_thread_that_is_gone {
 
     #[test]
     fn relaunched_without_a_branch_starts_the_next_attempt_from_the_runs_own_base() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building_with(&rig, &run, launch(None, Some("feature/x")));
         rig.view = gone();
@@ -1145,7 +1145,7 @@ mod interrupted_a_thread_that_is_gone {
     fn relaunched_keeps_the_interrupted_paragraph_when_its_launch_is_sent_again() {
         let (mut rig, run) = interrupted();
         rig.view = gone();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         resume_to_the_end(&mut rig, &run);
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
@@ -1173,7 +1173,7 @@ mod interrupted_a_thread_that_is_gone {
 
     #[test]
     fn carries_the_counter_over_a_relaunch_so_the_new_attempt_has_the_rest_of_the_cap() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.write(
@@ -1261,8 +1261,8 @@ mod a_relaunch_finds_the_branch {
     fn takes_the_pull_requests_branch_of_a_re_gate_session_over_t3s_own() {
         let (rig, run) = interrupted();
         pr_opened(&rig, &run);
-        rig.sim.set_pull(12, pr_on(PR_BRANCH, false));
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         rig.write(
             &run,
             Event::GateSentBack {
@@ -1277,14 +1277,14 @@ mod a_relaunch_finds_the_branch {
     #[test]
     fn takes_t3s_own_branch_for_a_session_that_resumed_from_an_earlier_attempts() {
         let (rig, run) = interrupted();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         pass_one(&rig, &run);
         assert_eq!(decided_branch(&rig, &run), BRANCH);
     }
 
     #[test]
     fn falls_back_to_the_branch_it_resumed_from_when_origin_lacks_t3s_own() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building_with(
             &rig,
@@ -1306,20 +1306,20 @@ mod a_relaunch_finds_the_branch {
         );
         rig.view = failed();
         never_written(&rig);
-        rig.sim.add_branch("t3code/old");
+        rig.fake.set_tip(REPO, "t3code/old", SHA);
         pass_one(&rig, &run);
         assert_eq!(decided_branch(&rig, &run), "t3code/old");
     }
 
     #[test]
     fn takes_the_head_of_the_runs_pull_request_when_nothing_else_names_one() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building_with(&rig, &run, launch(None, Some("main")));
         rig.view = failed();
         never_written(&rig);
         pr_opened(&rig, &run);
-        rig.sim.set_pull(12, pr_on("t3code/pr-head", false));
+        rig.fake.set_pull(REPO, pr_on("t3code/pr-head", false));
         rig.write(
             &run,
             Event::GateSentBack {
@@ -1333,7 +1333,7 @@ mod a_relaunch_finds_the_branch {
 
     #[test]
     fn does_not_resume_from_a_pull_request_from_a_fork_or_with_an_odd_head() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building_with(&rig, &run, launch(None, Some("main")));
         rig.view = failed();
@@ -1346,11 +1346,11 @@ mod a_relaunch_finds_the_branch {
                 run_ordinal: 1,
             },
         );
-        rig.sim.set_pull(12, pr_on("t3code/pr-head", true));
+        rig.fake.set_pull(REPO, pr_on("t3code/pr-head", true));
         pass_one(&rig, &run);
         assert_eq!(decided_branch(&rig, &run), Value::Null);
         for head in ["--upload-pack=x", "a..b"] {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = run_id(1);
             building_with(&rig, &run, launch(None, Some("main")));
             rig.view = failed();
@@ -1363,7 +1363,7 @@ mod a_relaunch_finds_the_branch {
                     run_ordinal: 1,
                 },
             );
-            rig.sim.set_pull(12, pr_on(head, false));
+            rig.fake.set_pull(REPO, pr_on(head, false));
             let step = pass(&rig, &run);
             assert!(matches!(step, ResumeStep::Stuck { .. }), "{head} {step:?}");
             assert!(
@@ -1378,7 +1378,7 @@ mod a_relaunch_finds_the_branch {
 
     #[test]
     fn starts_the_next_attempt_from_base_with_no_branch_anywhere() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building_with(&rig, &run, launch(None, Some("main")));
         rig.view = failed();
@@ -1398,8 +1398,8 @@ mod a_relaunch_finds_the_branch {
                 run_ordinal: 1,
             },
         );
-        rig.sim.set_pull(12, pr_on(PR_BRANCH, false));
-        rig.sim.fail("pr view 12", 1);
+        rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
+        rig.fake.fail(Op::PullRequest, 1);
         let before = event_count(&rig, &run);
         assert!(advance(&rig.ctx(), &run).is_err());
         assert_eq!(event_count(&rig, &run), before);
@@ -1459,7 +1459,7 @@ mod foundry {
     #[test]
     fn the_archive_and_the_new_workspace_are_never_asked_for_in_one_pass() {
         let (mut rig, run) = interrupted();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         pass_one(&rig, &run);
         assert_eq!(rig.worker.calls(), vec![probe(1), archived_call()]);
         assert!(matches!(
@@ -1496,7 +1496,7 @@ mod foundry {
                     run_ordinal: 1,
                 },
             );
-            rig.sim.set_pull(12, pr_on(head, false));
+            rig.fake.set_pull(REPO, pr_on(head, false));
             let step = pass(&rig, &run);
             assert_eq!(
                 step,
@@ -1532,7 +1532,7 @@ mod foundry {
     #[test]
     fn a_resume_on_the_machine_that_built_the_run_moves_the_local_branch_to_origins() {
         let (mut rig, run) = interrupted();
-        rig.sim.add_branch(BRANCH);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
         pass_one(&rig, &run);
         rig.view = archived();
         assert!(matches!(pass(&rig, &run), ResumeStep::NeedsMachine(_)));
@@ -1595,7 +1595,7 @@ mod foundry {
             assert!(rig.finished(&run));
             assert!(archive_calls(&rig).is_empty());
             assert!(create_calls(&rig).is_empty());
-            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
             assert!(the_stuck_comment(&rig).contains("the session run ended as failed"));
         }
     }
@@ -1782,7 +1782,7 @@ mod foundry {
 
     #[test]
     fn the_resumed_session_is_started_recorded_and_named_in_the_status() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         rig.settings.machines = vec![named_machine(m2(), "foundry-w2")];
         let run = run_id(1);
         building(&rig, &run);
@@ -1796,7 +1796,7 @@ mod foundry {
                 run_ordinal: 1,
             },
         );
-        rig.sim.set_pull(12, pr_on(PR_BRANCH, false));
+        rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
         pass_one(&rig, &run);
         rig.view = archived();
         pass(&rig, &run);
@@ -1839,7 +1839,7 @@ mod foundry {
         assert_eq!(launched.data["branch"], PR_BRANCH);
         assert_eq!(launched.data["base"], "main");
         assert_eq!(launched.data["resumed_from"]["branch"], PR_BRANCH);
-        let status = rig.sim.comments().pop().unwrap();
+        let status = rig.fake.comments(REPO, ISSUE).pop().unwrap();
         assert!(status.contains("**Factory status:** building"), "{status}");
         assert!(status.contains("- Machine: foundry-w2\n"), "{status}");
         assert!(!status.contains("Session: none"), "{status}");
@@ -1925,7 +1925,7 @@ mod foundry {
 
     #[test]
     fn a_claim_whose_machine_is_unreachable_is_launched_on_another_and_spends_no_resume() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         rig.settings.machines = vec![named_machine(m2(), "foundry-w2")];
         let run = run_id(1);
         claimed_not_built(&rig, &run);
@@ -1976,7 +1976,7 @@ mod foundry {
                 branch: Some("fac/8-1".into())
             }
         );
-        let status = rig.sim.comments().pop().unwrap();
+        let status = rig.fake.comments(REPO, ISSUE).pop().unwrap();
         assert!(status.contains("**Factory status:** triage"), "{status}");
         assert!(status.contains("- Machine: foundry-w2\n"), "{status}");
         assert!(is_skipped(&pass(&rig, &run)));
@@ -1984,7 +1984,7 @@ mod foundry {
 
     #[test]
     fn a_moved_claim_is_carried_on_by_start_from_the_workspace_by_id() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -2011,7 +2011,7 @@ mod foundry {
 
     #[test]
     fn a_claim_is_moved_only_when_nothing_of_it_shows_and_its_machine_is_long_gone() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -2041,7 +2041,7 @@ mod foundry {
 
     #[test]
     fn a_claim_whose_build_launch_was_sent_is_not_moved() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.step(&run, &format!("workspace-created {OLD}"));
@@ -2055,7 +2055,7 @@ mod foundry {
 
     #[test]
     fn a_claim_start_has_not_decided_is_start_s() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.step(&run, &format!("approved {LABELED_AT}"));
         rig.write(
@@ -2085,8 +2085,8 @@ mod foundry {
         rig.moved(run, State::Ready, State::Triage);
         rig.step(run, "launch-model opus");
         rig.step(run, &format!("workspace-requested {BRANCH}"));
-        rig.sim.set_labels(&["factory:triage"]);
-        rig.sim.set_assignees(&[LOGIN]);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:triage"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
     }
 
     #[test]
@@ -2110,7 +2110,7 @@ mod foundry {
     fn a_run_waiting_for_the_gate_is_not_resumes() {
         let (rig, run) = interrupted();
         pr_opened(&rig, &run);
-        rig.sim.set_pull(12, pr_on(PR_BRANCH, false));
+        rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
         let before = event_count(&rig, &run);
         assert!(is_skipped(&pass(&rig, &run)));
         assert_eq!(event_count(&rig, &run), before);
@@ -2152,7 +2152,7 @@ mod foundry {
     #[test]
     fn a_closed_issue_ends_an_interrupted_run() {
         let (rig, run) = interrupted();
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
         assert!(rig.finished(&run));
         assert!(interruptions(&rig, &run).is_empty());
@@ -2163,21 +2163,23 @@ mod foundry {
     #[test]
     fn an_issue_the_snapshot_holds_is_open_with_no_read() {
         let (mut rig, run) = interrupted();
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
         assert_ne!(pass(&rig, &run), ResumeStep::Abandoned);
         assert!(!rig.finished(&run));
-        assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+        assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 0);
+        assert_eq!(counted(&rig.fake, Op::IssueLabels, ISSUE), 0);
     }
 
     #[test]
     fn a_closed_issue_that_left_the_snapshot_ends_an_interrupted_run() {
         let (mut rig, run) = interrupted();
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.snapshot = Some(snapshot_without_the_issue());
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
         assert!(rig.finished(&run));
-        assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
+        assert_eq!(counted(&rig.fake, Op::IssueLabels, ISSUE), 0);
     }
 
     #[test]
@@ -2337,7 +2339,7 @@ mod foundry {
 
         #[test]
         fn lists_the_workspace_the_first_machine_made_of_a_moved_claim() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             rig.step(&run, &format!("approved {LABELED_AT}"));
             rig.write(
@@ -2385,7 +2387,7 @@ mod foundry {
 
         #[test]
         fn lists_nothing_for_a_run_with_no_events() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let view = fleet(None).build();
             assert_eq!(orphans(&view, project_id(), &run_id(1), &[]), vec![]);
             let _ = rig;
@@ -2397,7 +2399,7 @@ mod advance_a_session_that_ended_badly {
     use super::*;
 
     fn writes_only_the_decision(rig: &Rig, run: &RunId) {
-        assert_eq!(rig.sim.writes(), Vec::<String>::new());
+        assert_eq!(rig.fake.writes(), Vec::<(Op, String)>::new());
         let names = rig.names(run);
         assert!(!names.contains(&"stuck".to_string()), "{names:?}");
         assert_eq!(interruptions(rig, run).len(), 1);
@@ -2447,7 +2449,7 @@ mod advance_a_session_that_ended_badly {
 
     #[test]
     fn of_a_thread_that_is_gone_and_never_named_a_worktree_still_finishes() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.step(&run, &format!("approved {LABELED_AT}"));
         rig.write(
@@ -2474,8 +2476,8 @@ mod advance_a_session_that_ended_badly {
             },
         );
         rig.moved(&run, State::Triage, State::Building);
-        rig.sim.set_labels(&["factory:building"]);
-        rig.sim.set_assignees(&[LOGIN]);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
         rig.view = gone();
         assert_eq!(
             pass(&rig, &run),
@@ -2513,8 +2515,8 @@ mod review_cycle_1 {
         (rig, run)
     }
 
-    fn approval_edited_by_a_stranger() -> String {
-        approval_answer(
+    fn approval_edited_by_a_stranger() -> ApprovalIssue {
+        approval_history(
             "2026-10-04T12:00:00Z",
             "tom",
             &[("2026-10-04T10:30:00Z", "mallory")],
@@ -2634,7 +2636,8 @@ mod review_cycle_1 {
     #[test]
     fn a_body_edited_since_the_approval_is_stuck_and_starts_no_session() {
         let (rig, run) = at_the_start();
-        rig.sim.set_approval(approval_edited_by_a_stranger());
+        rig.fake
+            .set_history(REPO, ISSUE, approval_edited_by_a_stranger());
         assert_eq!(
             pass(&rig, &run),
             ResumeStep::Stuck {
@@ -2650,12 +2653,12 @@ mod review_cycle_1 {
     fn relaunched_starts_from_base_when_the_issue_text_was_edited_since_the_approval() {
         let (mut rig, run) = interrupted();
         rig.view = gone();
-        rig.sim.add_branch(BRANCH);
-        rig.sim.set_approval(approval_answer(
-            LABELED_AT,
-            "tom",
-            &[("2026-10-04T10:30:00Z", "tom")],
-        ));
+        rig.fake.set_tip(REPO, BRANCH, SHA);
+        rig.fake.set_history(
+            REPO,
+            ISSUE,
+            approval_history(LABELED_AT, "tom", &[("2026-10-04T10:30:00Z", "tom")]),
+        );
         pass_one(&rig, &run);
         assert_eq!(interruptions(&rig, &run)[0]["branch"], Value::Null);
     }
@@ -2707,7 +2710,7 @@ mod review_cycle_1 {
 
     #[test]
     fn a_moved_claim_placed_at_a_host_is_refused_naming_the_kind_and_records_nothing() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -2731,7 +2734,7 @@ mod review_cycle_1 {
 
     #[test]
     fn a_claims_target_unreachable_for_15_minutes_before_its_create_is_given_up() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -2779,7 +2782,7 @@ mod review_cycle_1 {
         let (mut rig, run) = interrupted();
         rig.view = cut_off(secs(15 * 60));
         pass_one(&rig, &run);
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.worker
             .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
@@ -2799,14 +2802,15 @@ mod review_cycle_1 {
         rig.view = cut_off(secs(15 * 60));
         pass_one(&rig, &run);
         pr_opened(&rig, &run);
-        rig.sim.set_pull(
-            12,
-            SimPull {
-                state: "MERGED",
+        rig.fake.set_pull(
+            REPO,
+            PullRequest {
+                open: false,
+                merged: true,
                 ..pr_on(PR_BRANCH, false)
             },
         );
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.worker
             .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
         assert_eq!(pass(&rig, &run), ResumeStep::Ended);
@@ -2823,7 +2827,7 @@ mod review_cycle_1 {
     fn a_closed_issue_after_the_first_pass_makes_no_workspace_and_starts_no_session() {
         let (mut rig, run) = interrupted();
         pass_one(&rig, &run);
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.view = archived();
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
         assert!(create_calls(&rig).is_empty());
@@ -2833,7 +2837,7 @@ mod review_cycle_1 {
     #[test]
     fn a_closed_issue_stops_a_resume_whose_machine_is_placed() {
         let (mut rig, run) = archived_and_waiting_for_a_machine();
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         assert_eq!(placed_on(&rig, &run, m2()), ResumeStep::Abandoned);
         assert!(create_calls(&rig).is_empty());
         rig.view = archived();
@@ -2844,14 +2848,15 @@ mod review_cycle_1 {
         let (mut rig, run) = interrupted();
         pass_one(&rig, &run);
         pr_opened(&rig, &run);
-        rig.sim.set_pull(
-            12,
-            SimPull {
-                state: "MERGED",
+        rig.fake.set_pull(
+            REPO,
+            PullRequest {
+                open: false,
+                merged: true,
                 ..pr_on(PR_BRANCH, false)
             },
         );
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.view = archived();
         assert_eq!(pass(&rig, &run), ResumeStep::Ended);
         assert!(create_calls(&rig).is_empty());
@@ -2859,14 +2864,14 @@ mod review_cycle_1 {
 
     #[test]
     fn a_closed_issue_stops_a_moved_claim() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
             .online(m2())
             .unreachable(m1(), secs(15 * 60))
             .build();
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         assert_eq!(placed_on(&rig, &run, m2()), ResumeStep::Abandoned);
         assert!(create_calls(&rig).is_empty());
         assert!(
@@ -2958,7 +2963,7 @@ mod review_cycle_1 {
 
     #[test]
     fn a_moved_claims_machine_is_recorded_before_its_create_is_asked() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -2993,7 +2998,7 @@ mod review_cycle_1 {
 
     #[test]
     fn a_moved_claim_keeps_the_branch_and_the_base_start_decided() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.step(&run, "launch-resuming feat/x");
@@ -3014,7 +3019,7 @@ mod review_cycle_1 {
             }
         );
 
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.step(&run, "launch-base feature/x");
@@ -3066,7 +3071,7 @@ mod review_cycle_1 {
 
     #[test]
     fn orphans_keep_a_build_workspace_whose_answer_is_not_recorded_yet() {
-        let rig = Rig::new();
+        let rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         let view = StoreView::builder()
@@ -3081,7 +3086,7 @@ mod review_cycle_1 {
 
     #[test]
     fn orphans_see_a_resume_workspace_past_the_64th_name() {
-        let rig = Rig::new();
+        let rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.write(
@@ -3122,7 +3127,7 @@ mod review_cycle_1 {
 
     #[test]
     fn orphans_see_a_resume_workspace_one_past_the_highest_resume_named() {
-        let rig = Rig::new();
+        let rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.write(
@@ -3223,7 +3228,7 @@ mod review_cycle_1 {
 
     #[test]
     fn a_gone_session_with_no_recorded_approval_is_stuck_unconfirmed_naming_its_end() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.write(
             &run,
@@ -3236,8 +3241,8 @@ mod review_cycle_1 {
         rig.step(&run, "approval-rechecked");
         rig.write(&run, launch(Some(BRANCH), Some("main")));
         rig.moved(&run, State::Triage, State::Building);
-        rig.sim.set_labels(&["factory:building"]);
-        rig.sim.set_assignees(&[LOGIN]);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
         rig.view = gone();
         assert_eq!(
             pass(&rig, &run),
@@ -3257,8 +3262,6 @@ mod review_cycle_1 {
 }
 
 mod review_cycle_2 {
-    use serde_json::json;
-
     use super::foundry::claimed_not_built;
     use super::*;
 
@@ -3276,33 +3279,35 @@ mod review_cycle_2 {
         (rig, run)
     }
 
-    fn a_building_issues_timeline() -> String {
-        let mut answer: Value =
-            serde_json::from_str(&approval_answer(LABELED_AT, "tom", &[])).unwrap();
-        let issue = &mut answer["data"]["repository"]["issue"];
-        issue["timelineItems"]["nodes"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({
-                "__typename": "UnlabeledEvent",
-                "createdAt": "2026-10-04T10:00:05Z",
-                "actor": {"__typename": "User", "login": LOGIN},
-                "label": {"name": "factory:ready"},
+    fn a_building_issues_timeline() -> ApprovalIssue {
+        let mut history = approval_history(LABELED_AT, "tom", &[]);
+        history
+            .timeline_items
+            .nodes
+            .push(TimelineNode::UnlabeledEvent(LabelChange {
+                created_at: "2026-10-04T10:00:05Z".into(),
+                actor: Some(Actor {
+                    typename: Some("User".into()),
+                    login: LOGIN.into(),
+                }),
+                label: LabelName {
+                    name: "factory:ready".into(),
+                },
             }));
-        issue["timelineItems"]["totalCount"] = json!(2);
-        answer.to_string()
+        history.timeline_items.total_count = 2;
+        history
     }
 
-    fn a_history_that_cannot_be_judged() -> String {
+    fn a_history_that_cannot_be_judged() -> ApprovalIssue {
         let times: Vec<String> = (0..100)
             .map(|i| format!("2026-10-04T10:{:02}:{:02}Z", 1 + i / 60, i % 60))
             .collect();
         let edits: Vec<(&str, &str)> = times.iter().map(|t| (t.as_str(), "tom")).collect();
-        approval_answer(LABELED_AT, "tom", &edits)
+        approval_history(LABELED_AT, "tom", &edits)
     }
 
-    fn a_stranger_edited_the_text() -> String {
-        approval_answer(
+    fn a_stranger_edited_the_text() -> ApprovalIssue {
+        approval_history(
             "2026-10-04T12:00:00Z",
             "tom",
             &[("2026-10-04T10:30:00Z", "mallory")],
@@ -3312,7 +3317,8 @@ mod review_cycle_2 {
     #[test]
     fn a_building_issues_timeline_does_not_stop_the_resume() {
         let (rig, run) = at_the_start();
-        rig.sim.set_approval(a_building_issues_timeline());
+        rig.fake
+            .set_history(REPO, ISSUE, a_building_issues_timeline());
         assert!(matches!(
             resumed_in(&rig, &run),
             ResumeStep::Started { resumes: 1, .. }
@@ -3328,15 +3334,26 @@ mod review_cycle_2 {
     #[test]
     fn a_text_the_projects_app_bot_edited_does_not_stop_the_resume() {
         let edited_by_the_bot = || {
-            with_the_bot(&approval_answer(
+            let mut history = approval_history(
                 "2026-10-04T12:00:00Z",
                 "tom",
                 &[("2026-10-04T10:30:00Z", APP_SLUG)],
-            ))
+            );
+            let bot = || {
+                Some(Actor {
+                    typename: Some("Bot".into()),
+                    login: APP_SLUG.into(),
+                })
+            };
+            history.editor = bot();
+            for edit in &mut history.user_content_edits.nodes {
+                edit.editor = bot();
+            }
+            history
         };
         let (mut rig, run) = at_the_start();
         rig.project.bot = Some(APP_BOT.into());
-        rig.sim.set_approval(edited_by_the_bot());
+        rig.fake.set_history(REPO, ISSUE, edited_by_the_bot());
         assert!(matches!(
             resumed_in(&rig, &run),
             ResumeStep::Started { resumes: 1, .. }
@@ -3344,7 +3361,7 @@ mod review_cycle_2 {
         assert_eq!(start_calls(&rig).len(), 1);
 
         let (rig, run) = at_the_start();
-        rig.sim.set_approval(edited_by_the_bot());
+        rig.fake.set_history(REPO, ISSUE, edited_by_the_bot());
         assert_eq!(
             pass(&rig, &run),
             ResumeStep::Stuck {
@@ -3357,7 +3374,8 @@ mod review_cycle_2 {
     #[test]
     fn a_history_that_cannot_be_judged_is_stuck_and_starts_no_session() {
         let (rig, run) = at_the_start();
-        rig.sim.set_approval(a_history_that_cannot_be_judged());
+        rig.fake
+            .set_history(REPO, ISSUE, a_history_that_cannot_be_judged());
         assert_eq!(
             pass(&rig, &run),
             ResumeStep::Stuck {
@@ -3395,7 +3413,7 @@ mod review_cycle_2 {
     }
 
     fn cut_short_then_finished(rig: &Rig, run: &RunId, reason: &str) {
-        rig.sim.fail("could not finish this issue", 1);
+        rig.fake.fail(Op::CreateIssueComment, 1);
         assert!(advance(&rig.ctx(), run).is_err());
         assert!(
             rig.steps(run)
@@ -3412,7 +3430,7 @@ mod review_cycle_2 {
             }
         );
         assert!(rig.finished(run));
-        assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
     }
 
     #[test]
@@ -3454,7 +3472,8 @@ mod review_cycle_2 {
     #[test]
     fn a_stuck_path_cut_short_after_a_text_that_changed_is_finished() {
         let (rig, run) = at_the_start();
-        rig.sim.set_approval(a_stranger_edited_the_text());
+        rig.fake
+            .set_history(REPO, ISSUE, a_stranger_edited_the_text());
         cut_short_then_finished(&rig, &run, messages::CHANGED_DURING_BUILD);
         ended_only_the_resume_workspace(&rig);
     }
@@ -3462,7 +3481,8 @@ mod review_cycle_2 {
     #[test]
     fn a_stuck_path_cut_short_after_a_text_that_could_not_be_judged_is_finished() {
         let (rig, run) = at_the_start();
-        rig.sim.set_approval(a_history_that_cannot_be_judged());
+        rig.fake
+            .set_history(REPO, ISSUE, a_history_that_cannot_be_judged());
         cut_short_then_finished(&rig, &run, messages::CANNOT_VERIFY_DURING_BUILD);
         ended_only_the_resume_workspace(&rig);
     }
@@ -3501,7 +3521,7 @@ mod review_cycle_2 {
                 run_ordinal: 1,
             },
         );
-        rig.sim.set_pull(12, pr_on("-x", false));
+        rig.fake.set_pull(REPO, pr_on("-x", false));
         cut_short_then_finished(&rig, &run, LAUNCH_FAILED);
         assert!(stuck_reason(&rig, &run).contains(BRANCH_REFUSED));
     }
@@ -3552,7 +3572,7 @@ mod review_cycle_2 {
     #[test]
     fn a_claim_whose_machine_is_back_is_left_to_start_and_a_given_up_target_is_accepted_when_online()
      {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -3589,7 +3609,7 @@ mod review_cycle_2 {
 
     #[test]
     fn a_given_up_claim_whose_own_machine_is_back_is_left_to_start() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -3617,7 +3637,7 @@ mod review_cycle_2 {
 
     #[test]
     fn a_cut_short_path_of_another_code_on_a_gone_machine_is_finished_without_asking_it() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.write(
             &run,
@@ -3630,8 +3650,8 @@ mod review_cycle_2 {
         rig.step(&run, "approval-rechecked");
         rig.write(&run, launch(Some(BRANCH), Some("main")));
         rig.moved(&run, State::Triage, State::Building);
-        rig.sim.set_labels(&["factory:building"]);
-        rig.sim.set_assignees(&[LOGIN]);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
         rig.view = cut_off(secs(15 * 60));
         rig.worker
             .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
@@ -3730,11 +3750,11 @@ mod review_cycle_2 {
                 &run,
                 "stuck-stop {\"code\":\"time-limit\",\"stop\":{\"reason\":\"the run ran past limits.minutes\"}}",
             );
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
         assert!(rig.finished(&run));
-        assert!(rig.sim.writes().is_empty());
+        assert!(rig.fake.writes().is_empty());
     }
 
     #[test]
@@ -3753,7 +3773,7 @@ mod review_cycle_2 {
     #[test]
     fn a_stuck_path_start_began_in_triage_is_left_to_start() {
         for code in ["approval-unconfirmed", "launch-failed", "setup-failed"] {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = run_id(1);
             claimed_not_built(&rig, &run);
             rig.view = StoreView::builder().online(m1()).build();
@@ -3775,7 +3795,7 @@ mod review_cycle_2 {
 
     #[test]
     fn a_claim_whose_machine_blips_after_a_target_was_given_up_is_not_moved() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -3839,11 +3859,11 @@ mod review_cycle_2 {
                 commits_ahead: None,
             },
         );
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
         assert!(rig.finished(&run));
-        assert!(rig.sim.writes().is_empty());
+        assert!(rig.fake.writes().is_empty());
         assert!(create_calls(&rig).is_empty());
     }
 
@@ -3879,7 +3899,7 @@ mod review_cycle_2 {
         rig.view = with_resume_workspace("fac/8-1-r1", Some(setup_terminal()))
             .terminal(terminal_record(TerminalState::Exited, Some(1)))
             .build();
-        rig.sim.fail("could not finish this issue", 1);
+        rig.fake.fail(Op::CreateIssueComment, 1);
         assert!(advance(&rig.ctx(), &run).is_err());
         let ended = |rig: &Rig| {
             rig.worker
@@ -3907,7 +3927,7 @@ mod review_cycle_2 {
 
     #[test]
     fn a_workspace_a_given_up_target_made_does_not_keep_the_claim_from_moving() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.view = StoreView::builder()
@@ -3937,7 +3957,7 @@ mod review_cycle_2 {
 
     #[test]
     fn a_huge_configured_cap_does_not_make_the_pass_probe_that_many_names() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         rig.config.limits.interruption_resumes = 20_000_000;
         let run = run_id(1);
         building(&rig, &run);
@@ -4060,7 +4080,7 @@ mod review_round_1 {
     #[test]
     fn a_closed_issue_after_a_lost_resume_start_ends_the_resume_workspaces_sessions() {
         let (rig, run) = a_start_answer_lost();
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
         assert_eq!(ended_workspaces(&rig), vec![fresh()]);
         assert!(rig.finished(&run));
@@ -4070,14 +4090,15 @@ mod review_round_1 {
     fn an_own_merge_after_a_lost_resume_start_ends_the_resume_workspaces_sessions() {
         let (rig, run) = a_start_answer_lost();
         pr_opened(&rig, &run);
-        rig.sim.set_pull(
-            12,
-            SimPull {
-                state: "MERGED",
+        rig.fake.set_pull(
+            REPO,
+            PullRequest {
+                open: false,
+                merged: true,
                 ..pr_on(PR_BRANCH, false)
             },
         );
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         assert_eq!(pass(&rig, &run), ResumeStep::Ended);
         assert_eq!(ended_workspaces(&rig), vec![fresh()]);
         assert!(rig.finished(&run));
@@ -4091,7 +4112,7 @@ mod review_round_1 {
             .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
             .unreachable(m2(), secs(15 * 60))
             .build();
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
         assert_eq!(ended_workspaces(&rig), Vec::<WorkspaceId>::new());
         assert!(rig.finished(&run));
@@ -4127,7 +4148,7 @@ mod review_round_1 {
 
     #[test]
     fn an_interrupted_run_still_in_triage_is_moved_to_building_first() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.step(&run, &format!("approved {LABELED_AT}"));
         rig.write(
@@ -4143,22 +4164,25 @@ mod review_round_1 {
         rig.step(&run, &format!("workspace-created {OLD}"));
         rig.step(&run, "approval-rechecked");
         rig.write(&run, launch(Some(BRANCH), Some("main")));
-        rig.sim.set_labels(&["factory:triage"]);
-        rig.sim.set_assignees(&[LOGIN]);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:triage"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
         rig.view = failed();
         never_written(&rig);
         pass_one(&rig, &run);
         assert!(rig.events(&run).iter().any(|e| {
             e.event == "state_changed" && e.data["from"] == "triage" && e.data["to"] == "building"
         }));
-        assert_eq!(rig.sim.labels(), vec!["factory:building".to_string()]);
+        assert_eq!(
+            rig.fake.labels(REPO, ISSUE),
+            vec!["factory:building".to_string()]
+        );
     }
 
     #[test]
     fn a_branch_github_fails_to_read_decides_nothing_and_the_next_pass_takes_it() {
         let (rig, run) = interrupted();
-        rig.sim.add_branch(BRANCH);
-        rig.sim.fail("git/ref/heads/fac/8-1", 1);
+        rig.fake.set_tip(REPO, BRANCH, SHA);
+        rig.fake.fail(Op::BranchTip, 1);
         assert!(advance(&rig.ctx(), &run).is_err());
         assert!(interruptions(&rig, &run).is_empty());
         assert_eq!(rig.worker.calls(), vec![probe(1)]);
@@ -4288,7 +4312,7 @@ mod a_session_that_fails_at_launch {
     use super::*;
 
     fn ended_at_launch(state: SessionState, turn: Option<SessionTurn>) -> (Rig, RunId) {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         let view = fleet(Some(state));
@@ -4353,9 +4377,13 @@ mod a_session_that_fails_at_launch {
                     assert_eq!(probes(&rig), vec![probe(1)], "{case}");
                     assert!(interruptions(&rig, &run).is_empty(), "{case}");
                     assert!(rig.finished(&run), "{case}");
-                    assert_eq!(rig.sim.labels(), vec!["factory:stuck"], "{case}");
+                    assert_eq!(
+                        rig.fake.labels(REPO, ISSUE),
+                        vec!["factory:stuck"],
+                        "{case}"
+                    );
                     let (code, recorded) = stuck_line(&rig, &run);
-                    assert_eq!(code, STUCK_AT_LAUNCH, "{case}");
+                    assert_eq!(code, StuckCode::SessionFailedAtLaunch.as_str(), "{case}");
                     assert!(recorded.contains(SESSION), "{recorded}");
                     assert!(recorded.contains("failed when it launched"), "{recorded}");
                     assert!(recorded.contains(&format!("ended as {what}")), "{recorded}");
@@ -4392,7 +4420,7 @@ mod a_session_that_fails_at_launch {
     fn a_stuck_path_cut_short_after_its_decision_is_finished() {
         let (rig, run) = ended_at_launch(SessionState::Failed, None);
         never_written(&rig);
-        rig.sim.fail("could not finish this issue", 1);
+        rig.fake.fail(Op::CreateIssueComment, 1);
         assert!(advance(&rig.ctx(), &run).is_err());
         assert!(
             rig.steps(&run)
@@ -4405,9 +4433,9 @@ mod a_session_that_fails_at_launch {
         let reason = messages::session_failed_at_launch(&session());
         assert_eq!(pass(&rig, &run), ResumeStep::Stuck { reason });
         assert!(rig.finished(&run));
-        assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
         let (code, recorded) = stuck_line(&rig, &run);
-        assert_eq!(code, STUCK_AT_LAUNCH);
+        assert_eq!(code, StuckCode::SessionFailedAtLaunch.as_str());
         assert!(recorded.contains(SESSION), "{recorded}");
         assert!(
             !rig.worker
@@ -4455,7 +4483,7 @@ mod a_first_turn_that_never_shows {
     use crate::factory::worker::AlwaysHeld;
 
     fn answered_and_not_shown() -> (Rig, RunId) {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.view = fleet(Some(SessionState::Failed)).build();
@@ -4491,13 +4519,16 @@ mod a_first_turn_that_never_shows {
             rig.worker.calls()
         );
         assert!(rig.finished(run));
-        assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
         let stuck = rig
             .events(run)
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
     }
 
     fn records(rig: &Rig, run: &RunId) -> Vec<String> {
@@ -4567,7 +4598,7 @@ mod a_first_turn_that_never_shows {
             };
             for turn in [None, Some(turn_of(session(), old(), 0, 0))] {
                 let case = format!("{state:?} {turn:?}");
-                let mut rig = Rig::new();
+                let mut rig = Rig::on_fake();
                 let run = run_id(1);
                 building(&rig, &run);
                 let view = fleet(Some(state));
@@ -4650,7 +4681,10 @@ mod a_first_turn_that_never_shows {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
         let recorded = stuck.data["reason"].as_str().unwrap();
         assert!(recorded.contains(SESSION), "{recorded}");
         assert!(recorded.contains("ended as failed"), "{recorded}");
@@ -4675,7 +4709,7 @@ mod a_first_turn_that_never_shows {
         waits(&rig, &run);
         minutes(&rig, 15);
         say(&rig, DONE_MESSAGE);
-        rig.sim.fail("could not finish this issue", 1);
+        rig.fake.fail(Op::CreateIssueComment, 1);
         assert!(advance(&rig.ctx(), &run).is_err());
         assert!(!rig.finished(&run));
         say(&rig, DONE_MESSAGE);
@@ -4687,7 +4721,10 @@ mod a_first_turn_that_never_shows {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
         let recorded = stuck.data["reason"].as_str().unwrap();
         assert!(recorded.contains("pull/12"), "{recorded}");
         assert!(
@@ -4705,7 +4742,7 @@ mod a_first_turn_that_never_shows {
         waits(&rig, &run);
         minutes(&rig, 15);
         say(&rig, DONE_MESSAGE);
-        rig.sim.fail("could not finish this issue", 1);
+        rig.fake.fail(Op::CreateIssueComment, 1);
         assert!(advance(&rig.ctx(), &run).is_err());
         assert!(!rig.finished(&run));
         rig.worker
@@ -4723,7 +4760,10 @@ mod a_first_turn_that_never_shows {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
         let recorded = stuck.data["reason"].as_str().unwrap();
         assert!(!recorded.contains("pull/12"), "{recorded}");
         let comment = the_stuck_comment(&rig);
@@ -4737,7 +4777,7 @@ mod a_first_turn_that_never_shows {
         let (rig, run) = answered_and_not_shown();
         waits(&rig, &run);
         never_written(&rig);
-        rig.sim.fail("could not finish this issue", 1);
+        rig.fake.fail(Op::CreateIssueComment, 1);
         assert!(advance(&rig.ctx(), &run).is_err());
         assert_eq!(
             pass(&rig, &run),
@@ -4853,13 +4893,16 @@ mod a_turn_probe_that_keeps_failing {
             rig.worker.calls()
         );
         assert!(rig.finished(run));
-        assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
         let stuck = rig
             .events(run)
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_TURN);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::TurnUnreadable.as_str()
+        );
         assert!(stuck.data.to_string().contains("older Foundry"));
         let comment = the_stuck_comment(rig);
         assert!(comment.contains(TURN_UNREADABLE), "{comment}");
@@ -4938,7 +4981,7 @@ mod a_turn_probe_that_keeps_failing {
         minutes(&rig, 14);
         fails(&rig, &run);
         assert!(!rig.finished(&run));
-        assert!(rig.sim.comments().is_empty());
+        assert!(rig.fake.comments(REPO, ISSUE).is_empty());
     }
 
     #[test]
@@ -4988,7 +5031,7 @@ mod a_turn_probe_that_keeps_failing {
         fails(&rig, &run);
         minutes(&rig, 15);
         call_failed(&rig);
-        rig.sim.fail("could not finish this issue", 1);
+        rig.fake.fail(Op::CreateIssueComment, 1);
         assert!(advance(&rig.ctx(), &run).is_err());
         assert!(!rig.finished(&run));
         assert_eq!(
@@ -4998,7 +5041,7 @@ mod a_turn_probe_that_keeps_failing {
             }
         );
         assert!(rig.finished(&run));
-        assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
         assert_eq!(rig.worker.calls(), vec![probe(1), probe(1)]);
     }
 
@@ -5130,12 +5173,12 @@ mod a_reported_pull_request_cut_off_at_work {
     }
 
     fn reported() -> (Rig, RunId) {
-        let rig = Rig::new();
+        let rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         pr_opened(&rig, &run);
         rig.step(&run, "turn-read 1");
-        rig.sim.set_pull(12, pr_on(PR_BRANCH, false));
+        rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
         (rig, run)
     }
 
@@ -5426,13 +5469,16 @@ mod a_reported_pull_request_cut_off_at_work {
         );
         assert_eq!(interruptions(&rig, &run).len(), 1);
         assert!(rig.finished(&run));
-        assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+        assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
         let stuck = rig
             .events(&run)
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
         let recorded = stuck.data["reason"].as_str().unwrap();
         assert!(
             recorded.contains(&resumed_session().to_string()),
@@ -5482,7 +5528,7 @@ mod a_reported_pull_request_cut_off_at_work {
 
     #[test]
     fn a_reminder_before_the_interruption_does_not_hide_the_resumed_report() {
-        let rig = Rig::new();
+        let rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.step(&run, "result-line-reminding 1");
@@ -5490,7 +5536,7 @@ mod a_reported_pull_request_cut_off_at_work {
         rig.step(&run, "result-line-reminded");
         pr_opened(&rig, &run);
         rig.step(&run, "turn-read 2");
-        rig.sim.set_pull(12, pr_on(PR_BRANCH, false));
+        rig.fake.set_pull(REPO, pr_on(PR_BRANCH, false));
         let mut rig = rig;
         rig.view = StoreView::builder()
             .online(m2())
@@ -5832,7 +5878,7 @@ mod a_reported_pull_request_cut_off_at_work {
 
     fn closed_behind_the_snapshot(rig: &mut Rig) {
         rig.view = at_work(UNREACHABLE_FOR);
-        rig.sim.set_closed(true);
+        rig.fake.set_closed(REPO, ISSUE, true);
         rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
     }
 
@@ -5840,7 +5886,7 @@ mod a_reported_pull_request_cut_off_at_work {
         assert!(rig.finished(run));
         assert!(interruptions(rig, run).is_empty());
         assert!(create_calls(rig).is_empty());
-        assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+        assert!(rig.fake.writes().is_empty(), "{:?}", rig.fake.writes());
     }
 
     #[test]
@@ -5857,10 +5903,11 @@ mod a_reported_pull_request_cut_off_at_work {
         let (mut rig, run) = reported();
         fifth_in_flight(&rig, &run);
         closed_behind_the_snapshot(&mut rig);
-        rig.sim.set_pull(
-            12,
-            SimPull {
-                state: "MERGED",
+        rig.fake.set_pull(
+            REPO,
+            PullRequest {
+                open: false,
+                merged: true,
                 ..pr_on(PR_BRANCH, false)
             },
         );
@@ -5907,7 +5954,7 @@ mod a_reported_pull_request_cut_off_at_work {
         let (mut rig, run) = reported();
         rig.config.limits.interruption_resumes = 0;
         rig.view = at_work(UNREACHABLE_FOR);
-        rig.sim.fail("could not finish this issue", 1);
+        rig.fake.fail(Op::CreateIssueComment, 1);
         assert!(advance(&rig.ctx(), &run).is_err());
         assert!(interruptions(&rig, &run).is_empty());
         rig.view = archived();
@@ -6023,7 +6070,7 @@ mod a_reported_pull_request_cut_off_at_work {
 fn the_resume_round_reader_ignores_the_machine_steps_of_a_feedback_round() {
     let (a, b, w) = (0xa, 0xb, 0xc);
     let id = |n: u128| uuid::Uuid::from_u128(n);
-    let rig = Rig::new();
+    let rig = Rig::on_fake();
     let run = run_id(1);
     building(&rig, &run);
     rig.write(
@@ -6362,7 +6409,7 @@ mod resume_recovery_gaps {
     }
 
     fn created_on_m1() -> (Rig, RunId) {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         rig.settings.machines = vec![
             named_machine(m2(), "foundry-w2"),
             named_machine(m3(), "foundry-w3"),
@@ -6404,7 +6451,7 @@ mod resume_recovery_gaps {
 
     #[test]
     fn a_mixed_case_repo_moves_a_claim_whose_machine_is_long_unreachable() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         mixed_case(&mut rig);
         let run = run_id(1);
         claimed_not_built(&rig, &run);
@@ -6526,7 +6573,7 @@ mod resume_recovery_gaps {
 
     #[test]
     fn an_ended_session_whose_next_turn_never_shows_is_interrupted_after_15_minutes() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.step(&run, "turn-read 1");
@@ -6552,7 +6599,7 @@ mod resume_recovery_gaps {
     #[test]
     fn an_ended_session_whose_next_turn_says_done_and_never_shows_is_interrupted_after_15_minutes()
     {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.step(&run, "turn-read 1");
@@ -6575,7 +6622,7 @@ mod resume_recovery_gaps {
 
     #[test]
     fn an_ended_session_whose_next_turn_shows_clears_its_wait() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.step(&run, "turn-read 1");
@@ -6614,7 +6661,7 @@ mod resume_recovery_gaps {
     #[test]
     fn a_workspace_created_after_its_move_was_given_up_is_the_claims_own() {
         for shown in [false, true] {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = run_id(1);
             claimed_not_built(&rig, &run);
             rig.step(&run, &format!("claim-moved {}", m2()));
@@ -6636,7 +6683,7 @@ mod resume_recovery_gaps {
 
     #[test]
     fn a_workspace_asked_for_again_is_made_on_the_claimed_machine() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.step(&run, &format!("claim-moved {}", m2()));
@@ -6694,7 +6741,7 @@ mod resume_recovery_gaps {
 
     #[test]
     fn a_workspace_the_fleet_shows_on_its_claimed_machine_is_not_moved_whatever_the_ledger_says() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.step(&run, &format!("claim-moved {}", m2()));
@@ -6886,7 +6933,7 @@ mod resume_recovery_gaps {
 
     #[test]
     fn a_first_turn_wait_ends_when_a_later_turn_is_read() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         building(&rig, &run);
         rig.view = fleet(Some(SessionState::Failed)).build();
@@ -6916,7 +6963,7 @@ mod resume_recovery_gaps {
     #[test]
     fn a_failed_session_waited_on_for_its_first_turn_is_interrupted_after_15_minutes() {
         for written in [true, false] {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = run_id(1);
             building(&rig, &run);
             rig.view = fleet(Some(SessionState::Failed)).build();
@@ -7069,7 +7116,7 @@ mod each_run_as_its_own_hosts_login {
     }
 
     fn resumed_as(claimed_on: &str, edit: impl FnOnce(&mut Rig)) -> String {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         let run = run_id(1);
         rig.project.host = Some(HostKind::Vims);
         rig.project.host_login = Some(HOST_LOGIN.into());
@@ -7088,7 +7135,7 @@ mod each_run_as_its_own_hosts_login {
         rig.step(&run, "approval-rechecked");
         rig.write(&run, launch(Some(BRANCH), Some("main")));
         rig.moved(&run, State::Triage, State::Building);
-        rig.sim.set_labels(&["factory:building"]);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
         rig.view = failed();
         never_written(&rig);
         pass_one(&rig, &run);
@@ -7145,7 +7192,7 @@ mod each_run_as_its_own_hosts_login {
 
     #[test]
     fn a_vims_runs_resume_acts_as_the_hosts_login_after_a_logins_edit() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         rig.project.login = "edited".into();
         rig.project.logins = vec!["edited".into()];
         rig.project.host_login = Some(HOST_LOGIN.into());
@@ -7163,7 +7210,7 @@ mod each_run_as_its_own_hosts_login {
 
     #[test]
     fn a_fleet_runs_resume_keeps_the_fleets_login() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         rig.project.host_login = Some(HOST_LOGIN.into());
         let run = run_id(1);
         let text = body(&rig, &run, &seen_on(&m1().to_string()), Some(BRANCH));
@@ -7189,7 +7236,7 @@ mod a_claim_placed_away_from_its_archived_workspace {
     }
 
     fn created_on_m1() -> (Rig, RunId) {
-        let rig = Rig::new();
+        let rig = Rig::on_fake();
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.step(&run, &format!("workspace-created {OLD}"));

@@ -14,6 +14,7 @@ use futures::future::BoxFuture;
 use serde::Serialize;
 
 use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::lock::lock;
 use crate::sessions::claude::{self, LoggedOut};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
@@ -878,12 +879,6 @@ async fn remove(dir: PathBuf) {
     if let Ok(Err((dir, error))) = gone {
         tracing::warn!(folder = %dir.display(), %error, "a sign-in folder was not deleted");
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

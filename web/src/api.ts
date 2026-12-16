@@ -10,7 +10,6 @@ import type {
   GatewayKeys,
   HeldUp as HeldUpFields,
   HostSession,
-  IdentityKey,
   HostSettings,
   HostWorkspace,
   Lesson,
@@ -65,9 +64,12 @@ import type {
   Placement,
   PlacementPreview,
   PlacementWaiting,
+  ProjectFactoryAsk,
   ProjectFactorySaved,
+  ProjectHostAsk,
   PullRequest,
   Room,
+  SessionStartAsk,
   Shipping,
   SkippedProject,
   Step,
@@ -280,8 +282,6 @@ export async function createWorkspace(input: { project: string; base: string; na
   return where.on === "choose" ? { ...made, machine: String(json.machine) } : made;
 }
 
-export const placementsKey = ["placements"];
-
 export async function placementPreview(): Promise<PlacementPreview> {
   const json = await get("/api/placements/preview");
   if (typeof json.room !== "object" || json.room === null || !Array.isArray(json.reasons)) throw new ApiError("This daemon gives no placement preview.");
@@ -298,12 +298,7 @@ export async function cancelPlacement(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-export interface SessionPick {
-  model: string;
-  effort?: string;
-  account?: IdentityKey;
-  try_again?: boolean;
-}
+export type SessionPick = Omit<SessionStartAsk, "prompt">;
 
 export async function startSession(workspace: string, pick: SessionPick, prompt?: string): Promise<string> {
   const body = {
@@ -393,8 +388,6 @@ export async function sessionTrail(id: string): Promise<Mark[]> {
   return (json.steps ?? []) as Mark[];
 }
 
-export const trailQuery = (session: string) => ({ queryKey: ["trail", session], queryFn: () => sessionTrail(session) });
-
 export async function thisMachine(): Promise<string> {
   return String((await get("/api/machine")).id);
 }
@@ -417,7 +410,7 @@ export async function installUpdate(machine: string, tag: string): Promise<{ sta
   }
 }
 
-export const machineQuery = { queryKey: ["machine"], queryFn: thisMachine, staleTime: Infinity };
+export const machineQuery = { queryKey: ["machine"], queryFn: thisMachine, staleTime: Infinity, retry: 3 };
 
 export async function sessionBriefs(): Promise<Briefs> {
   return (await get("/api/briefs")) as Briefs;
@@ -484,7 +477,7 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
 }
 
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority; arbiter?: string }): Promise<Written<ProjectFactorySaved>> {
+export async function setProjectFactory(project: string, factory: Omit<ProjectFactoryAsk, "login">): Promise<Written<ProjectFactorySaved>> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
@@ -501,12 +494,7 @@ export async function saveVimsHost(host: { login: string; vcpu_limit: number; re
   return { kind: "vims", ...(json.settings as Omit<VimsHost, "kind">) };
 }
 
-export interface ProjectHostEdit {
-  on: boolean;
-  paused: boolean;
-  template: string;
-  gate_template: string;
-}
+export type ProjectHostEdit = Omit<ProjectHostAsk, "kind" | "login">;
 
 export async function setProjectHost(project: string, host: ProjectHostEdit): Promise<ProjectHost> {
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });

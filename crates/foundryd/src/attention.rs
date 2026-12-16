@@ -93,15 +93,17 @@ use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
 use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
+use crate::lock::lock;
 use crate::machine::{Over, over_limits};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, lock, on_store, store_revision};
+use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, store_revision};
 
 /// What an item is about, one per row of the spec's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionKind"))]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     MachineOffline,
@@ -126,31 +128,16 @@ pub enum Kind {
 
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::MachineOffline => "machine_offline",
-            Self::SessionStuck => "session_stuck",
-            Self::SessionWaiting => "session_waiting",
-            Self::SessionFailed => "session_failed",
-            Self::SetupFailed => "setup_failed",
-            Self::GatewayUnhealthy => "gateway_unhealthy",
-            Self::DiskLow => "disk_low",
-            Self::PlacementWaiting => "placement_waiting",
-            Self::SettingOverwritten => "setting_overwritten",
-            Self::UpdateRefused => "update_refused",
-            Self::RunStuck => "run_stuck",
-            Self::RunNeedsInfo => "run_needs_info",
-            Self::FactoryIdle => "factory_idle",
-            Self::ForeignClaim => "foreign_claim",
-            Self::GateInfra => "gate_infra",
-            Self::SkillMissing => "skill_missing",
-            Self::ClaudeLoggedOut => "claude_logged_out",
-            Self::KeyboardHeld => "keyboard_held",
-        })
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(name)) => f.write_str(&name),
+            _ => Err(fmt::Error),
+        }
     }
 }
 
 /// One thing that needs a person.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionItem"))]
 pub struct Item {
     /// `<kind>:<what it is about>`, such as `session_waiting:<session id>`, the same on every
     /// read while the item stands.
@@ -1995,11 +1982,8 @@ mod tests {
                 load_per_core: 0.1,
                 free_memory: Bytes(8 * GB),
                 free_data_volume: Bytes(free_disk),
-                sessions: 0,
                 update_refused: refused.map(str::to_owned),
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             };
             let record = self.record(owner, false, body);
             self.put(AnyRecord::MachineSample(record));
@@ -2301,10 +2285,7 @@ mod tests {
             free_memory: Bytes(8 * GB),
             free_data_volume: Bytes(100 * GB),
             sessions: 9,
-            update_refused: None,
-            version: None,
-            update_ready: None,
-            archive_refused: Vec::new(),
+            ..MachineSample::fixture()
         };
         let record = world.record(peer, false, body);
         world.put(AnyRecord::MachineSample(record));
@@ -2829,6 +2810,21 @@ mod tests {
         };
         let text = value_text(&fleet, Some(&SettingValue::Skill(skill)));
         assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
+    }
+
+    mod kind_names {
+        use super::*;
+
+        #[test]
+        fn a_kind_is_named_as_serde_names_it() {
+            for (kind, name) in [
+                (Kind::ClaudeLoggedOut, "claude_logged_out"),
+                (Kind::RunNeedsInfo, "run_needs_info"),
+            ] {
+                assert_eq!(kind.to_string(), name);
+                assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            }
+        }
     }
 
     mod skill_missing {

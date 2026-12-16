@@ -13,7 +13,7 @@ const OPENER: &str = if cfg!(target_os = "macos") {
 
 /// `foundryd dashboard`.
 pub fn dashboard() -> ExitCode {
-    let port = match crate::daemon::port() {
+    let port = match crate::home::port() {
         Ok(port) => port,
         Err(error) => {
             eprintln!("foundryd dashboard: {error}");

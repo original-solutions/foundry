@@ -341,18 +341,20 @@ use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
-use super::binding::{self, NOT_BOUND_CODE};
+use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
     CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, ci_waiting_of, read_is_green,
     read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
+use super::round::stuck_step;
+use super::stuck::StuckCode;
 use super::{
-    ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, STUCK_RESUMED, Stop,
-    StuckEnd, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
-    issue_detail, post_once, progress_from, recorded_decision, recorded_reason, ruling, session_id,
-    without_session, workspace_id,
+    ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, Stop, abandon,
+    apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after, issue_detail, post_once,
+    progress_from, recorded_decision, recorded_reason, ruling, session_id, without_session,
+    workspace_id,
 };
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
@@ -587,7 +589,8 @@ fn end_sessions_where(
         }
         match ctx.end_sessions(workspace_id(created)?) {
             Ok(()) => {}
-            Err(RunError::Worker(WorkerError::Unreachable(_))) if exit => {}
+            Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)))
+                if exit => {}
             Err(RunError::Worker(_)) if !live(state) => {}
             Err(error) => return Err(error),
         }
@@ -660,7 +663,9 @@ fn end_surfacing_refusal_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunEr
         return Ok(());
     };
     match end_call(ctx, workspace_id(created)?) {
-        Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(()),
+        Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+            Ok(())
+        }
         Err(error) => Err(error),
     }
 }
@@ -692,16 +697,6 @@ pub const NO_GATE_SLOT: &str = "no gate slot is free, so the gate waits for one"
 /// Why a gate in flight on a machine that is not gone could not run when the interruption of
 /// its run's session stopped it: the words of its `gate-could-not-run` step.
 pub const GATE_CUT_OFF: &str = "the build session was interrupted";
-
-/// The step a stuck path reports for how `go_stuck_after` ended the run: `reason` when it went
-/// stuck, and the step of a closed issue's end otherwise.
-fn stuck_step(end: StuckEnd, reason: String) -> GateStep {
-    match end {
-        StuckEnd::Stuck => GateStep::Stuck { reason },
-        StuckEnd::Abandoned => GateStep::Abandoned,
-        StuckEnd::Ended => GateStep::Ended,
-    }
-}
 
 /// What [`interrupted`] made of the gate in flight.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -808,10 +803,12 @@ pub fn interrupted(
         && !req.cnr
         && let Some(&verdict) = log.session_stuck.get(&req.k)
     {
-        return stuck_path_end(gate.stuck(verdict.reason(), Stop::new(verdict.text()))?);
+        return stuck_path_end(gate.stuck(verdict.into(), Stop::new(verdict.text()))?);
     }
     if let Some(cnr) = fifth {
-        return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
+        return stuck_path_end(
+            gate.stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&cnr.reason))?,
+        );
     }
     if req.cut_short(&log) {
         return match gate.could_not_run(&log, req.attempt, req.k, GATE_CUT_OFF)? {
@@ -1727,7 +1724,7 @@ impl Log {
                 self.last_ruling = Some((k, wrong));
                 self.ruled_gate = None;
             }
-            Step::RulingUnseen { .. } | Step::RulingStarted { .. } => {}
+            Step::RulingUnseen { .. } | Step::RulingStarted { .. } | Step::RulingLogin { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,
@@ -1929,14 +1926,14 @@ const LEFT_CREATE_REFUSED: &str = "its create was refused";
 /// A forced archive of `id`, where P1's answer that it is not a live workspace counts as done.
 fn archive_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     match ctx.archive(id) {
-        Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => Ok(()),
+        Err(RunError::Worker(WorkerError::Gone(_))) => Ok(()),
         done => done,
     }
 }
 
 fn end_call(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<(), RunError> {
     match ctx.end_sessions(id) {
-        Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => Ok(()),
+        Err(RunError::Worker(WorkerError::Gone(_))) => Ok(()),
         done => done,
     }
 }
@@ -2340,7 +2337,7 @@ impl Gate<'_, '_> {
             }
             match self.ctx.end_sessions(workspace) {
                 Ok(()) => {}
-                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
+                Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
                     if exit
                         || self.waited(
                             log.session_waiting,
@@ -2374,7 +2371,7 @@ impl Gate<'_, '_> {
     }
 
     /// The stuck path, with the build session ended first and once.
-    fn stuck(&self, code: &str, stop: Stop) -> Result<GateStep, RunError> {
+    fn stuck(&self, code: StuckCode, stop: Stop) -> Result<GateStep, RunError> {
         self.end_session(true)?;
         self.archive_all_except(kept_when_stuck)?;
         end_sessions_where(self.ctx, &self.fresh()?.1, true, |_| true)?;
@@ -2395,7 +2392,12 @@ impl Gate<'_, '_> {
             None,
             Ending::Ended { keep },
         )?;
-        Ok(stuck_step(end, reason))
+        Ok(stuck_step(
+            end,
+            GateStep::Stuck { reason },
+            GateStep::Abandoned,
+            GateStep::Ended,
+        ))
     }
 
     /// A stuck decision an earlier pass began, finished with the words it recorded.
@@ -2407,11 +2409,11 @@ impl Gate<'_, '_> {
                     self.run
                 )));
             };
-            return self.stuck(STUCK_RESUMED, Stop::new(reason.clone()));
+            return self.stuck(StuckCode::StuckResumed, Stop::new(reason.clone()));
         };
         let mut stop = decision.stop;
         stop.detail = seen.stuck_detail.clone();
-        if decision.code == "checks-retries-used-up"
+        if decision.code == StuckCode::ChecksRetriesUsedUp
             && let Some(failed) = &seen.checks_failed
         {
             // The attempt the failure was decided for, read as it was gated.
@@ -2423,7 +2425,7 @@ impl Gate<'_, '_> {
                 &list,
             )));
         }
-        self.stuck(&decision.code, stop)
+        self.stuck(decision.code, stop)
     }
 
     // ----- a gate's workspace -----
@@ -2439,7 +2441,7 @@ impl Gate<'_, '_> {
                 Archive::Waiting => return Ok(Some(GateStep::NotReady)),
                 Archive::Refused(error) => {
                     return Ok(Some(self.archive_stuck(
-                        "gate-archive-failed",
+                        StuckCode::GateArchiveFailed,
                         "a gate workspace could not be archived",
                         &error,
                     )?));
@@ -2463,7 +2465,7 @@ impl Gate<'_, '_> {
             return self.resume_stuck(&seen);
         }
         if seen.stop_requested && seen.state == Some(State::Building) {
-            return self.stuck("stop-requested", Stop::new(STOPPED_BY_HAND));
+            return self.stuck(StuckCode::StopRequested, Stop::new(STOPPED_BY_HAND));
         }
         match seen.state {
             Some(State::PrOpen) => {
@@ -2495,7 +2497,7 @@ impl Gate<'_, '_> {
         let turn = shown.map(|t| t.turn);
         if let Some(owed) = seen.owed_send() {
             let Some(state) = state else {
-                return self.stuck("session-gone", Stop::new(SESSION_GONE));
+                return self.stuck(StuckCode::SessionGone, Stop::new(SESSION_GONE));
             };
             if state.is_ended() {
                 return self.owed_send_to_ended(owed.attempt, owed.run_ordinal, Anchor::Failing);
@@ -2522,7 +2524,7 @@ impl Gate<'_, '_> {
             Some(pass) => self.after_pass(&seen, &log, &pass, state, turn),
             None => {
                 let Some(state) = state else {
-                    return self.stuck("session-gone", Stop::new(SESSION_GONE));
+                    return self.stuck(StuckCode::SessionGone, Stop::new(SESSION_GONE));
                 };
                 let (seen, log) = if seen
                     .sent_back_attempts
@@ -2602,7 +2604,7 @@ impl Gate<'_, '_> {
             return self.no_criteria();
         }
         if log.tally(attempt).gate_retries > self.retries() {
-            return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
+            return self.stuck(StuckCode::HeadKeptMoving, Stop::new(HEAD_KEPT_MOVING));
         }
         let head = pull.head_sha.to_lowercase();
         if !is_commit_id(&head) {
@@ -2624,7 +2626,7 @@ impl Gate<'_, '_> {
                 .tally(attempt)
                 .spend(gate_spend::Event::DoneAgain, &self.ctx.config.limits);
             if let Some(stuck) = spend.stuck {
-                return self.stuck(stuck.reason(), Stop::new(DONE_AGAIN));
+                return self.stuck(stuck.into(), Stop::new(DONE_AGAIN));
             }
         }
         // GitHub already says the head conflicts: the attempt failed, with no gate or slot.
@@ -2995,7 +2997,7 @@ impl Gate<'_, '_> {
                 }
                 None => {
                     return self
-                        .stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))
+                        .stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&cnr.reason))
                         .map(Some);
                 }
                 Some(wait) if waited < wait => {
@@ -3108,7 +3110,7 @@ impl Gate<'_, '_> {
             None if kind == ReqKind::Review => {
                 self.review_stuck(review::Stuck::CouldNotRun, Some(&reason), None)
             }
-            None => self.stuck("gate-could-not-run", could_not_run_stop(&reason)),
+            None => self.stuck(StuckCode::GateCouldNotRun, could_not_run_stop(&reason)),
         }
     }
 
@@ -3577,7 +3579,7 @@ impl Gate<'_, '_> {
             .tally(attempt)
             .spend(kind.event(), &self.ctx.config.limits);
         if spend.stuck.is_some() {
-            return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
+            return self.stuck(StuckCode::HeadKeptMoving, Stop::new(HEAD_KEPT_MOVING));
         }
         Ok(GateStep::NotReady)
     }
@@ -3591,7 +3593,7 @@ impl Gate<'_, '_> {
         let Some(unbound) = binding::check(pull, self.pr, self.base(seen), seen) else {
             return Ok(None);
         };
-        Ok(Some(self.stuck(NOT_BOUND_CODE, unbound.stop())?))
+        Ok(Some(self.stuck(StuckCode::PrNotBound, unbound.stop())?))
     }
 
     // ----- a failed attempt -----
@@ -3658,7 +3660,7 @@ impl Gate<'_, '_> {
                     binding::does_not_exist(self.pr)
                 };
                 let stop = Stop::new(unbound.public);
-                Ok(Some(self.stuck(NOT_BOUND_CODE, stop)?))
+                Ok(Some(self.stuck(StuckCode::PrNotBound, stop)?))
             }
         }
     }
@@ -3806,7 +3808,7 @@ impl Gate<'_, '_> {
         ci_failed: &[String],
     ) -> Result<GateStep, RunError> {
         let Some(state) = state else {
-            return self.stuck("session-gone", Stop::new(SESSION_GONE));
+            return self.stuck(StuckCode::SessionGone, Stop::new(SESSION_GONE));
         };
         let (seen, held) = self.fresh()?;
         if !state.is_ended()

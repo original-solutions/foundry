@@ -9,6 +9,7 @@ use super::{
 use crate::factory::gate;
 use crate::factory::ledger::steps::Step;
 use crate::factory::runs::progress::UNREACHABLE_FOR;
+use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunError, Stop, workspace_id};
 use crate::factory::worker::{Target, WorkerError};
 
@@ -38,7 +39,7 @@ impl Gate<'_, '_> {
             match archive_call(self.ctx, workspace) {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
-                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
+                Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
                     let waited = self.waited(
                         log.build_waiting,
                         |generation, ms| Step::BuildArchiveWaiting { generation, ms },
@@ -53,7 +54,7 @@ impl Gate<'_, '_> {
                     self.write(&Step::BuildArchiveFailed, "build-archive-failed", None)?;
                     if log.build_failed + 1 >= ARCHIVE_TRIES {
                         return Ok(Some(self.archive_stuck(
-                            "build-archive-failed",
+                            StuckCode::BuildArchiveFailed,
                             "the build workspace could not be archived",
                             &error.to_string(),
                         )?));
@@ -82,7 +83,7 @@ impl Gate<'_, '_> {
 
     pub(super) fn archive_stuck(
         &self,
-        code: &str,
+        code: StuckCode,
         what: &str,
         error: &str,
     ) -> Result<GateStep, RunError> {
@@ -174,8 +175,10 @@ impl Gate<'_, '_> {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
                 Err(error) => {
-                    let unreachable =
-                        matches!(error, RunError::Worker(WorkerError::Unreachable(_)));
+                    let unreachable = matches!(
+                        error,
+                        RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))
+                    );
                     if mode == Mode::Exit {
                         return left(if unreachable {
                             LEFT_UNREACHABLE
