@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { DesktopStatus } from "./AlertsBell";
+import type { When } from "./api";
 import type { FleetState, MachineView } from "./fleet";
 import type { Notify } from "./notify";
 
@@ -8,6 +9,7 @@ export interface PageProps {
   machines: MachineView[];
   here: string | undefined;
   notify: { notify: Notify; desktop: DesktopStatus; onChoose: (change: Partial<Notify>) => void };
+  onSchedule?: (when: When) => void;
 }
 
 export function Page({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {

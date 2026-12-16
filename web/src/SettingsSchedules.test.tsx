@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Schedule } from "./api";
+import type { Schedule, When } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { SettingsSchedules } from "./SettingsSchedules";
 import { settings } from "./test-fixtures";
@@ -35,7 +35,7 @@ const pausedOrphan: Entry = { ...orphan, id: "s4", name: "digest", prompt: "Send
 const noContent = () => new Response(null, { status: 204 });
 const listed = (...schedules: Entry[]) => json(200, { schedules });
 
-function Harness({ machines = [] }: { machines?: MachineView[] }) {
+function Harness({ machines = [], onSchedule }: { machines?: MachineView[]; onSchedule?: (when: When) => void }) {
   const [seq, setSeq] = useState(1);
   const state = { ...emptyState, synced: true, settings: settings({ seq }) };
   return (
@@ -43,7 +43,7 @@ function Harness({ machines = [] }: { machines?: MachineView[] }) {
       <button type="button" onClick={() => setSeq((s) => s + 1)}>
         Settings change
       </button>
-      <SettingsSchedules {...pageProps({ state, machines })} />
+      <SettingsSchedules {...pageProps({ state, machines, onSchedule })} />
     </>
   );
 }
@@ -530,6 +530,22 @@ describe("SettingsSchedules run now", () => {
   });
 });
 
+describe("SettingsSchedules add", () => {
+  it("opens New task set to repeat every day at 09:00 from Add a schedule, with or without schedules listed", async () => {
+    mockFetch(listed(), listed(active));
+    const onSchedule = vi.fn();
+    await renderApp(<Harness onSchedule={onSchedule} />);
+    await screen.findByText("No schedules. Choose Repeat in New task to add one.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add a schedule" }));
+    expect(onSchedule).toHaveBeenCalledWith({ every: "day", hour: 9, minute: 0 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
+    await screen.findByRole("listitem", { name: "Bump the deps" });
+    expect(screen.getByRole("button", { name: "Add a schedule" })).toBeDefined();
+  });
+});
+
 describe("SettingsSchedules week", () => {
   const week = () => screen.getByRole("region", { name: "The week" });
   const marks = () => [...week().querySelectorAll<HTMLElement>("[data-mark]")];
@@ -542,7 +558,7 @@ describe("SettingsSchedules week", () => {
 
     const shown = week();
     expect(shown.compareDocumentPosition(screen.getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(shown).getByRole("img", { name: "When each schedule runs, Monday to Sunday" })).toBeDefined();
+    expect(within(shown).getByRole("group", { name: "When each schedule runs, Monday to Sunday" })).toBeDefined();
     expect(marks().map((m) => m.title.split("\n")[0])).toEqual(["Mon 08:30", "Mon 09:00", "Tue 09:00", "Wed 09:00", "Thu 09:00", "Fri 09:00"]);
     expect(shown.textContent).toContain("5 runs a week · 1 paused");
     expect(shown.textContent).toContain("Next run Tue 1 Dec, 09:00");
@@ -586,6 +602,50 @@ describe("SettingsSchedules week", () => {
     await renderApp(<Harness />);
     await screen.findByRole("listitem", { name: "Summarise the week" });
     expect(screen.queryByRole("region", { name: "The week" })).toBeNull();
+  });
+
+  it("opens New task set to repeat on the day and quarter hour picked on the week, and on that day at 09:00 from the keyboard", async () => {
+    mockFetch(listed(paused, active));
+    const onSchedule = vi.fn();
+    await renderApp(<Harness onSchedule={onSchedule} />);
+    await screen.findByRole("listitem", { name: "Bump the deps" });
+
+    expect(week().textContent).toContain("Pick a spot on a day to add a schedule there");
+    const days = within(week()).getAllByRole("button", { name: /^Add a schedule on / });
+    expect(days.map((d) => d.getAttribute("aria-label"))).toEqual([
+      "Add a schedule on Monday",
+      "Add a schedule on Tuesday",
+      "Add a schedule on Wednesday",
+      "Add a schedule on Thursday",
+      "Add a schedule on Friday",
+      "Add a schedule on Saturday",
+      "Add a schedule on Sunday",
+    ]);
+    const wednesday = days[2]!;
+    wednesday.getBoundingClientRect = () => ({ left: 100, width: 240, top: 0, height: 24, right: 340, bottom: 24, x: 100, y: 0, toJSON: () => ({}) });
+
+    fireEvent.pointerMove(wednesday, { clientX: 250 });
+    expect(week().textContent).toContain("Wed 15:00");
+    fireEvent.click(wednesday, { clientX: 250, detail: 1 });
+    expect(onSchedule).toHaveBeenLastCalledWith({ every: "week", day: "wed", hour: 15, minute: 0 });
+
+    fireEvent.pointerLeave(wednesday);
+    expect(week().textContent).not.toContain("Wed 15:00");
+    days[5]!.focus();
+    expect(week().textContent).not.toContain("Sat 09:00");
+    fireEvent.keyUp(days[5]!, { key: "Tab" });
+    expect(week().textContent).toContain("Sat 09:00");
+    fireEvent.click(days[5]!, { detail: 0 });
+    expect(onSchedule).toHaveBeenLastCalledWith({ every: "week", day: "sat", hour: 9, minute: 0 });
+  });
+
+  it("leaves a run's dot to light its rows: picking a dot adds nothing", async () => {
+    mockFetch(listed(active));
+    const onSchedule = vi.fn();
+    await renderApp(<Harness onSchedule={onSchedule} />);
+    await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(marks()[0]!, { detail: 1 });
+    expect(onSchedule).not.toHaveBeenCalled();
   });
 
   it("says each schedule keeps its own zone when they differ", async () => {

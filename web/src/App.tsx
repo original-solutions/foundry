@@ -32,7 +32,7 @@ import { WaitingList } from "./placement/WaitingList";
 import { FleetViewProvider, useFleetView } from "./FleetView";
 import { upNext } from "./needing";
 import { SplitEnded } from "./SplitTasks";
-import type { ProjectFactory } from "./api";
+import type { ProjectFactory, When } from "./api";
 import { MachinesRoute, SettingsRoute, Shell } from "./pages";
 
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
@@ -43,7 +43,11 @@ function Layout() {
   const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
   const [jump, setJump] = useState<"jump" | "beside">();
-  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string }>({ open: false, task: "", machine: undefined });
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string; repeat?: When }>({
+    open: false,
+    task: "",
+    machine: undefined,
+  });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [finding, setFinding] = useState(0);
   const [changesOf, setChangesOf] = useState<{ workspace: string; file?: string }>();
@@ -92,6 +96,7 @@ function Layout() {
   const openJump = useCallback(() => setJump("jump"), [setJump]);
   const openChanges = useCallback((workspace: string, file?: string) => setChangesOf({ workspace, file }), [setChangesOf]);
   const openCreate = useCallback((task = "", machine?: string) => setCreate({ open: true, task, machine }), [setCreate]);
+  const openSchedule = useCallback((repeat: When) => setCreate({ open: true, task: "", machine: undefined, repeat }), [setCreate]);
   const openSteps = useCallback(
     (id: string) => {
       setStepsOpen(true);
@@ -100,8 +105,8 @@ function Layout() {
     [setStepsOpen, show],
   );
   const shellValue = useMemo(
-    () => ({ openJump, openCreate, openChanges, openSteps, started, notify }),
-    [openJump, openCreate, openChanges, openSteps, started, notify],
+    () => ({ openJump, openCreate, openSchedule, openChanges, openSteps, started, notify }),
+    [openJump, openCreate, openSchedule, openChanges, openSteps, started, notify],
   );
   const shared = useSearch({ from: "__root__", select: (search) => search.share });
   useEffect(() => {
@@ -274,6 +279,7 @@ function Layout() {
                 files={create.files}
                 note={create.note}
                 share={create.share}
+                repeat={create.repeat}
                 settings={state.settings}
                 held={here ? state.held[here] : undefined}
                 onCreated={land}

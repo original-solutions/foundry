@@ -4,21 +4,30 @@ import { useState } from "react";
 import { listMachines, type Placing } from "./api";
 import type { MachineView } from "./fleet";
 import { makeWorkspace, whereOf } from "./launch";
-import { button, dangerButton, inlineField } from "./Modal";
+import { button, dangerButton, inlineField, primaryButton } from "./Modal";
 import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleWeek } from "./ScheduleWeek";
 import { Page, type PageProps } from "./SettingsRow";
 
 const schedulesKey = ["schedules"];
 
-export function SettingsSchedules({ state, machines }: PageProps) {
+export function SettingsSchedules({ state, machines, onSchedule }: PageProps) {
   const seq = state.settings.seq;
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
   const projects = state.settings.projects;
   const [lit, setLit] = useState<string[]>([]);
 
   return (
-    <Page title="Schedules">
+    <Page
+      title="Schedules"
+      action={
+        onSchedule && (
+          <button type="button" onClick={() => onSchedule({ every: "day", hour: 9, minute: 0 })} className={primaryButton}>
+            Add a schedule
+          </button>
+        )
+      }
+    >
       <p className="text-sm text-neutral-400">Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still be waiting for room.</p>
       {list.isError && (
         <p role="alert" className="mt-3 text-sm text-red-400">
@@ -28,7 +37,7 @@ export function SettingsSchedules({ state, machines }: PageProps) {
       {list.data && list.data.length === 0 && <p className="mt-4 text-sm text-neutral-400">No schedules. Choose Repeat in New task to add one.</p>}
       {list.data && list.data.length > 0 && (
         <>
-          <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} />
+          <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} onAdd={onSchedule} />
           <ul className="mt-3">
             {list.data.map((s) => (
               <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} />

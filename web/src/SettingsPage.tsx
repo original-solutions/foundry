@@ -86,7 +86,7 @@ function Entry({ entry, active, machine, integration }: { entry: NavEntry; activ
   );
 }
 
-export function SettingsPage({ notify, machines, here, state }: PageProps) {
+export function SettingsPage({ notify, machines, here, state, onSchedule }: PageProps) {
   const { category: named, machine, integration } = useParams({ strict: false });
   const category: Category = machine !== undefined ? "machines" : integration !== undefined ? "integrations" : categoryOf(named);
   const theme = useTheme();
@@ -106,7 +106,7 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
     theme,
   });
-  const props: PageProps = { state, machines, here, notify };
+  const props: PageProps = { state, machines, here, notify, onSchedule };
   const nav = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   useLanding(content, "notifications", category === "notifications" ? spotOn("notifications") : nowhere);

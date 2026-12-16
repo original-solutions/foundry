@@ -82,7 +82,7 @@ These four rows wait in the bar too. [Machines](machines.md#vims-pool) shows the
 
 ## Schedules
 
-**Settings → Schedules** lists every scheduled task in the fleet. You make one in the New task dialog. Its repeat menu reads **Don't repeat** until you pick **Every day**, **Weekdays** or **Every week**. Each row shows:
+**Settings → Schedules** lists every scheduled task in the fleet. You make one in the New task dialog. Its repeat menu reads **Don't repeat** until you pick **Every day**, **Weekdays** or **Every week**. **Add a schedule**, at the top of the page, opens New task already set to **Every day** at 09:00. Each row shows:
 
 - the first line of the task;
 - its project, or `project removed`;
@@ -91,6 +91,8 @@ These four rows wait in the bar too. [Machines](machines.md#vims-pool) shows the
 - `Last fired Mon 30 Nov, 09:00`, or `Never fired`. A run that fired may still be waiting for a machine with room.
 
 Above the rows, **The week** shows when every schedule runs, Monday to Sunday, from 00 to 24: a dot on each day it runs, hollow while it is paused, with a count when several start in the same minute. Hover a dot to see which schedules it holds. It counts the runs a week, rings the next run, and names the busiest minute, such as `Busiest Mon 02:30 · 3 start together`, so you can spot runs that all start together. Hover a row, or tab into it, to light its dots; hover a dot to light its rows. On a wide screen The week stays in view as you scroll the list.
+
+The week is also a way to add one. Point at a day's line and a hollow dot shows the day and the time under the pointer, to the quarter hour, such as `+ Wed 14:15`; click there, or tap on a phone, and New task opens set to **Every week** on that day at that time, in your browser's zone. Tab to a day's line and press Enter for that day at 09:00. Clicking a dot adds nothing; it is there to light its rows. You still write the task and pick the project, then **Schedule**.
 
 **Pause** stops a schedule from starting runs. **Resume** starts it again from its next time, and skips the times that passed while it was paused. A schedule whose project was removed runs no more, and has no **Pause**.
 

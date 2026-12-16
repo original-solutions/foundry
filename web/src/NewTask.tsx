@@ -1,6 +1,6 @@
 import { Dialog } from "radix-ui";
 import { useRef, type MutableRefObject } from "react";
-import type { MachineHeld, Project, SharedSettings } from "./api";
+import type { MachineHeld, Project, SharedSettings, When } from "./api";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { SparkIcon } from "./FirstPrompt";
 import { useReturnFocus } from "./Modal";
@@ -16,6 +16,7 @@ export function NewTask({
   files,
   note,
   share,
+  repeat,
   settings,
   held,
   onCreated,
@@ -29,6 +30,7 @@ export function NewTask({
   files?: File[];
   note?: string;
   share?: string;
+  repeat?: When;
   settings?: SharedSettings;
   held?: MachineHeld;
   onCreated: (session: string) => void;
@@ -57,6 +59,7 @@ export function NewTask({
             machine={machine}
             files={files}
             note={note}
+            repeat={repeat}
             settings={settings}
             held={held}
             onCreated={(session) => {
@@ -79,6 +82,7 @@ function Body({
   machine,
   files,
   note,
+  repeat,
   settings,
   held,
   onCreated,
@@ -91,6 +95,7 @@ function Body({
   machine?: string;
   files?: File[];
   note?: string;
+  repeat?: When;
   settings?: SharedSettings;
   held?: MachineHeld;
   onCreated: (session: string) => void;
@@ -123,6 +128,7 @@ function Body({
         initialTask={task}
         initialMachine={machine}
         initialFiles={files}
+        initialRepeat={repeat}
         settings={settings}
         held={held}
         backRef={backRef}

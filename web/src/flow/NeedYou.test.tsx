@@ -25,6 +25,7 @@ const projects: Project[] = [{ id: "p0", name: "foundry", repo: "https://github.
 const noShell: ShellValue = {
   openJump: () => {},
   openCreate: () => {},
+  openSchedule: () => {},
   openChanges: () => {},
   openSteps: () => {},
   started: () => {},

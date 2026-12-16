@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ListedSchedule } from "./scheduleApi";
-import { weekOf } from "./weekOfSchedules";
+import { weekAt, weekOf } from "./weekOfSchedules";
 
 const THU_0230_BNE = Date.UTC(2026, 11, 16, 16, 30);
 const THU_0715_BNE = Date.UTC(2026, 11, 16, 21, 15);
@@ -97,5 +97,20 @@ describe("weekOf", () => {
     const week = weekOf([friday], projects);
     expect(week.next).toBeUndefined();
     expect(week.days.flatMap((d) => d.marks).some((m) => m.next)).toBe(false);
+  });
+});
+
+describe("weekAt", () => {
+  it("turns a spot on a day's line into that day each week at the nearest quarter hour", () => {
+    expect(weekAt("wed", 0)).toEqual({ every: "week", day: "wed", hour: 0, minute: 0 });
+    expect(weekAt("wed", 0.5)).toEqual({ every: "week", day: "wed", hour: 12, minute: 0 });
+    expect(weekAt("sat", 0.6)).toEqual({ every: "week", day: "sat", hour: 14, minute: 30 });
+    expect(weekAt("mon", 7.4 / 24)).toEqual({ every: "week", day: "mon", hour: 7, minute: 30 });
+  });
+
+  it("keeps a spot past either end of the line on that day", () => {
+    expect(weekAt("sun", 0.999)).toEqual({ every: "week", day: "sun", hour: 23, minute: 45 });
+    expect(weekAt("sun", 1.2)).toEqual({ every: "week", day: "sun", hour: 23, minute: 45 });
+    expect(weekAt("tue", -0.1)).toEqual({ every: "week", day: "tue", hour: 0, minute: 0 });
   });
 });

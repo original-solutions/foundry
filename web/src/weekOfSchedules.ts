@@ -98,3 +98,11 @@ export function weekOf(schedules: ListedSchedule[], projects: { id: string }[]):
     next: soonest && { id: soonest.id, text: slotText(soonest.next!, soonest.zone) },
   };
 }
+
+const QUARTER = 15;
+
+export function weekAt(day: Day, share: number): Extract<When, { every: "week" }> {
+  const quarters = Math.round((Math.min(Math.max(share, 0), 1) * MINUTES_A_DAY) / QUARTER);
+  const minute = Math.min(quarters * QUARTER, MINUTES_A_DAY - QUARTER);
+  return { every: "week", day, hour: Math.floor(minute / 60), minute: minute % 60 };
+}
