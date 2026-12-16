@@ -32,9 +32,7 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[(
         "coordinator",
         "factory",
         "gateway",
-        "join",
         "lessons",
-        "lister",
         "placement",
         "schedule",
         "sessions",
@@ -149,6 +147,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "coordinator",
         "factory",
         "the coordinator checks factory settings with the factory's rules, and the factory asks who acts and for room on Vims through its ActingCoordinator port",
+    ),
+    (
+        "coordinator",
+        "lister",
+        "the coordinator is the lister's Listing port, so the lister lists a joined machine without naming the coordinator",
     ),
     (
         "coordinator",

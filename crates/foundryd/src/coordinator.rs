@@ -103,8 +103,8 @@ use foundry_proto::messages::{
 use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, ReAddId, Returned,
-    Schedule, SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
+    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Machine, Outcome, ReAddId,
+    Returned, Schedule, SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
@@ -1639,20 +1639,26 @@ fn listing_refusal(
     let Edit::SetMachine { machine, protocol } = edit else {
         return Ok(None);
     };
-    if held.machines.iter().any(|m| m.id == machine.id)
-        || crate::join::is_removed(held, machine.id)
-        || protocol.is_some_and(|speaks| speaks >= RELAY_TURNS_SINCE)
-        || !relay_floor(store, held)?
+    if held.machines.iter().any(|m| m.id == machine.id) || crate::join::is_removed(held, machine.id)
     {
         return Ok(None);
     }
-    Ok(Some(Refusal::of(
-        below_relay_floor(&machine.name, *protocol),
-        None,
-    )))
+    Ok(relay_refusal(store, held, &machine.name, *protocol)?.map(|why| Refusal::of(why, None)))
 }
 
-pub(crate) fn below_relay_floor(name: &str, protocol: Option<u16>) -> String {
+fn relay_refusal(
+    store: &Store,
+    held: &SharedSettings,
+    name: &str,
+    protocol: Option<u16>,
+) -> Result<Option<String>, StoreError> {
+    if protocol.is_some_and(|speaks| speaks >= RELAY_TURNS_SINCE) || !relay_floor(store, held)? {
+        return Ok(None);
+    }
+    Ok(Some(below_relay_floor(name, protocol)))
+}
+
+fn below_relay_floor(name: &str, protocol: Option<u16>) -> String {
     let speaks = protocol.map_or_else(|| "no protocol".to_owned(), |p| format!("protocol {p}"));
     format!(
         "{name:?} speaks {speaks}, below {RELAY_TURNS_SINCE}, so it is not listed while \
@@ -1661,7 +1667,7 @@ pub(crate) fn below_relay_floor(name: &str, protocol: Option<u16>) -> String {
     )
 }
 
-pub(crate) fn relay_floor(store: &Store, held: &SharedSettings) -> Result<bool, StoreError> {
+fn relay_floor(store: &Store, held: &SharedSettings) -> Result<bool, StoreError> {
     if rules::relay(held) {
         return Ok(true);
     }
@@ -2458,6 +2464,31 @@ fn next(
         Next::Send(acting)
     } else {
         Next::Wait
+    }
+}
+
+impl crate::lister::Listing for Coordinator {
+    fn relay_refusal(
+        &self,
+        store: &Store,
+        held: &SharedSettings,
+        name: &str,
+        protocol: Option<u16>,
+    ) -> Result<Option<String>, StoreError> {
+        relay_refusal(store, held, name, protocol)
+    }
+
+    fn set_machine(
+        &self,
+        machine: Machine,
+        protocol: Option<u16>,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.edit(Edit::SetMachine { machine, protocol })
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
     }
 }
 
