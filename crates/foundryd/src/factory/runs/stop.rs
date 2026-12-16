@@ -189,10 +189,10 @@ use super::progress::{
     pending_relaunch, read_progress, step_text, watched_text_stop,
 };
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
+    Closing, Progress, RunContext, RunError, Stop, StuckEnd, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
-    issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_decision, session_id,
-    without_session, workspace_id,
+    issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_code,
+    recorded_decision, session_id, without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -542,11 +542,7 @@ pub fn reconcile(ctx: &RunContext<'_>, run: &RunId) -> Result<ReconcileStep, Run
     }
     if begun(&seen) {
         // A stuck path begun is its owner's to finish: this step's own is finished here.
-        let code = seen
-            .stuck_stop
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-            .map(|decision| decision.code);
+        let code = recorded_code(&seen);
         let own = code
             .as_deref()
             .is_some_and(|code| OWN_CODES.contains(&code));
