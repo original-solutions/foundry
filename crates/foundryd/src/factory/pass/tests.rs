@@ -247,6 +247,7 @@ struct Rig {
     pool: Pool,
     pool_view: Option<Arc<dyn PoolView>>,
     zone: jiff::tz::TimeZone,
+    watched_arbiter: Option<String>,
 }
 
 struct FlipsToFree(AtomicUsize);
@@ -403,6 +404,7 @@ impl Rig {
             pool: Pool::NoGateway,
             pool_view: None,
             zone: jiff::tz::TimeZone::UTC,
+            watched_arbiter: None,
         }
     }
 
@@ -423,12 +425,24 @@ impl Rig {
     }
 
     fn pass(&mut self) -> PassReport {
+        self.with_world(run)
+    }
+
+    fn with_world<R>(&mut self, act: impl FnOnce(&World<'_>, &mut Memo) -> R) -> R {
         let hosted = HostOnline(&self.view, self.host_online.unwrap_or(false));
         let view: &dyn FleetView = match self.host_online {
             Some(_) => &hosted,
             None => &self.view,
         };
+        let arbiter = self.watched_arbiter.clone().unwrap_or_else(|| {
+            self.shared
+                .project_factory
+                .get(&self.project.id)
+                .map(|factory| factory.arbiter.clone())
+                .unwrap_or_default()
+        });
         let world = World {
+            arbiter: &arbiter,
             credential: self.credential.clone(),
             project: &self.project,
             lease: &self.lease,
@@ -445,7 +459,7 @@ impl Rig {
             pool: self.pool_view.as_deref().unwrap_or(&self.pool),
             zone: &self.zone,
         };
-        run(&world, &mut self.memo)
+        act(&world, &mut self.memo)
     }
 
     fn status(&self) -> FactoryStatus {
@@ -1123,6 +1137,80 @@ mod the_arbiter {
         assert_eq!(report.failed, None);
         assert_eq!(rig.status().idle, None);
         assert_eq!(rig.claimed_issues(), vec![5]);
+    }
+}
+
+mod the_watched_arbiter_login {
+    use super::a_dispute_the_arbiter_rules_on::{ARB, arbiter_starts, disputing};
+    use super::*;
+    use foundry_proto::factory::{HostKind, HostOptions, ProjectHost, VimsOptions};
+
+    fn turned_on(rig: &mut Rig, shared: &str, watched: &str) {
+        rig.hub.lock().config = format!("{CONFIG}  arbiter: true\n");
+        rig.project_settings(|p| p.arbiter = shared.into());
+        rig.watched_arbiter = Some(watched.into());
+    }
+
+    #[test]
+    fn a_watched_login_the_shared_copy_lacks_loads_the_config_and_claims() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, "", "foundry-arbiter");
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        assert_eq!(rig.status().idle, None);
+        assert_eq!(rig.claimed_issues(), vec![5]);
+    }
+
+    #[test]
+    fn a_watched_login_that_clashes_is_refused_though_the_shared_copy_names_another() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, "foundry-arbiter", LOGIN);
+        rig.hub.ready(5);
+        rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        let idle = rig.status().idle.unwrap_or_default();
+        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
+    }
+
+    #[test]
+    fn a_fleet_projects_run_settings_name_the_watched_login() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, "old-arbiter", "foundry-arbiter");
+        let settings = rig.with_world(|world, _| run_settings(world));
+        assert_eq!(settings.project.arbiter, "foundry-arbiter");
+        assert!(settings.project.on);
+        assert_eq!(settings.project.logins, vec![LOGIN.to_owned()]);
+    }
+
+    #[test]
+    fn a_host_projects_run_settings_name_the_watched_login_and_its_host_pause() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.shared.project_host.insert(
+            project_id(),
+            ProjectHost {
+                on: true,
+                paused: true,
+                login: LOGIN.into(),
+                options: HostOptions::Vims(VimsOptions::default()),
+            },
+        );
+        turned_on(&mut rig, "old-arbiter", "foundry-arbiter");
+        let settings = rig.with_world(|world, _| run_settings(world));
+        assert_eq!(settings.project.arbiter, "foundry-arbiter");
+        assert!(settings.project.paused);
+    }
+
+    #[test]
+    fn a_dispute_starts_the_arbiter_for_the_watched_login_after_the_shared_copy_cleared() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        rig.project_settings(|p| p.arbiter = String::new());
+        rig.watched_arbiter = Some(ARB.into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
     }
 }
 
@@ -3729,6 +3817,7 @@ mod a_comment_made_while_the_gate_waits {
 
     fn pass_with(rig: &mut Rig, tracker: &Honouring) -> PassReport {
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -6495,6 +6584,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     pub(super) fn pass_reviewed(rig: &mut Rig) -> PassReport {
         let tracker = Reviewed(rig.hub.clone());
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -7086,6 +7176,7 @@ mod the_book_and_the_lease {
             forgot: AtomicBool::new(false),
         };
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -10454,6 +10545,7 @@ mod feedback_and_the_fleets_slots {
             found: Vec::new(),
         });
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -10505,6 +10597,7 @@ mod feedback_and_the_fleets_slots {
             found,
         });
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -10879,6 +10972,7 @@ mod the_book_follows_the_ledger {
 
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting, book: &Book) -> PassReport {
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -11530,6 +11624,7 @@ mod one_machine_s_session_limit_across_projects {
 
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting) -> PassReport {
         let world = World {
+            arbiter: "",
             project: &rig.project,
             lease: &rig.lease,
             guard: rig.guard.as_ref(),
@@ -16172,7 +16267,7 @@ mod a_dispute_the_arbiter_rules_on {
     use foundry_proto::messages::ARBITER_SINCE;
 
     const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
-    const ARB: &str = "softfac-arbiter";
+    pub(super) const ARB: &str = "softfac-arbiter";
     const STOP: &str = "F1 is wrong: the test already covers it.\n\nFACTORY-STOP: stuck";
     const FINDING: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
 
@@ -16225,7 +16320,7 @@ mod a_dispute_the_arbiter_rules_on {
         rig.view = view.build();
     }
 
-    fn disputing(rig: &mut Rig) -> RunId {
+    pub(super) fn disputing(rig: &mut Rig) -> RunId {
         rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: true\n");
         rig.project_settings(|p| p.arbiter = ARB.into());
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
@@ -16300,7 +16395,7 @@ mod a_dispute_the_arbiter_rules_on {
         run
     }
 
-    fn arbiter_starts(rig: &Rig) -> usize {
+    pub(super) fn arbiter_starts(rig: &Rig) -> usize {
         rig.worker
             .inner
             .calls()

@@ -1350,6 +1350,7 @@ fn one_pass<H: Host>(
         host: vims_worker.as_ref().map(|w| w as &dyn HostWorker),
     };
     let world = pass::World {
+        arbiter: &watched.arbiter,
         credential,
         project: &project,
         lease: &lease_state,
@@ -1484,6 +1485,7 @@ fn not_begun<H: Host>(
     };
     let settings = SharedSettings::default();
     let world = pass::World {
+        arbiter: &watched.arbiter,
         credential,
         project: &project,
         lease: &lease_state,
@@ -7528,6 +7530,62 @@ mod tests {
                 let poster = tracker.review_poster().unwrap();
                 assert_eq!(poster.login, "softfac-bot");
                 assert_eq!(poster.token, "ghp_loginTokenValue0123456789");
+            })
+            .await
+            .unwrap();
+        }
+
+        fn arbiter_watched(arbiter: &str) -> Watched {
+            Watched {
+                project: project(1),
+                repo: "rawphp/softfac".into(),
+                login: "softfac-bot".into(),
+                logins: vec!["softfac-bot".into()],
+                host: None,
+                arbiter: arbiter.into(),
+            }
+        }
+
+        fn holding_three_logins(data: &std::path::Path) -> Daemon {
+            let host = daemon(data);
+            for (login, token) in [
+                ("softfac-bot", "ghp_loginTokenValue0123456789"),
+                ("foundry-arbiter", "ghp_arbiterTokenValue012345678"),
+                ("other-bot", "ghp_otherTokenValue0123456789a"),
+            ] {
+                host.secrets.set(&format!("github:{login}"), token).unwrap();
+            }
+            host
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_daemons_tracker_posts_a_ruling_as_the_watched_arbiter_login_with_its_token() {
+            let dir = tempfile::tempdir().unwrap();
+            let host = holding_three_logins(dir.path());
+            tokio::task::spawn_blocking(move || {
+                let (tracker, _) = host
+                    .tracker(&arbiter_watched("foundry-arbiter"))
+                    .expect("a tracker for the held login");
+                let poster = tracker.arbiter_poster().unwrap();
+                assert_eq!(poster.login, "foundry-arbiter");
+                assert_eq!(poster.token, "ghp_arbiterTokenValue012345678");
+            })
+            .await
+            .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_daemons_tracker_for_a_project_naming_no_arbiter_never_posts_a_ruling() {
+            let dir = tempfile::tempdir().unwrap();
+            let host = holding_three_logins(dir.path());
+            tokio::task::spawn_blocking(move || {
+                let (tracker, _) = host
+                    .tracker(&arbiter_watched(""))
+                    .expect("a tracker for the held login");
+                assert!(matches!(
+                    tracker.arbiter_poster(),
+                    Err(github::NoPoster::Never(_))
+                ));
             })
             .await
             .unwrap();

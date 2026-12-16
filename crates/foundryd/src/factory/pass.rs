@@ -312,6 +312,7 @@ pub struct World<'a> {
     pub clock: &'a dyn Clock,
     pub pool: &'a dyn PoolView,
     pub zone: &'a jiff::tz::TimeZone,
+    pub arbiter: &'a str,
 }
 
 /// Whether the host refused the run's create, so it holds no run slot while it waits to send it
@@ -659,30 +660,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     results.generation = generation;
     results.owner_ignored = config.owner_set;
     let ledger = world.ledger.at(generation);
-    let settings = RunSettings {
-        fleet: world.shared.factory.clone().unwrap_or_default(),
-        // A project on a host is paused by its host setting, where a fleet project is paused by
-        // its factory setting.
-        project: match world.project.host {
-            Some(_) => foundry_proto::factory::ProjectFactory {
-                paused: world
-                    .shared
-                    .project_host
-                    .get(&project)
-                    .is_some_and(|host| host.paused),
-                arbiter: arbiter_login(world),
-                ..Default::default()
-            },
-            None => world
-                .shared
-                .project_factory
-                .get(&project)
-                .cloned()
-                .unwrap_or_default(),
-        },
-        machines: world.shared.machines.clone(),
-        claim_mode: claim_mode(world.shared, world.project.host),
-    };
+    let settings = run_settings(world);
     let mut one = Pass {
         world,
         config: &config,
@@ -929,13 +907,35 @@ fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) 
     report.status = Some(status);
 }
 
-fn arbiter_login(world: &World<'_>) -> String {
-    world
-        .shared
-        .project_factory
-        .get(&world.project.id)
-        .map(|factory| factory.arbiter.clone())
-        .unwrap_or_default()
+fn run_settings(world: &World<'_>) -> RunSettings {
+    let project = world.project.id;
+    RunSettings {
+        fleet: world.shared.factory.clone().unwrap_or_default(),
+        // A project on a host is paused by its host setting, where a fleet project is paused by
+        // its factory setting.
+        project: match world.project.host {
+            Some(_) => foundry_proto::factory::ProjectFactory {
+                paused: world
+                    .shared
+                    .project_host
+                    .get(&project)
+                    .is_some_and(|host| host.paused),
+                arbiter: world.arbiter.to_owned(),
+                ..Default::default()
+            },
+            None => foundry_proto::factory::ProjectFactory {
+                arbiter: world.arbiter.to_owned(),
+                ..world
+                    .shared
+                    .project_factory
+                    .get(&project)
+                    .cloned()
+                    .unwrap_or_default()
+            },
+        },
+        machines: world.shared.machines.clone(),
+        claim_mode: claim_mode(world.shared, world.project.host),
+    }
 }
 
 /// The project's config: the copy of an unmoved head, else read at the head. `Ok(Err(why))` is
@@ -958,9 +958,8 @@ fn read_config(
         }
     };
     let logins = world.project.identity().logins;
-    let arbiter = arbiter_login(world);
     Ok(config.and_then(
-        |config| match config::arbiter_refusal(&config, &arbiter, &logins) {
+        |config| match config::arbiter_refusal(&config, world.arbiter, &logins) {
             Some(error) => Err(format!(
                 "the {} on {branch} does not load: {error}",
                 config::PATH
