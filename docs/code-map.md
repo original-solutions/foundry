@@ -62,12 +62,12 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Area | Where |
 |------|-------|
 | Shell and routing | `web/src/main.tsx`, `web/src/App.tsx`, `web/src/routing.ts`, `web/src/flow/FlowTopBar.tsx`, `web/src/PhoneNav.tsx` |
-| Fleet state and socket | `web/src/useFleet.ts`, `web/src/fleet.ts`, `web/src/socket.ts`, `web/src/api.ts` |
-| Flow board and cards | `web/src/flow/`, `web/src/HostRunCard.tsx`, `web/src/lanes.ts` |
+| Fleet state and socket | `web/src/useFleet.ts`, `web/src/fleet.ts`, `web/src/socket.ts`, `web/src/api.ts`, `web/src/lanes.ts` |
+| Flow board and cards | `web/src/flow/` |
 | Jump palette | `web/src/JumpPalette.tsx` |
 | Needs you and alerts | `web/src/attention/`, `web/src/AlertsBell.tsx`, `web/src/Away.tsx` |
 | Machines | `web/src/Machines.tsx`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/MachineKept.tsx` |
-| Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx` |
+| Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx`, `web/src/HostRunCard.tsx` |
 | Composer and new task | `web/src/Composer.tsx`, `web/src/composerDraft.tsx`, `web/src/NewTask.tsx`, `web/src/NewSession.tsx`, `web/src/Launchpad.tsx`, `web/src/share.ts` |
 | Factory runs | `web/src/FactoryRun.tsx`, `web/src/FactoryStop.tsx`, `web/src/factory.ts` |
 | Settings pages | `web/src/SettingsPage.tsx`, `web/src/settingsNav.ts`, and one `Settings<Category>.tsx` per category |
