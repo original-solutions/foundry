@@ -187,7 +187,7 @@ The events socket sends a machine's `held` again when its held record changes, a
 
 ### Routes
 
-`POST /api/machines/{id}/secrets` with `{ "name": ..., "value": ... }`. The name is `gateway`, `gateway-management` or `github:<login>`, with the CLI's name rules. The body is read as raw bytes, at most 4 KiB, capped before the carry layer buffers it and again at the owner. Unknown fields are refused. The value must be one line, not blank, with no control characters. The handler stores the value through the secret store directly, not through `set_from`, which reads a line from stdin. Success is `204` with no body.
+`POST /api/machines/{id}/secrets` with `{ "name": ..., "value": ... }`. The name is `gateway`, `gateway-management`, `gateway-url` or `github:<login>`, with the CLI's name rules. `gateway-url` is the machine's own gateway URL, not a secret ([ai-accounts.md](ai-accounts.md), "The gateway"); `POST /api/machines/{id}/secrets/clear` with `{ "name": "gateway-url" }` clears it, and is `409` while `FOUNDRY_GATEWAY_URL` in the service's environment sets the URL. The body is read as raw bytes, at most 4 KiB, capped before the carry layer buffers it and again at the owner. Unknown fields are refused. The value must be one line, not blank, with no control characters. The handler stores the value through the secret store directly, not through `set_from`, which reads a line from stdin. Success is `204` with no body.
 
 `POST /api/machines/{id}/github/default` with `{ "login": ... }`. A login that fails `is_login` is `400`. A login the machine holds no token for is `409`. It does what `foundryd github default` does. The CLI may still name a default with no token.
 
@@ -201,7 +201,7 @@ The factory's `422` that tells the reader to run `foundryd github default` names
 
 Today the daemon reads the gateway key once at start (`daemon.rs`). When the key is missing it drops `FOUNDRY_GATEWAY_URL` and sets `api.sessions_refused` for the life of the process.
 
-Instead, the daemon keeps `FOUNDRY_GATEWAY_URL` whether or not the key is set. Each manual and factory session start reads the key from the secret store and decides there whether to refuse. A missing URL means the machine runs Claude Code on its own login (see [optional-gateway.md](optional-gateway.md)). With a URL, a missing key refuses the start only while it is still missing. `api.sessions_refused` goes.
+Instead, the daemon keeps `FOUNDRY_GATEWAY_URL` whether or not the key is set. Each manual and factory session start reads the key from the secret store and decides there whether to refuse. A missing URL, with neither `FOUNDRY_GATEWAY_URL` nor the machine's `gateway-url` set, means each start runs on the account it chose (see [optional-gateway.md](optional-gateway.md), G1, and [ai-accounts.md](ai-accounts.md), A6). With a URL, a missing key refuses the start only while it is still missing. `api.sessions_refused` goes.
 
 A running session keeps the key it started with. After a replace, the page says: "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway."
 

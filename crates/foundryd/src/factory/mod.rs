@@ -141,6 +141,7 @@ pub struct Watched {
     /// `login` is then the one login of `logins`. `None` for a fleet project.
     pub host: Option<ProjectHost>,
     pub host_login: Option<String>,
+    pub arbiter: String,
 }
 
 impl Watched {
@@ -222,6 +223,9 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             })
             .unwrap_or_default();
         let factory_on = factory.is_some_and(|factory| factory.on);
+        let arbiter = factory
+            .map(|factory| factory.arbiter.clone())
+            .unwrap_or_default();
         let fleet_on = factory_on && !logins.is_empty();
         // A project whose host is on and whose factory is off is built on its host, as the
         // host's login. Both on was left out above.
@@ -262,6 +266,7 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
                 .get(&project.id)
                 .map(|host| host.login.clone())
                 .filter(|login| crate::secrets::is_login(login)),
+            arbiter,
         });
     }
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
@@ -1356,6 +1361,7 @@ fn one_pass<H: Host>(
         host: vims_worker.as_ref().map(|w| w as &dyn HostWorker),
     };
     let world = pass::World {
+        arbiter: &watched.arbiter,
         credential,
         project: &project,
         lease: &lease_state,
@@ -1491,6 +1497,7 @@ fn not_begun<H: Host>(
     };
     let settings = SharedSettings::default();
     let world = pass::World {
+        arbiter: &watched.arbiter,
         credential,
         project: &project,
         lease: &lease_state,
@@ -1690,8 +1697,7 @@ impl Host for Daemon {
             watched.logins.clone(),
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
-        let arbiters = self.trackers.clone();
-        let arbiter: github::ArbiterPosting = Arc::new(move |login| arbiters.arbiter_poster(login));
+        let arbiter = self.trackers.arbiter_posting(&watched.arbiter);
         Some((
             Arc::new(
                 github::Hiding::new(Arc::new(gh), self.hide())
@@ -1997,6 +2003,7 @@ mod tests {
                 logins: vec!["bot".into()],
                 host: None,
                 host_login: None,
+                arbiter: String::new(),
             }]
         );
     }
@@ -2050,6 +2057,7 @@ mod tests {
                     logins: vec!["tom".into()],
                     host: Some(vims_host("tom")),
                     host_login: Some("tom".into()),
+                    arbiter: String::new(),
                 }]
             );
         }
@@ -2098,6 +2106,7 @@ mod tests {
             logins: vec!["tom".into()],
             host: Some(vims_host("tom")),
             host_login: Some("tom".into()),
+            arbiter: String::new(),
         };
         let host = fake_host();
         assert_eq!(
@@ -2290,6 +2299,43 @@ mod tests {
         factory.logins = vec!["bad/name".into()];
         settings.project_factory.insert(project(1), factory);
         assert!(watched(&settings).is_empty());
+    }
+
+    mod the_arbiter_login {
+        use super::*;
+
+        fn one(arbiter: &str) -> SharedSettings {
+            let mut settings = SharedSettings::default();
+            settings.projects.push(Project {
+                id: project(1),
+                name: "p1".into(),
+                repo: "https://github.com/o/one".into(),
+            });
+            settings.project_factory.insert(
+                project(1),
+                ProjectFactory {
+                    on: true,
+                    logins: vec!["bot".into()],
+                    arbiter: arbiter.into(),
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        #[test]
+        fn a_watched_project_carries_the_arbiter_login_its_setting_names() {
+            assert_eq!(
+                watched(&one("foundry-arbiter"))[0].arbiter,
+                "foundry-arbiter"
+            );
+            assert_eq!(watched(&one(""))[0].arbiter, "");
+        }
+
+        #[test]
+        fn a_changed_arbiter_login_is_a_changed_project_the_service_restarts() {
+            assert_ne!(watched(&one("foundry-arbiter")), watched(&one("other-bot")));
+        }
     }
 
     // ----- the service over fakes -----
@@ -3284,6 +3330,7 @@ mod tests {
             logins: vec!["tomkaczocha".into()],
             host: None,
             host_login: None,
+            arbiter: String::new(),
         };
         let host = fake_host();
         host.bots.lock().unwrap().insert(
@@ -3401,6 +3448,7 @@ mod tests {
                 logins: vec!["bot".into()],
                 host: None,
                 host_login: None,
+                arbiter: String::new(),
             }]
         );
         // A project that is off does not make its repo shared.
@@ -7675,6 +7723,7 @@ mod tests {
                 logins: vec!["softfac-bot".into()],
                 host: None,
                 host_login: None,
+                arbiter: String::new(),
             };
             tokio::task::spawn_blocking(move || {
                 let (tracker, _) = host
@@ -7683,6 +7732,63 @@ mod tests {
                 let poster = tracker.review_poster().unwrap();
                 assert_eq!(poster.login, "softfac-bot");
                 assert_eq!(poster.token, "ghp_loginTokenValue0123456789");
+            })
+            .await
+            .unwrap();
+        }
+
+        fn arbiter_watched(arbiter: &str) -> Watched {
+            Watched {
+                project: project(1),
+                repo: "rawphp/softfac".into(),
+                login: "softfac-bot".into(),
+                logins: vec!["softfac-bot".into()],
+                host: None,
+                host_login: None,
+                arbiter: arbiter.into(),
+            }
+        }
+
+        fn holding_three_logins(data: &std::path::Path) -> Daemon {
+            let host = daemon(data);
+            for (login, token) in [
+                ("softfac-bot", "ghp_loginTokenValue0123456789"),
+                ("foundry-arbiter", "ghp_arbiterTokenValue012345678"),
+                ("other-bot", "ghp_otherTokenValue0123456789a"),
+            ] {
+                host.secrets.set(&format!("github:{login}"), token).unwrap();
+            }
+            host
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_daemons_tracker_posts_a_ruling_as_the_watched_arbiter_login_with_its_token() {
+            let dir = tempfile::tempdir().unwrap();
+            let host = holding_three_logins(dir.path());
+            tokio::task::spawn_blocking(move || {
+                let (tracker, _) = host
+                    .tracker(&arbiter_watched("foundry-arbiter"))
+                    .expect("a tracker for the held login");
+                let poster = tracker.arbiter_poster().unwrap();
+                assert_eq!(poster.login, "foundry-arbiter");
+                assert_eq!(poster.token, "ghp_arbiterTokenValue012345678");
+            })
+            .await
+            .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_daemons_tracker_for_a_project_naming_no_arbiter_never_posts_a_ruling() {
+            let dir = tempfile::tempdir().unwrap();
+            let host = holding_three_logins(dir.path());
+            tokio::task::spawn_blocking(move || {
+                let (tracker, _) = host
+                    .tracker(&arbiter_watched(""))
+                    .expect("a tracker for the held login");
+                assert!(matches!(
+                    tracker.arbiter_poster(),
+                    Err(github::NoPoster::Never(_))
+                ));
             })
             .await
             .unwrap();

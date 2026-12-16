@@ -368,3 +368,37 @@ describe("ProjectFactoryControls", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("only https://github.com repos are in scope");
   });
 });
+
+describe("ProjectFactoryControls and the arbiter login", () => {
+  const project = { id: "p1", name: "demo", repo: "https://github.com/acme/demo.git" };
+
+  it("keeps the arbiter login the project holds, and leaves it out of the request, through a chain of unreadable answers", async () => {
+    const start: ProjectFactory = { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal", arbiter: "foundry-arbiter" };
+    const a1: ProjectFactory = { ...start, on: true };
+    const a2: ProjectFactory = { ...a1, paused: true };
+    const hold: { set: (f: ProjectFactory) => void } = { set: () => {} };
+    function Harness() {
+      const [f, setF] = useState(start);
+      hold.set = setF;
+      return <ProjectFactoryControls project={project} factory={f} />;
+    }
+    const pause = () => screen.getByLabelText("Pause claims for demo") as HTMLInputElement;
+    const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });
+    const unreadable = (f: ProjectFactory) => json(200, { unreadable: true, factory: { on: f.on, logins: ["•••"], login: "•••", paused: f.paused, priority: "•••" } });
+    const calls = mockFetch(unreadable(a1), unreadable(a2));
+    await renderApp(<Harness />);
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(pause().disabled).toBe(false));
+    fireEvent.click(pause());
+    await waitFor(() => expect(pause().checked).toBe(true));
+    act(() => hold.set(a1));
+    expect(pause().checked).toBe(true);
+    act(() => hold.set(a2));
+    expect(pause().checked).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"] });
+    expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
+    expect(document.body.textContent).not.toContain("•••");
+  });
+});

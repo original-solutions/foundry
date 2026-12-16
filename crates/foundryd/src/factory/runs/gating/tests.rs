@@ -16144,7 +16144,8 @@ mod review_session {
                 }
 
                 fn arbitrated_on(mut flow: Flow) -> Flow {
-                    flow.rig.config.arbiter = Some(ARB.into());
+                    flow.rig.config.arbiter = true;
+                    flow.rig.settings.project.arbiter = ARB.into();
                     flow.rig.tracker =
                         Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
                             .with_poster(Arc::new(|| {
@@ -16153,9 +16154,9 @@ mod review_session {
                                     token: TOKEN.into(),
                                 })
                             }))
-                            .with_arbiter_poster(Arc::new(|login: &str| {
+                            .with_arbiter_poster(Arc::new(|| {
                                 Ok(Poster {
-                                    login: login.into(),
+                                    login: ARB.into(),
                                     token: ARB_TOKEN.into(),
                                 })
                             }));
@@ -16406,6 +16407,32 @@ mod review_session {
                     assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
                     assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
                     assert_eq!(arbiter_calls(&flow), 0);
+                }
+
+                mod the_arbiter_login_from_settings {
+                    use super::*;
+
+                    #[test]
+                    fn the_arbiter_turned_on_with_no_login_in_settings_sticks_the_stop_as_today() {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.arbiter = String::new();
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
+                        assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
+                        assert_eq!(arbiter_calls(&flow), 0);
+                    }
+
+                    #[test]
+                    fn a_login_in_settings_with_the_arbiter_off_sticks_the_stop_as_today() {
+                        let mut flow = arbitrated();
+                        flow.rig.config.arbiter = false;
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
+                        assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
+                        assert_eq!(arbiter_calls(&flow), 0);
+                    }
                 }
 
                 #[test]
@@ -17850,7 +17877,7 @@ mod review_session {
                                         token: TOKEN.into(),
                                     })
                                 }))
-                                .with_arbiter_poster(Arc::new(|_: &str| {
+                                .with_arbiter_poster(Arc::new(|| {
                                     Err(NoPoster::Never("no github secret for the arbiter".into()))
                                 }));
                     }
@@ -18382,7 +18409,7 @@ mod review_session {
                                         token: TOKEN.into(),
                                     })
                                 }))
-                                .with_arbiter_poster(Arc::new(move |_: &str| Err(refused())));
+                                .with_arbiter_poster(Arc::new(move || Err(refused())));
                     }
 
                     fn resend(flow: &Flow) -> Result<GateStep, RunError> {

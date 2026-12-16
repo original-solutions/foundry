@@ -330,7 +330,7 @@ pub fn dispute(
     turn: u64,
     message: &str,
 ) -> Result<Dispute, RunError> {
-    if !ctx.config.review_gate || ctx.config.arbiter.as_deref().is_none_or(str::is_empty) {
+    if !ctx.config.review_gate || !ctx.config.arbiter || ctx.settings.project.arbiter.is_empty() {
         return Ok(Dispute::None);
     }
     let log = Log::read(events);
@@ -496,7 +496,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn login(&self) -> String {
-        self.ctx.config.arbiter.clone().unwrap_or_default()
+        self.ctx.settings.project.arbiter.clone()
     }
 
     fn workspace(&self, k: u32) -> Option<foundry_proto::ids::WorkspaceId> {
@@ -694,7 +694,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn poster(&self) -> Result<Result<Poster, GateStep>, RunError> {
-        match self.ctx.tracker()?.arbiter_poster(&self.login()) {
+        match self.ctx.tracker()?.arbiter_poster() {
             Ok(poster) => Ok(Ok(poster)),
             Err(NoPoster::Never(_)) => Ok(Err(self.could_not_rule(&Failure::TokenMissing, None)?)),
             Err(NoPoster::Later(error)) => Err(RunError::Tracker(error)),

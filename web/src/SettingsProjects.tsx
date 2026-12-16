@@ -24,6 +24,7 @@ const keyOn = (id: string) => `${id}:on`;
 const keyLogins = (id: string) => `${id}:logins`;
 const keyPaused = (id: string) => `${id}:paused`;
 const keyPriority = (id: string) => `${id}:priority`;
+const keyArbiter = (id: string) => `${id}:arbiter`;
 const keyVims = (id: string) => `${id}:vims`;
 const keyVPause = (id: string) => `${id}:vpause`;
 const keyTemplate = (id: string) => `${id}:template`;
@@ -36,7 +37,7 @@ interface ProjectRefusal extends Refusal {
   runs?: UnendedRun[];
 }
 
-const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id)];
+const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id), keyArbiter(id)];
 const hostKeys = (id: string) => [keyVims(id), keyVPause(id), keyTemplate(id), keyGate(id)];
 
 interface HostView {
@@ -54,6 +55,8 @@ const HELP = {
   priority: "A free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.",
   logins:
     "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
+  arbiter:
+    "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins. The repo's .dw/config.yml turns the arbiter on with factory.arbiter: true.",
 };
 const PRIORITY_LINE = "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.";
 
@@ -70,7 +73,7 @@ const PRIORITIES: { value: Priority; label: string }[] = [
 ];
 
 function flat(id: string, f: ProjectFactory): Values {
-  return { [keyOn(id)]: f.on, [keyLogins(id)]: showLogins(f.logins), [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal" };
+  return { [keyOn(id)]: f.on, [keyLogins(id)]: showLogins(f.logins), [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal", [keyArbiter(id)]: f.arbiter ?? "" };
 }
 
 function flatHost(id: string, h: HostView): Values {
@@ -82,6 +85,7 @@ function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
   return projects.flatMap((p) => [
     { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
     { key: keyLogins(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
+    { key: keyArbiter(p.id), label: `${p.name} arbiter`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyPaused(p.id), label: `${p.name} pause claims`, show: onOff },
     { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
     ...(vimsIds.has(p.id)
@@ -299,15 +303,21 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         try {
           outcome.factory = await saveProjectFactory(
             p.id,
-            { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), logins: parseLogins(String(values[keyLogins(p.id)])) },
+            {
+              on: Boolean(values[keyOn(p.id)]),
+              paused: Boolean(values[keyPaused(p.id)]),
+              logins: parseLogins(String(values[keyLogins(p.id)])),
+              ...(changes.some((c) => c.key === keyArbiter(p.id)) ? { arbiter: String(values[keyArbiter(p.id)]).trim() } : {}),
+            },
             changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
             String(now[keyPriority(p.id)]) as Priority,
+            String(now[keyArbiter(p.id)]),
           );
           return true;
         } catch (e) {
           const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
           const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = field ? { logins: keyLogins, on: keyOn, paused: keyPaused, priority: keyPriority }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          const key = field ? { logins: keyLogins, on: keyOn, paused: keyPaused, priority: keyPriority, arbiter: keyArbiter }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
           return false;
         }
@@ -397,6 +407,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 <col className="w-26" />
                 <col className="w-24" />
                 <col />
+                <col />
                 <col className="w-28" />
               </colgroup>
               <thead className="text-xs text-neutral-400">
@@ -416,6 +427,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                   </th>
                   <th scope="col" title={HELP.logins} className={headCell}>
                     GitHub logins
+                  </th>
+                  <th scope="col" title={HELP.arbiter} className={headCell}>
+                    Arbiter
                   </th>
                   <td />
                 </tr>
@@ -545,9 +559,21 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                             />,
                             saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />),
                           )}
+                          {cell(
+                            keyArbiter(p.id),
+                            <input
+                              id={`${id}-${p.id}-arbiter`}
+                              aria-label={`Arbiter login for ${p.name}`}
+                              autoComplete="off"
+                              spellCheck={false}
+                              value={String(values[keyArbiter(p.id)])}
+                              onChange={(e) => set(p.id, keyArbiter(p.id), e.target.value)}
+                              className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
+                            />,
+                          )}
                         </>
                       ) : (
-                        <td colSpan={4} className="px-3 py-2.5 align-top text-xs text-neutral-500">
+                        <td colSpan={5} className="px-3 py-2.5 align-top text-xs text-neutral-500">
                           The factory setting shows once the daemon&apos;s settings arrive.
                         </td>
                       )}
@@ -567,7 +593,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     {isOpen && <ChildRows status={status} machines={machines} name={nameOf} />}
                     {isOpen && saved && savedHost && (
                       <tr className="bg-neutral-900/70">
-                        <td colSpan={7} className="px-3 pb-3">
+                        <td colSpan={8} className="px-3 pb-3">
                           <div data-testid="vims-block" className="mt-1 border-t border-neutral-800 pt-3">
                             <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Vims</h4>
                                 <Row label="Host" help="Where this project's runs build, read from the two switches: the fleet's, and Vims's.">
@@ -636,7 +662,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     )}
                     {isOpen && onGithub(p.repo) && (
                       <tr className="bg-neutral-900/70">
-                        <td colSpan={7} className="px-3 pb-3">
+                        <td colSpan={8} className="px-3 pb-3">
                           <FactoryConfigBlock project={p} />
                         </td>
                       </tr>
@@ -834,7 +860,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
     return (
       <tr data-child="" className={childRow}>
         <td />
-        <td colSpan={6} className={`${treeCell} text-neutral-500`}>
+        <td colSpan={7} className={`${treeCell} text-neutral-500`}>
           {empty}
         </td>
       </tr>
@@ -858,7 +884,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
             </td>
             <td className={`${childCell} text-sky-300`}>{run.step}</td>
             <td className={childCell}>{run.minutes_used} min</td>
-            <td className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
+            <td colSpan={2} className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
             <td className={`${childCell} text-right`}>
               <RunWorkspace run={run} machines={machines}>
                 ↗
@@ -878,7 +904,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
             <td className={`${childCell} truncate font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
             <td className={`${childCell} ${stuck ? "text-red-400" : "text-amber-300"}`}>{stuck ? "stuck" : "needs info"}</td>
             <td className={childCell} />
-            <td className={childCell}>
+            <td colSpan={2} className={childCell}>
               <div className="flex min-w-0 items-center gap-2">
                 {item.pr_url && number !== undefined && <PrLink url={item.pr_url} number={number} />}
                 <span title={item.reason} className="min-w-0 truncate text-neutral-400">
