@@ -31,7 +31,7 @@ The two binaries are then in `target/release/`.
 
 A gateway is optional. No gateway: sign in from Settings › AI accounts, or run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Sessions then run Claude Code on the account their start chose, and the gateway steps below are skipped. A login made with `claude auth login` is listed in Settings › AI accounts as that machine's default login.
 
-With no gateway, the daemon checks that login when it starts and every 5 minutes, and before each session starts. While Claude Code is logged out the machine lists a **Claude Code logged out** item, and no session starts on it until you log in.
+With no gateway, the daemon checks the machine's default login (`~/.claude`, or `CLAUDE_CONFIG_DIR` from the service) when it starts and every 5 minutes, and while that check does not answer logged in the machine lists a **Claude Code logged out** item. The item is about the default login only: a machine whose accounts were all signed in from Settings › AI accounts shows it and still starts sessions, and you can leave it. Each session start checks the sign-in its start chose, in that account's own directory, and a start whose sign-in is not Ready is refused with the reason ([ai-accounts.md](specs/ai-accounts.md), A6).
 
 With a gateway, set its address in the shell you install from. `install` writes it into the service.
 
