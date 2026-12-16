@@ -1094,17 +1094,41 @@ mod the_arbiter {
 mod each_run_as_its_own_hosts_login {
     use super::*;
 
-    #[test]
-    fn an_arbiter_equal_to_the_hosts_login_leaves_the_project_idle() {
+    fn arbiter_is_the_hosts_login(finishing: bool) -> Rig {
         let mut rig = Rig::new();
         rig.project.host_login = Some("Vims-Login".into());
+        if finishing {
+            rig.project.finishing.insert(
+                RunId::new(REPO, 9, 1).unwrap(),
+                foundry_proto::factory::HostKind::Vims,
+            );
+        }
         rig.hub.lock().config = format!("{CONFIG}  arbiter: \"vims-login\"\n");
         rig.hub.ready(5);
         rig.pass();
+        rig
+    }
+
+    fn idle_reason(rig: &Rig) -> String {
+        rig.status().idle.unwrap_or_default()
+    }
+
+    #[test]
+    fn an_arbiter_equal_to_the_hosts_login_leaves_the_project_idle() {
+        let rig = arbiter_is_the_hosts_login(true);
         assert!(rig.claimed_issues().is_empty());
-        let status = rig.status();
         assert!(
-            status.idle.unwrap_or_default().contains("factory.arbiter"),
+            idle_reason(&rig).contains("factory.arbiter"),
+            "{:?}",
+            rig.status()
+        );
+    }
+
+    #[test]
+    fn an_arbiter_equal_to_an_off_hosts_login_with_no_run_there_is_not_refused() {
+        let rig = arbiter_is_the_hosts_login(false);
+        assert!(
+            !idle_reason(&rig).contains("factory.arbiter"),
             "{:?}",
             rig.status()
         );

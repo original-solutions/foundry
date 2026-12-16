@@ -111,8 +111,6 @@ pub struct RunProject {
     pub id: ProjectId,
     /// `owner/name`.
     pub repo: String,
-    /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
-    /// the author of its claim comment and the account a session starts as.
     pub login: String,
     pub logins: Vec<String>,
     /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
@@ -144,9 +142,10 @@ impl RunProject {
 
     pub fn identity(&self) -> FactoryIdentity {
         let mut logins: Vec<String> = Vec::new();
+        let on_host = self.host.is_some() || !self.finishing.is_empty();
         for login in std::iter::once(&self.login)
             .chain(&self.logins)
-            .chain(&self.host_login)
+            .chain(self.host_login.iter().filter(|_| on_host))
         {
             if !logins.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
                 logins.push(login.clone());
@@ -6394,6 +6393,37 @@ mod tests {
             let rig = two_logins();
             rig.ctx().assign(ISSUE, None).unwrap();
             assert_eq!(rig.sim.assignees(), vec![LOGIN.to_owned()]);
+        }
+
+        fn fleet_with_host_off() -> Rig {
+            let mut rig = two_logins();
+            rig.project.host = None;
+            rig.project.finishing.clear();
+            rig
+        }
+
+        #[test]
+        fn a_project_with_the_host_off_and_no_run_there_leaves_the_hosts_login_out() {
+            let identity = fleet_with_host_off().project.identity();
+            assert!(identity.is_own_login(LOGIN), "{identity:?}");
+            assert!(!identity.is_own_login(HOST_LOGIN), "{identity:?}");
+        }
+
+        #[test]
+        fn a_project_with_the_host_off_and_a_run_finishing_there_covers_the_hosts_login() {
+            let mut rig = fleet_with_host_off();
+            rig.project.finishing.insert(run_id(1), HostKind::Vims);
+            let identity = rig.project.identity();
+            assert!(identity.is_own_login(LOGIN), "{identity:?}");
+            assert!(identity.is_own_login(HOST_LOGIN), "{identity:?}");
+        }
+
+        #[test]
+        fn a_comment_by_an_off_hosts_login_is_not_the_factorys_own_with_no_run_there() {
+            let marked = format!("said\n\n{MARKER}");
+            let rig = fleet_with_host_off();
+            rig.sim.comment_as(HOST_LOGIN, &marked);
+            assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
         }
     }
 
