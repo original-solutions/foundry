@@ -24,6 +24,27 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[(
+    &[
+        "accounts",
+        "api",
+        "attention",
+        "coordinator",
+        "factory",
+        "gateway",
+        "join",
+        "lessons",
+        "lister",
+        "machine",
+        "placement",
+        "schedule",
+        "sessions",
+        "skills",
+        "workspaces",
+    ],
+    "the api, the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
+)];
+
 const API_IMPORTERS: &[(&str, &str)] = &[
     ("daemon.rs", "the daemon serves the api"),
     (
@@ -690,6 +711,40 @@ fn two_cycles(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<(String, S
         }
     }
     cycles
+}
+
+fn components(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<BTreeSet<String>> {
+    let reach: BTreeMap<&str, BTreeSet<&str>> = graph
+        .keys()
+        .map(|module| (module.as_str(), reachable(graph, module)))
+        .collect();
+    graph
+        .keys()
+        .map(|a| {
+            reach[a.as_str()]
+                .iter()
+                .filter(|b| reach.get(*b).is_some_and(|back| back.contains(a.as_str())))
+                .map(|b| b.to_string())
+                .collect::<BTreeSet<String>>()
+        })
+        .filter(|component| component.len() >= 2)
+        .collect()
+}
+
+fn reachable<'a>(graph: &'a BTreeMap<String, BTreeSet<String>>, from: &str) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut next: Vec<&str> = graph
+        .get(from)
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    while let Some(module) = next.pop() {
+        if seen.insert(module) {
+            next.extend(graph.get(module).into_iter().flatten().map(String::as_str));
+        }
+    }
+    seen
 }
 
 fn ordered(a: &str, b: &str) -> (String, String) {
