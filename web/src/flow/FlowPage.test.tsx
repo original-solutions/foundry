@@ -1060,7 +1060,7 @@ describe("selecting a card and the peek", () => {
   const factory = { p1: status("p1", { runs: [holding(1, ME, { title: "one" }), holding(2, ME, { title: "two" }), holding(3, ME, { title: "three", gating: true, holds_gate: true })], ready: [ready(10)] }) };
   const articles = () => screen.getAllByRole("article");
   const card = (name: string) => screen.getByRole("article", { name });
-  const selected = () => articles().filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+  const selected = () => articles().filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.getAttribute("aria-label"));
   const peeked = () => screen.queryByRole("complementary", { name: "Peek" })?.querySelector("span")?.textContent ?? null;
   const press = (key: string, target: Element = document.body, extra: Record<string, boolean> = {}) => fireEvent.keyDown(target, { key, ...extra });
 
@@ -1075,6 +1075,17 @@ describe("selecting a card and the peek", () => {
     expect(card("one").className).toContain("outline-[1.5px]");
     expect(card("two").className).not.toContain("outline-(--flow-accent)");
     expect(peeked()).toBe("o__r__1__1");
+  });
+
+  it("marks the selected card, and only it, with aria-current", async () => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    expect(card("one").getAttribute("aria-current")).toBe("true");
+    for (const other of articles().filter((a) => a !== card("one"))) expect(other.hasAttribute("aria-current")).toBe(false);
+    press("j");
+    expect(card("two").getAttribute("aria-current")).toBe("true");
+    expect(card("one").hasAttribute("aria-current")).toBe(false);
+    expect(articles().filter((a) => a.hasAttribute("aria-current"))).toEqual([card("two")]);
   });
 
   it("selects a manual workspace card on click and opens its peek", async () => {
@@ -1172,6 +1183,22 @@ describe("selecting a card and the peek", () => {
     }
     press("k");
     expect(selected()).toEqual([order[0]]);
+  });
+
+  it("moves keyboard focus to the card J or K selects", async () => {
+    await showBoard();
+    await screen.findByRole("article", { name: "first" });
+    const order = articles().map((a) => a.getAttribute("aria-label") ?? "");
+    document.body.focus();
+    expect(document.activeElement).toBe(document.body);
+    press("j");
+    expect(document.activeElement).toBe(card(order[0]));
+    press("j", document.activeElement ?? document.body);
+    expect(selected()).toEqual([order[1]]);
+    expect(document.activeElement).toBe(card(order[1]));
+    press("k", document.activeElement ?? document.body);
+    expect(selected()).toEqual([order[0]]);
+    expect(document.activeElement).toBe(card(order[0]));
   });
 
   it("moves the peek with the selection", async () => {
@@ -1322,7 +1349,7 @@ describe("opening a card from the jump palette", () => {
   const studio = () => machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] });
   const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")];
   const factory = { p1: status("p1", { runs: [holding(1, ME, { title: "one" }), holding(2, ME, { title: "two" })] }) };
-  const selected = () => screen.getAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+  const selected = () => screen.getAllByRole("article").filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.getAttribute("aria-label"));
   const peeked = () => screen.queryByRole("complementary", { name: "Peek" })?.querySelector("span")?.textContent ?? null;
 
   async function showAt(path: string, routes: Parameters<typeof fakeDaemon>[0] = {}, statuses = factory) {
@@ -1371,6 +1398,17 @@ describe("opening a card from the jump palette", () => {
     expect(within(building).getByRole("article", { name: "run 8" })).toBeDefined();
     expect(selected()).toEqual(["run 8"]);
     expect(peeked()).toBe("o__r__8__1");
+  });
+
+  it("selects the card named by card= without moving keyboard focus", async () => {
+    const { router } = await showAt("/");
+    const held = within(screen.getByRole("article", { name: "one" })).getAllByRole("button")[0];
+    held.focus();
+    expect(document.activeElement).toBe(held);
+    await act(() => router.navigate({ to: "/", search: { card: "o__r__2__1" } }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(selected()).toEqual(["two"]);
+    expect(document.activeElement).toBe(held);
   });
 
   it("selects nothing for a key that is not on the board, and still takes card out of the address", async () => {
@@ -1676,7 +1714,7 @@ describe("flow board on a phone", () => {
 
   describe("selection", () => {
     const board = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10), ready(11, [2]), ready(12)] }) };
-    const picked = () => screen.queryAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+    const picked = () => screen.queryAllByRole("article").filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.getAttribute("aria-label"));
     const peeked = () => screen.queryByRole("complementary", { name: "Peek" });
     const press = (key: string) => fireEvent.keyDown(document.body, { key });
 
@@ -1708,6 +1746,18 @@ describe("flow board on a phone", () => {
         press("k");
         expect(picked()).toEqual([name]);
       }
+    });
+
+    it("moves keyboard focus to the card J selects on a phone, as on a desktop", async () => {
+      phone();
+      await showFlow(fleet({ factory: board }));
+      document.body.focus();
+      press("j");
+      expect(picked()).toEqual(["issue 10"]);
+      expect(document.activeElement).toBe(screen.getByRole("article", { name: "issue 10" }));
+      press("j");
+      expect(picked()).toEqual(["issue 12"]);
+      expect(document.activeElement).toBe(screen.getByRole("article", { name: "issue 12" }));
     });
 
     it("steps onto blocked Up next cards with J and K at md and wider", async () => {
@@ -1823,7 +1873,7 @@ describe("flow filter", () => {
   const stored = () => JSON.parse(localStorage.getItem(KEY) ?? "null") as unknown;
   const list = () => screen.getByRole("list", { name: "Machines" });
   const chip = (card: string, project: string) => within(screen.getByRole("article", { name: card })).getByRole("button", { name: `Filter by ${project}` });
-  const picked = () => screen.queryAllByRole("article").filter((a) => a.className.includes("outline-(--flow-accent)")).map((a) => a.getAttribute("aria-label"));
+  const picked = () => screen.queryAllByRole("article").filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.getAttribute("aria-label"));
   const peeked = () => screen.queryByRole("complementary", { name: "Peek" });
   const wide = () => vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(min-width: 768px)", addEventListener() {}, removeEventListener() {} }));
   const phone = () => vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
