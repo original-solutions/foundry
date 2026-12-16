@@ -4,7 +4,7 @@ Status: accepted, 2026-12-16
 
 ## Context
 
-A person with more than one Claude subscription, or with a subscription on some machines and not on others, wants Foundry to run sessions on those accounts (`docs/specs/ai-accounts.md`). The easy builds all break a vendor's terms: Foundry could store each account's token and hand it to the session that needs it, or move a start to a second account when the first hits its limit.
+A person with more than one Claude subscription, or with a subscription on some machines and not on others, wants Foundry to run sessions on those accounts (`docs/specs/ai-accounts.md`). Until then a machine with no gateway ran every session on the one login of the user foundryd runs as ([97](0097-a-machine-without-a-gateway-uses-its-own-login.md)); this record replaces that part of 97. The easy builds all break a vendor's terms: Foundry could store each account's token and hand it to the session that needs it, or move a start to a second account when the first hits its limit.
 
 The spec re-fetched the terms on 2026-12-13 (its "Terms this rests on"):
 
