@@ -20,7 +20,7 @@ import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place"
 import { useNow } from "../StepsPanel";
 import { SlotsStrip } from "./SlotsStrip";
 import { useFlowAttention } from "./attention";
-import { useFlowBoard } from "./useFlowBoard";
+import { useBoard } from "./useFlowBoard";
 import { typing } from "../shortcut";
 
 const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: string; shown?: number }> = {
@@ -116,7 +116,7 @@ export function FlowPage({
   const workspaces = machines.flatMap((m) => m.workspaces);
   const launchpad = showsLaunchpad({ workspaces, hostWorkspaces, factory }, firstLaunch, (s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
   const mine = here ? held[here] : undefined;
-  const all = useFlowBoard();
+  const all = useBoard();
   const filter = useFlowFilter();
   const [lift, setLift] = useState(false);
   const board = useMemo(() => (lift ? all : filterBoard(all, filter)), [all, filter, lift]);

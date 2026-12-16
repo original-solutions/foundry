@@ -6,7 +6,7 @@ import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
 import { COLUMN_NAMES, FlowRoute } from "./flow/FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./flow/FlowTopBar";
-import { useFlowBoard } from "./flow/useFlowBoard";
+import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
 import { LinkBanner, Unreachable } from "./Connection";
 import { JumpPalette } from "./JumpPalette";
 import { ComposerDraftsProvider } from "./composerDraft";
@@ -217,7 +217,9 @@ function Layout() {
                     })}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
                       <Shell.Provider value={shellValue}>
-                        <Outlet />
+                        <FlowBoardContext.Provider value={board}>
+                          <Outlet />
+                        </FlowBoardContext.Provider>
                       </Shell.Provider>
                     </div>
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap content-end items-end justify-end gap-2 p-2 empty:hidden">
