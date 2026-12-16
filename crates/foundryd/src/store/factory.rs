@@ -290,7 +290,7 @@ const EVENTS_OF_WRITER: &str = "SELECT version, record FROM factory_records \
 /// The run events in [`?1`, `?2`) that `?3` stored above version `?4`, lowest version first.
 /// Read by the writer's index, so only the records `?3` stored above `?4`, of any run or kind,
 /// are visited, never the rows of the run below it.
-const EVENTS_OF_WRITER_ABOVE: &str = "SELECT version, record FROM factory_records \
+const EVENTS_OF_WRITER_ABOVE: &str = "SELECT id, version, record FROM factory_records \
      INDEXED BY factory_records_by_owner \
      WHERE owner = ?3 AND version > ?4 AND kind = 'run_event' AND id >= ?1 AND id < ?2 \
      ORDER BY version";
@@ -335,10 +335,28 @@ const HIGHEST_VERSION: &str = "SELECT MAX(version) FROM factory_records WHERE ow
 fn run_event(json: &str) -> Result<RunEvent, StoreError> {
     let record: FactoryRecord = serde_json::from_str(json)?;
     counted::add(1);
+    run_event_of(record)
+}
+
+fn run_event_of(record: FactoryRecord) -> Result<RunEvent, StoreError> {
     match record.body {
         FactoryBody::RunEvent(event) => Ok(event),
         other => Err(wrong_kind("run_event", &other)),
     }
+}
+
+fn run_of_key(id: &str) -> Result<RunId, StoreError> {
+    let text = match id.find('/') {
+        Some(slash) => &id[..slash],
+        None => "",
+    };
+    text.parse().map_err(|e: String| {
+        StoreError::from(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            Type::Text,
+            e.into(),
+        ))
+    })
 }
 
 /// Where this machine stands with one peer in asking it for its factory records from zero
@@ -708,13 +726,48 @@ impl Store {
                 let version = i64::try_from(version).unwrap_or(i64::MAX);
                 self.db
                     .read(EVENTS_OF_WRITER_ABOVE)?
-                    .query_map(params![from, to, writer.to_string(), version], row)?
+                    .query_map(params![from, to, writer.to_string(), version], |row| {
+                        Ok((row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
+                    })?
                     .collect::<Result<_, _>>()?
             }
         };
         rows.into_iter()
             .map(|(version, json)| Ok((from_sql(version), run_event(&json)?)))
             .collect()
+    }
+
+    pub fn run_event_generations_by(
+        &self,
+        repo: &str,
+        writer: MachineId,
+        above: u64,
+    ) -> Result<Vec<Result<u64, StoreError>>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(Vec::new());
+        };
+        let above = i64::try_from(above).unwrap_or(i64::MAX);
+        let rows: Vec<(String, String)> = self
+            .db
+            .read(EVENTS_OF_WRITER_ABOVE)?
+            .query_map(params![from, to, writer.to_string(), above], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut generations = Vec::new();
+        for (id, json) in rows {
+            let generation = match run_of_key(&id) {
+                Ok(run) if run.repo() != repo => continue,
+                Ok(_) => serde_json::from_str::<FactoryRecord>(&json)
+                    .map_err(StoreError::from)
+                    .and_then(run_event_of)
+                    .map(|event| event.generation),
+                Err(error) => Err(error),
+            };
+            counted::add(1);
+            generations.push(generation);
+        }
+        Ok(generations)
     }
 
     /// Whether any writer has stored an event of `run` named `event`, whatever its data. The
