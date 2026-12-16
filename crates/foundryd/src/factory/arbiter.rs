@@ -103,7 +103,7 @@ pub enum Failure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Posted {
-    pub login: String,
+    pub logins: Vec<String>,
     pub pull_request: String,
 }
 
@@ -381,10 +381,19 @@ pub fn could_not_rule_text(failure: &Failure, posted: Option<&Posted>) -> String
         failure_words(failure)
     );
     if let Some(posted) = posted {
+        let from = if posted.logins.is_empty() {
+            "the arbiter".to_string()
+        } else {
+            posted
+                .logins
+                .iter()
+                .map(|login| format!("`{}`", for_github(login)))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        };
         text.push_str(&format!(
-            " The arbiter's comment may still have reached the pull request: check {} for a comment from `{}` that settles a finding before you set the label back.",
+            " The arbiter's comment may still have reached the pull request: check {} for a comment from {from} that settles a finding before you set the label back.",
             for_github(&posted.pull_request),
-            for_github(&posted.login)
         ));
     }
     text
@@ -876,7 +885,7 @@ mod tests {
         #[test]
         fn a_post_that_may_have_landed_names_the_login_and_links_the_pull_request() {
             let posted = Posted {
-                login: "foundry-arbiter".to_string(),
+                logins: vec!["foundry-arbiter".to_string()],
                 pull_request: "https://github.com/original-solutions/foundry/pull/1442".to_string(),
             };
             let text = could_not_rule_text(&Failure::CommentRefused, Some(&posted));
@@ -895,13 +904,40 @@ mod tests {
         #[test]
         fn a_login_or_link_cannot_break_the_text() {
             let posted = Posted {
-                login: "@x\n<!--".to_string(),
+                logins: vec!["@x\n<!--".to_string()],
                 pull_request: "https://example.com/\n<!-- y -->".to_string(),
             };
             let text = could_not_rule_text(&Failure::WorkerLost, Some(&posted));
             assert!(!text.contains("<!--"), "{text}");
             assert!(!text.contains("@x"), "{text}");
             assert_eq!(text.lines().count(), 1, "{text}");
+        }
+
+        #[test]
+        fn a_search_under_two_logins_names_both() {
+            let posted = Posted {
+                logins: vec!["foundry-arbiter".to_string(), "new-arbiter".to_string()],
+                pull_request: "https://github.com/original-solutions/foundry/pull/1442".to_string(),
+            };
+            let text = could_not_rule_text(&Failure::WorkerLost, Some(&posted));
+            assert!(
+                text.contains("a comment from `foundry-arbiter` or `new-arbiter` that settles"),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn a_search_under_no_login_names_the_arbiter() {
+            let posted = Posted {
+                logins: Vec::new(),
+                pull_request: "https://github.com/original-solutions/foundry/pull/1442".to_string(),
+            };
+            let text = could_not_rule_text(&Failure::WorkerLost, Some(&posted));
+            assert!(
+                text.contains("a comment from the arbiter that settles"),
+                "{text}"
+            );
+            assert!(!text.contains('`'), "{text}");
         }
     }
 

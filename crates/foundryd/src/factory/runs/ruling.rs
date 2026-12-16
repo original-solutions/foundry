@@ -820,17 +820,30 @@ impl Arbiter<'_, '_> {
         })
     }
 
+    fn searched(&self, ask: &Ask) -> Vec<String> {
+        let identity = self.ctx.project.identity();
+        let mut logins: Vec<String> = Vec::new();
+        for login in ask.login.iter().cloned().chain([self.login()]) {
+            let fresh = !logins.iter().any(|seen| seen.eq_ignore_ascii_case(&login));
+            if fresh && is_login(&login) && !identity.is_own_login(&login) {
+                logins.push(login);
+            }
+        }
+        logins
+    }
+
     fn lost(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
-        let login = ask.login.clone().unwrap_or_else(|| self.login());
+        let logins = self.searched(ask);
         let comments = self
             .ctx
             .tracker()?
             .issue_comments(self.ctx.repo(), self.pr)?;
         let found = comments.iter().rev().find_map(|comment| {
-            let by_arbiter = comment
-                .author
-                .as_deref()
-                .is_some_and(|author| author.eq_ignore_ascii_case(&login));
+            let by_arbiter = comment.author.as_deref().is_some_and(|author| {
+                logins
+                    .iter()
+                    .any(|login| author.eq_ignore_ascii_case(login))
+            });
             if !by_arbiter {
                 return None;
             }
@@ -845,7 +858,7 @@ impl Arbiter<'_, '_> {
             None => self.could_not_rule(
                 &Failure::WorkerLost,
                 Some(&Posted {
-                    login,
+                    logins,
                     pull_request: self.url.clone(),
                 }),
             ),
