@@ -15,7 +15,7 @@ const MINI = machine(OTHER, "mini");
 const view = (id: string): WorkspaceView => ({ id, name: id, branch: id, base: "abc1234", project: "demo", projectId: "p1", sessions: [], shells: [] });
 
 function item(id: string, extra: Partial<AttentionItem> = {}): AttentionItem {
-  return { id, kind: "machine_offline", machine: ME, machine_name: "studio", what: id, todo: "", terminal: null, issue_url: null, pr_url: null, ...extra };
+  return { id, kind: "machine_offline", project: null, machine: ME, machine_name: "studio", what: id, todo: "", terminal: null, issue_url: null, pr_url: null, retryable: false, ...extra };
 }
 
 function card(kind: FlowCard["kind"], extra: Partial<FlowCard> = {}): FlowCard {
