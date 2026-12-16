@@ -1,0 +1,142 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Capabilities, MachineHeld } from "./api";
+import type { MachineView } from "./fleet";
+import { MachineGateway } from "./MachineGateway";
+import { ME, OTHER } from "./test-fixtures";
+import { json, mockFetch, renderApp } from "./test-utils";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const w4: MachineView = { id: OTHER, name: "foundry-w4", listed: true, status: "online", sample: null, workspaces: [] };
+
+const held = (url?: NonNullable<MachineHeld["gateway"]>["url"]): MachineHeld => ({
+  logins: [],
+  skill: true,
+  default: null,
+  gateway: { key: true, management: false, ...(url ? { url } : {}) },
+  vims: null,
+});
+
+const WARNING = "A gateway is for upstreams you are permitted to call. Anthropic's Usage Policy prohibits services that route requests through consumer subscriptions. Foundry does not check what is behind it.";
+const NOTE = "While the gateway is on, this machine's sessions use it and the AI accounts list does not apply here. Model and effort defaults still do.";
+
+function show(over: { held?: MachineHeld; capabilities?: Record<string, Capabilities> } = {}) {
+  return renderApp(<MachineGateway machine={w4} held={"held" in over ? over.held : held("none")} capabilities={over.capabilities ?? { [OTHER]: { machine_settings: true, hosts: true } }} here={ME} />);
+}
+
+const section = () => screen.getByTestId("model-gateway-section");
+const option = (name: string) => within(section()).getByRole("radio", { name });
+const urlRow = () => screen.getByRole("group", { name: "Gateway URL" });
+
+describe("MachineGateway", () => {
+  it("shows the reference's heading, sub line, switch, rows, warning and note", async () => {
+    await show({ held: held("stored") });
+    const box = section();
+    expect(within(box).getByRole("heading", { level: 3 }).textContent).toBe("Model gateway");
+    expect(box.textContent).toContain("Off by default. Sessions on foundry-w4 sign in with the AI accounts list.");
+    expect(within(box).getByRole("radiogroup", { name: "Route this machine's Claude sessions through a gateway" })).toBeTruthy();
+    expect(box.textContent).toContain("Route this machine's Claude sessions through a gateway");
+    expect(option("Off · default")).toBeTruthy();
+    expect(option("On · shown below")).toBeTruthy();
+    expect(box.textContent).toContain("Gateway key: under Kept on this machine.");
+    expect(within(box).getByText(WARNING)).toBeTruthy();
+    expect(within(box).getByText(NOTE)).toBeTruthy();
+  });
+
+  it("with a stored URL shows the switch on, the URL as Set and offers Replace", async () => {
+    await show({ held: held("stored") });
+    expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+    expect(option("Off · default").getAttribute("aria-checked")).toBe("false");
+    expect(within(urlRow()).getByText("Set")).toBeTruthy();
+    expect(within(urlRow()).getByRole("button", { name: "Replace" })).toBeTruthy();
+  });
+
+  it("with no URL shows the switch off, the URL as Not set and offers Set", async () => {
+    await show({ held: held("none") });
+    expect(option("Off · default").getAttribute("aria-checked")).toBe("true");
+    expect(option("On · shown below").getAttribute("aria-checked")).toBe("false");
+    expect(within(urlRow()).getByText("Not set")).toBeTruthy();
+    expect(within(urlRow()).getByRole("button", { name: "Set" })).toBeTruthy();
+  });
+
+  it("reads a machine that does not report its URL source as off", async () => {
+    await show({ held: held() });
+    expect(option("Off · default").getAttribute("aria-checked")).toBe("true");
+    expect(within(urlRow()).getByText("Not set")).toBeTruthy();
+  });
+
+  it("with the URL set at install shows the switch on and disabled, with the install title", async () => {
+    await show({ held: held("install") });
+    const group = within(section()).getByRole("radiogroup", { name: "Route this machine's Claude sessions through a gateway" });
+    expect(group.getAttribute("title")).toBe("Set at install (FOUNDRY_GATEWAY_URL)");
+    expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+    expect((option("On · shown below") as HTMLButtonElement).disabled).toBe(true);
+    expect((option("Off · default") as HTMLButtonElement).disabled).toBe(true);
+    expect(within(urlRow()).getByText("Set")).toBeTruthy();
+    expect(within(urlRow()).queryByRole("button")).toBeNull();
+  });
+
+  it("turning the switch on asks for the URL and stores it as gateway-url", async () => {
+    const calls = mockFetch(json(200, {}));
+    await show({ held: held("none") });
+    expect(screen.queryByLabelText("New gateway URL")).toBeNull();
+    fireEvent.click(option("On · shown below"));
+    fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "https://gateway.example/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+    await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "gateway-url", value: "https://gateway.example/v1" } }]));
+    await waitFor(() => expect(screen.queryByLabelText("New gateway URL")).toBeNull());
+  });
+
+  it("Set on the URL row asks for the URL the same way", async () => {
+    const calls = mockFetch(json(200, {}));
+    await show({ held: held("none") });
+    fireEvent.click(within(urlRow()).getByRole("button", { name: "Set" }));
+    fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "http://10.0.0.2:8317" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+    await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "gateway-url", value: "http://10.0.0.2:8317" } }]));
+  });
+
+  it("Replace stores a new URL", async () => {
+    const calls = mockFetch(json(200, {}));
+    await show({ held: held("stored") });
+    fireEvent.click(within(urlRow()).getByRole("button", { name: "Replace" }));
+    fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "https://other.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+    await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "gateway-url", value: "https://other.example" } }]));
+  });
+
+  it("Cancel drops the typed URL and sends nothing", async () => {
+    const calls = mockFetch();
+    await show({ held: held("none") });
+    fireEvent.click(option("On · shown below"));
+    fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "https://typed.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("New gateway URL")).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("turning the switch off clears gateway-url", async () => {
+    const calls = mockFetch(json(200, {}));
+    await show({ held: held("stored") });
+    fireEvent.click(option("Off · default"));
+    await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway-url" } }]));
+  });
+
+  it("shows a refused store and keeps the URL out of the page", async () => {
+    mockFetch(json(400, { error: "a gateway-url value is an http or https URL on one line" }));
+    await show({ held: held("none") });
+    fireEvent.click(option("On · shown below"));
+    fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "ftp://nope" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("a gateway-url value is an http or https URL on one line");
+    expect(section().innerHTML).not.toContain("ftp://nope");
+  });
+
+  it("locks the switch and the URL row while the machine is offline", async () => {
+    await show({ held: held("stored"), capabilities: {} });
+    expect((option("On · shown below") as HTMLButtonElement).disabled).toBe(true);
+    expect((option("Off · default") as HTMLButtonElement).disabled).toBe(true);
+    expect(within(urlRow()).queryByRole("button")).toBeNull();
+  });
+});
