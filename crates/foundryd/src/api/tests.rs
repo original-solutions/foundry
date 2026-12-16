@@ -7415,3 +7415,22 @@ mod gateway_url {
         assert_eq!(daemon.held(GATEWAY_URL).as_deref(), Some(URL));
     }
 }
+
+mod login_underscore {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_default_login_with_an_underscore_whose_token_is_held_is_204_and_stored() {
+        let daemon = Daemon::new(TURN).await;
+        daemon.secrets.set("github:octo_acme", TOKEN).unwrap();
+        let reply = daemon
+            .settings(
+                &daemon.store_path("github/default"),
+                r#"{"login":"octo_acme"}"#,
+                false,
+            )
+            .await;
+        assert_eq!(reply.status, 204, "{}", reply.body);
+        assert_eq!(daemon.held("github-default").as_deref(), Some("octo_acme"));
+    }
+}

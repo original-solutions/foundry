@@ -30,3 +30,18 @@ fn a_token_for_a_login_with_an_underscore_is_stored_and_listed() {
     );
     assert_eq!(github_logins(&secrets).unwrap(), vec!["octo_acme"]);
 }
+
+#[test]
+fn a_github_app_for_an_owner_with_an_underscore_is_stored() {
+    let secrets = MemorySecrets::default();
+    let pem = test_app_pem();
+    set_from(
+        &secrets,
+        "github-app:octo_acme",
+        format!("5972789\n{pem}\n").as_bytes(),
+    )
+    .unwrap();
+    let app = github_app(&secrets, "octo_acme").unwrap().unwrap();
+    assert_eq!(app.app_id, 5_972_789);
+    assert_eq!(app.private_key, pem);
+}
