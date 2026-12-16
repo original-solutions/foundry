@@ -121,7 +121,7 @@ With `review_gate` on, a local attempt does not also wait for `required_checks`.
 | review-gate | The review session, once per commit, after the receipt and the suite have passed: the worker runs `pr-state`, `review` and `post`, the session watches | Build session, persona panel, the gate session's model |
 | Check-status read | The factory, on a CI attempt | Either session |
 
-A failed receipt does not get a review round. A red suite does not get a review round. The same commit does not get a second receipt or a second round.
+A failed receipt does not get a review round. A red suite does not get a review round. The same commit does not get a second receipt or a second round, except one round after the arbiter settles every disputed finding on an unchanged head (`arbiter.md`, A20).
 
 ## The build session
 
@@ -199,10 +199,11 @@ If the gate session is still open, the factory ends it. It sends one message to 
 - `The acceptance receipt failed`, then the failing blocks.
 - `The factory gate failed`, then the suite output or the failing check names, as today.
 - `The factory review found`, then the open findings, as P2b specifies.
+- `The factory arbiter ruled`, then the findings the arbiter ruled stand, with its reasons (`arbiter.md`, A8).
 
 Once a receipt failure is recorded for a commit, a check result for that same commit sends nothing and spends nothing. The builder's next commit starts a new suite.
 
-The build session fixes the branch and pushes, or stops `FACTORY-STOP: stuck`. It does not settle. The new commit drops the receipt, the suite result, and the review on the previous commit.
+The build session fixes the branch and pushes, or stops `FACTORY-STOP: stuck`. It does not settle. A stop that disputes open findings asks the arbiter for a ruling when the project names one (`arbiter.md`). The new commit drops the receipt, the suite result, and the review on the previous commit.
 
 A later `FACTORY-DONE` on the same commit, after a failed receipt, a red suite, or open findings, sticks the run with `gate-no-change`. No second receipt and no second review session.
 
@@ -217,6 +218,7 @@ A later `FACTORY-DONE` on the same commit, after a failed receipt, a red suite, 
 | Head moves during the receipt turn once checks are no longer pending, or during the receipt turn of a local attempt | 1 `gate_retries`. The receipt turn ends. The attempt is dropped. The next attempt starts at "Choosing the gate" |
 | Head moves during the review session, during the local setup, or after review-gate has posted | 1 `gate_retries`, no `review_rounds`. The result is dropped. A failing setup exit on that old commit spends nothing more |
 | A check result for a commit whose receipt failure is already recorded | nothing |
+| An arbiter ruling | nothing |
 
 With the default, the tenth receipt failure or open review sticks `review-rounds-spent`. When the last one is a receipt failure, the comment lists the failed blocks and has no review URL. `review-no-progress` compares saved review rounds only, not receipt failures. `gate_retries` exhausted by a red suite or a moved head sticks the run with the gate reason, as today.
 
