@@ -96,6 +96,8 @@ While the kept answer is "not logged in" or "could not be checked", the machine 
 
 ## Changes to other documents
 
+This list is what this spec changed when it landed, quoted as it was then. [ai-accounts.md](ai-accounts.md) has since reworded the `AGENTS.md` invariant, D9, the `P3-settings.md` line and the install line: where they said the machine's own login, they now say the account the start chose (A6).
+
 - `AGENTS.md`, Invariants: "every model call it makes goes through the gateway: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on every session" becomes "every model call it makes goes through the gateway when the machine has one (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on the session), and through that machine's own Claude Code login when it has none".
 - `P1-core.md`:
   - D9 becomes "A machine with a gateway runs every session through it (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`), as the `ccp` alias does. A machine without one runs Claude Code on its own login. See [optional-gateway.md](optional-gateway.md)".
