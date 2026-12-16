@@ -3616,10 +3616,44 @@ pub(crate) mod tests {
         assert_eq!(read.held_up.len(), status.held_up.len());
         for (old, new) in read.held_up.iter().zip(&status.held_up) {
             assert_eq!(old.run, new.run);
+            assert!(
+                matches!(
+                    (&old.kind, new.kind),
+                    (v7::HeldUpKind::Stuck, HeldUpKind::Stuck)
+                        | (v7::HeldUpKind::NeedsInfo, HeldUpKind::NeedsInfo)
+                ),
+                "{old:?}"
+            );
+            assert_eq!(old.reason, new.reason);
+            assert_eq!(old.workspaces, new.workspaces);
+            assert_eq!(old.pr_url, new.pr_url);
+            assert_eq!(old.sessions, new.session.into_iter().collect::<Vec<_>>());
+            assert_eq!(old.retryable, new.retryable);
+            assert_eq!(old.approved_at, new.approved_at);
         }
         assert_eq!(read.finished.len(), status.finished.len());
         for (old, new) in read.finished.iter().zip(&status.finished) {
             assert_eq!(old.run, new.run);
+            assert_eq!(old.title, new.title);
+            assert!(
+                matches!(
+                    (&old.outcome, new.outcome),
+                    (v7::RunOutcome::PrOpen, RunOutcome::PrOpen)
+                        | (v7::RunOutcome::Stuck, RunOutcome::Stuck)
+                        | (v7::RunOutcome::NeedsInfo, RunOutcome::NeedsInfo)
+                ),
+                "{old:?}"
+            );
+            assert!(
+                matches!(
+                    (&old.pr_end, new.pr_end),
+                    (None, None)
+                        | (Some(v7::PrEnd::Merged), Some(PrEnd::Merged))
+                        | (Some(v7::PrEnd::Closed), Some(PrEnd::Closed))
+                ),
+                "{old:?}"
+            );
+            assert_eq!(old.pr_url, new.pr_url);
         }
         let record = FactoryRecord {
             owner: MachineId::random(),
@@ -3628,6 +3662,50 @@ pub(crate) mod tests {
         };
         let json = serde_json::to_value(&record).unwrap();
         serde_json::from_value::<v7::FactoryStatus>(json["body"].clone()).unwrap();
+    }
+
+    #[test]
+    fn a_status_not_holding_with_a_held_session_reads_with_the_v7_reader() {
+        let session = SessionId::random();
+        let machine = MachineId::random();
+        for not_holding in [
+            NotHolding::NoToken {
+                login: "tomkaczocha".into(),
+            },
+            NotHolding::HeldBy {
+                machine,
+                generation: 7,
+            },
+        ] {
+            let mut status = status();
+            status.holds = false;
+            status.not_holding = Some(not_holding.clone());
+            status.held_up[0].session = Some(session);
+            let json = serde_json::to_string(&status).unwrap();
+            let read: v7::FactoryStatus = serde_json::from_str(&json).expect(&json);
+            assert_eq!(read.held_up[0].sessions, vec![session]);
+            assert!(read.held_up[1].sessions.is_empty());
+            match (read.not_holding, not_holding) {
+                (
+                    Some(v7::NotHolding::NoToken { login: old }),
+                    NotHolding::NoToken { login: new },
+                ) => assert_eq!(old, new),
+                (
+                    Some(v7::NotHolding::HeldBy {
+                        machine: old_machine,
+                        generation: old_generation,
+                    }),
+                    NotHolding::HeldBy {
+                        machine: new_machine,
+                        generation: new_generation,
+                    },
+                ) => {
+                    assert_eq!(old_machine, new_machine);
+                    assert_eq!(old_generation, new_generation);
+                }
+                (read, written) => panic!("read {read:?} for {written:?}"),
+            }
+        }
     }
 
     mod v7 {
