@@ -18,6 +18,7 @@ pub mod home;
 pub mod join;
 pub mod lessons;
 pub mod lister;
+pub mod lock;
 pub mod machine;
 pub mod placement;
 pub mod process;
