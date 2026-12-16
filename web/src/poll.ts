@@ -1,6 +1,7 @@
 import { useQueryClient, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { ApiError, trailQuery } from "./api";
+import { ApiError } from "./api";
+import { trailQuery } from "./trailRead";
 
 export const RETRY_EVERY = 10_000;
 
