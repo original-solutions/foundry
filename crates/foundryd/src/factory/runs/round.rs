@@ -735,6 +735,34 @@ mod tests {
             }
         }
 
+        mod gone_and_not_routed {
+            use super::*;
+
+            #[test]
+            fn an_archive_whose_owner_is_not_known_yet_is_no_error() {
+                for records in [Records::Both, Records::Asked, Records::Nothing] {
+                    for (kind, name, cause) in KINDS {
+                        let rig = Rig::new();
+                        let run = run_id(1);
+                        rig.worker.on_archive(Err(WorkerError::NotRouted(
+                            "its owner has not reached this machine yet".into(),
+                        )));
+                        archive_old(&rig.ctx(), &run, kind, Some(old()), 1, records).unwrap();
+                        let mut expected = both(name, cause, 1, &old().to_string());
+                        match records {
+                            Records::Both => {}
+                            Records::Asked => {
+                                expected.remove(0);
+                            }
+                            Records::Nothing => expected.clear(),
+                        }
+                        assert_eq!(written(&rig, &run), expected);
+                        assert_eq!(archives(&rig), vec![old()]);
+                    }
+                }
+            }
+        }
+
         #[test]
         fn any_other_failure_is_an_error_after_the_named_step_and_before_the_ask() {
             for (kind, name, cause) in KINDS {

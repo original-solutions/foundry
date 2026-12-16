@@ -3243,6 +3243,31 @@ mod tests {
                 assert_eq!(steps_starting(&rig, &run, "reconcile-archiving").len(), 1);
             }
 
+            mod gone_and_not_routed {
+                use super::*;
+
+                #[test]
+                fn a_machine_whose_record_has_not_come_yet_is_waited_for_and_asked_again() {
+                    let (mut rig, run) = pr_open_run();
+                    with_feedback_workspace(&mut rig, Some(Duration::from_secs(60)));
+                    rig.fake.set_pull(REPO, pull(PullState::Merged));
+                    rig.worker
+                        .on_archive(Err(crate::factory::worker::WorkerError::NotRouted(
+                            "its owner has not reached this machine yet".into(),
+                        )));
+                    assert_eq!(
+                        pass(&rig, &run),
+                        ReconcileStep::Waiting {
+                            workspaces: vec![fws()]
+                        }
+                    );
+                    assert!(!rig.finished(&run));
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                    assert_eq!(archive_calls(&rig), vec![fws(), fws()]);
+                    assert_eq!(steps_starting(&rig, &run, "reconcile-archiving").len(), 1);
+                }
+            }
+
             #[test]
             fn a_lost_lease_ends_nothing_and_archives_nothing() {
                 let (mut rig, run) = pr_open_run();
