@@ -10,7 +10,6 @@ import type {
   GatewayKeys,
   HeldUp as HeldUpFields,
   HostSession,
-  IdentityKey,
   HostSettings,
   HostWorkspace,
   Lesson,
@@ -65,9 +64,12 @@ import type {
   Placement,
   PlacementPreview,
   PlacementWaiting,
+  ProjectFactoryAsk,
   ProjectFactorySaved,
+  ProjectHostAsk,
   PullRequest,
   Room,
+  SessionStartAsk,
   Shipping,
   SkippedProject,
   Step,
@@ -298,12 +300,7 @@ export async function cancelPlacement(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-export interface SessionPick {
-  model: string;
-  effort?: string;
-  account?: IdentityKey;
-  try_again?: boolean;
-}
+export type SessionPick = Omit<SessionStartAsk, "prompt">;
 
 export async function startSession(workspace: string, pick: SessionPick, prompt?: string): Promise<string> {
   const body = {
@@ -484,7 +481,7 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
 }
 
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority; arbiter?: string }): Promise<Written<ProjectFactorySaved>> {
+export async function setProjectFactory(project: string, factory: Omit<ProjectFactoryAsk, "login">): Promise<Written<ProjectFactorySaved>> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
@@ -501,12 +498,7 @@ export async function saveVimsHost(host: { login: string; vcpu_limit: number; re
   return { kind: "vims", ...(json.settings as Omit<VimsHost, "kind">) };
 }
 
-export interface ProjectHostEdit {
-  on: boolean;
-  paused: boolean;
-  template: string;
-  gate_template: string;
-}
+export type ProjectHostEdit = Omit<ProjectHostAsk, "kind" | "login">;
 
 export async function setProjectHost(project: string, host: ProjectHostEdit): Promise<ProjectHost> {
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });

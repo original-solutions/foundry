@@ -191,6 +191,8 @@ mod tests;
 mod trail;
 
 #[cfg(test)]
+pub(crate) use actions::Start;
+#[cfg(test)]
 pub(crate) use actions::{Chosen, Made, Resumed, Waiting};
 use actions::{
     archive_workspace, check_prompt, close_terminal, create_workspace, rename_session,
