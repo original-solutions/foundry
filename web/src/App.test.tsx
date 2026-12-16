@@ -168,6 +168,7 @@ describe("App", () => {
   const diskLow = {
     id: "disk_low:" + ME,
     kind: "disk_low",
+    project: null,
     machine: ME,
     machine_name: "this-mac",
     what: "this-mac has 2 GB of disk free",
@@ -175,6 +176,7 @@ describe("App", () => {
     terminal: null,
     issue_url: null,
     pr_url: null,
+    retryable: false,
   };
   const held = {
     id: "r1",

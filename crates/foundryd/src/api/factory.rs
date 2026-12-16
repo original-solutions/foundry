@@ -7126,6 +7126,33 @@ mod view_tests {
             assert!(!merged(second));
         }
     }
+
+    mod login_underscore {
+        use super::*;
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn logins_and_an_arbiter_with_an_underscore_are_stored() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({
+                        "on": true, "paused": false,
+                        "logins": ["octo_acme"], "arbiter": "rev_bot",
+                    })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["logins"], json!(["octo_acme"]));
+            assert_eq!(answer["factory"]["arbiter"], "rev_bot");
+            until(|| {
+                factory_of(alone)
+                    .is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter == "rev_bot")
+            })
+            .await;
+        }
+    }
 }
 
 #[cfg(test)]

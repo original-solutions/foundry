@@ -220,6 +220,24 @@ fn secret_set_stores_a_github_token_and_never_prints_it() {
 }
 
 #[test]
+fn secret_set_stores_a_token_for_a_login_with_an_underscore_and_github_default_takes_it() {
+    let home = tempfile::tempdir().unwrap();
+
+    let out = secret_set(&home, "github:octo_acme", "ghp_emutoken\n");
+    assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+    assert_eq!(
+        held(&home, "github:octo_acme").as_deref(),
+        Some("ghp_emutoken")
+    );
+
+    let out = isolated(&["github", "default", "octo_acme"], &home)
+        .output()
+        .expect("foundryd runs");
+    assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+    assert_eq!(held(&home, "github-default").as_deref(), Some("octo_acme"));
+}
+
+#[test]
 fn secret_set_with_a_bad_github_login_exits_1_and_stores_nothing() {
     for name in ["github:bad/name", "github:"] {
         let home = tempfile::tempdir().unwrap();
@@ -507,7 +525,7 @@ fn factory_export_into_a_file_exits_1_and_names_it() {
 #[test]
 fn secret_set_with_a_token_in_place_of_the_login_never_prints_it() {
     let home = tempfile::tempdir().unwrap();
-    let name = "github:ghp_secret_like_x_123";
+    let name = "github:ghp_secretlikex123456789abcdefghijklmnop";
 
     let out = secret_set(&home, name, "x\n");
 
@@ -516,11 +534,11 @@ fn secret_set_with_a_token_in_place_of_the_login_never_prints_it() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !stdout.contains("ghp_secret_like_x_123"),
+        !stdout.contains("ghp_secretlikex123456789abcdefghijklmnop"),
         "stdout: {stdout}"
     );
     assert!(
-        !stderr.contains("ghp_secret_like_x_123"),
+        !stderr.contains("ghp_secretlikex123456789abcdefghijklmnop"),
         "stderr: {stderr}"
     );
 }

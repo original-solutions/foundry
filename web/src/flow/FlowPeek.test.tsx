@@ -560,6 +560,7 @@ describe("flow peek need you and merge", () => {
   const item = (kind: string, extra: Partial<AttentionItem> = {}): AttentionItem => ({
     id: "i1",
     kind,
+    project: null,
     machine: ME,
     machine_name: "foundry-studio",
     what: "Something happened: the detail of it",
@@ -567,6 +568,7 @@ describe("flow peek need you and merge", () => {
     terminal: null,
     issue_url: null,
     pr_url: null,
+    retryable: false,
     ...extra,
   });
 
@@ -700,7 +702,7 @@ describe("flow peek and card share their actions", () => {
   const PR = "https://github.com/o/r/pull/7";
   const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
 
-  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
+  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", project: null, machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
 
   const stuck = (): Placed => placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, items: [stuckItem], workspaces: [], terminals: [], lead: undefined });
 
@@ -819,7 +821,7 @@ describe("flow peek and card share their actions", () => {
 describe("flow refused action forgotten once its card is gone", () => {
   const PR = "https://github.com/o/r/pull/7";
   const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
-  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
+  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", project: null, machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
   const stuck = (): Placed => placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, items: [stuckItem], workspaces: [], terminals: [], lead: undefined });
   const ready = () => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR }, "merge", { prUrl: PR });
 

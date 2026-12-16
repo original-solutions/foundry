@@ -42,6 +42,7 @@ const machineWith = (workspaces: WorkspaceView[], extra: Partial<MachineView> = 
 const item = (kind: string, extra: Partial<AttentionItem> = {}): AttentionItem => ({
   id: "i1",
   kind,
+  project: null,
   machine: ME,
   machine_name: "foundry-studio",
   what: "Something happened: the detail of it",
@@ -49,6 +50,7 @@ const item = (kind: string, extra: Partial<AttentionItem> = {}): AttentionItem =
   terminal: null,
   issue_url: null,
   pr_url: null,
+  retryable: false,
   ...extra,
 });
 

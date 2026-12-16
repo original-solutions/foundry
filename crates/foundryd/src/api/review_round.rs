@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -9,8 +8,8 @@ use std::time::Duration;
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 use tokio::process::Command;
-use tokio::task::JoinHandle;
 
+use super::jobs::Jobs;
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
@@ -224,25 +223,11 @@ struct Progress {
     why: Option<String>,
 }
 
-struct Round {
-    head: String,
-    k: u32,
-    progress: Arc<Mutex<Progress>>,
-    stopped: Arc<AtomicBool>,
-    task: JoinHandle<()>,
-}
-
-impl Round {
-    fn stop(self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.task.abort();
-    }
-
+impl Progress {
     fn read(&self) -> ReviewRead {
-        let progress = lock(&self.progress);
         ReviewRead {
-            state: progress.phase.state(),
-            why: progress.why.clone(),
+            state: self.phase.state(),
+            why: self.why.clone(),
         }
     }
 }
@@ -251,7 +236,7 @@ impl Round {
 pub(crate) struct Rounds {
     host: Arc<dyn RoundHost>,
     swept: Arc<tokio::sync::OnceCell<()>>,
-    rounds: Arc<Mutex<HashMap<WorkspaceId, Round>>>,
+    jobs: Jobs<(String, u32), Arc<Mutex<Progress>>>,
     limit: Duration,
     nudge_every: Duration,
     look_every: Duration,
@@ -262,7 +247,7 @@ impl Rounds {
         Self {
             host,
             swept: Arc::default(),
-            rounds: Arc::default(),
+            jobs: Jobs::default(),
             limit: REVIEW_LIMIT,
             nudge_every: NUDGE_EVERY,
             look_every: LOOK_EVERY,
@@ -270,25 +255,17 @@ impl Rounds {
     }
 
     pub(crate) fn has(&self, workspace: WorkspaceId, head: &str, k: u32) -> bool {
-        lock(&self.rounds)
-            .get(&workspace)
-            .is_some_and(|round| round.head == head && round.k == k)
+        self.jobs.has(workspace, &(head.to_owned(), k))
     }
 
     pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
-        match lock(&self.rounds).remove(&workspace) {
-            Some(round) => {
-                round.stop();
-                true
-            }
-            None => false,
-        }
+        self.jobs.stop(workspace)
     }
 
     pub(crate) fn holds(&self, workspace: WorkspaceId, commit: &str) -> bool {
-        lock(&self.rounds)
-            .get(&workspace)
-            .is_some_and(|round| round.head == commit)
+        self.jobs
+            .with(workspace, |(head, _), _| head == commit)
+            .unwrap_or(false)
     }
 
     #[cfg(test)]
@@ -297,10 +274,12 @@ impl Rounds {
     }
 
     pub(crate) fn read(&self, workspace: WorkspaceId, commit: &str) -> ReviewRead {
-        lock(&self.rounds)
-            .get(&workspace)
-            .filter(|round| round.head == commit)
-            .map_or(ReviewRead::from(ReviewState::Lost), Round::read)
+        self.jobs
+            .with(workspace, |(head, _), progress| {
+                (head == commit).then(|| lock(progress).read())
+            })
+            .flatten()
+            .unwrap_or_else(|| ReviewRead::from(ReviewState::Lost))
     }
 
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: ReviewStart) {
@@ -310,46 +289,28 @@ impl Rounds {
             effort,
             review,
         } = start;
-        let mut rounds = lock(&self.rounds);
-        if rounds
-            .get(&workspace)
-            .is_some_and(|round| round.head == review.head && round.k == review.k)
-        {
-            return;
-        }
-        if let Some(old) = rounds.remove(&workspace) {
-            old.stop();
-        }
+        let key = (review.head.clone(), review.k);
         let progress = Arc::new(Mutex::new(Progress {
             phase: Phase::Preparing,
             why: None,
         }));
-        let stopped = Arc::new(AtomicBool::new(false));
-        let (head, k) = (review.head.clone(), review.k);
-        let task = tokio::spawn(run(Job {
-            workspace,
-            project,
-            model,
-            effort,
-            review,
-            host: self.host.clone(),
-            swept: self.swept.clone(),
-            progress: progress.clone(),
-            stopped: stopped.clone(),
-            limit: self.limit,
-            nudge_every: self.nudge_every,
-            look_every: self.look_every,
-        }));
-        rounds.insert(
-            workspace,
-            Round {
-                head,
-                k,
+        let held = progress.clone();
+        self.jobs.begin(workspace, key, held, |stopped| {
+            tokio::spawn(run(Job {
+                workspace,
+                project,
+                model,
+                effort,
+                review,
+                host: self.host.clone(),
+                swept: self.swept.clone(),
                 progress,
                 stopped,
-                task,
-            },
-        );
+                limit: self.limit,
+                nudge_every: self.nudge_every,
+                look_every: self.look_every,
+            }))
+        });
     }
 }
 

@@ -166,6 +166,7 @@ mod events;
 pub mod factory;
 pub(crate) mod files;
 mod guard;
+mod jobs;
 pub mod lessons;
 mod machine;
 pub mod machine_add;

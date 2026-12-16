@@ -1,19 +1,17 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
-use tokio::task::JoinHandle;
 
+use super::jobs::Jobs;
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::messages::Message;
 use crate::factory::worker::RulingStart;
-use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
@@ -326,25 +324,10 @@ pub(crate) fn disputed_ids(findings: &[String]) -> Option<Vec<String>> {
         .collect()
 }
 
-struct Entry {
-    run: String,
-    head: String,
-    stopped: Arc<AtomicBool>,
-    done: Arc<AtomicBool>,
-    task: JoinHandle<()>,
-}
-
-impl Entry {
-    fn stop(self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.task.abort();
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct Rulings {
     host: Arc<dyn ArbiterHost>,
-    entries: Arc<Mutex<HashMap<WorkspaceId, Entry>>>,
+    jobs: Jobs<(String, String), Arc<AtomicBool>>,
     gh: PathBuf,
     look_every: Duration,
     limit: Duration,
@@ -354,7 +337,7 @@ impl Rulings {
     pub(crate) fn new(host: Arc<dyn ArbiterHost>) -> Self {
         Self {
             host,
-            entries: Arc::default(),
+            jobs: Jobs::default(),
             gh: PathBuf::from("gh"),
             look_every: LOOK_EVERY,
             limit: ruling::TIME_LIMIT,
@@ -362,84 +345,59 @@ impl Rulings {
     }
 
     pub(crate) fn has(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
-        lock(&self.entries)
-            .get(&workspace)
-            .is_some_and(|entry| entry.run == run && entry.head == head)
+        self.jobs.has(workspace, &(run.to_owned(), head.to_owned()))
     }
 
     pub(crate) fn running(&self, workspace: WorkspaceId, head: &str) -> bool {
-        lock(&self.entries).get(&workspace).is_some_and(|entry| {
-            entry.head.eq_ignore_ascii_case(head) && !entry.done.load(Ordering::SeqCst)
-        })
+        self.jobs
+            .with(workspace, |(_, held), done| {
+                held.eq_ignore_ascii_case(head) && !done.load(Ordering::SeqCst)
+            })
+            .unwrap_or(false)
     }
 
     pub(crate) fn busy(&self, workspace: WorkspaceId) -> bool {
-        lock(&self.entries)
-            .get(&workspace)
-            .is_some_and(|entry| !entry.done.load(Ordering::SeqCst))
+        self.jobs
+            .with(workspace, |_, done| !done.load(Ordering::SeqCst))
+            .unwrap_or(false)
     }
 
     pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
-        match lock(&self.entries).remove(&workspace) {
-            Some(entry) => {
-                entry.stop();
-                true
-            }
-            None => false,
-        }
+        self.jobs.stop(workspace)
     }
 
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: RulingStart) {
-        let mut entries = lock(&self.entries);
-        if entries
-            .get(&workspace)
-            .is_some_and(|entry| entry.run == start.run && entry.head == start.head)
-        {
-            return;
-        }
-        if let Some(old) = entries.remove(&workspace) {
-            old.stop();
-        }
-        let stopped = Arc::new(AtomicBool::new(false));
+        let key = (start.run.clone(), start.head.clone());
         let done = Arc::new(AtomicBool::new(false));
-        let (run, head) = (start.run.clone(), start.head.clone());
-        let job = Job {
-            workspace,
-            start,
-            host: self.host.clone(),
-            gh: self.gh.clone(),
-            look_every: self.look_every,
-            limit: self.limit,
-            stopped: stopped.clone(),
-        };
         let finished = done.clone();
-        let (all, mine) = (self.entries.clone(), stopped.clone());
-        let task = tokio::spawn(async move {
-            let mut forget = Forget {
-                entries: all,
+        self.jobs.begin(workspace, key, done, |stopped| {
+            let job = Job {
                 workspace,
-                mine,
-                armed: true,
+                start,
+                host: self.host.clone(),
+                gh: self.gh.clone(),
+                look_every: self.look_every,
+                limit: self.limit,
+                stopped: stopped.clone(),
             };
-            let recorded = job.run().await;
-            finished.store(true, Ordering::SeqCst);
-            forget.armed = !recorded;
+            let jobs = self.jobs.clone();
+            tokio::spawn(async move {
+                let mut forget = Forget {
+                    jobs,
+                    workspace,
+                    mine: stopped,
+                    armed: true,
+                };
+                let recorded = job.run().await;
+                finished.store(true, Ordering::SeqCst);
+                forget.armed = !recorded;
+            })
         });
-        entries.insert(
-            workspace,
-            Entry {
-                run,
-                head,
-                stopped,
-                done,
-                task,
-            },
-        );
     }
 }
 
 struct Forget {
-    entries: Arc<Mutex<HashMap<WorkspaceId, Entry>>>,
+    jobs: Jobs<(String, String), Arc<AtomicBool>>,
     workspace: WorkspaceId,
     mine: Arc<AtomicBool>,
     armed: bool,
@@ -450,13 +408,7 @@ impl Drop for Forget {
         if !self.armed {
             return;
         }
-        let mut entries = lock(&self.entries);
-        if entries
-            .get(&self.workspace)
-            .is_some_and(|entry| Arc::ptr_eq(&entry.stopped, &self.mine))
-        {
-            entries.remove(&self.workspace);
-        }
+        self.jobs.forget(self.workspace, &self.mine);
     }
 }
 

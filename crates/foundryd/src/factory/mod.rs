@@ -5227,6 +5227,53 @@ mod tests {
         }
     }
 
+    mod login_underscore {
+        use super::*;
+
+        #[test]
+        fn a_fleet_project_whose_login_has_an_underscore_is_watched_as_that_login() {
+            let settings = settings_with(&[(1, LOGIN), (2, "octo_acme")]);
+            let (watched, left_out) = watched_and_left_out(&settings);
+            assert!(left_out.is_empty(), "{left_out:?}");
+            let two = watched
+                .iter()
+                .find(|w| w.project == project(2))
+                .expect("project 2 watched");
+            assert_eq!(two.login, "octo_acme");
+            assert_eq!(two.logins, ["octo_acme"]);
+            assert_eq!(two.host, None);
+        }
+
+        #[test]
+        fn a_host_project_whose_login_has_an_underscore_is_watched_as_that_login() {
+            let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
+            settings.project_factory.get_mut(&project(2)).unwrap().on = false;
+            settings.project_host.insert(
+                project(2),
+                foundry_proto::factory::ProjectHost {
+                    on: true,
+                    paused: false,
+                    login: "octo_acme".into(),
+                    options: foundry_proto::factory::HostOptions::Vims(
+                        foundry_proto::factory::VimsOptions::default(),
+                    ),
+                },
+            );
+            let (watched, left_out) = watched_and_left_out(&settings);
+            assert!(left_out.is_empty(), "{left_out:?}");
+            let two = watched
+                .iter()
+                .find(|w| w.project == project(2))
+                .expect("project 2 watched");
+            assert_eq!(two.login, "octo_acme");
+            assert_eq!(two.logins, ["octo_acme"]);
+            assert_eq!(
+                two.host.as_ref().map(|host| host.login.as_str()),
+                Some("octo_acme")
+            );
+        }
+    }
+
     mod skills {
         use foundry_proto::factory::{HostRun, HostRunBody, RunId, VimsRun, WorkspaceRole};
         use serde_json::json;

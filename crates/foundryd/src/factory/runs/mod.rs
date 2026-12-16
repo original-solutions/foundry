@@ -41,8 +41,10 @@ mod round;
 pub mod ruling;
 pub mod start;
 pub mod stop;
+pub mod stuck;
 
 pub use calls::Calls;
+pub use stuck::StuckCode;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -68,7 +70,7 @@ use crate::clock::Clock;
 use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
-use progress::{Current, Seen, SendTries, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE};
+use progress::{Current, Seen, SendTries};
 
 /// What a step of a run can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -238,7 +240,7 @@ pub(crate) struct KeptRead<T> {
 
 /// `text_stop`'s answer as one read gave it: the code and the public reason of a stop, or
 /// `None` while the text stands.
-pub(super) type TextAnswer = Option<(&'static str, &'static str)>;
+pub(super) type TextAnswer = Option<(StuckCode, &'static str)>;
 
 impl<T> KeptRead<T> {
     pub(crate) fn new(found: T, updated_at: &str, at: Duration) -> Self {
@@ -278,7 +280,7 @@ impl RunReads {
     ) -> Option<TextAnswer> {
         let kept = self.runs.get(run)?.text_stop.as_ref()?;
         kept.holds(updated_at, now, RUN_READS_BACKSTOP)
-            .then_some(kept.found)
+            .then(|| kept.found.clone())
     }
 
     pub(super) fn keep_text_stop(
@@ -706,7 +708,7 @@ pub fn apply_actions(
                             )?;
                         }
                         let decision = StuckStop {
-                            code: cause.reason.clone(),
+                            code: StuckCode::from(cause.reason.as_str()),
                             stop: Stop {
                                 reason: stop.reason.clone(),
                                 detail: None,
@@ -1303,7 +1305,7 @@ impl Stop {
 /// caused the lines and the stop, so a later pass finishes the path with the same words.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct StuckStop {
-    pub code: String,
+    pub code: StuckCode,
     pub stop: Stop,
 }
 
@@ -1311,19 +1313,19 @@ pub struct StuckStop {
 /// is not an instructor, or could not be shown to be as an instructor approved it. The factory's
 /// word for those is to review the text and apply `factory:ready` again, so a run stopped by one
 /// is not retried from its attention item ([`retryable`]).
-pub const TEXT_STOP_CODES: [&str; 5] = [
-    TEXT_CODE,
-    start::TEXT_BEFORE_START_CODE,
-    UNVERIFIED_CODE,
-    UNCONFIRMED_CODE,
-    resume::STUCK_UNCONFIRMED,
+pub const TEXT_STOP_CODES: [StuckCode; 5] = [
+    StuckCode::TextChangedDuringBuild,
+    StuckCode::TextChangedBeforeStart,
+    StuckCode::EditsUnverifiable,
+    StuckCode::ApprovalUnconfirmed,
+    StuckCode::ResumeApprovalUnconfirmed,
 ];
 
 /// Whether a person may retry the stuck run `seen` reads from its attention item: only when its
 /// stuck-stop decision is recorded, reads, and has a code that is none of [`TEXT_STOP_CODES`].
 /// The code decides, not the reason: a stop can record another stop's words as its reason.
 pub fn retryable(seen: &Seen) -> bool {
-    recorded_code(seen).is_some_and(|code| !TEXT_STOP_CODES.contains(&code.as_str()))
+    recorded_code(seen).is_some_and(|code| !TEXT_STOP_CODES.contains(&code))
 }
 
 /// The reason as the ledger stores it and the caller gets it: the factory's words, then the session's.
@@ -1349,14 +1351,12 @@ pub fn go_stuck(
     ctx: &RunContext<'_>,
     issue: u64,
     at: &mut Progress,
-    code: &str,
+    code: StuckCode,
     stop: Stop,
     after_stop: Option<&dyn Fn() -> Result<(), RunError>>,
 ) -> Result<StuckEnd, RunError> {
     go_stuck_after(ctx, issue, at, code, stop, after_stop, Ending::Stop)
 }
-
-pub const STUCK_RESUMED: &str = "stuck-resumed";
 
 pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, RunError> {
     seen.stuck_stop
@@ -1368,7 +1368,7 @@ pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, 
         .transpose()
 }
 
-pub fn recorded_code(seen: &Seen) -> Option<String> {
+pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
     seen.stuck_stop
         .as_deref()
         .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
@@ -1387,7 +1387,7 @@ pub fn finish_decision(
     stop.detail = detail;
     stop.session_text = session_text;
     let reason = recorded_reason(&stop);
-    let end = go_stuck(ctx, issue, at, &decision.code, stop, None)?;
+    let end = go_stuck(ctx, issue, at, decision.code, stop, None)?;
     Ok((reason, end))
 }
 
@@ -1397,7 +1397,14 @@ pub fn finish_reason(
     at: &mut Progress,
     reason: &str,
 ) -> Result<StuckEnd, RunError> {
-    go_stuck(ctx, issue, at, STUCK_RESUMED, Stop::new(reason), None)
+    go_stuck(
+        ctx,
+        issue,
+        at,
+        StuckCode::StuckResumed,
+        Stop::new(reason),
+        None,
+    )
 }
 
 /// How [`go_stuck_after`] ended the run. Every caller reports it as its own step (the gate's
@@ -1467,12 +1474,12 @@ pub fn go_stuck_after(
     ctx: &RunContext<'_>,
     issue: u64,
     at: &mut Progress,
-    code: &str,
+    code: StuckCode,
     stop: Stop,
     after_stop: Option<&dyn Fn() -> Result<(), RunError>>,
     ending: Ending,
 ) -> Result<StuckEnd, RunError> {
-    let cause = Cause::new(at.step, code);
+    let cause = Cause::new(at.step, code.as_str());
     if at.state == State::Stuck {
         ctx.ledger
             .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
@@ -1728,10 +1735,7 @@ pub fn abandon(
     Ok(at.launch_sent && at.thread_id.is_none())
 }
 
-const LABEL_REMOVED_CODE: &str = "label-removed";
-const ASSIGNEE_CHANGED_CODE: &str = "assignee-changed";
-
-pub(super) fn orphaned(ctx: &RunContext<'_>, detail: &IssueDetail) -> Option<&'static str> {
+pub(super) fn orphaned(ctx: &RunContext<'_>, detail: &IssueDetail) -> Option<StuckCode> {
     let held = detail.labels.iter().any(|label| {
         matches!(
             State::from_label(label),
@@ -1740,13 +1744,13 @@ pub(super) fn orphaned(ctx: &RunContext<'_>, detail: &IssueDetail) -> Option<&'s
     });
     let identity = ctx.project.identity();
     if !held {
-        Some(LABEL_REMOVED_CODE)
+        Some(StuckCode::LabelRemoved)
     } else if detail
         .assignees
         .iter()
         .any(|login| !identity.is_own_login(login))
     {
-        Some(ASSIGNEE_CHANGED_CODE)
+        Some(StuckCode::AssigneeChanged)
     } else {
         None
     }
@@ -1757,7 +1761,7 @@ pub(super) fn wind_up_orphaned(
     run: &RunId,
     seen: &Seen,
     step: CauseStep,
-    code: &str,
+    code: &StuckCode,
     detail: &IssueDetail,
 ) -> Result<(), RunError> {
     let events = ctx.ledger.read(run)?;
@@ -1783,7 +1787,7 @@ pub(super) fn wind_up_orphaned(
         Outcome::Stuck,
         None,
         None,
-        &Cause::new(step, code),
+        &Cause::new(step, code.as_str()),
         None,
     )?;
     Ok(())
@@ -3000,7 +3004,7 @@ mod tests {
                 r#"{"code":"session-stuck","stop":{"reason":"said so","branch":"fac/8-1"}}"#,
             );
             let decision = recorded_decision(&run_id(1), &seen).unwrap().unwrap();
-            assert_eq!(decision.code, "session-stuck");
+            assert_eq!(decision.code.as_str(), "session-stuck");
             assert_eq!(
                 decision.stop,
                 Stop {
@@ -3030,7 +3034,7 @@ mod tests {
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
             let decision = StuckStop {
-                code: "test-stuck".into(),
+                code: StuckCode::Other("test-stuck".into()),
                 stop: stuck_stop(),
             };
             let (reason, end) = finish_decision(
@@ -3068,14 +3072,17 @@ mod tests {
             let mut at = progress(&rig, &run, State::Building);
             let end = finish_reason(&rig.ctx(), ISSUE, &mut at, "the words it recorded").unwrap();
             assert_eq!(end, StuckEnd::Stuck);
-            assert_eq!(STUCK_RESUMED, "stuck-resumed");
+            assert_eq!(StuckCode::StuckResumed.as_str(), "stuck-resumed");
             let comments = rig.sim.comments();
             assert!(
                 comments[0].contains("Reason: the words it recorded"),
                 "{comments:?}"
             );
             let finished = rig.events(&run).pop().unwrap();
-            assert_eq!(finished.cause.unwrap()["reason"], STUCK_RESUMED);
+            assert_eq!(
+                finished.cause.unwrap()["reason"],
+                StuckCode::StuckResumed.as_str()
+            );
         }
     }
 
@@ -3092,12 +3099,14 @@ mod tests {
         #[test]
         fn the_code_of_a_readable_decision_is_given() {
             let decision = StuckStop {
-                code: "session-gone".into(),
+                code: StuckCode::SessionGone,
                 stop: Stop::new("the session is gone"),
             };
             let raw = serde_json::to_string(&decision).unwrap();
             assert_eq!(
-                recorded_code(&with_stuck_stop(Some(&raw))).as_deref(),
+                recorded_code(&with_stuck_stop(Some(&raw)))
+                    .as_ref()
+                    .map(StuckCode::as_str),
                 Some("session-gone")
             );
         }
@@ -4524,7 +4533,15 @@ mod tests {
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let steps = rig.steps(&run);
             assert!(
                 steps.iter().any(|s| s.starts_with("stuck-commenting")),
@@ -4556,7 +4573,15 @@ mod tests {
                 if !worktree {
                     at.worktree = None;
                 }
-                let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+                let _ = go_stuck(
+                    &rig.ctx(),
+                    ISSUE,
+                    &mut at,
+                    StuckCode::Other("c".into()),
+                    stuck_stop(),
+                    None,
+                )
+                .unwrap();
                 let comments = rig.sim.comments();
                 let stuck = comments
                     .iter()
@@ -4580,7 +4605,15 @@ mod tests {
             let run = run_id(1);
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let comments = rig.sim.comments();
             let comment = comments
                 .iter()
@@ -4607,7 +4640,15 @@ mod tests {
             let run = run_id(1);
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let comment = stuck_comment(&rig);
             assert!(
                 comment.contains(&format!("\n\nMachine: {}\n\n", machine())),
@@ -4645,7 +4686,15 @@ mod tests {
             );
             rig.moved(&host, State::Triage, State::Building);
             let mut at = progress(&rig, &host, State::Building);
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let comment = stuck_comment(&rig);
             assert!(comment.contains("\n\nMachine: vims\n\n"), "{comment}");
         }
@@ -4690,7 +4739,15 @@ mod tests {
             building(&rig, &run);
             rig.step(&run, &format!("claim-moved {moved_to}"));
             let mut at = progress(&rig, &run, State::Building);
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let comment = stuck_comment(&rig);
             assert!(comment.contains("Machine: foundry-w7\n\n"), "{comment}");
             assert!(!comment.contains("foundry-w2"), "{comment}");
@@ -4725,7 +4782,15 @@ mod tests {
             .unwrap();
             let status = rig.sim.comments().pop().unwrap();
             assert!(status.contains("- Machine: foundry-w7\n"), "{status}");
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let comment = stuck_comment(&rig);
             assert!(comment.contains("Machine: foundry-w7\n\n"), "{comment}");
             // The status the stuck path then writes still names it.
@@ -4754,7 +4819,15 @@ mod tests {
                 "feedback-workspace 1 00000000-0000-0000-0000-000000000b22",
             );
             let mut at = progress(&rig, &run, State::Building);
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let comment = stuck_comment(&rig);
             assert!(comment.contains("Machine: foundry-w7\n\n"), "{comment}");
             assert!(!comment.contains("foundry-w2"), "{comment}");
@@ -4775,7 +4848,15 @@ mod tests {
             );
             rig.moved(&run, State::Ready, State::Triage);
             let mut at = progress(&rig, &run, State::Triage);
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let comments = rig.sim.comments();
             let comment = comments
                 .iter()
@@ -4851,7 +4932,15 @@ mod tests {
             let before = rig.sim.comments().len();
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let posted = rig
                 .sim
                 .comments()
@@ -4882,7 +4971,15 @@ mod tests {
                 ..stuck_stop()
             };
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stop,
+                None,
+            )
+            .unwrap();
             let steps = rig.steps(&run);
             let decision = steps
                 .iter()
@@ -4918,7 +5015,15 @@ mod tests {
                 ..stuck_stop()
             };
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stop,
+                None,
+            )
+            .unwrap();
             let steps = rig.steps(&run);
             let detail = steps
                 .iter()
@@ -4965,7 +5070,15 @@ mod tests {
             rig.step(&run, &format!("stuck-commenting {id}"));
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let posted = rig
                 .sim
                 .comments()
@@ -4983,7 +5096,15 @@ mod tests {
             rig.step(&run, "stuck-commenting");
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let posted = rig
                 .sim
                 .comments()
@@ -5084,12 +5205,30 @@ mod tests {
             let stuck = messages::stuck(&stuck_stop().reason, None, None, None);
             rig.sim.fail("issue comment", 1);
             let mut at = progress(&rig, &run, State::Building);
-            assert!(go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).is_err());
+            assert!(
+                go_stuck(
+                    &rig.ctx(),
+                    ISSUE,
+                    &mut at,
+                    StuckCode::Other("c".into()),
+                    stuck_stop(),
+                    None
+                )
+                .is_err()
+            );
             rig.sim
                 .comment_as("mallory", &as_posted(&rig.ctx(), &stuck));
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let posted = rig
                 .sim
                 .comments()
@@ -5122,7 +5261,15 @@ mod tests {
             assert!(newest > id);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(
                 rig.steps(&run)
                     .contains(&format!("stuck-commenting {newest}")),
@@ -5164,7 +5311,15 @@ mod tests {
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "test-stuck", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("test-stuck".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert_eq!(rig.worker.calls().len(), 1);
             assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
             assert!(rig.sim.assignees().is_empty());
@@ -5191,7 +5346,14 @@ mod tests {
                 .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
             let before = rig.names(&run);
             let mut at = progress(&rig, &run, State::Building);
-            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            let result = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            );
             assert!(matches!(result, Err(RunError::Worker(_))));
             assert!(rig.sim.writes().is_empty());
             assert_eq!(rig.names(&run), before);
@@ -5208,14 +5370,29 @@ mod tests {
                 .on_keep(Err(WorkerError::Failed("no room".into())));
             let before = rig.names(&run);
             let mut at = progress(&rig, &run, State::Building);
-            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            let result = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            );
             assert!(matches!(result, Err(RunError::Worker(_))));
             assert!(rig.sim.writes().is_empty());
             assert_eq!(rig.names(&run), before);
             assert!(!rig.finished(&run));
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(rig.finished(&run));
             assert_eq!(rig.worker.host_calls().len(), 2);
         }
@@ -5228,7 +5405,14 @@ mod tests {
             rig.guard = Box::new(Lost);
             let before = rig.names(&run);
             let mut at = progress(&rig, &run, State::Building);
-            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            let result = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            );
             assert!(matches!(result, Err(RunError::LeaseLost(_))));
             assert!(rig.worker.calls().is_empty());
             assert!(rig.sim.writes().is_empty());
@@ -5250,7 +5434,15 @@ mod tests {
             );
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(
                 rig.sim
                     .comments()
@@ -5267,7 +5459,15 @@ mod tests {
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let workspace = workspace_id(WORKSPACE).unwrap();
             let kept = rig.worker.host_calls();
             assert_eq!(kept.len(), 1, "{kept:?}");
@@ -5289,7 +5489,15 @@ mod tests {
             let mut at = progress(&rig, &run, State::Triage);
             assert_eq!(at.worktree, None);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(rig.worker.host_calls().is_empty());
         }
 
@@ -5301,7 +5509,15 @@ mod tests {
             rig.moved(&run, State::Building, State::Stuck);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(rig.worker.host_calls().is_empty());
         }
 
@@ -5312,7 +5528,15 @@ mod tests {
             building(&rig, &run);
             rig.moved(&run, State::Building, State::Stuck);
             let mut at = progress(&rig, &run, State::Building);
-            let end = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let end = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert_eq!(end, StuckEnd::Stuck);
             assert!(rig.sim.writes().is_empty());
             assert!(rig.worker.calls().is_empty());
@@ -5360,7 +5584,15 @@ mod tests {
         fn an_open_issue_in_the_snapshot_goes_stuck_after_one_live_read() {
             let (rig, run) = snapped_rig();
             let mut at = progress(&rig, &run, State::Building);
-            let end = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let end = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert_eq!(end, StuckEnd::Stuck);
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
             assert!(
@@ -5381,7 +5613,15 @@ mod tests {
             own_merge(&rig, &run);
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            let end = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let end = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert_eq!(end, StuckEnd::Ended);
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             let finished = rig.events(&run).pop().unwrap();
@@ -5407,7 +5647,7 @@ mod tests {
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
-                "c",
+                StuckCode::Other("c".into()),
                 stuck_stop(),
                 Some(&after_stop),
             )
@@ -5430,7 +5670,15 @@ mod tests {
             rig.sim.fail("issue view", 1);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
             assert!(!rig.sim.comments().is_empty());
             let finished = rig.events(&run).pop().unwrap();
@@ -5456,7 +5704,7 @@ mod tests {
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
-                "c",
+                StuckCode::Other("c".into()),
                 stuck_stop(),
                 Some(&after_stop),
             );
@@ -5480,7 +5728,15 @@ mod tests {
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.event, "finished");
@@ -5500,7 +5756,15 @@ mod tests {
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.event, "finished");
@@ -5523,7 +5787,15 @@ mod tests {
             rig.sim.fail("issue view", 1);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
             assert!(
@@ -5555,7 +5827,7 @@ mod tests {
                     &rig.ctx(),
                     ISSUE,
                     &mut at,
-                    "c",
+                    StuckCode::Other("c".into()),
                     stuck_stop(),
                     None,
                     Ending::Ended { keep: None },
@@ -5578,7 +5850,7 @@ mod tests {
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
-                "c",
+                StuckCode::Other("c".into()),
                 stuck_stop(),
                 None,
                 Ending::Ended {
@@ -5605,7 +5877,7 @@ mod tests {
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
-                "c",
+                StuckCode::Other("c".into()),
                 stuck_stop(),
                 None,
                 Ending::Ended {
@@ -5631,7 +5903,14 @@ mod tests {
             rig.worker
                 .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
             let mut at = progress(&rig, &run, State::Building);
-            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            let result = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            );
             assert!(matches!(result, Err(RunError::Worker(_))), "{result:?}");
             assert_eq!(end_sessions(&rig), 1);
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
@@ -5649,7 +5928,14 @@ mod tests {
             rig.worker
                 .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
             let mut at = progress(&rig, &run, State::Building);
-            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            let result = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            );
             assert!(matches!(result, Err(RunError::Worker(_))), "{result:?}");
             assert_eq!(end_sessions(&rig), 1);
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
@@ -5681,7 +5967,7 @@ mod tests {
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
-                "c",
+                StuckCode::Other("c".into()),
                 stuck_stop(),
                 None,
                 Ending::Ended { keep: None },
@@ -5707,7 +5993,15 @@ mod tests {
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.data["outcome"], "stuck");
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
@@ -5731,7 +6025,15 @@ mod tests {
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             // The stuck path's own read of the labels, and no other.
             assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
@@ -5751,7 +6053,15 @@ mod tests {
             rig.moved(&run, State::Building, State::PrOpen);
             let mut at = progress(&rig, &run, State::Building);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             let writes = rig.sim.writes();
             assert!(writes[0].starts_with("pr ready 12"));
             assert!(writes[0].ends_with("--undo"));
@@ -5770,7 +6080,15 @@ mod tests {
                 ..stuck_stop()
             };
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stop,
+                None,
+            )
+            .unwrap();
             assert!(rig.sim.comments()[0].contains("2 commits ahead of `main`"));
             let stuck = rig
                 .events(&run)
@@ -5792,7 +6110,7 @@ mod tests {
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
-                "c",
+                StuckCode::Other("c".into()),
                 stuck_stop(),
                 Some(&failing),
             );
@@ -5811,7 +6129,15 @@ mod tests {
             rig.sim.set_assignees(&[LOGIN]);
             let mut at = progress(&rig, &run, State::Triage);
             // Only what it wrote is checked here, not how it ended the run.
-            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
             assert!(rig.worker.calls().is_empty());
             assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
         }
@@ -6564,7 +6890,7 @@ mod tests {
                 run,
                 &seen,
                 CauseStep::Pass,
-                LABEL_REMOVED_CODE,
+                &StuckCode::LabelRemoved,
                 &detail,
             )
         }
