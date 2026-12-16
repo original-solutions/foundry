@@ -142,7 +142,6 @@ pub struct Watched {
     /// `login` is then the one login of `logins`. `None` for a fleet project.
     pub host: Option<ProjectHost>,
     pub host_login: Option<String>,
-    pub overflow: Option<HostKind>,
     pub arbiter: String,
 }
 
@@ -221,8 +220,8 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             .project_host
             .get(&project.id)
             .filter(|host| host.on);
-        let (logins, host, overflow) = if fleet_on {
-            (logins, None, host_on.map(ProjectHost::kind))
+        let (logins, host) = if fleet_on {
+            (logins, None)
         } else if factory_on {
             reasons.insert(
                 project.id,
@@ -230,7 +229,7 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             );
             continue;
         } else if let Some(host) = host_on.filter(|host| crate::secrets::is_login(&host.login)) {
-            (vec![host.login.clone()], Some(host.clone()), None)
+            (vec![host.login.clone()], Some(host.clone()))
         } else {
             if let Some(host) = host_on {
                 let switch = format!("its {} switch (host:<project>)", host.kind());
@@ -255,7 +254,6 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
                 .get(&project.id)
                 .map(|host| host.login.clone())
                 .filter(|login| crate::secrets::is_login(login)),
-            overflow,
             arbiter,
         });
     }
@@ -1201,7 +1199,7 @@ fn one_pass<H: Host>(
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let fleet_worker = shared.host.worker();
-    let mut project = run_project(&*shared.host, watched);
+    let mut project = run_project(&*shared.host, watched, &settings);
     // A pass reads which unfinished runs were claimed at a host and the project's host runs from
     // the store first, the lock let go before Vims is called: the store's lock is the whole
     // daemon's. A project with a run on a host then reads Vims once, and its worker calls it.
@@ -1405,7 +1403,11 @@ fn vims_room(
 
 /// The project of a pass of `watched`: its repo, and who the factory is there, its login and
 /// the bot of the GitHub App `host` holds for the repo's owner ([`Host::bot`]).
-fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProject {
+fn run_project<H: Host + ?Sized>(
+    host: &H,
+    watched: &Watched,
+    settings: &SharedSettings,
+) -> runs::RunProject {
     let owner = watched
         .repo
         .split_once('/')
@@ -1419,7 +1421,11 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
         host_login: watched.host_login.clone(),
-        overflow: watched.overflow,
+        overflow: settings
+            .project_host
+            .get(&watched.project)
+            .filter(|host| host.on && watched.host.is_none())
+            .map(ProjectHost::kind),
     }
 }
 
@@ -1459,7 +1465,8 @@ fn not_begun<H: Host>(
 ) {
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
-    let project = run_project(&*shared.host, watched);
+    let read = lock(&shared.store).settings().unwrap_or_default();
+    let project = run_project(&*shared.host, watched, &read);
     let fleet = worker::StoreView::default();
     let view = HostedView {
         fleet: &fleet,
@@ -1973,7 +1980,6 @@ mod tests {
                 logins: vec!["bot".into()],
                 host: None,
                 host_login: None,
-                overflow: None,
                 arbiter: String::new(),
             }]
         );
@@ -2028,7 +2034,6 @@ mod tests {
                     logins: vec!["tom".into()],
                     host: Some(vims_host("tom")),
                     host_login: Some("tom".into()),
-                    overflow: None,
                     arbiter: String::new(),
                 }]
             );
@@ -2056,7 +2061,6 @@ mod tests {
                 logins: vec!["fleet".into()],
                 host: None,
                 host_login: Some("tom".into()),
-                overflow: Some(HostKind::Vims),
                 arbiter: String::new(),
             }]
         );
@@ -2088,19 +2092,21 @@ mod tests {
             logins: vec!["tom".into()],
             host: Some(vims_host("tom")),
             host_login: Some("tom".into()),
-            overflow: None,
             arbiter: String::new(),
         };
         let host = fake_host();
         assert_eq!(
-            run_project(&*host, &watched).host,
+            run_project(&*host, &watched, &SharedSettings::default()).host,
             Some(foundry_proto::factory::HostKind::Vims)
         );
         let fleet = Watched {
             host: None,
             ..watched
         };
-        assert_eq!(run_project(&*host, &fleet).host, None);
+        assert_eq!(
+            run_project(&*host, &fleet, &SharedSettings::default()).host,
+            None
+        );
     }
 
     mod each_run_as_its_own_hosts_login {
@@ -2156,9 +2162,10 @@ mod tests {
 
         #[test]
         fn a_passs_project_carries_the_hosts_login() {
-            let found = watched(&fleet_on_and_host_off("tom"));
+            let settings = fleet_on_and_host_off("tom");
+            let found = watched(&settings);
             let host = fake_host();
-            let project = run_project(&*host, &found[0]);
+            let project = run_project(&*host, &found[0], &settings);
             assert_eq!(project.login, "fleet");
             assert_eq!(project.host_login.as_deref(), Some("tom"));
         }
@@ -3369,7 +3376,6 @@ mod tests {
             logins: vec!["tomkaczocha".into()],
             host: None,
             host_login: None,
-            overflow: None,
             arbiter: String::new(),
         };
         let host = fake_host();
@@ -3382,7 +3388,7 @@ mod tests {
             .unwrap()
             .insert("foundry".into(), "not-the-owner[bot]".into());
         assert_eq!(
-            run_project(&*host, &watched),
+            run_project(&*host, &watched, &SharedSettings::default()),
             runs::RunProject {
                 id: watched.project,
                 repo: "original-solutions/foundry".into(),
@@ -3399,7 +3405,10 @@ mod tests {
             repo: "acme/foundry".into(),
             ..watched
         };
-        assert_eq!(run_project(&*host, &elsewhere).bot, None);
+        assert_eq!(
+            run_project(&*host, &elsewhere, &SharedSettings::default()).bot,
+            None
+        );
     }
 
     #[test]
@@ -3489,7 +3498,6 @@ mod tests {
                 logins: vec!["bot".into()],
                 host: None,
                 host_login: None,
-                overflow: None,
                 arbiter: String::new(),
             }]
         );
@@ -4147,7 +4155,7 @@ mod tests {
                 .iter()
                 .find(|w| w.project == project(2))
                 .expect("project 2 is watched");
-            let made = run_project(&*fake_host(), two);
+            let made = run_project(&*fake_host(), two, &settings);
             assert_eq!(made.host, None);
             assert_eq!(made.overflow, Some(foundry_proto::factory::HostKind::Vims));
             assert!(
@@ -4162,7 +4170,10 @@ mod tests {
                 .iter()
                 .find(|w| w.project == project(1))
                 .expect("project 1 is watched");
-            assert_eq!(run_project(&*fake_host(), one).overflow, None);
+            assert_eq!(run_project(&*fake_host(), one, &settings).overflow, None);
+            let mut off = settings.clone();
+            off.project_host.get_mut(&project(2)).unwrap().on = false;
+            assert_eq!(run_project(&*fake_host(), two, &off).overflow, None);
         }
 
         #[test]
@@ -7462,7 +7473,6 @@ mod tests {
                 logins: vec!["softfac-bot".into()],
                 host: None,
                 host_login: None,
-                overflow: None,
                 arbiter: String::new(),
             };
             tokio::task::spawn_blocking(move || {
@@ -7485,7 +7495,6 @@ mod tests {
                 logins: vec!["softfac-bot".into()],
                 host: None,
                 host_login: None,
-                overflow: None,
                 arbiter: arbiter.into(),
             }
         }
