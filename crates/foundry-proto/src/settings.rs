@@ -261,6 +261,21 @@ fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
 }
 
 impl SharedSettings {
+    pub fn removed(&self) -> impl Iterator<Item = MachineId> + '_ {
+        self.stamps.keys().filter_map(|key| match key {
+            StampKey::Setting(SettingKey::Machine(id))
+                if !self.machines.iter().any(|m| m.id == *id) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+    }
+
+    pub fn is_removed(&self, machine: MachineId) -> bool {
+        self.removed().any(|id| id == machine)
+    }
+
     pub fn behind(
         &self,
         me: MachineId,
@@ -1217,6 +1232,51 @@ pub(crate) mod tests {
         VimsSettings,
     };
     use crate::{assert_round_trip, parse_error};
+
+    mod removed_machines {
+        use super::*;
+
+        fn id(n: u128) -> MachineId {
+            MachineId(uuid::Uuid::from_u128(n))
+        }
+
+        fn stamped(listed: &[u128], stamped: &[u128]) -> SharedSettings {
+            SharedSettings {
+                machines: listed
+                    .iter()
+                    .map(|n| Machine {
+                        id: id(*n),
+                        name: format!("m{n}"),
+                        address: format!("100.64.0.{n}"),
+                        key: Hex::default(),
+                    })
+                    .collect(),
+                stamps: stamped
+                    .iter()
+                    .map(|n| {
+                        (
+                            StampKey::Setting(SettingKey::Machine(id(*n))),
+                            Stamp { seq: 1, by: id(1) },
+                        )
+                    })
+                    .chain([(
+                        StampKey::Setting(SettingKey::Limits(id(5))),
+                        Stamp { seq: 2, by: id(1) },
+                    )])
+                    .collect(),
+                ..SharedSettings::default()
+            }
+        }
+
+        #[test]
+        fn a_machine_stamped_and_not_listed_is_removed_and_no_other_is() {
+            let held = stamped(&[1, 2], &[1, 2, 3, 4]);
+            assert_eq!(held.removed().collect::<Vec<_>>(), [id(3), id(4)]);
+            assert!(held.is_removed(id(3)) && held.is_removed(id(4)));
+            assert!(!held.is_removed(id(1)) && !held.is_removed(id(2)));
+            assert!(!held.is_removed(id(5)));
+        }
+    }
 
     mod behind {
         use super::*;

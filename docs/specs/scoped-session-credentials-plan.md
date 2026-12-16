@@ -98,7 +98,7 @@ Dependencies are in brackets.
 
 - **Spec:** SC9, "Machine removal".
 - **Files:** `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/src/daemon.rs` (the reader handed to where the coordinator's items are raised), `crates/foundryd/src/attention.rs` (the `Kind` variant and its `Display` arm; its `//!` table is left as it is), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`, `crates/foundryd/tests/fleet/coordinator.rs`.
-- **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `join::removed` and the pool reading's `enrolled_machines`. No machine sends the gateway a machine revoke.
+- **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `SharedSettings::removed` and the pool reading's `enrolled_machines`. No machine sends the gateway a machine revoke.
 - **Tests:** the removal bullet.
 
 #### 8. Settings and docs [3, 5, 6, 7, 9]

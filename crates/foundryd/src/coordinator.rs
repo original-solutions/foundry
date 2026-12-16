@@ -11,7 +11,7 @@
 //! other's, which is two sides of a split each editing the setting. A conflict leaves a
 //! "setting overwritten" item, itself a setting, holding both values. One exception: a machine
 //! removed from the machine list stays removed, so its removal holds over any later entry for
-//! it, and a removed machine is never listed again ([`crate::join::is_removed`]).
+//! it, and a removed machine is never listed again ([`SharedSettings::is_removed`]).
 //!
 //! An edit is sent under an [`EditId`] its sender picks, and the acting machine answers it with
 //! an [`Outcome`]: numbered, with its stamp, or refused. The sender keeps the edit until the
@@ -1639,8 +1639,7 @@ fn listing_refusal(
     let Edit::SetMachine { machine, protocol } = edit else {
         return Ok(None);
     };
-    if held.machines.iter().any(|m| m.id == machine.id) || crate::join::is_removed(held, machine.id)
-    {
+    if held.machines.iter().any(|m| m.id == machine.id) || held.is_removed(machine.id) {
         return Ok(None);
     }
     Ok(relay_refusal(store, held, &machine.name, *protocol)?.map(|why| Refusal::of(why, None)))
@@ -2096,7 +2095,7 @@ fn host_refusal(
                 None
             }
         }
-        Edit::SetMachine { machine, .. } if crate::join::is_removed(held, machine.id) => {
+        Edit::SetMachine { machine, .. } if held.is_removed(machine.id) => {
             Some("holds that machine removed from the machine list".to_owned())
         }
         _ => None,
@@ -4169,7 +4168,7 @@ mod tests {
         let out = merged(&removed, &on_c);
 
         assert!(!lists(&out, C), "the removed machine is listed again");
-        assert!(crate::join::is_removed(&out, id(C)));
+        assert!(out.is_removed(id(C)));
     }
 
     #[test]
@@ -4205,7 +4204,7 @@ mod tests {
         // D meets a machine that holds the removal: C is removed on both, in either order, and
         // merging every copy in any grouping gives the same result.
         let out = merged(&on_d, &removed);
-        assert!(!lists(&out, C) && crate::join::is_removed(&out, id(C)));
+        assert!(!lists(&out, C) && out.is_removed(id(C)));
         let other_grouping = merged(&merged(&removed, &on_c), &on_d);
         assert_eq!(out.machines, other_grouping.machines);
         assert_eq!(out.stamps, other_grouping.stamps);
@@ -5021,10 +5020,7 @@ mod tests {
             matches!(again, Err(Unnumbered::Breaks(_))),
             "a removed machine was listed again"
         );
-        assert!(crate::join::is_removed(
-            &coordinator.held().await.unwrap(),
-            c
-        ));
+        assert!(coordinator.held().await.unwrap().is_removed(c));
     }
 
     #[tokio::test]

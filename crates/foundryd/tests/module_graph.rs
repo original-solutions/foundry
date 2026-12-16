@@ -186,6 +186,25 @@ fn each_cut_cycle_keeps_only_its_one_direction() {
     }
 }
 
+const UNREACHED: &[(&str, &str, &str)] = &[(
+    "coordinator",
+    "join",
+    "a removed machine is read from the shared settings themselves, so the coordinator never names the join route",
+)];
+
+#[test]
+fn each_listed_module_never_names_the_module_it_must_not_reach() {
+    let graph = production_graph();
+    for (from, to, why) in UNREACHED {
+        assert!(graph.contains_key(*from), "{from} is not a module");
+        assert!(graph.contains_key(*to), "{to} is not a module");
+        assert!(
+            !graph.get(*from).is_some_and(|r| r.contains(*to)),
+            "{from} -> {to}: {why}"
+        );
+    }
+}
+
 const ROUTE_FREE: &[&str] = &["attention"];
 
 const HTTP_NAMES: &[&str] = &["axum", "CARRIED"];

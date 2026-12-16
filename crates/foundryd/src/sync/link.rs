@@ -931,7 +931,7 @@ mod tests {
         let mut sent_removal = false;
         while let Ok(Some(text)) = timeout(WAIT, theirs.recv.recv()).await {
             if let PeerMessage::Settings { settings, .. } = serde_json::from_str(&text).unwrap() {
-                sent_removal |= crate::join::is_removed(&settings, peer);
+                sent_removal |= settings.is_removed(peer);
             }
         }
         assert!(

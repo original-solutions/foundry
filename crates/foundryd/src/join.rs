@@ -46,7 +46,7 @@ use axum::{Json, Router};
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::PeerMessage;
-use foundry_proto::settings::{Machine, SettingKey, SharedSettings, StampKey};
+use foundry_proto::settings::{Machine, SharedSettings};
 use futures::future::BoxFuture;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
@@ -632,26 +632,6 @@ impl Shown {
     }
 }
 
-/// The machines `settings` shows removed from the machine list: each with a `Machine` stamp
-/// and no list entry. The one definition of removed: a machine an edit listed has the stamp and
-/// an entry, and is not. A removal is one-way: no merge or acting machine lists a removed
-/// machine again ([`crate::coordinator::merge`]).
-pub fn removed(settings: &SharedSettings) -> impl Iterator<Item = MachineId> + '_ {
-    settings.stamps.keys().filter_map(|key| match key {
-        StampKey::Setting(SettingKey::Machine(id))
-            if !settings.machines.iter().any(|m| m.id == *id) =>
-        {
-            Some(*id)
-        }
-        _ => None,
-    })
-}
-
-/// Whether `settings` shows `machine` removed from the machine list: see [`removed`].
-pub fn is_removed(settings: &SharedSettings, machine: MachineId) -> bool {
-    removed(settings).any(|id| id == machine)
-}
-
 impl Keys {
     /// This machine's identity and key table, kept in `secrets`, with no codes outstanding.
     /// A machine with no identity yet is given one, and its own entry is always its own key.
@@ -869,7 +849,8 @@ impl Keys {
         let me = self.me();
         let held: Vec<MachineId> = {
             let table = self.held();
-            removed(settings)
+            settings
+                .removed()
                 .filter(|id| *id != me && !waiting.contains(id))
                 .filter(|id| matches!(table.machines.get(id), Some(Entry::Active { .. })))
                 .collect()
@@ -916,7 +897,8 @@ impl Keys {
             };
             let seq = settings.seq;
             let now = Instant::now();
-            let waiting: BTreeSet<MachineId> = removed(&settings)
+            let waiting: BTreeSet<MachineId> = settings
+                .removed()
                 .filter(|id| {
                     now.duration_since(*first_seen.entry(*id).or_insert(now)) < REMOVAL_SENT
                 })
@@ -2623,10 +2605,10 @@ mod tests {
         let (gone, kept) = (MachineId::random(), MachineId::random());
         let settings = settings_with(3, vec![machine(kept)], &[gone, kept]);
 
-        assert_eq!(removed(&settings).collect::<Vec<_>>(), [gone]);
-        assert!(is_removed(&settings, gone));
-        assert!(!is_removed(&settings, kept));
-        assert!(!is_removed(&settings, MachineId::random()));
+        assert_eq!(settings.removed().collect::<Vec<_>>(), [gone]);
+        assert!(settings.is_removed(gone));
+        assert!(!settings.is_removed(kept));
+        assert!(!settings.is_removed(MachineId::random()));
     }
 
     #[tokio::test(start_paused = true)]
