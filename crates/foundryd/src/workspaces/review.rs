@@ -5579,33 +5579,16 @@ exit 0
     mod result_file_round_trip {
         use foundryd::factory::gate_spend::Open;
         use foundryd::factory::review::{self as reader, Outcome, Round, Saved};
-        use foundryd::workspaces::review_result::{
-            BRANCH_FAILED, DIFF_FAILED, DONE, FILE_CHANGED, HANDED_OFF, INCOMPLETE, NO_CHANGE,
-            NOT_STARTED, OPEN, POST_FAILED, REVIEW_FAILED, STALE, STATE_FAILED, TIMED_OUT,
-            WRITE_FAILED,
-        };
 
         use super::*;
 
         const HEAD: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
 
-        const CODES: [u8; 15] = [
-            DONE,
-            NOT_STARTED,
-            DIFF_FAILED,
-            STATE_FAILED,
-            BRANCH_FAILED,
-            REVIEW_FAILED,
-            POST_FAILED,
-            TIMED_OUT,
-            WRITE_FAILED,
-            OPEN,
-            INCOMPLETE,
-            HANDED_OFF,
-            FILE_CHANGED,
-            NO_CHANGE,
-            STALE,
-        ];
+        fn exits() -> Vec<ReviewExit> {
+            (0..=u8::MAX)
+                .filter_map(|n| ReviewExit::try_from(n).ok())
+                .collect()
+        }
 
         fn done_round() -> Posted {
             let verdict: Verdict = serde_json::from_value(json!({
@@ -5617,7 +5600,7 @@ exit 0
                 "findings": [],
             }))
             .unwrap();
-            summary(&verdict, DONE, URL)
+            summary(&verdict, u8::from(ReviewExit::Done), URL)
         }
 
         fn open_round() -> Posted {
@@ -5633,7 +5616,7 @@ exit 0
                 ],
             }))
             .unwrap();
-            summary(&verdict, OPEN, URL)
+            summary(&verdict, u8::from(ReviewExit::Open), URL)
         }
 
         fn saved(status: &str, score: &str, open: (u64, u64), ids: &[&str]) -> Saved {
@@ -5662,34 +5645,50 @@ exit 0
             vec![None, Some(state_line(None)), Some(state_line(Some(&state)))]
         }
 
-        fn expected(code: u8, round: Option<&str>, findings: &[String]) -> Option<Outcome> {
+        fn expected(exit: ReviewExit, round: Option<&str>, findings: &[String]) -> Option<Outcome> {
             let last = match round {
                 Some("done") => Some(saved("done", "5", (0, 0), &[])),
                 Some(_) => Some(saved("open", "3", (1, 1), &["F1", "F2"])),
                 None => None,
             };
-            match code {
-                HANDED_OFF => Some(Outcome::HandedOff),
-                FILE_CHANGED => Some(Outcome::FileChanged),
-                NO_CHANGE => Some(Outcome::NoChange),
-                DONE => last.filter(|_| round == Some("done")).map(Outcome::Pass),
-                OPEN => last
+            match exit {
+                ReviewExit::HandedOff => Some(Outcome::HandedOff),
+                ReviewExit::FileChanged => Some(Outcome::FileChanged),
+                ReviewExit::NoChange => Some(Outcome::NoChange),
+                ReviewExit::Done => last.filter(|_| round == Some("done")).map(Outcome::Pass),
+                ReviewExit::Open => last
                     .filter(|_| round == Some("open"))
                     .map(|saved| Outcome::Findings {
                         saved,
                         findings: findings.to_vec(),
                     }),
-                _ => Some(Outcome::CouldNotRun { saved: last }),
+                ReviewExit::NotStarted
+                | ReviewExit::DiffFailed
+                | ReviewExit::StateFailed
+                | ReviewExit::BranchFailed
+                | ReviewExit::ReviewFailed
+                | ReviewExit::PostFailed
+                | ReviewExit::TimedOut
+                | ReviewExit::WriteFailed
+                | ReviewExit::Incomplete
+                | ReviewExit::Stale => Some(Outcome::CouldNotRun { saved: last }),
             }
         }
 
         #[test]
         fn the_codes_are_one_table_of_fifteen_distinct_values() {
-            let mut sorted = CODES.to_vec();
+            let mut sorted: Vec<u8> = exits().into_iter().map(u8::from).collect();
             sorted.sort_unstable();
             sorted.dedup();
             assert_eq!(sorted.len(), 15);
-            assert_eq!((DONE, OPEN, STALE), (0, 10, 15));
+            assert_eq!(
+                (
+                    u8::from(ReviewExit::Done),
+                    u8::from(ReviewExit::Open),
+                    u8::from(ReviewExit::Stale)
+                ),
+                (0, 10, 15)
+            );
         }
 
         #[test]
@@ -5700,7 +5699,8 @@ exit 0
                 state_must_name: None,
                 arbiter_settled: 0,
             };
-            for code in CODES {
+            for exit in exits() {
+                let code = u8::from(exit);
                 for state in states() {
                     let rounds = [
                         (None, Vec::new(), None),
@@ -5725,7 +5725,7 @@ exit 0
                         assert_eq!(file.findings, findings, "{text}");
                         assert_eq!(
                             reader::verdict(text.as_bytes(), &round),
-                            expected(code, status, &findings),
+                            expected(exit, status, &findings),
                             "{text}"
                         );
                     }
@@ -5735,7 +5735,8 @@ exit 0
 
         #[test]
         fn the_review_step_writes_what_it_reads_back() {
-            for code in CODES {
+            for exit in exits() {
+                let code = u8::from(exit);
                 let text = format!("{COMMIT_LINE}{HEAD}\n{EXIT_LINE}{code}\n");
                 assert_eq!(parse_reviewed(&text, HEAD), Some(code));
                 assert_eq!(Ended::before_state(code).render(HEAD), text);

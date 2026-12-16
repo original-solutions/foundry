@@ -11519,3 +11519,48 @@ mod review_session {
         assert!(!super::super::is_commit_id("HEAD"));
     }
 }
+
+mod review_exit {
+    use super::super::review_result::ReviewExit;
+
+    const NUMBERS: [(ReviewExit, u8); 15] = [
+        (ReviewExit::Done, 0),
+        (ReviewExit::NotStarted, 2),
+        (ReviewExit::DiffFailed, 3),
+        (ReviewExit::StateFailed, 4),
+        (ReviewExit::BranchFailed, 5),
+        (ReviewExit::ReviewFailed, 6),
+        (ReviewExit::PostFailed, 7),
+        (ReviewExit::TimedOut, 8),
+        (ReviewExit::WriteFailed, 9),
+        (ReviewExit::Open, 10),
+        (ReviewExit::Incomplete, 11),
+        (ReviewExit::HandedOff, 12),
+        (ReviewExit::FileChanged, 13),
+        (ReviewExit::NoChange, 14),
+        (ReviewExit::Stale, 15),
+    ];
+
+    #[test]
+    fn each_variant_is_its_number_and_its_number_is_the_variant() {
+        for (exit, number) in NUMBERS {
+            assert_eq!(u8::from(exit), number, "{exit:?}");
+            assert_eq!(ReviewExit::try_from(number), Ok(exit), "{number}");
+        }
+    }
+
+    #[test]
+    fn every_number_that_is_a_variant_is_in_the_table() {
+        let variants: Vec<u8> = (0..=u8::MAX)
+            .filter(|number| ReviewExit::try_from(*number).is_ok())
+            .collect();
+        assert_eq!(variants, NUMBERS.map(|(_, number)| number));
+    }
+
+    #[test]
+    fn a_number_no_variant_has_is_an_error() {
+        for number in [1, 16, 255] {
+            assert!(ReviewExit::try_from(number).is_err(), "{number}");
+        }
+    }
+}

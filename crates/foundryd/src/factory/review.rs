@@ -1246,8 +1246,7 @@ mod tests {
     mod shared_result_file {
         use super::*;
         use crate::workspaces::review_result::{
-            COMMIT_LINE, DONE, EXIT_LINE, FILE_CHANGED, FINDING_LINE, HANDED_OFF, LAST_LINE,
-            NO_CHANGE, OPEN, STALE, STATE_LINE,
+            COMMIT_LINE, EXIT_LINE, FINDING_LINE, LAST_LINE, ReviewExit, STATE_LINE,
         };
 
         fn shared(exit: i64, findings: &[&str], last: Option<&str>) -> String {
@@ -1279,7 +1278,7 @@ mod tests {
         fn a_file_written_with_the_shared_lines_is_read_by_the_shared_codes() {
             assert_eq!(
                 decide(&shared(
-                    i64::from(DONE),
+                    i64::from(u8::from(ReviewExit::Done)),
                     &[],
                     Some(&last("done", 2, (0, 0)))
                 )),
@@ -1287,7 +1286,7 @@ mod tests {
             );
             assert_eq!(
                 decide(&shared(
-                    i64::from(OPEN),
+                    i64::from(u8::from(ReviewExit::Open)),
                     &["F1"],
                     Some(&last("open", 2, (1, 0)))
                 )),
@@ -1297,20 +1296,41 @@ mod tests {
                 })
             );
             assert_eq!(
-                decide(&shared(i64::from(HANDED_OFF), &[], None)),
+                decide(&shared(i64::from(u8::from(ReviewExit::HandedOff)), &[], None)),
                 Some(Outcome::HandedOff)
             );
             assert_eq!(
-                decide(&shared(i64::from(FILE_CHANGED), &[], None)),
+                decide(&shared(i64::from(u8::from(ReviewExit::FileChanged)), &[], None)),
                 Some(Outcome::FileChanged)
             );
             assert_eq!(
-                decide(&shared(i64::from(NO_CHANGE), &[], None)),
+                decide(&shared(i64::from(u8::from(ReviewExit::NoChange)), &[], None)),
                 Some(Outcome::NoChange)
             );
             assert_eq!(
-                decide(&shared(i64::from(STALE), &[], None)),
+                decide(&shared(i64::from(u8::from(ReviewExit::Stale)), &[], None)),
                 Some(Outcome::CouldNotRun { saved: None })
+            );
+        }
+
+        #[test]
+        fn a_stale_exit_whose_state_names_the_saved_round_could_not_run() {
+            let earlier = saved("open", 2, (1, 0));
+            let round = Round {
+                state_must_name: Some(&earlier),
+                ..unmoved()
+            };
+            let text = file(
+                i64::from(u8::from(ReviewExit::Stale)),
+                Some(&format!("round 2 head {GATED}")),
+                &[],
+                Some(&last("open", 2, (1, 0))),
+            );
+            assert_eq!(
+                verdict(text.as_bytes(), &round),
+                Some(Outcome::CouldNotRun {
+                    saved: Some(saved("open", 2, (1, 0)))
+                })
             );
         }
 

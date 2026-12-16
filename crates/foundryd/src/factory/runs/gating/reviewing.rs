@@ -990,50 +990,50 @@ impl RunContext<'_> {
 #[cfg(test)]
 mod review_exit_reasons {
     use super::exit_reason;
-    use crate::workspaces::review_result;
+    use crate::workspaces::review_result::ReviewExit;
 
     #[test]
     fn each_review_result_names_its_step_with_the_code_after_it() {
         let rows = [
             (
-                review_result::NOT_STARTED,
+                ReviewExit::NotStarted,
                 "the review round did not start (exit 2)",
             ),
             (
-                review_result::DIFF_FAILED,
+                ReviewExit::DiffFailed,
                 "the review round could not build the diff to review (exit 3)",
             ),
             (
-                review_result::STATE_FAILED,
+                ReviewExit::StateFailed,
                 "the review round could not read the review state (exit 4)",
             ),
             (
-                review_result::BRANCH_FAILED,
+                ReviewExit::BranchFailed,
                 "the review round could not set up its branch (exit 5)",
             ),
             (
-                review_result::REVIEW_FAILED,
+                ReviewExit::ReviewFailed,
                 "the review did not run to its end (exit 6)",
             ),
             (
-                review_result::POST_FAILED,
+                ReviewExit::PostFailed,
                 "the review round could not post its result (exit 7)",
             ),
             (
-                review_result::TIMED_OUT,
+                ReviewExit::TimedOut,
                 "the review round ran out of time (exit 8)",
             ),
             (
-                review_result::WRITE_FAILED,
+                ReviewExit::WriteFailed,
                 "the review round could not write its result (exit 9)",
             ),
             (
-                review_result::INCOMPLETE,
+                ReviewExit::Incomplete,
                 "the review ended incomplete (exit 11)",
             ),
         ];
         for (code, reason) in rows {
-            assert_eq!(exit_reason(i32::from(code)), reason);
+            assert_eq!(exit_reason(i32::from(u8::from(code))), reason);
         }
     }
 
@@ -1041,5 +1041,11 @@ mod review_exit_reasons {
     fn an_unlisted_code_reads_as_the_exit_code() {
         assert_eq!(exit_reason(1), "the review round exited 1");
         assert_eq!(exit_reason(137), "the review round exited 137");
+    }
+
+    #[test]
+    fn a_stale_exit_and_a_number_no_variant_has_read_as_the_exit_code() {
+        assert_eq!(exit_reason(15), "the review round exited 15");
+        assert_eq!(exit_reason(99), "the review round exited 99");
     }
 }
