@@ -4,14 +4,17 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
-use crate::api::factory::{FactoryOverview, ProjectFactorySaved, Written};
+use crate::api::factory::{
+    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, Written,
+};
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
 use crate::api::projects::{ConfigProblem, ConfigProposed, FactoryConfig};
+use crate::api::schedules::Create;
 use crate::api::search::{FoundIssue, IssueSearch, SkippedProject};
 use crate::api::shares::Share;
 use crate::api::skills::SkillUploaded;
-use crate::api::{Blockers, Chosen, MachineList, Made, Resumed, Waiting};
+use crate::api::{Blockers, Chosen, MachineList, Made, Resumed, Start, Waiting};
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
 use crate::usage::Usage;
@@ -96,6 +99,10 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<IssueSearch>();
     collect.visit::<FoundIssue>();
     collect.visit::<SkippedProject>();
+    collect.visit::<ProjectEdit>();
+    collect.visit::<ProjectHostEdit>();
+    collect.visit::<Start>();
+    collect.visit::<Create>();
     collect
 }
 

@@ -242,7 +242,9 @@ impl Gate<'_, '_> {
             match end_call(self.ctx, workspace_id(created)?) {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
-                Err(RunError::Worker(WorkerError::Unreachable(_))) => continue,
+                Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+                    continue;
+                }
                 Err(error) => {
                     tracing::warn!(run = %self.run, k = req.k, %error, "a review round left on a gone machine did not end");
                     self.write(

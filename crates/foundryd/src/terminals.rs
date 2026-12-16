@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -24,6 +24,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
 
+use crate::lock::lock;
 use crate::redraw;
 use crate::store::{SharedStore, Store, StoreError};
 
@@ -1463,12 +1464,6 @@ async fn follow(stream: UnixStream) -> Followed {
             Err(e) => return Followed::Trouble(e.to_string()),
         }
     }
-}
-
-/// Locks `mutex`, taking the value a panicked holder of the lock left: every value kept under
-/// these locks is whole between statements, and SQLite rolls back a transaction a panic cut.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Where [`plain_tail`] is in an escape sequence.

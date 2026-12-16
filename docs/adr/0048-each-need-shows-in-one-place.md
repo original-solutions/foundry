@@ -1,6 +1,6 @@
 # 48. Each thing that needs you shows in one place
 
-Status: accepted, 2026-12-01
+Status: superseded by docs/specs/flow-board.md
 
 ## Context
 
@@ -9,7 +9,3 @@ The page already leads to a session's question, stall or failure from session st
 ## Decision
 
 `aboutASession` leaves session questions, stalls and failures out of the attention list.
-
-## Code
-
-- `web/src/attention/attention.ts`: `aboutASession`

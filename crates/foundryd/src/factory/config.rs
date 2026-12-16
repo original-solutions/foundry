@@ -1656,5 +1656,79 @@ factory:
                 }
             }
         }
+
+        const SETUP: &str = include_str!("../../../../.github/actions/setup/action.yml");
+        const NEXTEST_INSTALL: &str = "cargo install cargo-nextest";
+
+        fn check_steps() -> Vec<Value> {
+            let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
+            tree["jobs"]
+                .as_mapping()
+                .unwrap()
+                .values()
+                .flat_map(|job| job["steps"].as_sequence().cloned().unwrap_or_default())
+                .collect()
+        }
+
+        fn runs_of(steps: &[Value]) -> Vec<String> {
+            steps
+                .iter()
+                .filter_map(|step| step["run"].as_str().map(str::to_string))
+                .collect()
+        }
+
+        #[test]
+        fn every_gate_command_runs_in_the_check_workflow() {
+            let runs = runs_of(&check_steps());
+            for command in parse(CONFIG).unwrap().gate {
+                let partitioned = format!("{command} --partition ");
+                assert!(
+                    runs.iter()
+                        .any(|run| *run == command || run.starts_with(&partitioned)),
+                    "no step in check.yml runs the gate command {command}"
+                );
+            }
+        }
+
+        #[test]
+        fn every_provision_command_runs_in_the_setup_action() {
+            let tree: Value = serde_yaml_ng::from_str(SETUP).unwrap();
+            let runs = runs_of(tree["runs"]["steps"].as_sequence().unwrap());
+            for command in parse(CONFIG).unwrap().provision {
+                if command.starts_with(NEXTEST_INSTALL) {
+                    continue;
+                }
+                assert!(
+                    runs.contains(&command),
+                    "no step in the setup action runs the provision command {command}"
+                );
+            }
+        }
+
+        #[test]
+        fn every_job_installs_the_nextest_version_provision_installs() {
+            let provision = parse(CONFIG).unwrap().provision;
+            let install = provision
+                .iter()
+                .find(|c| c.starts_with(NEXTEST_INSTALL))
+                .expect("factory.provision installs cargo-nextest");
+            let mut words = install.split_whitespace();
+            words.by_ref().find(|w| *w == "--version");
+            let version = words.next().expect("the nextest install names a --version");
+            let tools: Vec<String> = check_steps()
+                .iter()
+                .filter_map(|step| step["with"]["tool"].as_str())
+                .filter(|tool| tool.starts_with("cargo-nextest@"))
+                .map(str::to_string)
+                .collect();
+            assert_eq!(tools.len(), 3, "steps installing cargo-nextest: {tools:?}");
+            for tool in tools {
+                assert_eq!(
+                    tool,
+                    format!("cargo-nextest@{version}"),
+                    "a check.yml step installs {tool}, factory.provision installs {version}"
+                );
+            }
+        }
     }
 }

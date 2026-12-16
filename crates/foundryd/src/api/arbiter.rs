@@ -13,10 +13,10 @@ use tokio::task::JoinHandle;
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::messages::Message;
 use crate::factory::worker::RulingStart;
+use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
-use crate::sync::lock;
 use crate::workspaces::{WorkspaceError, Workspaces};
 
 pub(super) const RESULT_PATH: &str = crate::factory::worker::FactoryFile::ArbiterResult.path();

@@ -20,7 +20,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
 /// `foundryd status`.
 pub fn status() -> ExitCode {
-    let port = match crate::daemon::port() {
+    let port = match crate::home::port() {
         Ok(port) => port,
         Err(error) => {
             eprintln!("foundryd status: {error}");
@@ -327,10 +327,7 @@ mod tests {
                 free_memory: Bytes(12_300_000_000),
                 free_data_volume: Bytes(120_500_000_000),
                 sessions,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             },
         })
     }

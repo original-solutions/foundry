@@ -339,7 +339,7 @@ fn poll_exec(
         }
     };
     match shown.state {
-        OpState::Running | OpState::Other(_) => Ok(Polled::Pending),
+        OpState::Running | OpState::Refused | OpState::Other(_) => Ok(Polled::Pending),
         OpState::Finished if shown.exit_code == Some(0) => {
             state.set_op(workspace, n, slot, None);
             Ok(Polled::Done(vims.operation_stdout(&op)?))
@@ -467,7 +467,10 @@ fn settle(
         Some(launched) => launched,
         None => {
             let shown = vims.operation(&op).ok()?;
-            if matches!(shown.state, OpState::Running | OpState::Other(_)) {
+            if matches!(
+                shown.state,
+                OpState::Running | OpState::Refused | OpState::Other(_)
+            ) {
                 return None;
             }
             state.turns(workspace, |t| t.launched.insert(op.clone(), shown.clone()));
@@ -928,7 +931,7 @@ impl VimsWorker<'_> {
                 }
             };
             match shown.state {
-                OpState::Running | OpState::Other(_) => return Ok(()),
+                OpState::Running | OpState::Refused | OpState::Other(_) => return Ok(()),
                 OpState::Finished if shown.exit_code == Some(0) => {
                     self.write_entry(run, entry.role, |e| {
                         if let Some(held) = e.launch.as_mut().filter(|held| held.turn == n) {
@@ -1135,7 +1138,7 @@ impl VimsWorker<'_> {
             }
         };
         match shown.state {
-            OpState::Running | OpState::Other(_) => Ok(None),
+            OpState::Running | OpState::Refused | OpState::Other(_) => Ok(None),
             OpState::Finished if shown.exit_code == Some(0) => {
                 self.skills_dropped(run, entry, true)
             }
@@ -1681,7 +1684,7 @@ impl VimsWorker<'_> {
                 // one more start before a failure stands, a cost accepted since the record does
                 // not say which sleep a start was for. One this holder sent stands.
                 OpState::Failed | OpState::Cancelled => !self.state.owns_start(workspace, key),
-                OpState::Running | OpState::Other(_) => false,
+                OpState::Running | OpState::Refused | OpState::Other(_) => false,
             },
             Err(VimsError::Refused { refusal, .. }) => refusal.is_not_found(),
             Err(_) => false,

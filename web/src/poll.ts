@@ -1,6 +1,7 @@
 import { useQueryClient, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { ApiError, trailQuery } from "./api";
+import { ApiError } from "./api";
+import { trailQuery } from "./trailRead";
 
 export const RETRY_EVERY = 10_000;
 
@@ -42,19 +43,6 @@ export function useRereadOnChange(queryKey: readonly unknown[], signal: string, 
   }, [signal, enabled, client, queryKey]);
 }
 
-export function useRereadOnStateChange(states: ReadonlyMap<string, string>, keysOf: (id: string) => readonly (readonly unknown[])[]) {
-  const client = useQueryClient();
-  const last = useRef<ReadonlyMap<string, string>>(new Map());
-  useEffect(() => {
-    for (const [id, state] of states) {
-      const before = last.current.get(id);
-      if (before === undefined || before === state) continue;
-      for (const queryKey of keysOf(id)) if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
-    }
-    last.current = states;
-  });
-}
-
 const seen = new WeakMap<Query, string>();
 
 export function useRereadTrailsOnChange(states: string) {
@@ -84,3 +72,4 @@ export function pollEvery(every: number, live: boolean) {
 }
 
 export const BOARD_BUSY_EVERY = 30_000;
+export const PREVIEW_EVERY = 15_000;

@@ -24,7 +24,7 @@ A status is one of:
 | [P2b: The review stage](P2b-review-stage.md) | building | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/workspaces/` |
 | [CI as the gate](ci-gate.md) | built | none | `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/config.rs`, `.github/workflows/check.yml` |
 | [The gate session](gate-session.md) | built | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundryd/src/workspaces/` |
-| [Flow board](flow-board.md) | approved | none | `web/src/App.tsx`, `web/src/flow/`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/pass.rs` |
+| [Flow board](flow-board.md) | building | none | `web/src/App.tsx`, `web/src/flow/`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/pass.rs` |
 | [Long skill prompts](long-skill-prompts.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs` |
 | [Manual updates](manual-updates.md) | built | none | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` |
 | [AI accounts](ai-accounts.md) | built | none | `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `web/src/NewSession.tsx` |
@@ -39,7 +39,6 @@ A status is one of:
 Steps that are not code and are still open:
 
 - [P1: Core](P1-core.md): the acceptance run, plan task 19, has not been recorded.
-- [CI as the gate](ci-gate.md): turning it on for this repo (#424).
 - [Pool pressure](pool-pressure.md): turning `defer_bulk` on for foundry.
 - [The gate session](gate-session.md): its exit criterion over the first 10 foundry pull requests that reach `factory:pr-open` with `review_gate` on.
 - [The arbiter](arbiter.md): creating the arbiter login, a GitHub account no person settles from and not one of the project's GitHub logins, with write access to `original-solutions/foundry`; setting its token on the fleet with `foundryd secret set github:<login>`; naming it as the project's arbiter login in Settings → Projects; and, once the code is on every fleet machine, setting `factory.arbiter: true` in the repo's `.dw/config.yml` on `main`.

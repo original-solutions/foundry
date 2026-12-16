@@ -93,12 +93,13 @@ use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
 use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
+use crate::lock::lock;
 use crate::machine::{Over, over_limits};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, lock, on_store, store_revision};
+use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, store_revision};
 
 /// What an item is about, one per row of the spec's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -1995,11 +1996,8 @@ mod tests {
                 load_per_core: 0.1,
                 free_memory: Bytes(8 * GB),
                 free_data_volume: Bytes(free_disk),
-                sessions: 0,
                 update_refused: refused.map(str::to_owned),
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             };
             let record = self.record(owner, false, body);
             self.put(AnyRecord::MachineSample(record));
@@ -2301,10 +2299,7 @@ mod tests {
             free_memory: Bytes(8 * GB),
             free_data_volume: Bytes(100 * GB),
             sessions: 9,
-            update_refused: None,
-            version: None,
-            update_ready: None,
-            archive_refused: Vec::new(),
+            ..MachineSample::fixture()
         };
         let record = world.record(peer, false, body);
         world.put(AnyRecord::MachineSample(record));

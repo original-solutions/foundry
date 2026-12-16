@@ -3,7 +3,7 @@ import { Dialog, DropdownMenu } from "radix-ui";
 import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { closeTerminal, machineQuery, startShell, type Blockers } from "./api";
 import { couldNot } from "./labels";
-import { FleetViewContext } from "./FleetView";
+import { FleetViewContext, useFleetView } from "./FleetView";
 import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
 import { archivesAtOnce, ended, endOf } from "./ends";
 import { matches, MD } from "./media";
@@ -12,8 +12,6 @@ import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 
 interface Actions {
-  machines: MachineView[];
-  stale: boolean;
   current?: string;
   onOpen: (id: string) => void;
   onBeside: (id: string) => void;
@@ -26,6 +24,8 @@ interface Actions {
 export type Place = "row" | "tab";
 
 export interface Context extends Actions {
+  machines: MachineView[];
+  stale: boolean;
   here?: string;
   renaming?: { terminal: string; place: Place };
   rename: (id: string, place?: Place) => void;
@@ -99,7 +99,8 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
   const { data: here } = useQuery(machineQuery);
-  const { machines, stale, current } = actions;
+  const { machines, stale } = useFleetView();
+  const { current } = actions;
   const machinesRef = useRef(machines);
   const latest = useRef(actions);
   useEffect(() => {

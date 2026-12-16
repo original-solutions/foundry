@@ -5491,7 +5491,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         place(&mut rig, &run, 1, 1);
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 101)]);
         rig.worker.on_tail(Ok(FAIL_TAIL.into()));
-        rig.worker.on_archive(Err(WorkerError::Failed(format!(
+        rig.worker.on_archive(Err(WorkerError::Gone(format!(
             "workspace {} is not a live workspace of this machine",
             gate_ws(1).0
         ))));
@@ -5951,7 +5951,7 @@ mod review4_an_archive_is_only_what_a_call_answered {
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
         rig.worker.on_tail(Ok(PASS_TAIL.into()));
         rig.worker.on_archive(Ok(()));
-        rig.worker.on_archive(Err(WorkerError::Failed(format!(
+        rig.worker.on_archive(Err(WorkerError::Gone(format!(
             "workspace {} is not a live workspace of this machine",
             workspace().0
         ))));
@@ -6543,6 +6543,86 @@ mod leftovers_of_cycle_7 {
             1
         );
     }
+
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn a_build_archive_answered_not_routed_waits_15_minutes_on_the_clock_then_is_left() {
+            let (rig, run, hub) = at_pr_open();
+            for _ in 0..4 {
+                rig.worker.on_archive(Err(WorkerError::NotRouted(
+                    "its owner has not reached this machine yet".into(),
+                )));
+            }
+            for _ in 0..3 {
+                assert_eq!(try_go(&rig, &run).unwrap(), GateStep::NotReady);
+                rig.clock.advance(Duration::from_secs(4 * 60));
+            }
+            assert_eq!(step_count(&rig, &run, "build-archive-waiting "), 1);
+            assert_eq!(
+                step_reasons(&rig, &run, "build-archive-waiting "),
+                ["build-archive-waiting"]
+            );
+            assert!(!has_step(&rig, &run, "build-left "));
+            rig.clock.advance(Duration::from_secs(3 * 60));
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(
+                step_count(&rig, &run, &format!("build-left {LEFT_UNREACHABLE}")),
+                1
+            );
+            assert!(!has_step(&rig, &run, "build-archived"));
+            assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+            assert!(!hub.lock().pulls[&12].draft);
+        }
+
+        #[test]
+        fn a_could_not_run_gate_answered_not_routed_backs_off_then_is_left_after_5_minutes() {
+            let (mut rig, run, _hub) = built();
+            place(&mut rig, &run, 1, 1);
+            show(
+                &mut rig,
+                &run,
+                SessionState::Idle,
+                1,
+                &[G {
+                    k: 1,
+                    state: TerminalState::Exited,
+                    code: None,
+                }],
+            );
+            for _ in 0..20 {
+                rig.worker.on_archive(Err(WorkerError::NotRouted(
+                    "its owner has not reached this machine yet".into(),
+                )));
+            }
+            assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
+            for _ in 0..4 {
+                let step = try_go(&rig, &run).unwrap();
+                assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+                assert_eq!(creates(&rig), 1, "nothing is placed while g1 may be live");
+            }
+            assert_eq!(step_count(&rig, &run, "gate-archive-waiting 1 "), 1);
+            rig.clock.advance(gate::MACHINE_GONE_AFTER);
+            rig.worker.on_create(Ok(gate_ws(2)));
+            let mut placed = false;
+            for _ in 0..10 {
+                if go(&rig, &run) == GateStep::Running {
+                    placed = true;
+                    break;
+                }
+            }
+            assert!(placed, "the second gate is placed");
+            assert_eq!(
+                step_count(
+                    &rig,
+                    &run,
+                    &format!("gate-left 1 {} {LEFT_UNREACHABLE}", gate_ws(1).0)
+                ),
+                1
+            );
+        }
+    }
 }
 
 mod round1_of_the_hand_finish {
@@ -6761,6 +6841,46 @@ mod round1_of_the_hand_finish {
         );
         assert!(!has_step(&rig, &run, "build-session-ended"));
         assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+    }
+
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn an_end_of_sessions_answered_not_routed_waits_15_minutes_on_the_clock_then_is_left() {
+            let (mut rig, run, hub) = built();
+            place(&mut rig, &run, 1, 1);
+            show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            for _ in 0..4 {
+                rig.worker.on_end_sessions(Err(WorkerError::NotRouted(
+                    "its owner has not reached this machine yet".into(),
+                )));
+            }
+            for _ in 0..3 {
+                assert_eq!(try_go(&rig, &run).unwrap(), GateStep::NotReady);
+                rig.clock.advance(Duration::from_secs(4 * 60));
+            }
+            assert!(!hub.lock().pulls[&12].draft);
+            assert_eq!(rig.sim.labels(), ["factory:building"]);
+            assert_eq!(step_count(&rig, &run, "build-session-waiting "), 1);
+            assert_eq!(
+                step_reasons(&rig, &run, "build-session-waiting "),
+                ["build-session-waiting"]
+            );
+            rig.clock.advance(Duration::from_secs(3 * 60));
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(
+                step_count(
+                    &rig,
+                    &run,
+                    &format!("build-session-left {LEFT_UNREACHABLE}")
+                ),
+                1
+            );
+            assert!(!has_step(&rig, &run, "build-session-ended"));
+            assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+        }
     }
 
     #[test]
@@ -11855,6 +11975,25 @@ mod gate_session_retries_writes_and_waits {
         assert!(rig.finished(&run));
     }
 
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn a_waited_session_whose_end_is_not_routed_still_sticks_gate_session_waited() {
+            let (mut rig, run, _hub) = on();
+            waiting_for_you(&mut rig, &run);
+            for _ in 0..10 {
+                rig.worker.on_end_sessions(Err(WorkerError::NotRouted(
+                    "its owner has not reached this machine yet".into(),
+                )));
+            }
+            assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+            assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
+            assert!(ended(&rig, 1));
+            assert!(rig.finished(&run));
+        }
+    }
+
     #[test]
     fn a_waited_session_whose_end_is_refused_is_ended_next_pass_before_the_run_sticks() {
         let (mut rig, run, _hub) = on();
@@ -14491,7 +14630,7 @@ mod review_session {
             back(&mut flow);
             flow.rig
                 .worker
-                .on_end_sessions(Err(WorkerError::Failed(format!(
+                .on_end_sessions(Err(WorkerError::Gone(format!(
                     "workspace {} is not a live workspace of this machine",
                     gate_ws(1).0
                 ))));
@@ -14598,6 +14737,41 @@ mod review_session {
                 calls(&flow.rig)
             );
             assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+        }
+
+        mod gone_and_not_routed {
+            use super::*;
+
+            #[test]
+            fn a_round_left_on_a_gone_gate_machine_waits_while_its_end_is_not_routed_yet() {
+                let mut flow = Flow::ci();
+                left_gone(&mut flow);
+                let before = ends(&flow.rig, 1);
+                for _ in 0..ARCHIVE_TRIES {
+                    back(&mut flow);
+                    flow.rig.worker.on_end_sessions(Err(WorkerError::NotRouted(
+                        "its owner has not reached this machine yet".into(),
+                    )));
+                    assert_eq!(flow.go(), GateStep::Running);
+                }
+                let tries = ARCHIVE_TRIES as usize;
+                let events = flow.rig.events(&flow.run);
+                assert_eq!(ends(&flow.rig, 1), before + tries, "{:?}", calls(&flow.rig));
+                assert!(!has_step(&flow.rig, &flow.run, "gate-archived 2"));
+                assert!(
+                    !has_step(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                    "{events:?}"
+                );
+                back(&mut flow);
+                flow.go();
+                assert_eq!(
+                    ends(&flow.rig, 1),
+                    before + tries + 1,
+                    "{:?}",
+                    calls(&flow.rig)
+                );
+                assert_eq!(step_count(&flow.rig, &flow.run, "gate-archived 2"), 1);
+            }
         }
 
         #[test]
@@ -20157,9 +20331,20 @@ mod gating_recovery_gaps {
         a_review_lane_end_answered_every_pass(WorkerError::Unreachable("asleep".into()));
     }
 
+    mod gone_and_not_routed {
+        use super::*;
+
+        #[test]
+        fn a_review_lane_end_answered_not_routed_every_pass_waits_and_counts_no_refusal() {
+            a_review_lane_end_answered_every_pass(WorkerError::NotRouted(
+                "its owner has not reached this machine yet".into(),
+            ));
+        }
+    }
+
     #[test]
     fn a_review_lane_end_answered_not_live_every_pass_waits_and_counts_no_refusal() {
-        a_review_lane_end_answered_every_pass(WorkerError::Failed(
+        a_review_lane_end_answered_every_pass(WorkerError::Gone(
             "workspace 00000000-0000-0000-0000-000000000b01 is not a live workspace of this machine"
                 .into(),
         ));
