@@ -10,7 +10,6 @@ use foundry_proto::factory::{ManualWorkspace, Power, SessionTask};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::HOST_SESSIONS_SINCE;
 use foundry_proto::settings::{Project, SharedSettings};
-use serde::Deserialize;
 use uuid::Uuid;
 
 use super::keys::{self, WorkspaceStep};
@@ -27,6 +26,7 @@ use crate::factory::vims::{
 };
 use crate::placement::{Outcome, Queue, Want, vims_reason};
 use crate::process;
+use crate::workspaces::provision_of;
 use crate::workspaces::{branch_refused, safe_branch};
 
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
@@ -179,17 +179,6 @@ enum Ran {
     Exited { code: i32, output: String },
     Ended(String),
     Waiting,
-}
-
-#[derive(Deserialize)]
-struct Config {
-    factory: Option<Factory>,
-}
-
-#[derive(Deserialize)]
-struct Factory {
-    #[serde(default)]
-    provision: Vec<String>,
 }
 
 const UNKEPT: &str = "create keep";
@@ -728,9 +717,8 @@ fn named(found: &[Operation]) -> Option<String> {
 
 fn open(operation: &Operation) -> bool {
     match &operation.state {
-        OpState::Running => true,
-        OpState::Other(_) => !refusal_state(operation),
-        OpState::Finished | OpState::Failed | OpState::Cancelled => false,
+        OpState::Running | OpState::Other(_) => true,
+        OpState::Finished | OpState::Failed | OpState::Cancelled | OpState::Refused => false,
     }
 }
 
@@ -787,7 +775,7 @@ fn ended(operation: Operation, made: Option<String>) -> Creation {
 }
 
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
-    matches!(&operation.state, OpState::Other(state) if state == "refused" || state == "rejected")
+    operation.state == OpState::Refused
 }
 
 pub(crate) fn taken(found: Vec<Operation>) -> Vec<Operation> {
@@ -1448,16 +1436,12 @@ impl Manual {
         if text.trim().is_empty() {
             return Some(Ok(Vec::new()));
         }
-        Some(match serde_yaml_ng::from_str::<Config>(&text) {
-            Ok(Config {
-                factory: Some(Factory { provision }),
-            }) => Ok(provision),
-            Ok(_) => Ok(Vec::new()),
-            Err(error) => Err(format!(
+        Some(provision_of(&text).map_err(|error| {
+            format!(
                 ".dw/config.yml could not be read: {}",
                 self.relay.failure(&error.to_string())
-            )),
-        })
+            )
+        }))
     }
 
     fn provision(&mut self, vims: &dyn Vims) {
@@ -4259,7 +4243,7 @@ mod tests {
         }
 
         fn refused(id: &str) -> Operation {
-            entry(id, OpState::Other("refused".to_owned()), None)
+            entry(id, OpState::Refused, None)
         }
 
         #[test]
@@ -4269,7 +4253,7 @@ mod tests {
             let finished = entry("op_1", OpState::Finished, None);
             let failed = entry("op_1", OpState::Failed, None);
             let cancelled = entry("op_1", OpState::Cancelled, None);
-            let rejected = entry("op_1", OpState::Other("rejected".to_owned()), None);
+            let rejected = entry("op_1", OpState::Refused, None);
             let rows: Vec<(&str, Vec<Operation>, Creation)> = vec![
                 ("nothing under the key", vec![], Creation::Unsent),
                 (

@@ -114,6 +114,22 @@ pub struct MachineSample {
     pub archive_refused: Vec<ArchiveRefused>,
 }
 
+#[cfg(any(test, feature = "fixtures"))]
+impl MachineSample {
+    pub fn fixture() -> Self {
+        Self {
+            load_per_core: 0.0,
+            free_memory: Bytes(0),
+            free_data_volume: Bytes(0),
+            sessions: 0,
+            update_refused: None,
+            version: None,
+            update_ready: None,
+            archive_refused: vec![],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct ArchiveRefused {
@@ -305,11 +321,22 @@ pub(crate) mod tests {
                 free_data_volume: Bytes(512 * 1024 * 1024 * 1024),
                 sessions: 4,
                 update_refused: Some("v0.2.0".into()),
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             },
         }
+    }
+
+    #[test]
+    fn a_machine_sample_fixture_is_zero_and_empty() {
+        let fixture = MachineSample::fixture();
+        assert_eq!(fixture.load_per_core, 0.0);
+        assert_eq!(fixture.free_memory, Bytes(0));
+        assert_eq!(fixture.free_data_volume, Bytes(0));
+        assert_eq!(fixture.sessions, 0);
+        assert_eq!(fixture.update_refused, None);
+        assert_eq!(fixture.version, None);
+        assert_eq!(fixture.update_ready, None);
+        assert!(fixture.archive_refused.is_empty());
     }
 
     #[test]
@@ -713,10 +740,7 @@ pub(crate) mod tests {
                         free_memory: Bytes(1),
                         free_data_volume: Bytes(2),
                         sessions: 3,
-                        update_refused: None,
-                        version: None,
-                        update_ready: None,
-                        archive_refused: Vec::new(),
+                        ..MachineSample::fixture()
                     },
                 }),
             ),

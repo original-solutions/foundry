@@ -1,9 +1,15 @@
-import { post, refused } from "./api";
+import { ApiError, post, refused } from "./api";
 
 export class Unconfirmed extends Error {
   constructor() {
     super("Save could not be confirmed.");
   }
+}
+
+export function failure(error: unknown, name: string, verb: "save" | "clear"): { text: string; tone: "refused" | "unconfirmed" } {
+  if (error instanceof Unconfirmed) return { text: `${verb === "clear" ? "Clear" : "Save"} could not be confirmed. Check ${name}'s page once it reports again.`, tone: "unconfirmed" };
+  if (error instanceof ApiError) return { text: error.message, tone: "refused" };
+  return { text: "The change was not saved.", tone: "refused" };
 }
 
 async function send(path: string, body: unknown): Promise<Record<string, unknown>> {

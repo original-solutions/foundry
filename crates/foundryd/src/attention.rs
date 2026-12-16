@@ -93,12 +93,13 @@ use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
 use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
+use crate::lock::lock;
 use crate::machine::{Over, over_limits};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, lock, on_store, store_revision};
+use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, store_revision};
 
 /// What an item is about, one per row of the spec's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -241,7 +242,7 @@ impl Source for crate::sessions::claude::Login {
                     Kind::ClaudeLoggedOut,
                     fleet.me,
                     fleet.me,
-                    out.said().to_owned(),
+                    out.what().to_owned(),
                     out.todo().to_owned(),
                 )
             })
@@ -1995,11 +1996,8 @@ mod tests {
                 load_per_core: 0.1,
                 free_memory: Bytes(8 * GB),
                 free_data_volume: Bytes(free_disk),
-                sessions: 0,
                 update_refused: refused.map(str::to_owned),
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             };
             let record = self.record(owner, false, body);
             self.put(AnyRecord::MachineSample(record));
@@ -2301,10 +2299,7 @@ mod tests {
             free_memory: Bytes(8 * GB),
             free_data_volume: Bytes(100 * GB),
             sessions: 9,
-            update_refused: None,
-            version: None,
-            update_ready: None,
-            archive_refused: Vec::new(),
+            ..MachineSample::fixture()
         };
         let record = world.record(peer, false, body);
         world.put(AnyRecord::MachineSample(record));
@@ -2866,9 +2861,8 @@ mod tests {
         use super::*;
         use crate::sessions::claude::Login;
 
-        const NOT_LOGGED_IN: &str = "sessions cannot start: Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)";
-        const UNCHECKED: &str =
-            "sessions cannot start: Claude Code's login could not be checked; see the daemon log";
+        const NOT_LOGGED_IN: &str = "Claude Code's default login on this machine, the one `claude auth login` makes for the user foundryd runs as, is not logged in";
+        const UNCHECKED: &str = "Claude Code's default login on this machine, the one `claude auth login` makes for the user foundryd runs as, could not be checked; see the daemon log";
 
         fn fleet(world: &World) -> Fleet {
             Fleet {
@@ -2909,7 +2903,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_logged_out_machine_lists_one_item_about_itself_with_the_start_refusal() {
+        async fn a_logged_out_machine_lists_one_item_about_itself_naming_its_default_login() {
             let world = World::new();
 
             let items = items_after(&world, "printf '{\"loggedIn\": false}'; exit 1").await;
@@ -2920,13 +2914,19 @@ mod tests {
             assert_eq!(item.id, format!("claude_logged_out:{}", world.me));
             assert_eq!(item.machine, world.me);
             assert_eq!(item.what, NOT_LOGGED_IN);
-            assert!(!item.todo.is_empty());
+            assert!(
+                item.todo.contains(
+                    "Run `claude auth login` on this machine as the user foundryd runs as"
+                ),
+                "{}",
+                item.todo
+            );
             assert!(!item.retryable);
             assert_eq!(item.terminal, None);
         }
 
         #[tokio::test]
-        async fn an_answer_that_cannot_be_read_lists_the_could_not_be_checked_sentence() {
+        async fn an_answer_that_cannot_be_read_lists_the_default_login_could_not_be_checked() {
             let world = World::new();
 
             let items = items_after(&world, "printf 'not json'").await;
@@ -2937,6 +2937,35 @@ mod tests {
             assert!(!items[0].retryable);
             let logged_out = items_after(&world, "printf '{\"loggedIn\": false}'").await;
             assert_ne!(items[0].todo, logged_out[0].todo);
+        }
+
+        #[tokio::test]
+        async fn neither_item_says_sessions_cannot_start_while_a_start_still_refuses_with_it() {
+            let world = World::new();
+
+            for answering in [
+                "printf '{\"loggedIn\": false}'; exit 1",
+                "printf 'not json'",
+            ] {
+                let items = items_after(&world, answering).await;
+                assert_eq!(items.len(), 1, "{items:?}");
+                assert!(
+                    !items[0].what.contains("sessions cannot start"),
+                    "{}",
+                    items[0].what
+                );
+                assert!(items[0].what.contains("default login"), "{}", items[0].what);
+            }
+            for out in [
+                crate::sessions::claude::LoggedOut::NotLoggedIn,
+                crate::sessions::claude::LoggedOut::Unchecked,
+            ] {
+                assert!(
+                    out.said().starts_with("sessions cannot start: "),
+                    "{}",
+                    out.said()
+                );
+            }
         }
 
         #[tokio::test]

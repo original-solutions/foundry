@@ -305,9 +305,9 @@ use super::round::{
     note_step, run_base, setup_failed, stuck_step, unreachable_long,
 };
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
-    finish_building, finish_decision, finish_reason, go_stuck, progress_from, recorded_decision,
-    recorded_reason, session_id, workspace_id,
+    Closing, Progress, RunContext, RunError, Stop, abandon, closed_issue, end_own_merge,
+    finish_building, finish_decision, finish_reason, go_stuck, progress_from, recorded_code,
+    recorded_decision, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
@@ -1205,10 +1205,8 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
 /// at work. It reads no worker and writes nothing.
 pub fn takes_from_the_gate(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
     let seen = read_progress(events);
-    let own_stuck = seen.stuck_stop.as_deref().is_some_and(|raw| {
-        serde_json::from_str::<StuckStop>(raw)
-            .is_ok_and(|decision| OWN_STUCK_CODES.contains(&decision.code.as_str()))
-    });
+    let own_stuck =
+        recorded_code(&seen).is_some_and(|code| OWN_STUCK_CODES.contains(&code.as_str()));
     let resumed = seen.pr_reported && seen.pass.is_none() && resumed_unread(events);
     resumed
         || own_stuck
@@ -1816,11 +1814,12 @@ fn launch_message(
 ) -> Result<Message, RunError> {
     let base = run_base(ctx, seen);
     let named = (base != ctx.config.base).then_some(base.as_str());
+    let login = ctx.acting_login(seen);
     let launch = match branch {
         Some(branch) => messages::resumed(
             ctx.repo(),
             run.issue(),
-            &ctx.project.login,
+            login,
             &ResumeFrom::Interrupted {
                 run: run.clone(),
                 branch: branch.to_owned(),
@@ -1828,13 +1827,7 @@ fn launch_message(
             named,
             BODY_PATH,
         ),
-        None => messages::launch(
-            ctx.repo(),
-            run.issue(),
-            &ctx.project.login,
-            named,
-            BODY_PATH,
-        ),
+        None => messages::launch(ctx.repo(), run.issue(), login, named, BODY_PATH),
     };
     let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);

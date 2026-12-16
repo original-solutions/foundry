@@ -20,7 +20,7 @@ import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place"
 import { useNow } from "../StepsPanel";
 import { SlotsStrip } from "./SlotsStrip";
 import { useFlowAttention } from "./attention";
-import { useFlowBoard } from "./useFlowBoard";
+import { useBoard } from "./useFlowBoard";
 import { typing } from "../shortcut";
 
 const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: string; shown?: number }> = {
@@ -116,7 +116,7 @@ export function FlowPage({
   const workspaces = machines.flatMap((m) => m.workspaces);
   const launchpad = showsLaunchpad({ workspaces, hostWorkspaces, factory }, firstLaunch, (s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
   const mine = here ? held[here] : undefined;
-  const all = useFlowBoard();
+  const all = useBoard();
   const filter = useFlowFilter();
   const [lift, setLift] = useState(false);
   const board = useMemo(() => (lift ? all : filterBoard(all, filter)), [all, filter, lift]);
@@ -130,6 +130,7 @@ export function FlowPage({
   const navigate = useNavigate();
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
+  const [stepped, setStepped] = useState<{ key: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
   const [blockedOpen, setBlockedOpen] = useState(false);
   const phone = !useMediaQuery(MD, true);
@@ -206,6 +207,7 @@ export function FlowPage({
     const at = selected === undefined ? -1 : order.findIndex((c) => c.key === selected.key);
     const next = at < 0 ? order[0] : order[Math.min(Math.max(at + step, 0), order.length - 1)];
     setChosen(next.key);
+    setStepped({ key: next.key });
   });
   useEffect(() => {
     const listen = (event: KeyboardEvent) => onKey(event);
@@ -213,6 +215,9 @@ export function FlowPage({
     return () => window.removeEventListener("keydown", listen);
   }, []);
   const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (stepped !== undefined) focusCard(page.current, stepped.key);
+  }, [stepped]);
   useEffect(() => {
     const focus = () => void focusCard(page.current);
     holdBoardFocus(focus);

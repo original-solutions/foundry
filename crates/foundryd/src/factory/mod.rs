@@ -85,7 +85,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -99,6 +99,7 @@ use crate::api::Api;
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
 use crate::git_auth::{GITHUB_WEB, first_login_with_token};
+use crate::lock::lock;
 use crate::secrets::Secrets;
 use crate::skills::fetch::Fetcher;
 use crate::store::{Store, StoreError};
@@ -132,8 +133,7 @@ pub struct Watched {
     pub repo: String,
     /// The login the factory acts as there: the first of `logins` this machine holds a usable
     /// token for, or the first of them when it holds none (the service sets it each scan, see
-    /// [`Host::acting_login`]). A claim assigns it, a session runs with its token, and
-    /// placing and messages name it.
+    /// [`Host::acting_login`]).
     pub login: String,
     /// The project's logins in order, those passing [`crate::secrets::is_login`]. They are
     /// the fallback of the project's credential: see [`Trackers::credential`].
@@ -141,6 +141,7 @@ pub struct Watched {
     /// The host the project builds on, when its host setting is on and its factory is not: its
     /// `login` is then the one login of `logins`. `None` for a fleet project.
     pub host: Option<ProjectHost>,
+    pub host_login: Option<String>,
     pub arbiter: String,
 }
 
@@ -148,6 +149,10 @@ impl Watched {
     /// The URL the lease fetches and pushes, over https so the project's credential (a login, or `app:<owner>`) answers for it.
     pub fn remote_url(&self) -> String {
         crate::git_auth::clone_url(&self.repo)
+    }
+
+    pub fn acting_on_host(&self) -> &str {
+        self.host_login.as_deref().unwrap_or(&self.login)
     }
 }
 
@@ -257,6 +262,11 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             login: logins[0].clone(),
             logins,
             host,
+            host_login: settings
+                .project_host
+                .get(&project.id)
+                .map(|host| host.login.clone())
+                .filter(|login| crate::secrets::is_login(login)),
             arbiter,
         });
     }
@@ -941,10 +951,6 @@ impl Offline {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Waits until `span` has passed on `clock` since `from`.
 async fn wait(clock: &dyn Clock, from: Duration, span: Duration) {
     while clock.now().saturating_sub(from) < span {
@@ -1274,15 +1280,25 @@ fn one_pass<H: Host>(
             .flatten()
     });
     let vims: Option<Arc<dyn Vims>> = host_settings.and_then(|_| shared.host.vims());
+    let scope = host_settings.map(|host| {
+        let HostOptions::Vims(options) = &host.options;
+        Scope {
+            me: shared.me,
+            repo: watched.repo.clone(),
+            project: watched.project,
+            login: watched.acting_on_host().to_owned(),
+            options: options.clone(),
+            hide: shared.host.hide(),
+        }
+    });
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
     // whether the sign-in works, then `templates show` for each template and `profile show`,
     // which with it give the conditions of P2c's "Claiming".
-    let vims_view = host_settings.map(|host| {
-        let HostOptions::Vims(options) = &host.options;
+    let vims_view = scope.as_ref().map(|scope| {
         let ask = Ask {
-            login: &watched.login,
-            repo: &watched.repo,
-            options,
+            login: &scope.login,
+            repo: &scope.repo,
+            options: &scope.options,
         };
         VimsView::read_asked(
             vims.as_deref(),
@@ -1308,22 +1324,14 @@ fn one_pass<H: Host>(
             .as_ref()
             .map(|view| (HostKind::Vims, view as &dyn HostSource)),
     };
-    let vims_worker = host_settings.map(|host| {
-        let HostOptions::Vims(options) = &host.options;
+    let vims_worker = scope.map(|scope| {
         let worker = VimsWorker::new(
             vims,
             shared.vims.clone(),
             &shared.store,
             &*guard,
             &*tracker,
-            Scope {
-                me: shared.me,
-                repo: watched.repo.clone(),
-                project: watched.project,
-                login: watched.login.clone(),
-                options: options.clone(),
-                hide: shared.host.hide(),
-            },
+            scope,
             runs,
         );
         let worker = match &shared.skills {
@@ -1438,6 +1446,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         bot: host.bot(owner),
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
+        host_login: watched.host_login.clone(),
     }
 }
 
@@ -1990,6 +1999,7 @@ mod tests {
                 login: "bot".into(),
                 logins: vec!["bot".into()],
                 host: None,
+                host_login: None,
                 arbiter: String::new(),
             }]
         );
@@ -2043,6 +2053,7 @@ mod tests {
                     login: "tom".into(),
                     logins: vec!["tom".into()],
                     host: Some(vims_host("tom")),
+                    host_login: Some("tom".into()),
                     arbiter: String::new(),
                 }]
             );
@@ -2091,6 +2102,7 @@ mod tests {
             login: "tom".into(),
             logins: vec!["tom".into()],
             host: Some(vims_host("tom")),
+            host_login: Some("tom".into()),
             arbiter: String::new(),
         };
         let host = fake_host();
@@ -2103,6 +2115,112 @@ mod tests {
             ..watched
         };
         assert_eq!(run_project(&*host, &fleet).host, None);
+    }
+
+    mod each_run_as_its_own_hosts_login {
+        use super::*;
+
+        fn fleet_on_and_host_off(host_login: &str) -> SharedSettings {
+            let mut settings = settings_of("https://github.com/o/one");
+            let mut host = vims_host(host_login);
+            host.on = false;
+            settings.project_host.insert(project(1), host);
+            settings.project_factory.insert(
+                project(1),
+                ProjectFactory {
+                    on: true,
+                    logins: vec!["fleet".into(), "spare".into()],
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        #[test]
+        fn a_fleet_project_keeps_its_hosts_login_while_the_host_is_off() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].login, "fleet");
+            assert_eq!(
+                found[0].logins,
+                vec!["fleet".to_owned(), "spare".to_owned()]
+            );
+            assert_eq!(found[0].host, None);
+            assert_eq!(found[0].host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn an_edit_of_the_fleets_logins_leaves_the_hosts_login() {
+            let mut settings = fleet_on_and_host_off("tom");
+            settings
+                .project_factory
+                .get_mut(&project(1))
+                .unwrap()
+                .logins = vec!["other".into()];
+            let found = watched(&settings);
+            assert_eq!(found[0].login, "other");
+            assert_eq!(found[0].host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn a_host_login_that_is_no_login_is_not_read() {
+            let found = watched(&fleet_on_and_host_off("bad/login"));
+            assert_eq!(found[0].host_login, None);
+        }
+
+        #[test]
+        fn a_passs_project_carries_the_hosts_login() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            let host = fake_host();
+            let project = run_project(&*host, &found[0]);
+            assert_eq!(project.login, "fleet");
+            assert_eq!(project.host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn what_the_host_is_asked_for_is_the_hosts_login_and_else_the_fleets() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            assert_eq!(found[0].acting_on_host(), "tom");
+            let none = Watched {
+                host_login: None,
+                ..found[0].clone()
+            };
+            assert_eq!(none.acting_on_host(), "fleet");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_with_two_logins_acts_as_the_one_with_a_token_whatever_the_hosts_login() {
+            let (_dir, store) = open_store();
+            let mut settings = settings_with(&[(1, "a")]);
+            settings
+                .project_factory
+                .get_mut(&project(1))
+                .unwrap()
+                .logins = vec!["a".into(), "b".into()];
+            let mut host = vims_host("vims-login");
+            host.on = false;
+            settings.project_host.insert(project(1), host);
+            store.lock().unwrap().apply_settings(settings).unwrap();
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert("b".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let host2 = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("the project runs as b", || {
+                    *host2.made_as.lock().unwrap() == ["b"]
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(*host.made_as.lock().unwrap(), ["b"]);
+            running.abort();
+        }
     }
 
     /// A secret store that cannot be read.
@@ -2223,10 +2341,14 @@ mod tests {
     struct FakeLease {
         state: LeaseState,
         released: AtomicBool,
+        ticks: AtomicUsize,
+        given: Mutex<Vec<u64>>,
     }
 
     impl Leasing for FakeLease {
-        fn tick(&self, _: u64) -> LeaseState {
+        fn tick(&self, highest: u64) -> LeaseState {
+            self.given.lock().unwrap().push(highest);
+            self.ticks.fetch_add(1, Ordering::SeqCst);
             self.state.clone()
         }
         fn guard(&self) -> Arc<dyn Guard> {
@@ -2281,6 +2403,50 @@ mod tests {
         bots: Mutex<BTreeMap<String, String>>,
         /// The Vims the machine's token signs in to; `None` when it holds none.
         vims: Mutex<Option<Arc<crate::factory::vims::FakeVims>>>,
+        passes: Mutex<BTreeMap<String, usize>>,
+        worker_dies_once: AtomicBool,
+        worker_dies_always: AtomicBool,
+        worker_died: AtomicBool,
+        hider: Mutex<Option<Hide>>,
+        probing: AtomicBool,
+        async_calls: AtomicUsize,
+        blocking_hides: AtomicUsize,
+        async_hidings: Arc<AtomicUsize>,
+        grants: Mutex<Vec<Duration>>,
+        drops: AtomicUsize,
+    }
+
+    impl FakeHost {
+        fn mark(&self, login: &str) -> Result<Option<u64>, String> {
+            if self.unreadable.load(Ordering::SeqCst) {
+                return Err("the secret store cannot be read".into());
+            }
+            let held = self.trackers.lock().unwrap().contains_key(login);
+            Ok(held.then(|| self.marks.lock().unwrap().get(login).copied().unwrap_or(1)))
+        }
+        fn probe_async_call(&self) {
+            if self.probing.load(Ordering::SeqCst) && !may_block() {
+                self.async_calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn passes(&self, login: &str) -> usize {
+            self.passes.lock().unwrap().get(login).copied().unwrap_or(0)
+        }
+        fn ticks(&self, project: ProjectId) -> usize {
+            self.leases
+                .lock()
+                .unwrap()
+                .get(&project)
+                .map_or(0, |lease| lease.ticks.load(Ordering::SeqCst))
+        }
+        fn given(&self, project: ProjectId) -> Vec<u64> {
+            self.leases
+                .lock()
+                .unwrap()
+                .get(&project)
+                .map(|lease| lease.given.lock().unwrap().clone())
+                .unwrap_or_default()
+        }
     }
 
     impl Host for FakeHost {
@@ -2290,6 +2456,12 @@ mod tests {
             Box::pin(async move { (!unread).then_some(acting) })
         }
         fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+            *self
+                .passes
+                .lock()
+                .unwrap()
+                .entry(watched.login.clone())
+                .or_default() += 1;
             let tracker = self.trackers.lock().unwrap().get(&watched.login).cloned()?;
             Some((
                 tracker,
@@ -2306,14 +2478,12 @@ mod tests {
             Ok(logins.iter().find(|l| trackers.contains_key(*l)).cloned())
         }
         fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
-            if self.unreadable.load(Ordering::SeqCst) {
-                return Err("the secret store cannot be read".into());
-            }
-            let held = self.trackers.lock().unwrap().contains_key(login);
-            Ok(held.then(|| self.marks.lock().unwrap().get(login).copied().unwrap_or(1)))
+            self.probe_async_call();
+            self.mark(login)
         }
         fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
-            let held = self.token_mark(&watched.login).ok().flatten().is_some();
+            self.probe_async_call();
+            let held = self.mark(&watched.login).ok().flatten().is_some();
             let lease = Arc::new(FakeLease {
                 state: self.ticks_as.lock().unwrap().clone().unwrap_or(if held {
                     LeaseState::Held { generation: 1 }
@@ -2321,6 +2491,8 @@ mod tests {
                     LeaseState::NoToken
                 }),
                 released: AtomicBool::new(false),
+                ticks: AtomicUsize::new(0),
+                given: Mutex::new(Vec::new()),
             });
             self.made
                 .lock()
@@ -2334,11 +2506,23 @@ mod tests {
             lease
         }
         fn worker(&self) -> Arc<dyn Worker> {
+            if self.worker_dies_once.swap(false, Ordering::SeqCst)
+                || self.worker_dies_always.load(Ordering::SeqCst)
+            {
+                self.worker_died.store(true, Ordering::SeqCst);
+                panic!("the host could not make a worker");
+            }
             self.worker.clone()
         }
         fn vims(&self) -> Option<Arc<dyn Vims>> {
             let vims = self.vims.lock().unwrap().clone()?;
             Some(vims)
+        }
+        fn grant_room(&self, now: Duration) {
+            self.grants.lock().unwrap().push(now);
+        }
+        fn drop_room(&self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
         }
         fn online(&self) -> BTreeSet<MachineId> {
             [me()].into_iter().collect()
@@ -2347,7 +2531,25 @@ mod tests {
             self.bots.lock().unwrap().get(owner).cloned()
         }
         fn hide(&self) -> Hide {
-            Arc::new(|text: &str| text.to_owned())
+            let hider = self
+                .hider
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| Arc::new(|text: &str| text.to_owned()));
+            if !self.probing.load(Ordering::SeqCst) {
+                return hider;
+            }
+            if may_block() {
+                self.blocking_hides.fetch_add(1, Ordering::SeqCst);
+            }
+            let async_hidings = self.async_hidings.clone();
+            Arc::new(move |text: &str| {
+                if !may_block() {
+                    async_hidings.fetch_add(1, Ordering::SeqCst);
+                }
+                hider(text)
+            })
         }
     }
 
@@ -2537,20 +2739,7 @@ mod tests {
         });
         let quick = Hub::new();
         quick.ready(5);
-        let host = Arc::new(FakeHost {
-            acting: AtomicBool::new(true),
-            acting_unread: AtomicBool::new(false),
-            ticks_as: Mutex::new(None),
-            trackers: Mutex::new(BTreeMap::new()),
-            marks: Mutex::new(BTreeMap::new()),
-            unreadable: AtomicBool::new(false),
-            made: Mutex::new(Vec::new()),
-            made_as: Mutex::new(Vec::new()),
-            leases: Mutex::new(BTreeMap::new()),
-            worker: Arc::new(FakeWorker::new()),
-            bots: Mutex::new(BTreeMap::new()),
-            vims: Mutex::new(None),
-        });
+        let host = fake_host();
         host.trackers.lock().unwrap().insert(
             "slow-bot".into(),
             Arc::new(Hiding::new(slow.clone(), shown())),
@@ -2615,20 +2804,7 @@ mod tests {
             .unwrap()
             .apply_settings(settings_with(&[(1, "nobody")]))
             .unwrap();
-        let host = Arc::new(FakeHost {
-            acting: AtomicBool::new(true),
-            acting_unread: AtomicBool::new(false),
-            ticks_as: Mutex::new(None),
-            trackers: Mutex::new(BTreeMap::new()),
-            marks: Mutex::new(BTreeMap::new()),
-            unreadable: AtomicBool::new(false),
-            made: Mutex::new(Vec::new()),
-            made_as: Mutex::new(Vec::new()),
-            leases: Mutex::new(BTreeMap::new()),
-            worker: Arc::new(FakeWorker::new()),
-            bots: Mutex::new(BTreeMap::new()),
-            vims: Mutex::new(None),
-        });
+        let host = fake_host();
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(
@@ -2732,20 +2908,7 @@ mod tests {
             .unwrap()
             .apply_settings(settings_with(&[(1, LOGIN)]))
             .unwrap();
-        let host = Arc::new(FakeHost {
-            acting: AtomicBool::new(true),
-            acting_unread: AtomicBool::new(false),
-            ticks_as: Mutex::new(None),
-            trackers: Mutex::new(BTreeMap::new()),
-            marks: Mutex::new(BTreeMap::new()),
-            unreadable: AtomicBool::new(false),
-            made: Mutex::new(Vec::new()),
-            made_as: Mutex::new(Vec::new()),
-            leases: Mutex::new(BTreeMap::new()),
-            worker: Arc::new(FakeWorker::new()),
-            bots: Mutex::new(BTreeMap::new()),
-            vims: Mutex::new(None),
-        });
+        let host = fake_host();
         host.trackers
             .lock()
             .unwrap()
@@ -2789,6 +2952,17 @@ mod tests {
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
             vims: Mutex::new(None),
+            passes: Mutex::new(BTreeMap::new()),
+            worker_dies_once: AtomicBool::new(false),
+            worker_dies_always: AtomicBool::new(false),
+            worker_died: AtomicBool::new(false),
+            hider: Mutex::new(None),
+            probing: AtomicBool::new(false),
+            async_calls: AtomicUsize::new(0),
+            blocking_hides: AtomicUsize::new(0),
+            async_hidings: Arc::default(),
+            grants: Mutex::new(Vec::new()),
+            drops: AtomicUsize::new(0),
         })
     }
 
@@ -3208,6 +3382,7 @@ mod tests {
             login: "tomkaczocha".into(),
             logins: vec!["tomkaczocha".into()],
             host: None,
+            host_login: None,
             arbiter: String::new(),
         };
         let host = fake_host();
@@ -3229,6 +3404,7 @@ mod tests {
                 bot: Some("original-solutions-foundry[bot]".into()),
                 host: None,
                 finishing: BTreeMap::new(),
+                host_login: None,
             }
         );
         let elsewhere = Watched {
@@ -3324,6 +3500,7 @@ mod tests {
                 login: "bot".into(),
                 logins: vec!["bot".into()],
                 host: None,
+                host_login: None,
                 arbiter: String::new(),
             }]
         );
@@ -3336,116 +3513,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![project(1), project(3)]
         );
-    }
-
-    /// A host that counts the lease ticks of each project and the trackers asked for each
-    /// login, which is one per pass, over a [`FakeHost`].
-    struct Counting {
-        inner: Arc<FakeHost>,
-        ticks: Mutex<BTreeMap<ProjectId, Arc<AtomicUsize>>>,
-        /// The highest seen generation each tick of each project was given, in order.
-        given: Mutex<BTreeMap<ProjectId, Arc<Mutex<Vec<u64>>>>>,
-        passes: Mutex<BTreeMap<String, usize>>,
-    }
-
-    /// A lease that counts its ticks and leaves the rest to `inner`.
-    struct Ticked {
-        inner: Arc<dyn Leasing>,
-        ticks: Arc<AtomicUsize>,
-        given: Arc<Mutex<Vec<u64>>>,
-    }
-
-    impl Leasing for Ticked {
-        fn tick(&self, highest: u64) -> LeaseState {
-            self.given.lock().unwrap().push(highest);
-            self.ticks.fetch_add(1, Ordering::SeqCst);
-            self.inner.tick(highest)
-        }
-        fn guard(&self) -> Arc<dyn Guard> {
-            self.inner.guard()
-        }
-        fn release(&self) {
-            self.inner.release();
-        }
-    }
-
-    impl Counting {
-        fn new(inner: Arc<FakeHost>) -> Arc<Self> {
-            Arc::new(Self {
-                inner,
-                ticks: Mutex::new(BTreeMap::new()),
-                given: Mutex::new(BTreeMap::new()),
-                passes: Mutex::new(BTreeMap::new()),
-            })
-        }
-        fn given(&self, project: ProjectId) -> Vec<u64> {
-            self.given
-                .lock()
-                .unwrap()
-                .get(&project)
-                .map(|given| given.lock().unwrap().clone())
-                .unwrap_or_default()
-        }
-        fn ticks(&self, project: ProjectId) -> usize {
-            self.ticks
-                .lock()
-                .unwrap()
-                .get(&project)
-                .map_or(0, |n| n.load(Ordering::SeqCst))
-        }
-        fn passes(&self, login: &str) -> usize {
-            self.passes.lock().unwrap().get(login).copied().unwrap_or(0)
-        }
-    }
-
-    impl Host for Counting {
-        fn acting(&self) -> Answering<'_, Option<bool>> {
-            self.inner.acting()
-        }
-        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
-            *self
-                .passes
-                .lock()
-                .unwrap()
-                .entry(watched.login.clone())
-                .or_default() += 1;
-            self.inner.tracker(watched)
-        }
-        fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
-            self.inner.acting_login(logins)
-        }
-        fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
-            self.inner.token_mark(login)
-        }
-        fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
-            let ticks: Arc<AtomicUsize> = Arc::default();
-            self.ticks
-                .lock()
-                .unwrap()
-                .insert(watched.project, ticks.clone());
-            let given: Arc<Mutex<Vec<u64>>> = Arc::default();
-            self.given
-                .lock()
-                .unwrap()
-                .insert(watched.project, given.clone());
-            Arc::new(Ticked {
-                inner: self.inner.lease(watched),
-                ticks,
-                given,
-            })
-        }
-        fn worker(&self) -> Arc<dyn Worker> {
-            self.inner.worker()
-        }
-        fn online(&self) -> BTreeSet<MachineId> {
-            self.inner.online()
-        }
-        fn bot(&self, _: &str) -> Option<String> {
-            None
-        }
-        fn hide(&self) -> Hide {
-            self.inner.hide()
-        }
     }
 
     /// Lets the service run a little, so a thing that should not happen has had its chance.
@@ -3565,12 +3632,11 @@ mod tests {
             .unwrap()
             .apply_settings(settings_with(&[(1, LOGIN)]))
             .unwrap();
-        let fake = fake_host();
-        fake.trackers
+        let host = fake_host();
+        host.trackers
             .lock()
             .unwrap()
             .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
-        let host = Counting::new(fake);
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
@@ -3601,12 +3667,11 @@ mod tests {
         // Not the default 30, so a pass that ignores the setting is seen.
         settings.factory.as_mut().unwrap().poll_seconds = 45;
         store.lock().unwrap().apply_settings(settings).unwrap();
-        let fake = fake_host();
-        fake.trackers
+        let host = fake_host();
+        host.trackers
             .lock()
             .unwrap()
             .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
-        let host = Counting::new(fake);
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
@@ -3688,12 +3753,11 @@ mod tests {
             )
             .unwrap();
         a_status_of_another_machine(&store, project(1), 5, 1);
-        let fake = fake_host();
-        fake.trackers
+        let host = fake_host();
+        host.trackers
             .lock()
             .unwrap()
             .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
-        let host = Counting::new(fake);
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
@@ -3760,19 +3824,18 @@ mod tests {
                 ],
             )
             .unwrap();
-        let fake = fake_host();
-        fake.trackers
+        let host = fake_host();
+        host.trackers
             .lock()
             .unwrap()
             .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
-        let host = Counting::new(fake);
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
         let running = tokio::spawn(service.serve());
         let host2 = host.clone();
         tokio::task::spawn_blocking(move || {
-            wait_for("the lease", || host2.inner.made.lock().unwrap().len() == 1)
+            wait_for("the lease", || host2.made.lock().unwrap().len() == 1)
         })
         .await
         .unwrap();
@@ -3825,16 +3888,15 @@ mod tests {
                 .unwrap()
                 .apply_settings(settings_with(&[(1, LOGIN)]))
                 .unwrap();
-            let fake = fake_host();
+            let host = fake_host();
             // A login with no token ticks as holding none; one with a token, as held elsewhere.
             if ticks_as != LeaseState::NoToken {
-                fake.trackers
+                host.trackers
                     .lock()
                     .unwrap()
                     .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
             }
-            *fake.ticks_as.lock().unwrap() = Some(ticks_as.clone());
-            let host = Counting::new(fake);
+            *host.ticks_as.lock().unwrap() = Some(ticks_as.clone());
             let clock = Arc::new(FakeClock::new());
             let freshness = Arc::new(Freshness::new(clock.clone()));
             clock.advance(Duration::from_secs(300));
@@ -4330,48 +4392,6 @@ mod tests {
         }
     }
 
-    /// A host whose worker panics once when armed, then answers; or every time, when `always`.
-    struct DiesOnce {
-        inner: Arc<FakeHost>,
-        armed: AtomicBool,
-        fired: AtomicBool,
-        always: bool,
-    }
-
-    impl Host for DiesOnce {
-        fn acting(&self) -> Answering<'_, Option<bool>> {
-            self.inner.acting()
-        }
-        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
-            self.inner.tracker(watched)
-        }
-        fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
-            self.inner.acting_login(logins)
-        }
-        fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
-            self.inner.token_mark(login)
-        }
-        fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
-            self.inner.lease(watched)
-        }
-        fn worker(&self) -> Arc<dyn Worker> {
-            if self.armed.swap(false, Ordering::SeqCst) || self.always {
-                self.fired.store(true, Ordering::SeqCst);
-                panic!("the host could not make a worker");
-            }
-            self.inner.worker()
-        }
-        fn online(&self) -> BTreeSet<MachineId> {
-            self.inner.online()
-        }
-        fn bot(&self, _: &str) -> Option<String> {
-            None
-        }
-        fn hide(&self) -> Hide {
-            self.inner.hide()
-        }
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pass_that_dies_outside_the_pass_keeps_the_memo_for_the_next() {
         let (_dir, store) = open_store();
@@ -4387,17 +4407,11 @@ mod tests {
             down: AtomicBool::new(false),
             refused: AtomicUsize::new(0),
         });
-        let fake = fake_host();
-        fake.trackers
+        let host = fake_host();
+        host.trackers
             .lock()
             .unwrap()
             .insert(LOGIN.into(), Arc::new(Hiding::new(flaky.clone(), shown())));
-        let host = Arc::new(DiesOnce {
-            inner: fake,
-            armed: AtomicBool::new(false),
-            fired: AtomicBool::new(false),
-            always: false,
-        });
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
@@ -4409,10 +4423,10 @@ mod tests {
                 status_of(&store2, project(1)).is_some_and(|status| !status.ready.is_empty())
             });
             // A good pass is in the memo. The next pass dies outside `pass::run`.
-            host2.armed.store(true, Ordering::SeqCst);
+            host2.worker_dies_once.store(true, Ordering::SeqCst);
             let died = came(|| {
                 clock2.advance(Duration::from_secs(3600));
-                host2.fired.load(Ordering::SeqCst)
+                host2.worker_died.load(Ordering::SeqCst)
             });
             // Then GitHub fails: such a pass writes the last good results again.
             flaky2.down.store(true, Ordering::SeqCst);
@@ -4593,12 +4607,11 @@ mod tests {
                 .apply_settings(settings_with(&[(1, LOGIN)]))
                 .unwrap();
             a_run_event_at(&store, 3, 7);
-            let fake = fake_host();
-            fake.trackers
+            let host = fake_host();
+            host.trackers
                 .lock()
                 .unwrap()
                 .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
-            let host = Counting::new(fake);
             let clock = Arc::new(FakeClock::new());
             let freshness = Arc::new(Freshness::new(clock.clone()));
             let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
@@ -4647,12 +4660,11 @@ mod tests {
                 .apply_settings(settings_with(&[(1, LOGIN)]))
                 .unwrap();
             a_run_event_at(&store, 3, 7);
-            let fake = fake_host();
-            fake.trackers
+            let host = fake_host();
+            host.trackers
                 .lock()
                 .unwrap()
                 .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
-            let host = Counting::new(fake);
             let clock = Arc::new(FakeClock::new());
             let freshness = Arc::new(Freshness::new(clock.clone()));
             let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
@@ -4852,38 +4864,6 @@ mod tests {
             assert!(generations.marks.is_empty());
         }
 
-        struct Masked(Arc<FakeHost>);
-
-        impl Host for Masked {
-            fn acting(&self) -> Answering<'_, Option<bool>> {
-                self.0.acting()
-            }
-            fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
-                self.0.tracker(watched)
-            }
-            fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
-                self.0.acting_login(logins)
-            }
-            fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
-                self.0.token_mark(login)
-            }
-            fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
-                self.0.lease(watched)
-            }
-            fn worker(&self) -> Arc<dyn Worker> {
-                self.0.worker()
-            }
-            fn online(&self) -> BTreeSet<MachineId> {
-                self.0.online()
-            }
-            fn bot(&self, owner: &str) -> Option<String> {
-                self.0.bot(owner)
-            }
-            fn hide(&self) -> Hide {
-                hiding()
-            }
-        }
-
         fn a_machine_that_takes_runs(store: &Arc<Mutex<Store>>) {
             let mut settings = settings_with(&[(1, LOGIN)]);
             settings.machines.push(foundry_proto::settings::Machine {
@@ -4936,13 +4916,8 @@ mod tests {
                 .insert(LOGIN.into(), Arc::new(Hiding::new(hub, shown())));
             let clock = Arc::new(FakeClock::new());
             let freshness = Arc::new(Freshness::new(clock.clone()));
-            let service = Factory::new(
-                store.clone(),
-                me(),
-                Arc::new(Masked(fake)),
-                freshness,
-                clock.clone(),
-            );
+            *fake.hider.lock().unwrap() = Some(hiding());
+            let service = Factory::new(store.clone(), me(), fake, freshness, clock.clone());
             let running = tokio::spawn(service.serve());
             let failed = format!("{}", run(5));
             let warned = || {
@@ -5692,6 +5667,83 @@ mod tests {
             assert!(vims_read(vec![claimed_at_vims()]).await);
         }
 
+        mod each_run_as_its_own_hosts_login {
+            use super::*;
+
+            async fn asked_past_the_login(named: &str) -> bool {
+                let (_dir, store) = open_store();
+                let mut settings = settings_with(&[(1, LOGIN)]);
+                settings
+                    .project_factory
+                    .get_mut(&project(1))
+                    .unwrap()
+                    .logins = vec!["edited".into()];
+                let mut off = vims_host("vims-login");
+                off.on = false;
+                settings.project_host.insert(project(1), off);
+                store.lock().unwrap().apply_settings(settings).unwrap();
+                put(&store, host_run(Vec::new()));
+                put(&store, stepped());
+                let host = fake_host();
+                host.trackers
+                    .lock()
+                    .unwrap()
+                    .insert("edited".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+                let vims = Arc::new(FakeVims::new());
+                for _ in 0..200 {
+                    vims.on(
+                        "github",
+                        crate::factory::vims::fake::Reply::ok(
+                            crate::factory::vims::fake::real::github(&[("rawphp", named)]),
+                        ),
+                    );
+                }
+                *host.vims.lock().unwrap() = Some(vims.clone());
+                let clock = Arc::new(FakeClock::new());
+                let freshness = Arc::new(Freshness::new(clock.clone()));
+                let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+                let running = tokio::spawn(service.serve());
+                let watched = vims.clone();
+                let asked = tokio::task::spawn_blocking(move || {
+                    let templates = || {
+                        watched
+                            .calls()
+                            .iter()
+                            .any(|call| call.command() == "templates show")
+                    };
+                    let mut moved_after = 0;
+                    came(|| {
+                        if templates() {
+                            return true;
+                        }
+                        let Some(status) = status_of(&store, project(1)) else {
+                            return false;
+                        };
+                        if status.pass > moved_after {
+                            moved_after = status.pass;
+                            clock.advance(Duration::from_secs(3600));
+                        }
+                        status.pass >= 3
+                    });
+                    templates()
+                })
+                .await
+                .unwrap();
+                running.abort();
+                asked
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_finishing_vims_run_has_vims_asked_as_the_hosts_login_after_a_logins_edit() {
+                assert!(asked_past_the_login("vims-login").await);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_finishing_vims_run_has_vims_asked_as_no_fleet_login() {
+                assert!(!asked_past_the_login("edited").await);
+            }
+        }
+
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_fleet_project_s_passes_go_on_past_a_host_run_this_build_cannot_read() {
             let (dir, store) = open_store();
@@ -5902,17 +5954,12 @@ mod tests {
             .unwrap()
             .apply_settings(settings_with(&[(1, LOGIN)]))
             .unwrap();
-        let fake = fake_host();
-        fake.trackers
+        let host = fake_host();
+        host.trackers
             .lock()
             .unwrap()
             .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
-        let host = Arc::new(DiesOnce {
-            inner: fake,
-            armed: AtomicBool::new(false),
-            fired: AtomicBool::new(false),
-            always: true,
-        });
+        host.worker_dies_always.store(true, Ordering::SeqCst);
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
@@ -5940,12 +5987,11 @@ mod tests {
             gate: gate.clone(),
             entered: AtomicBool::new(false),
         });
-        let fake = fake_host();
-        fake.trackers.lock().unwrap().insert(
+        let host = fake_host();
+        host.trackers.lock().unwrap().insert(
             "slow-bot".into(),
             Arc::new(Hiding::new(slow.clone(), shown())),
         );
-        let host = Counting::new(fake);
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
@@ -5958,16 +6004,12 @@ mod tests {
         })
         .await
         .unwrap();
-        host.inner
-            .marks
-            .lock()
-            .unwrap()
-            .insert("slow-bot".into(), 2);
+        host.marks.lock().unwrap().insert("slow-bot".into(), 2);
         clock.advance(SCAN);
         let host2 = host.clone();
         tokio::task::spawn_blocking(move || {
             wait_for("the project starts again", || {
-                host2.inner.made.lock().unwrap().len() == 2
+                host2.made.lock().unwrap().len() == 2
             })
         })
         .await
@@ -6002,71 +6044,6 @@ mod tests {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle.block_on(async {}))).is_ok()
     }
 
-    /// A host that notes on which kind of thread the store and secret reads of the service run.
-    struct Probed {
-        inner: Arc<FakeHost>,
-        /// Calls of `token_mark` and `lease` that ran on an async worker thread.
-        async_calls: AtomicUsize,
-        /// Calls of `hide` that ran on a blocking thread: the seed asks for the hider there.
-        blocking_hides: AtomicUsize,
-        /// Texts the hider hid on an async worker thread: the real one reads the secret store.
-        async_hidings: Arc<AtomicUsize>,
-    }
-
-    impl Host for Probed {
-        fn acting(&self) -> Answering<'_, Option<bool>> {
-            self.inner.acting()
-        }
-        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
-            self.inner.tracker(watched)
-        }
-        fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
-            self.inner.acting_login(logins)
-        }
-        fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
-            if !may_block() {
-                self.async_calls.fetch_add(1, Ordering::SeqCst);
-            }
-            self.inner.token_mark(login)
-        }
-        fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
-            if !may_block() {
-                self.async_calls.fetch_add(1, Ordering::SeqCst);
-            }
-            self.inner.lease(watched)
-        }
-        fn worker(&self) -> Arc<dyn Worker> {
-            self.inner.worker()
-        }
-        fn online(&self) -> BTreeSet<MachineId> {
-            self.inner.online()
-        }
-        fn bot(&self, _: &str) -> Option<String> {
-            None
-        }
-        fn hide(&self) -> Hide {
-            if may_block() {
-                self.blocking_hides.fetch_add(1, Ordering::SeqCst);
-            }
-            let (inner, async_hidings) = (self.inner.hide(), self.async_hidings.clone());
-            Arc::new(move |text: &str| {
-                if !may_block() {
-                    async_hidings.fetch_add(1, Ordering::SeqCst);
-                }
-                inner(text)
-            })
-        }
-    }
-
-    fn probed(inner: Arc<FakeHost>) -> Arc<Probed> {
-        Arc::new(Probed {
-            inner,
-            async_calls: AtomicUsize::new(0),
-            blocking_hides: AtomicUsize::new(0),
-            async_hidings: Arc::default(),
-        })
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_seed_and_the_secret_reads_of_a_scan_do_not_run_on_the_async_task() {
         let (_dir, store) = open_store();
@@ -6075,19 +6052,19 @@ mod tests {
             .unwrap()
             .apply_settings(settings_with(&[(1, LOGIN)]))
             .unwrap();
-        let fake = fake_host();
-        fake.trackers
+        let host = fake_host();
+        host.trackers
             .lock()
             .unwrap()
             .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
-        let host = probed(fake);
+        host.probing.store(true, Ordering::SeqCst);
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
         let running = tokio::spawn(service.serve());
         let host2 = host.clone();
         tokio::task::spawn_blocking(move || {
-            wait_for("the lease", || host2.inner.made.lock().unwrap().len() == 1)
+            wait_for("the lease", || host2.made.lock().unwrap().len() == 1)
         })
         .await
         .unwrap();
@@ -6113,7 +6090,8 @@ mod tests {
         let mut settings = two_projects_on_one_repo_and_a_third();
         settings.projects.truncate(2);
         store.lock().unwrap().apply_settings(settings).unwrap();
-        let host = probed(fake_host());
+        let host = fake_host();
+        host.probing.store(true, Ordering::SeqCst);
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
@@ -7356,57 +7334,11 @@ mod tests {
         use super::*;
         use crate::coordinator::Coordinator;
 
-        struct Granting {
-            inner: Arc<FakeHost>,
-            grants: Mutex<Vec<Duration>>,
-            drops: AtomicUsize,
-        }
-
-        impl Host for Granting {
-            fn acting(&self) -> Answering<'_, Option<bool>> {
-                self.inner.acting()
-            }
-            fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
-                self.inner.tracker(watched)
-            }
-            fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
-                self.inner.acting_login(logins)
-            }
-            fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
-                self.inner.token_mark(login)
-            }
-            fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
-                self.inner.lease(watched)
-            }
-            fn worker(&self) -> Arc<dyn Worker> {
-                self.inner.worker()
-            }
-            fn grant_room(&self, now: Duration) {
-                self.grants.lock().unwrap().push(now);
-            }
-            fn drop_room(&self) {
-                self.drops.fetch_add(1, Ordering::SeqCst);
-            }
-            fn online(&self) -> BTreeSet<MachineId> {
-                self.inner.online()
-            }
-            fn bot(&self, _: &str) -> Option<String> {
-                None
-            }
-            fn hide(&self) -> Hide {
-                self.inner.hide()
-            }
-        }
-
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn the_acting_coordinator_grants_room_each_scan_and_drops_its_asks_when_it_stops_acting()
          {
             let (_dir, store) = open_store();
-            let host = Arc::new(Granting {
-                inner: fake_host(),
-                grants: Mutex::new(Vec::new()),
-                drops: AtomicUsize::new(0),
-            });
+            let host = fake_host();
             let clock = Arc::new(FakeClock::new());
             let freshness = Arc::new(Freshness::new(clock.clone()));
             let service = Factory::new(store, me(), host.clone(), freshness, clock.clone());
@@ -7432,7 +7364,7 @@ mod tests {
                 SCAN,
                 "on the sleep-counting clock"
             );
-            host.inner.acting.store(false, Ordering::SeqCst);
+            host.acting.store(false, Ordering::SeqCst);
             clock.advance(SCAN);
             let seen = host.clone();
             tokio::task::spawn_blocking(move || {
@@ -7521,6 +7453,7 @@ mod tests {
                 login: "softfac-bot".into(),
                 logins: vec!["softfac-bot".into()],
                 host: None,
+                host_login: None,
                 arbiter: String::new(),
             };
             tokio::task::spawn_blocking(move || {
@@ -7542,6 +7475,7 @@ mod tests {
                 login: "softfac-bot".into(),
                 logins: vec!["softfac-bot".into()],
                 host: None,
+                host_login: None,
                 arbiter: arbiter.into(),
             }
         }

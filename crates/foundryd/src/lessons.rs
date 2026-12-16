@@ -4,7 +4,7 @@ use std::io::{self, Read as _};
 use std::ops::Range;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{LessonId, ProjectId, SessionId};
@@ -15,6 +15,7 @@ use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::coordinator::{Coordinator, CoordinatorError, LESSON_ROLLOUT};
+use crate::lock::lock;
 use crate::skills::deliver::{Prepare, plugin};
 
 pub const DELIVERED: &str = "lessons-delivered";
@@ -579,10 +580,6 @@ impl Sender {
     fn settled(&self, id: LessonId) {
         lock(&self.pending).remove(&id);
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct Queue {

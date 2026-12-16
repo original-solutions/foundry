@@ -111,8 +111,6 @@ pub struct RunProject {
     pub id: ProjectId,
     /// `owner/name`.
     pub repo: String,
-    /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
-    /// the author of its claim comment and the account a session starts as.
     pub login: String,
     pub logins: Vec<String>,
     /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
@@ -127,6 +125,7 @@ pub struct RunProject {
     /// `finishing`, each run there not yet finished, at the host kind it was claimed at.
     pub host: Option<foundry_proto::factory::HostKind>,
     pub finishing: BTreeMap<RunId, foundry_proto::factory::HostKind>,
+    pub host_login: Option<String>,
 }
 
 impl RunProject {
@@ -134,9 +133,20 @@ impl RunProject {
         self.host == Some(kind) || self.finishing.get(run) == Some(&kind)
     }
 
+    pub fn login_on(&self, host: Option<foundry_proto::factory::HostKind>) -> &str {
+        match (host, &self.host_login) {
+            (Some(_), Some(login)) => login,
+            _ => &self.login,
+        }
+    }
+
     pub fn identity(&self) -> FactoryIdentity {
         let mut logins: Vec<String> = Vec::new();
-        for login in std::iter::once(&self.login).chain(&self.logins) {
+        let on_host = self.host.is_some() || !self.finishing.is_empty();
+        for login in std::iter::once(&self.login)
+            .chain(&self.logins)
+            .chain(self.host_login.iter().filter(|_| on_host))
+        {
             if !logins.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
                 logins.push(login.clone());
             }
@@ -357,11 +367,22 @@ impl<'a> RunContext<'a> {
     }
 
     /// The project's login assigned to `issue`.
-    pub fn assign(&self, issue: u64) -> Result<(), RunError> {
-        Ok(self
-            .calls
-            .tracker()?
-            .assign(self.repo(), issue, &self.project.login)?)
+    pub fn assign(&self, issue: u64, login: &str) -> Result<(), RunError> {
+        Ok(self.calls.tracker()?.assign(self.repo(), issue, login)?)
+    }
+
+    pub fn acting_login(&self, seen: &Seen) -> &str {
+        self.project
+            .login_on(foundry_proto::factory::Target::claimed_host(
+                seen.machine.as_deref(),
+            ))
+    }
+
+    pub fn claiming_login(&self, target: &Target) -> &str {
+        self.project.login_on(match target {
+            Target::Host(kind) => Some(*kind),
+            Target::Machine(_) => None,
+        })
     }
 
     /// Every login of the project taken off `issue`, since a claim may have been made as
@@ -766,7 +787,7 @@ pub fn apply_actions(
                 ctx.set_state(issue, *state)?;
                 moved_to = Some(*state);
             }
-            Action::AssignToMachine => ctx.assign(issue)?,
+            Action::AssignToMachine => ctx.assign(issue, ctx.acting_login(&at.seen))?,
             Action::Unassign => ctx.unassign(issue)?,
             Action::MarkPrDraft { pr } => ctx.mark_pr_draft(*pr)?,
             Action::MarkPrReady { pr } => ctx.mark_pr_ready(*pr)?,
@@ -1302,10 +1323,7 @@ pub const TEXT_STOP_CODES: [&str; 5] = [
 /// stuck-stop decision is recorded, reads, and has a code that is none of [`TEXT_STOP_CODES`].
 /// The code decides, not the reason: a stop can record another stop's words as its reason.
 pub fn retryable(seen: &Seen) -> bool {
-    seen.stuck_stop
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-        .is_some_and(|decision| !TEXT_STOP_CODES.contains(&decision.code.as_str()))
+    recorded_code(seen).is_some_and(|code| !TEXT_STOP_CODES.contains(&code.as_str()))
 }
 
 /// The reason as the ledger stores it and the caller gets it: the factory's words, then the session's.
@@ -1348,6 +1366,13 @@ pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, 
                 .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))
         })
         .transpose()
+}
+
+pub fn recorded_code(seen: &Seen) -> Option<String> {
+    seen.stuck_stop
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
+        .map(|decision| decision.code)
 }
 
 pub fn finish_decision(
@@ -1819,10 +1844,6 @@ pub fn workspace_id(text: &str) -> Result<WorkspaceId, RunError> {
     uuid::Uuid::parse_str(text)
         .map(WorkspaceId)
         .map_err(|_| RunError::Invalid(format!("the ledger's workspace id {text:?} is not an id")))
-}
-
-pub(super) fn not_live(said: &str) -> bool {
-    said.contains("is not a live workspace of this machine")
 }
 
 /// What the run tests share: GitHub in memory, the worker's fake, a ledger in a store of its
@@ -2431,10 +2452,7 @@ pub(crate) mod testing {
                 free_memory: Bytes(8_000_000_000),
                 free_data_volume: Bytes(100_000_000_000),
                 sessions,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..MachineSample::fixture()
             },
         }
     }
@@ -2476,7 +2494,7 @@ pub(crate) mod testing {
 
     pub fn refuse_the_end(rig: &Rig) {
         rig.worker
-            .on_end_sessions(Err(WorkerError::Unreachable(NOT_ROUTED.into())));
+            .on_end_sessions(Err(WorkerError::NotRouted(NOT_ROUTED.into())));
     }
 
     pub fn refusals(rig: &Rig, run: &RunId) -> Vec<u64> {
@@ -2665,6 +2683,7 @@ pub(crate) mod testing {
                     bot: None,
                     host: None,
                     finishing: BTreeMap::new(),
+                    host_login: None,
                 },
                 config: config(),
                 settings: RunSettings {
@@ -3057,6 +3076,40 @@ mod tests {
             );
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.cause.unwrap()["reason"], STUCK_RESUMED);
+        }
+    }
+
+    mod recorded_code {
+        use super::*;
+
+        fn with_stuck_stop(raw: Option<&str>) -> Seen {
+            Seen {
+                stuck_stop: raw.map(Into::into),
+                ..Seen::default()
+            }
+        }
+
+        #[test]
+        fn the_code_of_a_readable_decision_is_given() {
+            let decision = StuckStop {
+                code: "session-gone".into(),
+                stop: Stop::new("the session is gone"),
+            };
+            let raw = serde_json::to_string(&decision).unwrap();
+            assert_eq!(
+                recorded_code(&with_stuck_stop(Some(&raw))).as_deref(),
+                Some("session-gone")
+            );
+        }
+
+        #[test]
+        fn no_decision_gives_no_code() {
+            assert_eq!(recorded_code(&with_stuck_stop(None)), None);
+        }
+
+        #[test]
+        fn a_decision_that_is_not_json_gives_no_code() {
+            assert_eq!(recorded_code(&with_stuck_stop(Some("not json"))), None);
         }
     }
 
@@ -4395,7 +4448,7 @@ mod tests {
         };
         let results: Vec<(&str, Result<(), RunError>)> = vec![
             ("set_state", ctx.set_state(ISSUE, State::Triage)),
-            ("assign", ctx.assign(ISSUE)),
+            ("assign", ctx.assign(ISSUE, LOGIN)),
             ("unassign", ctx.unassign(ISSUE)),
             ("post_comment", ctx.post_comment(ISSUE, "x")),
             ("upsert_status", ctx.upsert_status(ISSUE, "x")),
@@ -6298,6 +6351,161 @@ mod tests {
             rig.ctx().upsert_status(ISSUE, "new").unwrap();
             assert_eq!(rig.sim.comments().len(), 2);
             assert_eq!(rig.sim.comments()[0], old);
+        }
+    }
+
+    mod each_run_as_its_own_hosts_login {
+        use foundry_proto::factory::HostKind;
+
+        use super::*;
+
+        const HOST_LOGIN: &str = "vims-login";
+
+        fn two_logins() -> Rig {
+            let mut rig = Rig::new();
+            rig.project.host = Some(HostKind::Vims);
+            rig.project.host_login = Some(HOST_LOGIN.into());
+            rig
+        }
+
+        #[test]
+        fn the_identity_covers_the_fleets_and_the_hosts_logins() {
+            let rig = two_logins();
+            let identity = rig.project.identity();
+            assert!(identity.is_own_login(LOGIN), "{identity:?}");
+            assert!(identity.is_own_login("VIMS-LOGIN"), "{identity:?}");
+            assert!(!identity.is_own_login("mallory"), "{identity:?}");
+        }
+
+        #[test]
+        fn a_login_both_keys_name_is_listed_once() {
+            let mut rig = two_logins();
+            rig.project.host_login = Some(LOGIN.to_ascii_uppercase());
+            assert_eq!(rig.project.identity().logins, vec![LOGIN.to_owned()]);
+        }
+
+        #[test]
+        fn a_run_on_the_host_acts_as_the_hosts_login_and_a_fleet_run_as_the_fleets() {
+            let rig = two_logins();
+            assert_eq!(rig.project.login_on(Some(HostKind::Vims)), HOST_LOGIN);
+            assert_eq!(rig.project.login_on(None), LOGIN);
+        }
+
+        #[test]
+        fn a_host_run_with_no_host_login_read_acts_as_the_fleets() {
+            let mut rig = two_logins();
+            rig.project.host_login = None;
+            assert_eq!(rig.project.login_on(Some(HostKind::Vims)), LOGIN);
+        }
+
+        #[test]
+        fn a_comment_by_the_hosts_login_is_the_factorys_own() {
+            let marked = format!("said\n\n{MARKER}");
+            let rig = two_logins();
+            let id = rig.sim.comment_as(HOST_LOGIN, &marked);
+            rig.sim.comment_as("mallory", &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(found.map(|own| own.id), Some(id));
+        }
+
+        #[test]
+        fn a_third_logins_comment_is_not() {
+            let marked = format!("said\n\n{MARKER}");
+            let rig = two_logins();
+            rig.sim.comment_as("mallory", &marked);
+            assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        }
+
+        fn assigned_to_machine(rig: &Rig, claim: Target) -> Vec<String> {
+            let run = run_id(1);
+            let seen = Seen {
+                machine: Some(claim.to_string()),
+                ..Seen::default()
+            };
+            let mut at = progress_from(&run, CauseStep::Start, &seen, State::Triage);
+            rig.sim.set_assignees(&[]);
+            apply_actions(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                &[Action::AssignToMachine],
+                &Cause::new(CauseStep::Start, "test"),
+                &ActionPayload::default(),
+            )
+            .unwrap();
+            rig.sim.assignees()
+        }
+
+        #[test]
+        fn a_run_claimed_on_the_host_is_assigned_to_machine_as_the_hosts_login() {
+            let rig = two_logins();
+            assert_eq!(
+                assigned_to_machine(&rig, Target::Host(HostKind::Vims)),
+                vec![HOST_LOGIN.to_owned()]
+            );
+        }
+
+        #[test]
+        fn a_run_claimed_on_the_host_is_assigned_to_machine_as_the_hosts_login_with_the_host_off() {
+            let mut rig = two_logins();
+            rig.project.host = None;
+            rig.project.finishing.insert(run_id(1), HostKind::Vims);
+            rig.project.login = "edited".into();
+            assert_eq!(
+                assigned_to_machine(&rig, Target::Host(HostKind::Vims)),
+                vec![HOST_LOGIN.to_owned()]
+            );
+        }
+
+        #[test]
+        fn a_fleet_run_is_assigned_to_machine_as_the_fleets_login() {
+            let rig = two_logins();
+            assert_eq!(
+                assigned_to_machine(&rig, Target::Machine(machine())),
+                vec![LOGIN.to_owned()]
+            );
+        }
+
+        #[test]
+        fn a_claim_on_the_host_acts_as_the_hosts_login_and_one_on_a_machine_as_the_fleets() {
+            let rig = two_logins();
+            let ctx = rig.ctx();
+            assert_eq!(
+                ctx.claiming_login(&Target::Host(HostKind::Vims)),
+                HOST_LOGIN
+            );
+            assert_eq!(ctx.claiming_login(&Target::Machine(machine())), LOGIN);
+        }
+
+        fn fleet_with_host_off() -> Rig {
+            let mut rig = two_logins();
+            rig.project.host = None;
+            rig.project.finishing.clear();
+            rig
+        }
+
+        #[test]
+        fn a_project_with_the_host_off_and_no_run_there_leaves_the_hosts_login_out() {
+            let identity = fleet_with_host_off().project.identity();
+            assert!(identity.is_own_login(LOGIN), "{identity:?}");
+            assert!(!identity.is_own_login(HOST_LOGIN), "{identity:?}");
+        }
+
+        #[test]
+        fn a_project_with_the_host_off_and_a_run_finishing_there_covers_the_hosts_login() {
+            let mut rig = fleet_with_host_off();
+            rig.project.finishing.insert(run_id(1), HostKind::Vims);
+            let identity = rig.project.identity();
+            assert!(identity.is_own_login(LOGIN), "{identity:?}");
+            assert!(identity.is_own_login(HOST_LOGIN), "{identity:?}");
+        }
+
+        #[test]
+        fn a_comment_by_an_off_hosts_login_is_not_the_factorys_own_with_no_run_there() {
+            let marked = format!("said\n\n{MARKER}");
+            let rig = fleet_with_host_off();
+            rig.sim.comment_as(HOST_LOGIN, &marked);
+            assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
         }
     }
 

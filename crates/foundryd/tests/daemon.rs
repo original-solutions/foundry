@@ -1426,10 +1426,7 @@ async fn the_daemons_peer_route_takes_a_keyed_peer_and_syncs_its_records() {
             free_memory: Bytes(1 << 30),
             free_data_volume: Bytes(1 << 35),
             sessions: 3,
-            update_refused: None,
-            version: None,
-            update_ready: None,
-            archive_refused: Vec::new(),
+            ..MachineSample::fixture()
         },
     });
     let records = PeerMessage::Records {
@@ -1993,7 +1990,7 @@ mod claude_logged_out {
     use super::optional_gateway::own_login;
     use super::*;
 
-    const NOT_LOGGED_IN: &str = "sessions cannot start: Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)";
+    const NOT_LOGGED_IN: &str = "Claude Code's default login on this machine, the one `claude auth login` makes for the user foundryd runs as, is not logged in";
 
     #[test]
     fn a_daemon_with_no_gateway_url_and_a_logged_out_claude_lists_claude_logged_out() {

@@ -92,9 +92,11 @@ async fn list(State(schedules): State<Arc<Schedules>>) -> Result<Response, ApiEr
 }
 
 #[derive(Deserialize)]
-struct Create {
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ScheduleAsk"))]
+pub(crate) struct Create {
     project: ProjectId,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<String>"))]
     base: String,
     name: String,
     model: String,
@@ -104,8 +106,9 @@ struct Create {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "every", rename_all = "lowercase")]
-enum AskedWhen {
+pub(crate) enum AskedWhen {
     Day { hour: u8, minute: u8 },
     Weekday { hour: u8, minute: u8 },
     Week { day: Day, hour: u8, minute: u8 },
