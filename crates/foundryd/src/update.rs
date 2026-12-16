@@ -3235,6 +3235,7 @@ mod tests {
                     .trim_start_matches("- ")
                     .strip_prefix("uses: ")
             })
+            .filter(|action| !action.starts_with("./"))
             .filter(|action| {
                 let reference = action
                     .split_whitespace()
