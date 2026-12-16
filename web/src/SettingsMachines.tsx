@@ -4,13 +4,15 @@ import { Dialog } from "radix-ui";
 import { useId, useRef, useState, type FC } from "react";
 import { rankedMachines, type MachineView } from "./fleet";
 import { addMachine, movePriority } from "./machineApi";
+import { MachinesSideBySide } from "./MachinesSideBySide";
 import { button, field, Modal, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsRow";
 import { UpdateChecklist } from "./UpdateChecklist";
 
-export const SettingsMachines: FC<PageProps> = ({ machines, here }) => (
+export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
   <Page title="Machines">
     <div className="flex flex-col gap-8">
+      <MachinesSideBySide machines={machines} held={state.held} />
       <CoordinatorOrder machines={machines} />
       <div className="flex justify-start">
         <AddMachine machines={machines} />

@@ -130,9 +130,20 @@ A session can note what it learned about a skill. Foundry gives it a lessons fil
 
 ## Machines
 
-**Settings → Machines** holds what spans the fleet: the coordinator order, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
+**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
 
 ![Settings → Machines with one machine in the coordinator order, the Add machine button and Install the waiting release](images/settings-machines.png)
+
+### Compare the machines
+
+**Side by side** is a table with one column per machine, in coordinator order. Each machine's name opens its page, and is marked `coordinator`, `offline` or `paused` when one applies. Read across a row to see where the machines differ:
+
+- **Version**, with a waiting release, such as `0.64.0 · 0.65.0 waiting`.
+- **Max sessions**, **Max load per core** and **Min free disk (GB)**, or `none` for a machine with no limits. A paused machine reads `0 · paused`.
+- One row for each GitHub login any machine holds: `default`, `held`, `not held`, or `default, no token`.
+- **Gateway key**, **Gateway management key** and each integration token, such as **Vims token**: `Set` or `Not set`.
+
+The login, key and token rows count the machines that hold them, such as `2/3`, in amber while only some do. A machine that has not reported reads `unknown`, and an offline machine's column, dimmed, shows what it last reported. To change a value, open the machine's page from its name.
 
 ### Change the coordinator order
 

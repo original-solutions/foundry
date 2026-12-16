@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AnyRecord, MachineSample, SharedSettings } from "./api";
+import type { AnyRecord, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { SettingsMachines } from "./SettingsMachines";
 import { forgetInstalls } from "./UpdateChecklist";
@@ -236,6 +236,49 @@ describe("SettingsMachines", () => {
       change(settings({ machines: [...laptopFirst.machines, { id: "m-3", name: "trilogy-mac", address: "100.64.0.3", key: "" }], priority: laptopFirst.priority }));
 
       expect((await screen.findByRole("status")).textContent).toBe("trilogy-mac.tail459612.ts.net joined");
+    });
+  });
+
+  describe("side by side", () => {
+    const heldBy: Record<string, MachineHeld> = {
+      [ME]: { logins: ["sam-rivera-bot"], skill: false, default: "sam-rivera-bot", gateway: { key: true, management: false }, vims: true },
+      [OTHER]: { logins: ["sam-rivera-bot", "billing-bot"], skill: false, default: "sam-rivera-bot", gateway: { key: false, management: false }, vims: false },
+    };
+
+    function side(held: Record<string, MachineHeld> = heldBy) {
+      const machines = fleet(records, laptopFirst, {}, [ME]);
+      return renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst, held }, machines, here: ME })} />);
+    }
+
+    const table = () => screen.getByRole("table", { name: "Machines side by side" });
+    const cells = (label: string) =>
+      within(table())
+        .getAllByRole("row")
+        .find((row) => within(row).queryByRole("rowheader")?.textContent?.startsWith(label))!
+        .querySelectorAll("td");
+
+    it("has a column per machine in coordinator order, each heading linking to its page and saying when it is offline", async () => {
+      await side();
+      const headers = within(within(table()).getAllByRole("row")[0]).getAllByRole("columnheader").slice(1);
+      expect(headers.map((h) => within(h).getByRole("link").textContent)).toEqual(["laptop", "studio"]);
+      expect(within(headers[0]).getByRole("link").getAttribute("href")).toBe(`/settings/machines/${OTHER}`);
+      expect(headers[0].textContent).toContain("offline");
+      expect(headers[1].textContent).not.toContain("offline");
+    });
+
+    it("lines up every GitHub login, key and token the machines report", async () => {
+      await side();
+      expect([...cells("billing-bot")].map((c) => c.textContent)).toEqual(["held", "not held"]);
+      expect([...cells("sam-rivera-bot")].map((c) => c.textContent)).toEqual(["default", "default"]);
+      expect(within(table()).getByRole("rowheader", { name: /billing-bot/ }).textContent).toContain("1/2");
+      expect([...cells("Gateway key")].map((c) => c.textContent)).toEqual(["Not set", "Set"]);
+      expect([...cells("Vims token")].map((c) => c.textContent)).toEqual(["Not set", "Set"]);
+    });
+
+    it("says when no machine reports a GitHub login", async () => {
+      await side({});
+      expect(within(table()).getByText("No machine reports a GitHub login.")).toBeDefined();
+      expect([...cells("Gateway key")].map((c) => c.textContent)).toEqual(["unknown", "unknown"]);
     });
   });
 });
