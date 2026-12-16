@@ -12,7 +12,7 @@ const WARNING = "A gateway is for upstreams you are permitted to call. Anthropic
 const NOTE = "While the gateway is on, this machine's sessions use it and the AI accounts list does not apply here. Model and effort defaults still do.";
 
 const row = "box-content flex w-[300px] shrink-0 border-b border-(--set-border) -mb-[0.5px]";
-const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text-[12px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) ${outlined}`;
+const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text-[12px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) disabled:cursor-not-allowed disabled:opacity-50 ${outlined}`;
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
 
@@ -51,7 +51,7 @@ function InfoIcon() {
 function Option({ on, active, label, disabled, onPick }: { on: boolean; active: boolean; label: string; disabled: boolean; onPick: () => void }) {
   const track = on ? "justify-end bg-(--set-accent)" : `justify-start bg-(--set-raised) ${outlined}`;
   return (
-    <button type="button" role="radio" aria-checked={active} disabled={disabled} onClick={onPick} className={`flex shrink-0 items-center gap-1.5 ${active ? "" : "opacity-60"}`}>
+    <button type="button" role="radio" aria-checked={active} disabled={disabled} onClick={onPick} className={`flex shrink-0 items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50 ${active ? "" : "opacity-60"}`}>
       <span className={`flex h-[18px] w-[30px] shrink-0 items-center rounded-[9px] p-0.5 ${track}`}>
         <span className={`h-3.5 w-3.5 shrink-0 rounded-[7px] ${on ? "bg-(--set-on-accent)" : "bg-(--set-muted)"}`} />
       </span>
@@ -64,10 +64,13 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
   const { machine, held, capabilities, here } = props;
   const id = useId();
   const url = held?.gateway?.url;
+  const known = url !== undefined;
   const install = url === "install";
-  const stored = url === "stored";
+  const [saved, setSaved] = useState<{ stored: boolean; was: typeof url } | null>(null);
+  if (saved && saved.was !== url) setSaved(null);
+  const stored = saved && saved.was === url ? saved.stored : url === "stored";
   const on = install || stored;
-  const editable = machineAccess(machine, capabilities, here).kept.editable && !install;
+  const editable = known && machineAccess(machine, capabilities, here).kept.editable && !install;
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [pending, setPending] = useState(false);
@@ -77,13 +80,16 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
     setValue("");
   }
 
-  async function run(call: () => Promise<string>) {
+  async function run(call: () => Promise<string>, storing: boolean) {
+    const was = url;
     setPending(true);
     setResult(null);
     setEditing(false);
     setValue("");
     try {
-      setResult({ text: await call(), tone: "ok" });
+      const text = await call();
+      setSaved({ stored: storing, was });
+      setResult({ text, tone: "ok" });
     } catch (error) {
       setResult(failure(error, machine.name));
     } finally {
@@ -103,13 +109,13 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
     if (stored) void run(async () => {
       await clearSecret(machine.id, "gateway-url");
       return "Gateway URL cleared.";
-    });
+    }, false);
     else cancel();
   };
   const pickOn = () => {
     if (!on) open();
   };
-  const state = !held ? "unknown" : on ? "Set" : "Not set";
+  const state = !known ? "unknown" : on ? "Set" : "Not set";
   const locked = !editable || pending;
 
   return (
@@ -125,8 +131,8 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
           {LABEL}
         </p>
         <div role="radiogroup" aria-labelledby={`${id}-switch`} title={install ? INSTALL : undefined} className="flex shrink-0 items-center gap-3.5">
-          <Option on={false} active={!on} label="Off · default" disabled={locked} onPick={pickOff} />
-          <Option on active={on} label="On · shown below" disabled={locked} onPick={pickOn} />
+          <Option on={false} active={known && !on} label="Off · default" disabled={locked} onPick={pickOff} />
+          <Option on active={known && on} label="On · shown below" disabled={locked} onPick={pickOn} />
         </div>
       </div>
       <div role="group" aria-label="Gateway URL" className={`${row} h-[51.5px] items-center gap-3 py-[11px]`}>
@@ -139,6 +145,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
           </button>
         )}
       </div>
+      {!known && <p className="mt-1 text-[12px] leading-[normal] text-(--set-muted)">{machine.name} does not report its gateway yet, so it cannot be changed here.</p>}
       {editing && (
         <form
           className="flex w-full flex-col gap-1 py-2"
@@ -149,7 +156,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
             void run(async () => {
               await storeSecret(machine.id, "gateway-url", sent);
               return "Gateway URL stored. Sessions started from now on use it.";
-            });
+            }, true);
           }}
         >
           <input

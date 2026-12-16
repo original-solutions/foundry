@@ -294,7 +294,7 @@ describe("MachineGateway", () => {
     });
 
     it("Off right after a store clears the URL it stored", async () => {
-      const calls = mockFetch(json(200, {}));
+      const calls = mockFetch(json(200, {}), json(200, {}));
       await show({ held: held("none") });
       await storeOn();
       fireEvent.click(option("Off · default"));
