@@ -7,7 +7,7 @@ use foundry_proto::settings::{
 
 use crate::api::files::MAX_FILE;
 use crate::factory::pass::NO_SLOT;
-use crate::secrets::LOGIN_MAX;
+use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 
@@ -38,16 +38,39 @@ fn build() -> String {
         "export const SKILL_NAME_PATTERN = {};\n",
         serde_json::to_string(&pattern).unwrap()
     ));
-    let login = format!("^[A-Za-z0-9_-]{{1,{LOGIN_MAX}}}$");
+    let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", login_class());
     text.push_str(&format!(
         "export const LOGIN_PATTERN = {};\n",
         serde_json::to_string(&login).unwrap()
+    ));
+    text.push_str(&format!(
+        "export const LOGIN_RULE = {};\n",
+        serde_json::to_string(LOGIN_RULE).unwrap()
     ));
     text.push_str(&format!(
         "export const NO_RUN_SLOT = {};\n",
         serde_json::to_string(NO_SLOT).unwrap()
     ));
     text
+}
+
+fn login_class() -> String {
+    let taken: Vec<char> = (0..=127u8)
+        .map(char::from)
+        .filter(|c| is_login(&c.to_string()))
+        .collect();
+    let atom = |c: char| match c {
+        '\\' | ']' | '[' | '^' | '-' => format!("\\{c}"),
+        c => c.to_string(),
+    };
+    let mut class = String::new();
+    for run in taken.chunk_by(|a, b| u32::from(*a) + 1 == u32::from(*b)) {
+        match run {
+            [low, _, .., high] => class.push_str(&format!("{}-{}", atom(*low), atom(*high))),
+            run => run.iter().for_each(|c| class.push_str(&atom(*c))),
+        }
+    }
+    class
 }
 
 fn path() -> PathBuf {
@@ -127,7 +150,7 @@ fn the_github_login_pattern_reaches_the_web_as_is_login_takes_it() {
     let text = build();
     assert!(
         text.lines()
-            .any(|l| l == "export const LOGIN_PATTERN = \"^[A-Za-z0-9_-]{1,39}$\";"),
+            .any(|l| l == "export const LOGIN_PATTERN = \"^[\\\\-0-9A-Z_a-z]{1,39}$\";"),
         "{text}"
     );
 }
@@ -182,7 +205,11 @@ mod login_pattern {
         let pattern = emitted(&build(), "LOGIN_PATTERN");
         for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
             let text = c.to_string();
-            assert_eq!(matches(&pattern, &text), is_login(&text), "{c:?} in {pattern}");
+            assert_eq!(
+                matches(&pattern, &text),
+                is_login(&text),
+                "{c:?} in {pattern}"
+            );
         }
         let samples = [
             String::new(),
