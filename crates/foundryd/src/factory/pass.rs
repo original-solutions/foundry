@@ -1000,41 +1000,24 @@ fn only_host_reason(kind: HostKind) -> String {
     )
 }
 
-fn vims_ruled_out(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> Option<String> {
+fn can_overflow(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> bool {
     let project = world.project.id;
-    let host = world.shared.project_host.get(&project);
-    if host.is_none_or(|host| !host.on || host.paused) {
-        return Some(format!("its {} claims are paused", kind.display_name()));
-    }
+    let Some(host) = world.shared.project_host.get(&project) else {
+        return false;
+    };
     let vims_login = super::vims::rules::fleet_login(world.shared);
     let logins = world
         .shared
         .project_factory
         .get(&project)
         .map_or(&[][..], |factory| factory.logins.as_slice());
-    if !matches!(logins, [only] if only.eq_ignore_ascii_case(&vims_login)) {
-        return Some(format!(
-            "cannot overflow to {kind} while factory:<project>.logins is not host:{kind}.login alone"
-        ));
-    }
-    if host.is_none_or(|host| !host.login.eq_ignore_ascii_case(&vims_login)) {
-        return Some(format!(
-            "host:<project>.login is not host:{kind}.login, so it cannot overflow to {kind}"
-        ));
-    }
-    if !world.view.online(Target::Host(kind)) {
-        return Some(format!("host {kind} does not answer"));
-    }
-    if world.worker.host().is_none() {
-        return Some(format!("host {kind} is not set up on this machine"));
-    }
-    let state = state.cloned().unwrap_or_default();
-    if let Some(why) = state.refused {
-        return Some(why);
-    }
-    state
-        .waits
-        .map(|why| format!("a step waits on {}: {why}", kind.display_name()))
+    host.on
+        && !host.paused
+        && matches!(logins, [only] if only.eq_ignore_ascii_case(&vims_login))
+        && host.login.eq_ignore_ascii_case(&vims_login)
+        && world.view.online(Target::Host(kind))
+        && world.worker.host().is_some()
+        && state.is_none_or(|state| state.refused.is_none() && state.waits.is_none())
 }
 
 /// Why no machine can take a claim: `waiting behind <names>` or `waiting behind <n> gate(s)` when
@@ -2004,6 +1987,13 @@ impl<'a, 'w> Pass<'a, 'w> {
         // which may have left a step waiting.
         let host_kind = world.project.claims_on();
         let mut host_state = host_kind.and(world.worker.host().and_then(|host| host.host_state()));
+        let overflow_to = |state: Option<&HostState>| {
+            world
+                .project
+                .overflow
+                .filter(|&kind| can_overflow(world, kind, state))
+        };
+        let mut overflow = overflow_to(host_state.as_ref());
         let only_host = world.project.host.map(only_host_reason);
         if let Some(why) = &only_host {
             self.results.idle = Some(world.tracker.hide(why));
@@ -2057,9 +2047,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, why.clone());
                 continue;
             }
-            let vims = world.project.overflow.filter(|&kind| {
-                no_room.is_none() && vims_ruled_out(world, kind, host_state.as_ref()).is_none()
-            });
+            let vims = overflow.filter(|_| no_room.is_none());
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
@@ -2251,6 +2239,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     self.note(&run, said);
                     host_state =
                         host_kind.and(world.worker.host().and_then(|host| host.host_state()));
+                    overflow = overflow_to(host_state.as_ref());
                 }
                 ClaimOutcome::Skipped { reason } => {
                     book.unclaimed(ticket);
