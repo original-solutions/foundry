@@ -22,6 +22,34 @@ vi.mock("./flow/FlowPage", async (importOriginal) => {
   };
 });
 
+const elsewhere = vi.hoisted(() => ({ machines: false, settings: false, topBar: false }));
+
+vi.mock("./pages", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pages")>();
+  return {
+    ...actual,
+    MachinesRoute: () => {
+      if (elsewhere.machines) throw new Error("the machine has no samples");
+      return <actual.MachinesRoute />;
+    },
+    SettingsRoute: () => {
+      if (elsewhere.settings) throw new Error("the settings row has no key");
+      return <actual.SettingsRoute />;
+    },
+  };
+});
+
+vi.mock("./flow/FlowTopBar", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./flow/FlowTopBar")>();
+  return {
+    ...actual,
+    FlowTopBar: (props: Parameters<typeof actual.FlowTopBar>[0]) => {
+      if (elsewhere.topBar) throw new Error("the top bar has no needs");
+      return <actual.FlowTopBar {...props} />;
+    },
+  };
+});
+
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
@@ -88,6 +116,9 @@ async function open(path: string) {
 beforeEach(() => {
   localStorage.clear();
   flow.throws = false;
+  elsewhere.machines = false;
+  elsewhere.settings = false;
+  elsewhere.topBar = false;
   FakeSocket.install();
   vi.stubGlobal(
     "ResizeObserver",
@@ -154,5 +185,39 @@ describe("a page that fails to render", () => {
 
     await waitFor(() => expect(screen.queryByText("This part of the page could not be drawn.")).toBeNull());
     expect(await screen.findByRole("region", { name: COLUMN_NAMES.building })).toBeDefined();
+  });
+
+  describe.each([
+    { page: "Machines", path: "/machines" as const, message: "the machine has no samples", breaks: "machines" as const },
+    { page: "Settings", path: "/settings" as const, message: "the settings row has no key", breaks: "settings" as const },
+  ])("on the $page page", ({ path, message, breaks }) => {
+    it("shows the message in the page's area and keeps the top bar and an attached terminal pane", async () => {
+      const router = await open("/terminals/t1");
+      const pane = screen.getByTestId("pane-t1");
+      const socket = sockets("/api/terminals/t1").at(-1)!;
+      act(() => socket.open());
+
+      elsewhere[breaks] = true;
+      await act(() => router.navigate({ to: path }));
+
+      const alert = (await screen.findByText("This part of the page could not be drawn.")).closest("[role=alert]");
+      expect(alert).not.toBeNull();
+      expect(alert!.textContent).toContain(message);
+      expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
+      expect(screen.getByTestId("pane-t1")).toBe(pane);
+      expect(socket.live).toBe(true);
+      expect(screen.queryByText("Something went wrong!")).toBeNull();
+    });
+  });
+
+  it("shows the same message on the full page when Layout itself throws, not the router's unstyled text", async () => {
+    elsewhere.topBar = true;
+    await open("/");
+
+    const alert = (await screen.findByText("This part of the page could not be drawn.")).closest("[role=alert]");
+    expect(alert).not.toBeNull();
+    expect(alert!.textContent).toContain("the top bar has no needs");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+    expect(screen.queryByText("Something went wrong!")).toBeNull();
   });
 });
