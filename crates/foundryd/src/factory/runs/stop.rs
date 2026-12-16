@@ -189,10 +189,10 @@ use super::progress::{
     pending_relaunch, read_progress, step_text, watched_text_stop,
 };
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
+    Closing, Progress, RunContext, RunError, Stop, StuckEnd, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
-    issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_decision, session_id,
-    without_session, workspace_id,
+    issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_code,
+    recorded_decision, session_id, without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -542,11 +542,7 @@ pub fn reconcile(ctx: &RunContext<'_>, run: &RunId) -> Result<ReconcileStep, Run
     }
     if begun(&seen) {
         // A stuck path begun is its owner's to finish: this step's own is finished here.
-        let code = seen
-            .stuck_stop
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-            .map(|decision| decision.code);
+        let code = recorded_code(&seen);
         let own = code
             .as_deref()
             .is_some_and(|code| OWN_CODES.contains(&code));
@@ -992,22 +988,11 @@ fn end_unlisted(
 fn ask_end_sessions(ctx: &RunContext<'_>, id: WorkspaceId) -> Result<EndAsked, RunError> {
     match ctx.end_sessions(id) {
         Ok(()) => Ok(EndAsked::Done),
-        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(EndAsked::Done),
-        Err(RunError::Worker(WorkerError::Unreachable(said))) if not_routed(&said) => {
-            Ok(EndAsked::Unrouted)
-        }
+        Err(RunError::Worker(WorkerError::Gone(_))) => Ok(EndAsked::Done),
+        Err(RunError::Worker(WorkerError::NotRouted(_))) => Ok(EndAsked::Unrouted),
         Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(EndAsked::Waiting),
         Err(error) => Err(error),
     }
-}
-
-fn not_routed(said: &str) -> bool {
-    said.contains("has not reached this machine yet")
-}
-
-/// Whether the worker's answer to an archive is P1's "is not a live workspace of this machine".
-fn not_live(said: &str) -> bool {
-    said.contains("is not a live workspace of this machine")
 }
 
 /// One workspace archived by force. With `log` (a run not finished) the intent is recorded
@@ -1043,9 +1028,10 @@ fn archive_one(
         ctx.write_step(run, &archiving, &Cause::new(step, "reconcile-archiving"))?;
     }
     match ctx.archive(live.id) {
-        Ok(()) => {}
-        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {}
-        Err(RunError::Worker(WorkerError::Unreachable(_))) => return Ok(Archived::Waiting),
+        Ok(()) | Err(RunError::Worker(WorkerError::Gone(_))) => {}
+        Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
+            return Ok(Archived::Waiting);
+        }
         Err(error) => return Err(error),
     }
     if let Some((_, step)) = log {
@@ -2989,7 +2975,7 @@ mod tests {
                 with_feedback_workspace(&mut rig, None);
                 rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker
-                    .on_archive(Err(crate::factory::worker::WorkerError::Failed(
+                    .on_archive(Err(crate::factory::worker::WorkerError::Gone(
                         "workspace is not a live workspace of this machine".into(),
                     )));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
@@ -3251,6 +3237,31 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(archive_calls(&rig), vec![fws(), fws()]);
                 assert_eq!(steps_starting(&rig, &run, "reconcile-archiving").len(), 1);
+            }
+
+            mod gone_and_not_routed {
+                use super::*;
+
+                #[test]
+                fn a_machine_whose_record_has_not_come_yet_is_waited_for_and_asked_again() {
+                    let (mut rig, run) = pr_open_run();
+                    with_feedback_workspace(&mut rig, Some(Duration::from_secs(60)));
+                    rig.fake.set_pull(REPO, pull(PullState::Merged));
+                    rig.worker
+                        .on_archive(Err(crate::factory::worker::WorkerError::NotRouted(
+                            "its owner has not reached this machine yet".into(),
+                        )));
+                    assert_eq!(
+                        pass(&rig, &run),
+                        ReconcileStep::Waiting {
+                            workspaces: vec![fws()]
+                        }
+                    );
+                    assert!(!rig.finished(&run));
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                    assert_eq!(archive_calls(&rig), vec![fws(), fws()]);
+                    assert_eq!(steps_starting(&rig, &run, "reconcile-archiving").len(), 1);
+                }
             }
 
             #[test]
@@ -4146,7 +4157,7 @@ mod tests {
                 let (mut rig, run) = stuck_while_gone();
                 rig.view = back_with(&rig, SessionState::Working);
                 rig.worker
-                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Gone(
                         "workspace is not a live workspace of this machine".into(),
                     )));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);

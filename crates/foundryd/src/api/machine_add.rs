@@ -33,7 +33,8 @@ use serde::Deserialize;
 
 use super::machine_names::checked_name;
 use super::{ApiError, Body, on_store, unprocessable};
-use crate::join::{CODE_VALID_FOR, DEFAULT_PORT, JoinError, Keys, Named, join_targets};
+use crate::home::DEFAULT_PORT;
+use crate::join::{CODE_VALID_FOR, JoinError, Keys, Named, join_targets};
 use crate::lister::has_address;
 use crate::store::Store;
 
@@ -475,7 +476,7 @@ mod tests {
 
         let listed = served.listed(joining.me()).await;
         assert_eq!(listed.name, "localhost");
-        let resolved: Vec<IpAddr> = join::join_targets("localhost", join::DEFAULT_PORT)
+        let resolved: Vec<IpAddr> = join::join_targets("localhost", DEFAULT_PORT)
             .unwrap()
             .iter()
             .map(|target| target.ip())

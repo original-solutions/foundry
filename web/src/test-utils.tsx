@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -8,8 +8,10 @@ import type { AttentionItem } from "./attention/attention";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
+import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
 import type { FactoryConfig, MachineList, Placement, PlacementPreview, Shipping, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
+import { makeQueryClient } from "./queryClient";
 import { paths, rootSearch } from "./routing";
 import type { PageProps } from "./SettingsRow";
 
@@ -30,7 +32,7 @@ export async function renderApp(ui: ReactNode, path = "/") {
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = makeQueryClient();
   const view = render(
     <QueryClientProvider client={client}>
       <ComposerDraftsProvider>
@@ -200,4 +202,12 @@ export function withFleet(ui: ReactNode, over: Partial<FleetViewValue> = {}) {
     ...over,
   };
   return <FleetViewContext.Provider value={value}>{ui}</FleetViewContext.Provider>;
+}
+
+function BoardFrom({ children }: { children: ReactNode }) {
+  return <FlowBoardContext.Provider value={useFlowBoard()}>{children}</FlowBoardContext.Provider>;
+}
+
+export function withBoard(ui: ReactNode) {
+  return <BoardFrom>{ui}</BoardFrom>;
 }

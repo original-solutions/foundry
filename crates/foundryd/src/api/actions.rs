@@ -471,16 +471,21 @@ async fn answer_ending(
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SessionStartAsk"))]
 #[serde(deny_unknown_fields)]
-pub(super) struct Start {
+pub(crate) struct Start {
     model: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     prompt: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     account: Option<IdentityKey>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     try_again: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     effort: Option<String>,
 }
 

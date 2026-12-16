@@ -96,7 +96,7 @@ export default {
       releases: `Which listed machines have a release waiting is listed by waitingReleases in ${OWNERS.releases}.`,
       checksPending: `Whether an open pull request's checks are pending is decided by checksPending in ${OWNERS.checksPending}.`,
       quietGlyph: `Whether a session row shows quiet is decided by quietGlyph in ${OWNERS.quietGlyph}.`,
-      attentionCall: `The daemon's attention routes are called only from ${OWNERS.attentionCall}: read the list with allAttention or attentionItems.`,
+      attentionCall: `The daemon's attention routes are called only from ${OWNERS.attentionCall}: read the list with allAttention.`,
     },
     schema: [],
   },

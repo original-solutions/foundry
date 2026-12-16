@@ -15,6 +15,7 @@ ts-rs = { workspace = true, optional = true }
 
 [features]
 ts = ["dep:ts-rs"]
+fixtures = []
 
 [dev-dependencies]
 ts-rs.workspace = true

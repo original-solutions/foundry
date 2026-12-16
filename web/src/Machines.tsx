@@ -5,6 +5,7 @@ import { rankedMachines, rows, type LiveMachine } from "./fleet";
 import { couldNot, plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
+import { pollEvery, PREVIEW_EVERY } from "./poll";
 import { heardAgo, scaled, span, spanWords, type History, type Point } from "./samples";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
@@ -57,8 +58,8 @@ export function Machines({ machines, history, here, connected, onCreate, factory
   const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
   const order = ranked.map((m) => m.id);
   const several = machines.some((m) => m.listed && m.id !== here);
-  const facts = machines.map((m) => [m.id, m.status, m.sample?.load_per_core, m.sample?.sessions, m.sample?.free_disk, m.limits]);
-  const preview = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false, placeholderData: (previous) => previous });
+  const facts = machines.map((m) => [m.id, m.status, m.sample?.sessions, m.limits]);
+  const preview = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false, refetchInterval: pollEvery(PREVIEW_EVERY, connected), placeholderData: (previous) => previous });
   const next = preview.data;
   const self = useQuery({ ...machineQuery, enabled: here === undefined, retry: false });
   const unread = [

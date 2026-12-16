@@ -28,6 +28,7 @@ use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::status::Freshness;
 use crate::gateway;
+use crate::home::port;
 use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
 use crate::machine;
@@ -56,6 +57,8 @@ use listen::{Tailscale, list_this_machine, serve_on};
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
 const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
+
+const OPEN_FILES: u64 = 10240;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
@@ -99,27 +102,6 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
     move |source| DaemonError::Io { what, source }
 }
 
-/// The port the daemon listens on: `FOUNDRY_PORT`, else [`join::DEFAULT_PORT`]. The error
-/// says what is wrong with the variable.
-pub fn port() -> Result<u16, String> {
-    port_from(std::env::var_os("FOUNDRY_PORT"))
-}
-
-fn port_from(value: Option<OsString>) -> Result<u16, String> {
-    let Some(value) = value else {
-        return Ok(join::DEFAULT_PORT);
-    };
-    value
-        .to_str()
-        .and_then(|text| text.parse().ok())
-        .ok_or_else(|| {
-            format!(
-                "FOUNDRY_PORT is not a port number: {}",
-                value.to_string_lossy()
-            )
-        })
-}
-
 /// `foundryd run`.
 pub fn run() -> ExitCode {
     match start() {
@@ -146,10 +128,34 @@ fn start() -> Result<(), DaemonError> {
     if !update::starting(&home) {
         return Ok(());
     }
+    raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
     let result = runtime.block_on(serve(home, port));
     runtime.shutdown_timeout(EXIT_WITHIN);
     result
+}
+
+fn open_files_target(soft: u64, hard: u64) -> Option<u64> {
+    let target = hard.min(OPEN_FILES);
+    (soft < target).then_some(target)
+}
+
+fn raise_open_files() {
+    use nix::sys::resource::{Resource, getrlimit, setrlimit};
+    let (soft, hard) = match getrlimit(Resource::RLIMIT_NOFILE) {
+        Ok(limits) => limits,
+        Err(error) => {
+            tracing::warn!("the open-file limit stays as it is: {error}");
+            return;
+        }
+    };
+    let Some(target) = open_files_target(soft, hard) else {
+        return;
+    };
+    match setrlimit(Resource::RLIMIT_NOFILE, target, hard) {
+        Ok(()) => tracing::info!("raised the open-file limit from {soft} to {target}"),
+        Err(error) => tracing::warn!("the open-file limit stays as it is: {error}"),
+    }
 }
 
 /// Parses `RUST_LOG` into a target/level filter, defaulting to `info`.
@@ -465,7 +471,6 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             .with_wall_clock(wall.clone()),
     );
     peers.coordinate(coordinator.clone());
-    tokio::spawn(lessons.run(coordinator.clone()));
     {
         let (accounts, store) = (home.join("accounts"), store.clone());
         tokio::task::spawn_blocking(move || crate::accounts::sweep(&accounts, &store)).await?;
@@ -478,7 +483,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         terminals.clone(),
         coordinator.clone(),
     );
-    tokio::spawn(sign_ins.clone().keep_order());
+    let sign_in_reconcile = sign_ins.clone().keep_order();
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
     let freshness = Arc::new(Freshness::new(clock.clone()));
@@ -713,6 +718,11 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 .run(),
             ),
         ),
+        (
+            "the lessons queue",
+            Box::pin(lessons.run(coordinator.clone())),
+        ),
+        ("the sign-in reconcile", Box::pin(sign_in_reconcile)),
     ];
     Ok(Node {
         me,
@@ -880,7 +890,6 @@ fn loopback(port: u16) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use foundry_proto::hex::Hex;
-    use std::ffi::OsString;
     use std::net::SocketAddr;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -920,27 +929,6 @@ mod tests {
                 .unwrap()
                 .contains(&"given-value-89".to_owned())
         );
-    }
-
-    fn os(text: &str) -> Option<OsString> {
-        Some(text.into())
-    }
-
-    #[test]
-    fn the_port_defaults_to_7433() {
-        assert_eq!(port_from(None), Ok(7433));
-    }
-
-    #[test]
-    fn the_port_is_foundry_port_when_set() {
-        assert_eq!(port_from(os("7500")), Ok(7500));
-    }
-
-    #[test]
-    fn a_port_that_is_not_a_number_names_foundry_port() {
-        let error = port_from(os("not-a-port")).unwrap_err();
-        assert!(error.contains("FOUNDRY_PORT"), "{error}");
-        assert!(error.contains("not-a-port"), "{error}");
     }
 
     #[test]
@@ -1361,6 +1349,28 @@ mod tests {
         assert_eq!(clock.now(), Duration::from_secs(600));
     }
 
+    mod open_files {
+        use nix::sys::resource::{Resource, getrlimit};
+
+        use super::*;
+
+        #[test]
+        fn the_soft_limit_is_raised_to_10240_or_the_hard_limit_and_never_lowered() {
+            assert_eq!(open_files_target(256, u64::MAX), Some(10240));
+            assert_eq!(open_files_target(1024, 524288), Some(10240));
+            assert_eq!(open_files_target(256, 4096), Some(4096));
+            assert_eq!(open_files_target(10240, 10240), None);
+            assert_eq!(open_files_target(65536, u64::MAX), None);
+        }
+
+        #[test]
+        fn raising_the_open_files_leaves_a_soft_limit_of_at_least_the_target() {
+            raise_open_files();
+            let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+            assert!(soft >= hard.min(10240), "soft {soft}, hard {hard}");
+        }
+    }
+
     mod gateway_url_at_start {
         use super::*;
 
@@ -1532,6 +1542,8 @@ mod tests {
                     "the cut-off",
                     "background fetches",
                     "workspace tidying",
+                    "the lessons queue",
+                    "the sign-in reconcile",
                 ]
             );
         }

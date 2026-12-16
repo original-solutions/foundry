@@ -5149,10 +5149,7 @@ impl Daemon {
                 free_memory: Bytes(8_000_000_000),
                 free_data_volume: Bytes(DISK),
                 sessions,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..foundry_proto::record::MachineSample::fixture()
             },
         });
         assert_eq!(

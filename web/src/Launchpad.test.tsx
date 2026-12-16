@@ -10,7 +10,7 @@ import type { WorkspaceView } from "./fleet";
 import { Launchpad } from "./Launchpad";
 import { primaryButton } from "./Modal";
 import { ME, settings } from "./test-fixtures";
-import { json, mockFetch, renderApp, type Call } from "./test-utils";
+import { fakeDaemon, json, mockFetch, renderApp, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -28,16 +28,7 @@ const sentNames = (calls: Call[]) => calls.map((c) => (c.body as { name?: string
 
 function fleetOf(...answers: Response[]): Call[] {
   const machines = { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] };
-  const calls: Call[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string, init: RequestInit = {}) => {
-      if (url === "/api/machines") return json(200, machines);
-      calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
-      return answers.shift() ?? json(500, { error: "unexpected request" });
-    }),
-  );
-  return calls;
+  return fakeDaemon({ "/api/machines": () => json(200, machines) }, ...answers).calls;
 }
 
 describe("taskName", () => {

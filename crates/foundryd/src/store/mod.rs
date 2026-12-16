@@ -304,7 +304,7 @@ impl Store {
         }
         conn.set_prepared_statement_cache_capacity(128);
         conn.execute_batch(
-            "PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768;",
+            "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768;",
         )?;
         migrate(&mut conn, MIGRATIONS.len())?;
         Ok(Self {
