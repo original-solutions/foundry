@@ -11526,7 +11526,10 @@ mod provision_of {
     #[test]
     fn the_provision_list_is_read_from_the_factory_block() {
         let cases: [(&str, Option<Vec<&str>>); 5] = [
-            ("factory:\n  provision:\n    - a\n    - b\n", Some(vec!["a", "b"])),
+            (
+                "factory:\n  provision:\n    - a\n    - b\n",
+                Some(vec!["a", "b"]),
+            ),
             ("factory:\n  provision: []\n", Some(vec![])),
             ("factory: {}\n", Some(vec![])),
             ("other: 1\n", Some(vec![])),
