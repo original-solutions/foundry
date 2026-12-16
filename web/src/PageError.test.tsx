@@ -249,6 +249,19 @@ describe("a page that fails to render", () => {
       expect(screen.queryByText("This part of the page could not be drawn.")).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
     });
+
+    it("draws the board again on moving to another unmatched path once it no longer throws", async () => {
+      flow.throws = true;
+      const router = await open("/board");
+      await screen.findByText("This part of the page could not be drawn.");
+
+      flow.throws = false;
+      await act(() => router.navigate({ href: "/nowhere" }));
+
+      expect(await screen.findByRole("region", { name: COLUMN_NAMES.building })).toBeDefined();
+      expect(screen.queryByText("This part of the page could not be drawn.")).toBeNull();
+      expect(router.state.location.pathname).toBe("/nowhere");
+    });
   });
 
   it("shows the same message on the full page when Layout itself throws, not the router's unstyled text", async () => {
