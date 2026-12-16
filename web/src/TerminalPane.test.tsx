@@ -227,6 +227,19 @@ describe("TerminalPane", () => {
     expect(screenOps.focused).toBe(true);
   });
 
+  it("takes the keyboard back after a second terminal, such as the sign-in dialog's, has opened and closed", () => {
+    mount();
+    const client = new QueryClient();
+    const dialog = render(<TerminalPane id="sign-in" running active here />, {
+      wrapper: ({ children }) => <Fleet><QueryClientProvider client={client}>{children}</QueryClientProvider></Fleet>,
+    });
+    dialog.unmount();
+    screenOps.focused = false;
+    refocusTerminal();
+    act(() => vi.runAllTimers());
+    expect(screenOps.focused).toBe(true);
+  });
+
   it("attaches to the terminal's socket, sends its size, and writes the kept screen over a reset", () => {
     const { socket } = mount("t 1/x");
     expect(socket.url).toMatch(/\/api\/terminals\/t%201%2Fx\?/);

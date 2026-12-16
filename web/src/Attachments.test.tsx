@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_FILE } from "./api";
 import { addFiles, AttachButton, FileChips, MOST_FILES, removeFile, sizeText } from "./Attachments";
@@ -112,10 +112,11 @@ describe("FileChips", () => {
 
   function Box({ start }: { start: File[] }) {
     const [files, setFiles] = useState(start);
+    const attach = useRef<HTMLInputElement>(null);
     return (
       <form>
-        <AttachButton onFiles={() => {}} />
-        {files.length > 0 && <FileChips files={files} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
+        <AttachButton onFiles={() => {}} inputRef={attach} />
+        {files.length > 0 && <FileChips files={files} after={attach} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
       </form>
     );
   }
@@ -124,6 +125,30 @@ describe("FileChips", () => {
     button.focus();
     fireEvent.click(button);
   };
+
+  it("puts the keyboard on the element its owner names when the last chip goes, whatever that element is called", () => {
+    function Owned() {
+      const [files, setFiles] = useState([named("a.pdf")]);
+      const after = useRef<HTMLButtonElement>(null);
+      return (
+        <div>
+          <button type="button" ref={after}>
+            Add
+          </button>
+          {files.length > 0 && <FileChips files={files} after={after} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
+        </div>
+      );
+    }
+    render(<Owned />);
+    remove("a.pdf");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add" }));
+  });
+
+  it("hands its file input to the ref its owner passes", () => {
+    const input = { current: null as HTMLInputElement | null };
+    render(<AttachButton onFiles={() => {}} inputRef={input} />);
+    expect(input.current).toBe(screen.getByLabelText("Attach files"));
+  });
 
   it("puts the keyboard on the next chip's remove button, then the one before, then Attach files, as chips go", () => {
     render(<Box start={[named("a.pdf"), named("b.pdf"), named("c.pdf")]} />);
