@@ -42,6 +42,6 @@ Steps that are not code and are still open:
 - [CI as the gate](ci-gate.md): turning it on for this repo (#424).
 - [Pool pressure](pool-pressure.md): turning `defer_bulk` on for foundry.
 - [The gate session](gate-session.md): its exit criterion over the first 10 foundry pull requests that reach `factory:pr-open` with `review_gate` on.
-- [The arbiter](arbiter.md): creating the arbiter login, a GitHub account no person settles from and not the factory login, with write access to `original-solutions/foundry`; setting its token on the fleet with `foundryd secret set github:<login>`; and, once the code is on every fleet machine, setting `factory.arbiter: <login>` in `.dw/config.yml` on `main`.
+- [The arbiter](arbiter.md): creating the arbiter login, a GitHub account no person settles from and not one of the project's GitHub logins, with write access to `original-solutions/foundry`; setting its token on the fleet with `foundryd secret set github:<login>`; naming it as the project's arbiter login in Settings → Projects; and, once the code is on every fleet machine, setting `factory.arbiter: true` in the repo's `.dw/config.yml` on `main`.
 
 The plans for P1, P2 and P3 are historical cut lists: a path one of their closed tasks names may since have moved or gone. The plans for P2e and the skills specs are live queues.
