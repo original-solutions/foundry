@@ -1,38 +1,9 @@
 import { closeTerminal, get, post, refused } from "../api";
+import type { AttentionItem as GeneratedItem, AttentionKind } from "../generated/rest";
 
-export type AttentionKind =
-  | "machine_offline"
-  | "session_stuck"
-  | "session_waiting"
-  | "session_failed"
-  | "keyboard_held"
-  | "setup_failed"
-  | "gateway_unhealthy"
-  | "disk_low"
-  | "placement_waiting"
-  | "setting_overwritten"
-  | "update_refused"
-  | "run_stuck"
-  | "run_needs_info"
-  | "factory_idle"
-  | "foreign_claim"
-  | "gate_infra"
-  | "skill_missing"
-  | "claude_logged_out";
+export type { AttentionKind } from "../generated/rest";
 
-export interface AttentionItem {
-  id: string;
-  kind: AttentionKind | (string & {});
-  project?: string | null;
-  machine: string;
-  machine_name: string;
-  what: string;
-  todo: string;
-  terminal: string | null;
-  issue_url: string | null;
-  pr_url: string | null;
-  retryable?: boolean;
-}
+export type AttentionItem = Omit<GeneratedItem, "kind"> & { kind: AttentionKind | (string & {}) };
 
 export const dismissable = (item: AttentionItem) => item.kind === "setting_overwritten";
 

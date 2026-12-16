@@ -103,6 +103,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<ProjectHostEdit>();
     collect.visit::<Start>();
     collect.visit::<Create>();
+    collect.visit::<crate::attention::Item>();
     collect
 }
 
