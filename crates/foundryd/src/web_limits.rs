@@ -115,3 +115,13 @@ fn the_run_slot_wait_reason_reaches_the_web_as_the_pass_words_it() {
         "{text}"
     );
 }
+
+#[test]
+fn the_events_silence_window_reaches_the_web_as_four_sample_periods() {
+    let text = build();
+    assert!(
+        text.lines()
+            .any(|l| l == "export const EVENTS_SILENT_SECONDS = 20;"),
+        "{text}"
+    );
+}

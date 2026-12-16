@@ -5,6 +5,7 @@ import type { AnyRecord, MachineSample, UiMessage } from "./api";
 import { sample, settings, workspace, ME } from "./test-fixtures";
 import { FakeSocket } from "./test-utils";
 import { useFleet } from "./useFleet";
+import { EVENTS_SILENT_SECONDS } from "./generated/limits";
 import { reloadIfStale } from "./fresh";
 
 vi.mock("./fresh", () => ({ reloadIfStale: vi.fn(async () => {}) }));
@@ -365,5 +366,118 @@ describe("useFleet", () => {
     });
 
     expect(screen.getByText("connected 6 records")).toBeDefined();
+  });
+});
+
+describe("a silent events socket", () => {
+  const SILENT_MS = EVENTS_SILENT_SECONDS * 1000;
+
+  function SilenceProbe() {
+    const { state, connected, link } = useFleet();
+    return (
+      <p>
+        {connected ? "connected" : "down"} {state.records.length} records, {link.lostAt === undefined ? "live" : `lost at ${link.lostAt}`}, {link.tries} tries
+      </p>
+    );
+  }
+
+  it("is dropped once it has sent nothing for the window, and retried after the first backoff wait", () => {
+    render(<SilenceProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage()));
+
+    act(() => vi.advanceTimersByTime(SILENT_MS - 1));
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(FakeSocket.last()).toBe(socket);
+    expect(screen.getByText("connected 1 records, live, 0 tries")).toBeDefined();
+
+    act(() => vi.advanceTimersByTime(1));
+    const lost = Date.now();
+    expect(screen.getByText(`down 1 records, lost at ${lost}, 1 tries`)).toBeDefined();
+    expect(socket.live).toBe(false);
+
+    act(() => vi.advanceTimersByTime(499));
+    expect(FakeSocket.all).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(screen.getByText(`down 1 records, lost at ${lost}, 1 tries`)).toBeDefined();
+  });
+
+  it("is dropped and retried even when its close never fires, and a late event from it changes nothing", () => {
+    render(<SilenceProbe />);
+    const socket = FakeSocket.last();
+    socket.close = () => {};
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage()));
+
+    act(() => vi.advanceTimersByTime(SILENT_MS));
+    const lost = Date.now();
+    expect(screen.getByText(`down 1 records, lost at ${lost}, 1 tries`)).toBeDefined();
+    act(() => vi.advanceTimersByTime(500));
+    expect(FakeSocket.all).toHaveLength(2);
+
+    act(() => socket.end(1006));
+    act(() => socket.deliver(stateMessage([])));
+    act(() => socket.open());
+    expect(screen.getByText(`down 1 records, lost at ${lost}, 1 tries`)).toBeDefined();
+    act(() => vi.advanceTimersByTime(5_000));
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(screen.getByText(`down 1 records, lost at ${lost}, 1 tries`)).toBeDefined();
+  });
+
+  it("starts the window again on every message", () => {
+    render(<SilenceProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage()));
+
+    for (let elapsed = 0; elapsed < 120_000; elapsed += 19_000) {
+      act(() => vi.advanceTimersByTime(19_000));
+      act(() => socket.deliver(stateMessage()));
+    }
+
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(screen.getByText("connected 1 records, live, 0 tries")).toBeDefined();
+  });
+
+  it("starts the window when the socket is created, so one that never opens is dropped and retried", () => {
+    render(<SilenceProbe />);
+    const socket = FakeSocket.last();
+
+    act(() => vi.advanceTimersByTime(SILENT_MS - 1));
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(screen.getByText("down 0 records, live, 0 tries")).toBeDefined();
+
+    act(() => vi.advanceTimersByTime(1));
+    const lost = Date.now();
+    expect(screen.getByText(`down 0 records, lost at ${lost}, 1 tries`)).toBeDefined();
+    expect(socket.live).toBe(false);
+    act(() => vi.advanceTimersByTime(499));
+    expect(FakeSocket.all).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(FakeSocket.all).toHaveLength(2);
+  });
+
+  it("stops watching when the hook unmounts", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    let renders = 0;
+    function CountingProbe() {
+      renders += 1;
+      return <SilenceProbe />;
+    }
+    const { unmount } = render(<CountingProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage()));
+    unmount();
+    const rendered = renders;
+
+    act(() => vi.advanceTimersByTime(60_000));
+
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(renders).toBe(rendered);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
   });
 });
