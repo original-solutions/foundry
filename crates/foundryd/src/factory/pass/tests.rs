@@ -8410,6 +8410,30 @@ mod a_project_on_a_host_that_waits {
     }
 
     #[test]
+    fn the_pass_that_claims_on_vims_is_the_first_pass_of_the_wait_its_create_meets() {
+        let mut rig = on_vims();
+        rig.hub.ready(5);
+        rig.worker.inner.on_host_state_after_create(HostState {
+            waits: Some(QUOTA.into()),
+            ..HostState::default()
+        });
+        let report = rig.pass();
+        let [run] = report.claimed.as_slice() else {
+            panic!("one claim on Vims: {report:?}");
+        };
+        assert_eq!(rig.status().idle, None);
+        rig.project.finishing.insert(run.clone(), HostKind::Vims);
+        rig.pass();
+        assert_eq!(rig.status().idle, None);
+        rig.pass();
+        let idle = rig
+            .status()
+            .idle
+            .expect("idle on the third pass of the wait");
+        assert!(idle.contains(QUOTA) && idle.contains("3 passes"), "{idle}");
+    }
+
+    #[test]
     fn three_passes_that_could_not_ask_vims_raise_idle_though_its_sign_in_answered() {
         let mut rig = finishing_on_vims();
         rig.worker.inner.on_host_state(Some(HostState {
