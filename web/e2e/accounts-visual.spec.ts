@@ -28,7 +28,7 @@ interface Guard {
 
 type Theme = "dark" | "light";
 
-type Board = "accounts" | "add-account" | "new-session" | "start-refused";
+type Board = "accounts" | "add-account" | "new-session" | "start-refused" | "machine-gateway";
 
 interface Target {
   layer: string;
@@ -94,6 +94,14 @@ const WITH_CI: Snapshot = {
   ],
 };
 
+const W4 = "34203e7e-117d-5a87-a912-766ff319f5b6";
+const GATEWAY: Target = { layer: "Model gateway Section", testId: "model-gateway-section" };
+const held = fixture.snapshot.held as Record<string, Record<string, unknown>>;
+const GATEWAY_ON: Snapshot = {
+  ...fixture.snapshot,
+  held: { ...held, [W4]: { ...held[W4], gateway: { key: true, management: false, url: "stored" } } },
+};
+
 function appUrl(): string {
   const url = process.env.FOUNDRY_E2E_URL;
   if (!url) throw new Error("FOUNDRY_E2E_URL is not set: the e2e global setup serves the app");
@@ -108,7 +116,7 @@ function referenceHtml(board: Board, theme: Theme): string {
 }
 
 function referenceAnswer(pathname: string): { body: string | Buffer; contentType: string } | undefined {
-  const page = /^\/(accounts|add-account|new-session|start-refused)-(dark|light)\.html$/.exec(pathname);
+  const page = /^\/(accounts|add-account|new-session|start-refused|machine-gateway)-(dark|light)\.html$/.exec(pathname);
   if (page) return { body: referenceHtml(page[1] as Board, page[2] as Theme), contentType: "text/html; charset=utf-8" };
   const face = FACES.find(([, , file]) => pathname === `/fonts/${file}`);
   if (face) return { body: readFileSync(path.join(fonts, face[2])), contentType: "font/woff2" };
@@ -293,6 +301,19 @@ async function signIn(page: Page, guard: Guard, theme: Theme, result: Target) {
   await modal.getByRole("button", { name: "Open sign-in terminal", exact: true }).click();
   await expect(page.getByTestId(result.testId)).toBeVisible();
   await settle(page, guard);
+}
+
+async function openGateway(page: Page, guard: Guard, theme: Theme) {
+  await page.goto(`${appUrl()}/settings/appearance`);
+  await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.goto(`${appUrl()}/settings/machines/${W4}`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  const section = page.getByTestId(GATEWAY.testId);
+  await expect(section.getByRole("radio", { name: "On · shown below" })).toHaveAttribute("aria-checked", "true");
+  await page.addStyleTag({ content: TEST_CSS });
+  await settle(page, guard);
+  return section;
 }
 
 async function compare(page: Page, theme: Theme, target: Target, reference: Shot) {
@@ -526,4 +547,33 @@ test.describe("a start refused because the account is signed out", () => {
       await compare(page, theme, NOTICE, shots.get(NOTICE)!);
     });
   }
+});
+
+test.describe("a machine with its gateway on", () => {
+  test.use({ snapshot: GATEWAY_ON });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`${theme}: the Model gateway section matches the reference`, async ({ page, guard }) => {
+      const shots = await referenceShots(page, guard, theme, "machine-gateway", [GATEWAY]);
+      await openGateway(page, guard, theme);
+      await compare(page, theme, GATEWAY, shots.get(GATEWAY)!);
+    });
+  }
+
+  test("negative control: the gateway comparison fails with the gateway warning's text one word longer", async ({ page, guard }) => {
+    const reference = (await referenceShots(page, guard, "dark", "machine-gateway", [GATEWAY])).get(GATEWAY)!;
+    const name = snapshotOf("dark", GATEWAY, reference.png);
+    const element = await openGateway(page, guard, "dark");
+    const warning = element.getByText("Foundry does not check what is behind it.", { exact: false });
+    await expect(warning).toHaveCount(1);
+    await warning.evaluate((node) => {
+      node.textContent = node.textContent!.replace("does not check", "does not ever check");
+    });
+    await settle(page, guard);
+    const shot = await element.screenshot(SHOT);
+    const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
+    test.info().annotations.push({ type: "diff pixels", description: `the gateway warning one word longer: ${count}` });
+    console.log(`negative control, the gateway warning one word longer: ${count} diff pixels`);
+    await expect(element, "the section with its warning one word longer").not.toHaveScreenshot(name, MATCH);
+  });
 });
