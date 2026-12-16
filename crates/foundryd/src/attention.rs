@@ -2826,6 +2826,21 @@ mod tests {
         assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
     }
 
+    mod kind_names {
+        use super::*;
+
+        #[test]
+        fn a_kind_is_named_as_serde_names_it() {
+            for (kind, name) in [
+                (Kind::ClaudeLoggedOut, "claude_logged_out"),
+                (Kind::RunNeedsInfo, "run_needs_info"),
+            ] {
+                assert_eq!(kind.to_string(), name);
+                assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            }
+        }
+    }
+
     mod skill_missing {
         use super::*;
 
