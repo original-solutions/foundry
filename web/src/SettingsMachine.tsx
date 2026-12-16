@@ -1,8 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { refusedField } from "./api";
 import type { MachineView } from "./fleet";
+import { useLanding } from "./landing";
 import { MachineGateway } from "./MachineGateway";
 import { MachineKept } from "./MachineKept";
 import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
@@ -14,6 +15,8 @@ import { install, rowSays, useInstalls } from "./UpdateChecklist";
 
 export function SettingsMachine({ state, machines, here, machineId }: PageProps & { machineId: string }) {
   const machine = machines.find((m) => m.id === machineId);
+  const root = useRef<HTMLDivElement>(null);
+  const spot = useLanding(root, machineId);
   if (!machine)
     return (
       <Page title={machineId}>
@@ -25,20 +28,20 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
     );
   return (
     <Page title={machine.name}>
-      <div key={machine.id} className="flex flex-col gap-8">
+      <div key={machine.id} ref={root} className="flex flex-col gap-8">
         <Update machine={machine} machines={machines} here={here} />
         <Shared machine={machine} />
         <MachineGateway machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
-        <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
+        <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} login={spot?.login} />
         {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
       </div>
     </Page>
   );
 }
 
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+function Section({ id, title, land, children }: { id: string; title: string; land?: string; children: ReactNode }) {
   return (
-    <section aria-labelledby={id}>
+    <section aria-labelledby={id} data-land={land}>
       <h3 id={id} className="text-sm font-semibold text-neutral-100">
         {title}
       </h3>
@@ -59,7 +62,7 @@ function Update({ machine, machines, here }: { machine: MachineView; machines: M
   const says = sent?.tag === tag && rowSays(sent, machine);
 
   return (
-    <Section id={id} title="Update">
+    <Section id={id} title="Update" land="update">
       <p className="mt-1 text-sm text-neutral-200">{tag} is ready</p>
       {machine.id === here && (
         <p className="mt-1 text-xs text-amber-300">This machine serves this page: it restarts to install the release, and the page reconnects once it is back. Its terminals keep running.</p>
@@ -204,6 +207,7 @@ function Shared({ machine }: { machine: MachineView }) {
               {def.numeric ? (
                 <input
                   id={control}
+                  data-land={key}
                   type="number"
                   inputMode="decimal"
                   {...def.attrs}

@@ -28,11 +28,11 @@ function at(owner: string, version: number, update: Partial<Pick<MachineSample, 
   return { ...r, body: { ...r.body, ...update } };
 }
 
-function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings; online?: string[]; here?: string; capabilities?: Record<string, Capabilities>; held?: Record<string, MachineHeld> } = {}) {
+function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings; online?: string[]; here?: string; capabilities?: Record<string, Capabilities>; held?: Record<string, MachineHeld>; path?: string } = {}) {
   const given = extra.given ?? limited;
   const machines = fleet(extra.records ?? [at(ME, 1), at(OTHER, 1)], given, {}, extra.online ?? [ME, OTHER]);
   const state = { ...emptyState, synced: true, settings: given, capabilities: extra.capabilities ?? {}, held: extra.held ?? {} };
-  return renderApp(<SettingsMachine {...pageProps({ state, machines, here: extra.here ?? ME })} machineId={id} />);
+  return renderApp(<SettingsMachine {...pageProps({ state, machines, here: extra.here ?? ME })} machineId={id} />, extra.path);
 }
 
 const field = (label: string) => screen.getAllByLabelText<HTMLInputElement>(label).find((el) => el.tagName === "INPUT")!;
@@ -842,5 +842,63 @@ describe("SettingsMachine", () => {
     expect(screen.getByText("No machine nope in this fleet")).toBeDefined();
     expect(screen.getByRole("link", { name: "Settings → Machines" }).getAttribute("href")).toBe("/settings/machines");
     expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  describe("a link that names a control", () => {
+    const octo: MachineHeld = { logins: ["octo"], skill: false, default: "octo", gateway: { key: true, management: false }, vims: false };
+    const online = { capabilities: { [OTHER]: { machine_settings: true, hosts: true } }, held: { [OTHER]: octo } };
+    const scrollIntoView = Element.prototype.scrollIntoView;
+    afterEach(() => {
+      Element.prototype.scrollIntoView = scrollIntoView;
+    });
+
+    it("lands on Add token with the login filled in and the token field focused", async () => {
+      await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#github:billing-bot` });
+      await waitFor(() => expect(document.activeElement).toBe(field("Token")));
+      expect(field("Login").value).toBe("billing-bot");
+    });
+
+    it("lands on a key's field and on a limit's field", async () => {
+      const first = await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#gateway-management` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New gateway management key")));
+      first.unmount();
+      await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#max_sessions` });
+      await waitFor(() => expect(document.activeElement).toBe(field("Max sessions")));
+    });
+
+    it("scrolls the landed control into view once, not again on the next state", async () => {
+      const scrolled = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      const view = await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#gateway` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New gateway key")));
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      fireEvent.change(field("Name"), { target: { value: "desk" } });
+      expect(field("Name").value).toBe("desk");
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      view.unmount();
+    });
+
+    it("lands again, on Add token with the login kept, when the section unlocks after the page opens", async () => {
+      let unlock: () => void = () => {};
+      function Live() {
+        const [capabilities, setCapabilities] = useState<Record<string, Capabilities>>({});
+        unlock = () => setCapabilities(online.capabilities);
+        const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited, capabilities, held: online.held }, machines, here: ME })} machineId={OTHER} />;
+      }
+      await renderApp(<Live />, `/settings/machines/${OTHER}#github:billing-bot`);
+      expect(screen.queryByLabelText("Token")).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/laptop is offline/)));
+      act(() => unlock());
+      expect(field("Login").value).toBe("billing-bot");
+      await waitFor(() => expect(document.activeElement).toBe(field("Token")));
+    });
+
+    it("lands on the banner that says why while what the machine keeps is locked", async () => {
+      await show(OTHER, { path: `/settings/machines/${OTHER}#github:billing-bot` });
+      const banner = screen.getByText(/laptop is offline/);
+      await waitFor(() => expect(document.activeElement).toBe(banner));
+      expect(screen.queryByLabelText("Token")).toBeNull();
+    });
   });
 });

@@ -107,4 +107,36 @@ describe("sideBySide", () => {
     expect(line(result, "Keys", "Gateway management key").held).toEqual({ count: 1, of: 4 });
     expect(line(result, "Keys", "Gateway key").cells.map((c) => c.tone)).toEqual(["yes", "yes", "unknown", "unknown"]);
   });
+
+  describe("each cell names the control that changes it", () => {
+    const spots = (l: { cells: { spot?: string }[] }) => l.cells.map((c) => c.spot);
+
+    it("points a waiting release at the update, and a version with nothing waiting nowhere", () => {
+      const result = sideBySide(
+        [
+          machine("studio", { rank: 0, sample: { version: "0.64.0", update_ready: null, update_refused: null } }),
+          machine("build-box", { rank: 1, sample: { version: "0.64.0", update_ready: "0.65.0", update_refused: null } }),
+        ],
+        {},
+      );
+      expect(spots(line(result, "Machine", "Version"))).toEqual([undefined, "update"]);
+    });
+
+    it("points each limit at its field, set or not", () => {
+      const result = sideBySide([machine("studio", { rank: 0, limits: { max_sessions: 0, max_load_per_core: 4, min_free_disk: 10e9 } }), machine("mini", { rank: 1 })], {});
+      expect(spots(line(result, "Machine", "Max sessions"))).toEqual(["max_sessions", "max_sessions"]);
+      expect(spots(line(result, "Machine", "Max load per core"))).toEqual(["max_load_per_core", "max_load_per_core"]);
+      expect(spots(line(result, "Machine", "Min free disk (GB)"))).toEqual(["min_free_disk_gb", "min_free_disk_gb"]);
+    });
+
+    it("points every login, key and token cell at its control, held, missing or unknown", () => {
+      const result = sideBySide([machine("studio", { rank: 0 }), machine("mini", { rank: 1 })], {
+        studio: held({ logins: ["billing-bot"], vims: true }),
+      });
+      expect(spots(line(result, "GitHub logins", "billing-bot"))).toEqual(["github:billing-bot", "github:billing-bot"]);
+      expect(spots(line(result, "Keys", "Gateway key"))).toEqual(["gateway", "gateway"]);
+      expect(spots(line(result, "Keys", "Gateway management key"))).toEqual(["gateway-management", "gateway-management"]);
+      expect(spots(line(result, "Integration tokens", "Vims token"))).toEqual(["vims", "vims"]);
+    });
+  });
 });

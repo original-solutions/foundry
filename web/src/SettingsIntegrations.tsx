@@ -169,7 +169,7 @@ function VimsForm({ state, machines }: { state: PageProps["state"]; machines: Ma
                 const set = state.held[m.id]?.vims;
                 return (
                   <li key={m.id} className="flex items-baseline gap-2">
-                    <Link to="/settings/machines/$machine" params={{ machine: m.id }} className="text-sky-300 hover:underline">
+                    <Link to="/settings/machines/$machine" params={{ machine: m.id }} hash="vims" className="text-sky-300 hover:underline">
                       {m.name}
                     </Link>
                     <span className={set === true ? "text-neutral-300" : "text-neutral-500"}>{set === true ? "Set" : set === false ? "Not set" : "unknown"}</span>

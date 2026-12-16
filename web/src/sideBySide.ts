@@ -1,6 +1,7 @@
 import type { Limits, MachineHeld } from "./api";
 import { rankedMachines, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
+import { loginSpot } from "./landing";
 import { isPaused } from "./machineApi";
 
 export type Tone = "yes" | "no" | "warn" | "unknown" | "plain";
@@ -8,6 +9,7 @@ export type Tone = "yes" | "no" | "warn" | "unknown" | "plain";
 export interface Cell {
   text: string;
   tone: Tone;
+  spot?: string;
 }
 
 export type Mark = "coordinator" | "offline" | "paused";
@@ -39,7 +41,7 @@ function version(m: MachineView): Cell {
   const v = m.sample?.version;
   if (!v) return unknown;
   const ready = m.sample?.update_ready;
-  return ready ? { text: `${v} · ${ready} waiting`, tone: "warn" } : { text: v, tone: "plain" };
+  return ready ? { text: `${v} · ${ready} waiting`, tone: "warn", spot: "update" } : { text: v, tone: "plain" };
 }
 
 function limit(m: MachineView, read: (l: Limits) => string): Cell {
@@ -62,7 +64,9 @@ function login(h: MachineHeld | undefined, name: string): Cell {
   return holds ? { text: "held", tone: "yes" } : { text: "not held", tone: "no" };
 }
 
-const counted = (label: string, cells: Cell[]): Line => ({ label, held: { count: cells.filter((c) => c.tone === "yes").length, of: cells.length }, cells });
+const at = (spot: string, cells: Cell[]): Cell[] => cells.map((c) => ({ ...c, spot }));
+
+const counted = (label: string, spot: string, cells: Cell[]): Line => ({ label, held: { count: cells.filter((c) => c.tone === "yes").length, of: cells.length }, cells: at(spot, cells) });
 
 export function sideBySide(machines: readonly MachineView[], held: Record<string, MachineHeld>): { columns: Column[]; groups: Group[] } {
   const ordered = [...rankedMachines(machines), ...machines.filter((m) => m.rank === undefined)];
@@ -75,17 +79,20 @@ export function sideBySide(machines: readonly MachineView[], held: Record<string
         title: "Machine",
         lines: [
           { label: "Version", cells: ordered.map(version) },
-          { label: "Max sessions", cells: ordered.map(sessions) },
-          { label: "Max load per core", cells: ordered.map((m) => limit(m, (l) => String(l.max_load_per_core))) },
-          { label: "Min free disk (GB)", cells: ordered.map((m) => limit(m, (l) => String(l.min_free_disk / 1e9))) },
+          { label: "Max sessions", cells: at("max_sessions", ordered.map(sessions)) },
+          { label: "Max load per core", cells: at("max_load_per_core", ordered.map((m) => limit(m, (l) => String(l.max_load_per_core)))) },
+          { label: "Min free disk (GB)", cells: at("min_free_disk_gb", ordered.map((m) => limit(m, (l) => String(l.min_free_disk / 1e9)))) },
         ],
       },
-      { title: "GitHub logins", lines: names.map((name) => counted(name, reports.map((h) => login(h, name)))) },
+      { title: "GitHub logins", lines: names.map((name) => counted(name, loginSpot(name), reports.map((h) => login(h, name)))) },
       {
         title: "Keys",
-        lines: [counted("Gateway key", reports.map((h) => (h ? flag(h.gateway?.key) : unknown))), counted("Gateway management key", reports.map((h) => (h ? flag(h.gateway?.management) : unknown)))],
+        lines: [
+          counted("Gateway key", "gateway", reports.map((h) => (h ? flag(h.gateway?.key) : unknown))),
+          counted("Gateway management key", "gateway-management", reports.map((h) => (h ? flag(h.gateway?.management) : unknown))),
+        ],
       },
-      { title: "Integration tokens", lines: integrations.map((i) => counted(`${i.label} token`, reports.map((h) => (h ? flag(i.held(h)) : unknown)))) },
+      { title: "Integration tokens", lines: integrations.map((i) => counted(`${i.label} token`, i.token, reports.map((h) => (h ? flag(i.held(h)) : unknown)))) },
     ],
   };
 }

@@ -40,8 +40,8 @@ function Line({ result }: { result: Result }) {
   );
 }
 
-export function MachineKept(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string }) {
-  const { machine, held, capabilities, here } = props;
+export function MachineKept(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string; login?: string }) {
+  const { machine, held, capabilities, here, login } = props;
   const id = useId();
   const access = machineAccess(machine, capabilities, here).kept;
   return (
@@ -50,7 +50,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; c
         Kept on this machine
       </h3>
       {!access.editable && <Banner machine={machine} reason={access.reason} />}
-      <Logins machine={machine} held={held} editable={access.editable} />
+      <Logins machine={machine} held={held} editable={access.editable} prefill={login} />
       <Keys machine={machine} held={held} editable={access.editable} />
       <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
     </section>
@@ -62,7 +62,7 @@ const olderText = (machine: MachineView) => `Changing this from here needs a new
 function Banner({ machine, reason }: { machine: MachineView; reason?: "offline" | "older" }) {
   const lead = reason === "older" ? olderText(machine) : `${machine.name} is offline. Its tokens and keys can be changed when it is back.`;
   return (
-    <p role="status" className="mt-2 rounded border border-amber-400/40 bg-amber-400/10 px-2 py-1 text-xs text-amber-200">
+    <p role="status" data-land="locked" className="mt-2 rounded border border-amber-400/40 bg-amber-400/10 px-2 py-1 text-xs text-amber-200">
       {lead} What it keeps shows as last reported.
     </p>
   );
@@ -77,7 +77,7 @@ function Sub({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Logins({ machine, held, editable }: { machine: MachineView; held?: MachineHeld; editable: boolean }) {
+function Logins({ machine, held, editable, prefill }: { machine: MachineView; held?: MachineHeld; editable: boolean; prefill?: string }) {
   const logins = held?.logins ?? [];
   const def = held?.default ?? null;
   return (
@@ -98,7 +98,7 @@ function Logins({ machine, held, editable }: { machine: MachineView; held?: Mach
           )}
         </ul>
       )}
-      <AddToken machine={machine} editable={editable} logins={logins} />
+      <AddToken machine={machine} editable={editable} logins={logins} prefill={prefill} />
     </Sub>
   );
 }
@@ -129,20 +129,22 @@ function LoginRow({ machine, login, isDefault, editable }: { machine: MachineVie
   );
 }
 
-function AddToken({ machine, editable, logins }: { machine: MachineView; editable: boolean; logins: string[] }) {
-  const [login, setLogin] = useState("");
+function AddToken({ machine, editable, logins, prefill }: { machine: MachineView; editable: boolean; logins: string[]; prefill?: string }) {
+  const [typed, setLogin] = useState<string | null>(null);
   const [token, setToken] = useState("");
   const send = useSend(machine.name);
-  if (!editable && (login || token)) {
-    setLogin("");
+  if (!editable && (typed || token)) {
+    setLogin(null);
     setToken("");
   }
+  const login = typed ?? prefill ?? "";
   const names = login.trim();
   const bad = names !== "" && !LOGIN.test(names);
   const line = <Line result={send.result} />;
   if (!editable) return line;
   return (
     <form
+      data-land="github"
       className="mt-2 flex flex-col gap-1"
       onSubmit={(e) => {
         e.preventDefault();
@@ -257,6 +259,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machin
     <form
       role="group"
       aria-label={title}
+      data-land={name}
       className="text-xs text-neutral-200"
       onSubmit={(e) => {
         e.preventDefault();

@@ -1,0 +1,69 @@
+import { useLocation } from "@tanstack/react-router";
+import { useEffect, useRef, type RefObject } from "react";
+import { integrations } from "./integrations";
+
+export interface Spot {
+  mark: string;
+  kept: boolean;
+  login?: string;
+}
+
+const kept = ["gateway", "gateway-management"];
+const shared = ["max_sessions", "max_load_per_core", "min_free_disk_gb", "update"];
+const github = "github:";
+
+export const loginSpot = (login: string) => `${github}${login}`;
+
+export function readSpot(hash: string): Spot | undefined {
+  const at = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (at.startsWith(github)) {
+    const login = at.slice(github.length);
+    return login ? { mark: "github", kept: true, login } : undefined;
+  }
+  if (kept.includes(at) || integrations.some((i) => i.token === at)) return { mark: at, kept: true };
+  if (shared.includes(at)) return { mark: at, kept: false };
+  return undefined;
+}
+
+function glow(tone: string): Keyframe[] {
+  const wash = `color-mix(in oklab, ${tone} 10%, var(--set-bg))`;
+  const lit = { borderRadius: "6px", backgroundColor: wash, boxShadow: `0 0 0 8px ${wash}, 0 0 0 9px ${tone}` };
+  return [
+    { ...lit, offset: 0 },
+    { ...lit, offset: 0.55 },
+    { borderRadius: "6px", backgroundColor: "transparent", boxShadow: "0 0 0 8px transparent, 0 0 0 9px transparent", offset: 1 },
+  ];
+}
+
+export function land(root: HTMLElement, spot: Spot): HTMLElement | undefined {
+  const marked = (name: string) => root.querySelector<HTMLElement>(`[data-land="${name}"]`);
+  const locked = spot.kept ? marked("locked") : null;
+  const target = locked ?? marked(spot.mark);
+  if (!target) return undefined;
+  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const box = target.closest<HTMLElement>("[data-row]") ?? target;
+  box.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
+  const control = target.matches("input, button") ? target : (target.querySelector<HTMLElement>("input[type=password]") ?? target.querySelector<HTMLElement>("input, button:not(:disabled)"));
+  if (control) control.focus({ preventScroll: true });
+  else {
+    if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  }
+  if (!still) box.animate?.(glow(locked ? "var(--set-warn)" : "var(--set-accent)"), { duration: 2200, easing: "ease-out" });
+  return target;
+}
+
+export function useLanding(root: RefObject<HTMLElement | null>, page: string): Spot | undefined {
+  const hash = useLocation({ select: (l) => l.hash });
+  const spot = readSpot(hash);
+  const landed = useRef<{ at: string; on: HTMLElement } | undefined>(undefined);
+  useEffect(() => {
+    const at = `${page}#${hash}`;
+    const was = landed.current;
+    if (!spot || !root.current) return;
+    if (was?.at === at && (was.on.dataset.land !== "locked" || was.on.isConnected)) return;
+    const on = land(root.current, spot);
+    if (on) landed.current = { at, on };
+  });
+  return spot;
+}

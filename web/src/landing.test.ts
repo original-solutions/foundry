@@ -1,0 +1,80 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { land, loginSpot, readSpot } from "./landing";
+
+const scrollIntoView = Element.prototype.scrollIntoView;
+
+afterEach(() => {
+  document.body.innerHTML = "";
+  Element.prototype.scrollIntoView = scrollIntoView;
+});
+
+describe("readSpot", () => {
+  it("reads a GitHub login, with or without the leading #", () => {
+    expect(readSpot("github:billing-bot")).toEqual({ mark: "github", kept: true, login: "billing-bot" });
+    expect(readSpot(`#${loginSpot("sam_bot")}`)).toEqual({ mark: "github", kept: true, login: "sam_bot" });
+  });
+
+  it("reads the keys and each integration's token as kept on the machine", () => {
+    expect(readSpot("gateway")).toEqual({ mark: "gateway", kept: true });
+    expect(readSpot("gateway-management")).toEqual({ mark: "gateway-management", kept: true });
+    expect(readSpot("vims")).toEqual({ mark: "vims", kept: true });
+  });
+
+  it("reads the limits and the update as shared", () => {
+    expect(readSpot("max_sessions")).toEqual({ mark: "max_sessions", kept: false });
+    expect(readSpot("max_load_per_core")).toEqual({ mark: "max_load_per_core", kept: false });
+    expect(readSpot("min_free_disk_gb")).toEqual({ mark: "min_free_disk_gb", kept: false });
+    expect(readSpot("update")).toEqual({ mark: "update", kept: false });
+  });
+
+  it("reads nothing from an empty, unknown or loginless hash", () => {
+    expect(readSpot("")).toBeUndefined();
+    expect(readSpot("name")).toBeUndefined();
+    expect(readSpot("github:")).toBeUndefined();
+  });
+});
+
+function page(html: string): HTMLElement {
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  document.body.append(root);
+  return root;
+}
+
+describe("land", () => {
+  it("scrolls to the marked control's row and focuses its password field before its other fields", () => {
+    const root = page(`<form data-land="github"><input aria-label="Login"><input type="password" aria-label="Token"></form>`);
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    expect(land(root, { mark: "github", kept: true })).toBe(root.querySelector("form"));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Token");
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it("focuses a marked field itself, and scrolls its settings row", () => {
+    const root = page(`<div data-row><input data-land="max_sessions" aria-label="Max sessions"></div>`);
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    expect(land(root, { mark: "max_sessions", kept: false })).toBe(root.querySelector("input"));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Max sessions");
+    expect(scrolled).toEqual([root.querySelector("[data-row]")]);
+  });
+
+  it("lands on the lock's banner instead of a kept control while the section is locked", () => {
+    const root = page(`<p data-land="locked">mini is offline.</p><form data-land="gateway"><input type="password" aria-label="New gateway key"></form>`);
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    expect(land(root, { mark: "gateway", kept: true })).toBe(root.querySelector('[data-land="locked"]'));
+    expect(scrolled).toEqual([root.querySelector('[data-land="locked"]')]);
+    expect(document.activeElement).toBe(root.querySelector('[data-land="locked"]'));
+  });
+
+  it("does not land until the marked control is on the page", () => {
+    const root = page(`<p>loading</p>`);
+    expect(land(root, { mark: "update", kept: false })).toBeUndefined();
+  });
+});

@@ -275,6 +275,15 @@ describe("SettingsMachines", () => {
       expect([...cells("Vims token")].map((c) => c.textContent)).toEqual(["Not set", "Set"]);
     });
 
+    it("links each cell to the control that changes it on that machine's page, named by its line and machine", async () => {
+      await side();
+      const missing = within(cells("billing-bot")[1]).getByRole("link", { name: "billing-bot on studio: not held" });
+      expect(missing.getAttribute("href")).toBe(`/settings/machines/${ME}#github:billing-bot`);
+      expect(within(cells("Gateway key")[0]).getByRole("link", { name: "Gateway key on laptop: Not set" }).getAttribute("href")).toBe(`/settings/machines/${OTHER}#gateway`);
+      expect(within(cells("Vims token")[1]).getByRole("link", { name: "Vims token on studio: Set" }).getAttribute("href")).toBe(`/settings/machines/${ME}#vims`);
+      expect(within(cells("Max sessions")[1]).getByRole("link").getAttribute("href")).toBe(`/settings/machines/${ME}#max_sessions`);
+    });
+
     it("says when no machine reports a GitHub login", async () => {
       await side({});
       expect(within(table()).getByText("No machine reports a GitHub login.")).toBeDefined();

@@ -145,7 +145,9 @@ A session can note what it learned about a skill. Foundry gives it a lessons fil
 - One row for each GitHub login any machine holds: `default`, `held`, `not held`, or `default, no token`.
 - **Gateway key**, **Gateway management key** and each integration token, such as **Vims token**: `Set` or `Not set`.
 
-The login, key and token rows count the machines that hold them, such as `2/3`, in amber while only some do. A machine that has not reported reads `unknown`, and an offline machine's column, dimmed, shows what it last reported. To change a value, open the machine's page from its name.
+The login, key and token rows count the machines that hold them, such as `2/3`, in amber while only some do. A machine that has not reported reads `unknown`, and an offline machine's column, dimmed, shows what it last reported.
+
+To change a value, click its cell. The machine's page opens at the control that changes it, with the field focused and the row lit for a moment: a limit at its field, a waiting release at **Install**, a key or integration token at its field, and a GitHub login at **Add token** with the login already typed, so only the token is left to paste. While that machine's **Kept on this machine** section is locked, a login, key or token cell lands on the banner that says why.
 
 ### Change the coordinator order
 
@@ -248,7 +250,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 - **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
 - **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
 
-These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. See [What a machine keeps](#what-a-machine-keeps).
+These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Token** lists each machine with `Set`, `Not set` or `unknown`; click a machine to land on its **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
 
 ## Notifications
 

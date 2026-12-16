@@ -20,6 +20,9 @@ const cellTone: Record<Cell["tone"], string> = {
   plain: "font-flow-mono text-(--set-text)",
 };
 
+const opens =
+  "block px-3 py-2 outline-none hover:underline hover:decoration-dotted hover:underline-offset-4 focus-visible:underline focus-visible:decoration-dotted focus-visible:underline-offset-4 focus-visible:ring-2 focus-visible:ring-(--set-accent) focus-visible:ring-inset after:ml-1.5 after:inline-block after:text-(--set-accent-text) after:opacity-0 after:content-['→'] hover:after:opacity-100 focus-visible:after:opacity-100";
+
 function Count({ held }: { held: NonNullable<Line["held"]> }) {
   const tone = held.count === held.of ? "text-(--set-dim)" : held.count === 0 ? "text-(--set-dim)" : "text-(--set-warn)";
   return (
@@ -39,7 +42,7 @@ export function MachinesSideBySide({ machines, held }: { machines: MachineView[]
       <h3 id={id} className="text-sm font-semibold text-neutral-100">
         Side by side
       </h3>
-      <p className="mt-0.5 text-xs text-neutral-500">What each machine reports, in coordinator order. An offline machine shows what it last reported.</p>
+      <p className="mt-0.5 text-xs text-neutral-500">What each machine reports, in coordinator order. An offline machine shows what it last reported. Pick a cell to change it on that machine's page.</p>
       <div className="mt-3 overflow-x-auto rounded-lg border border-(--set-border)">
         <table aria-label="Machines side by side" className="w-full border-collapse font-flow text-xs">
           <thead>
@@ -90,8 +93,14 @@ export function MachinesSideBySide({ machines, held }: { machines: MachineView[]
                       </span>
                     </th>
                     {line.cells.map((cell, i) => (
-                      <td key={columns[i].id} className={`px-3 py-2 whitespace-nowrap group-hover:bg-(--set-raised) ${offline[i] ? "opacity-60" : ""}`}>
-                        <span className={cellTone[cell.tone]}>{cell.text}</span>
+                      <td key={columns[i].id} className={`whitespace-nowrap group-hover:bg-(--set-raised) ${cell.spot ? "p-0" : "px-3 py-2"} ${offline[i] ? "opacity-60" : ""}`}>
+                        {cell.spot ? (
+                          <Link to="/settings/machines/$machine" params={{ machine: columns[i].id }} hash={cell.spot} aria-label={`${line.label} on ${columns[i].name}: ${cell.text}`} className={opens}>
+                            <span className={cellTone[cell.tone]}>{cell.text}</span>
+                          </Link>
+                        ) : (
+                          <span className={cellTone[cell.tone]}>{cell.text}</span>
+                        )}
                       </td>
                     ))}
                   </tr>
