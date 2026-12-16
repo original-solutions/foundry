@@ -234,7 +234,7 @@ use super::runs::{
 };
 use super::status::{self, PassResults};
 use super::stuck_rounds;
-use super::worker::{FleetView, Guard, HostPlace, Target, Turn, Worker};
+use super::worker::{FleetView, Guard, HostPlace, HostState, Target, Turn, Worker};
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
 use crate::store::{Applied, Store, StoreError};
@@ -934,7 +934,7 @@ fn run_settings(world: &World<'_>) -> RunSettings {
             },
         },
         machines: world.shared.machines.clone(),
-        claim_mode: claim_mode(world.shared, world.project.host),
+        claim_mode: claim_mode(world.shared, world.project.host.or(world.project.overflow)),
     }
 }
 
@@ -989,6 +989,50 @@ const NOTE_CHARS: usize = 200;
 
 fn capped(text: &str) -> String {
     text.chars().take(NOTE_CHARS).collect()
+}
+
+fn only_host_reason(kind: HostKind) -> String {
+    format!(
+        "only its {kind} switch (host:<project>) is on, and {kind} is overflow only, so nothing \
+         is claimed; turn its factory on"
+    )
+}
+
+fn vims_ruled_out(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> Option<String> {
+    let project = world.project.id;
+    let host = world.shared.project_host.get(&project);
+    if host.is_none_or(|host| !host.on || host.paused) {
+        return Some(format!("its {} claims are paused", kind.display_name()));
+    }
+    let vims_login = super::vims::rules::fleet_login(world.shared);
+    let logins = world
+        .shared
+        .project_factory
+        .get(&project)
+        .map_or(&[][..], |factory| factory.logins.as_slice());
+    if !matches!(logins, [only] if only.eq_ignore_ascii_case(&vims_login)) {
+        return Some(format!(
+            "cannot overflow to {kind} while factory:<project>.logins is not host:{kind}.login alone"
+        ));
+    }
+    if host.is_none_or(|host| !host.login.eq_ignore_ascii_case(&vims_login)) {
+        return Some(format!(
+            "host:<project>.login is not host:{kind}.login, so it cannot overflow to {kind}"
+        ));
+    }
+    if !world.view.online(Target::Host(kind)) {
+        return Some(format!("host {kind} does not answer"));
+    }
+    if world.worker.host().is_none() {
+        return Some(format!("host {kind} is not set up on this machine"));
+    }
+    let state = state.cloned().unwrap_or_default();
+    if let Some(why) = state.refused {
+        return Some(why);
+    }
+    state
+        .waits
+        .map(|why| format!("a step waits on {}: {why}", kind.display_name()))
 }
 
 /// Why no machine can take a claim: `waiting behind <names>` or `waiting behind <n> gate(s)` when
@@ -1541,7 +1585,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         } else {
             None
         };
-        if let Some(idle) = idle {
+        if let Some(idle) = idle
+            && self.results.idle.is_none()
+        {
             self.results.idle = Some(world.tracker.hide(&idle));
         }
     }
@@ -1953,10 +1999,12 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut left = false;
         // What the host says of the project is read before the loop and again after a claim,
         // which may have left a step waiting.
-        let mut host_state = world
-            .project
-            .host
-            .and(world.worker.host().and_then(|host| host.host_state()));
+        let host_kind = world.project.host.or(world.project.overflow);
+        let mut host_state = host_kind.and(world.worker.host().and_then(|host| host.host_state()));
+        let only_host = world.project.host.map(only_host_reason);
+        if let Some(why) = &only_host {
+            self.results.idle = Some(world.tracker.hide(why));
+        }
         let mut refreshed = false;
         for issue in issues {
             let n = issue.number;
@@ -2002,38 +2050,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, pause.reason().into());
                 continue;
             }
-            // A project on a host claims only while the host answers: its workspace is made
-            // there, and a claim now would only wait on it (a part of #364's rules).
-            if let Some(kind) = world.project.host
-                && !world.view.online(Target::Host(kind))
-            {
-                wait(
-                    self,
-                    format!("host {kind} does not answer, so nothing is claimed"),
-                );
+            if let Some(why) = &only_host {
+                wait(self, why.clone());
                 continue;
             }
-            // Nor while a condition of the host fails or a step of the project waits on a
-            // refusal: the issue stays in `ready`, with no comment and no workspace. These are
-            // waits and not `leave`s: keeping a machine back for the project would not help it.
-            // Room on the host is asked later, once the issue could be claimed.
-            if let Some(kind) = world.project.host {
-                let state = host_state.clone().unwrap_or_default();
-                if let Some(why) = state.refused {
-                    wait(self, why);
-                    continue;
-                }
-                if let Some(why) = state.waits {
-                    wait(
-                        self,
-                        format!(
-                            "a step waits on {}, so nothing new is claimed: {why}",
-                            kind.display_name()
-                        ),
-                    );
-                    continue;
-                }
-            }
+            let vims = world.project.overflow.filter(|&kind| {
+                no_room.is_none() && vims_ruled_out(world, kind, host_state.as_ref()).is_none()
+            });
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
@@ -2076,6 +2099,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .count();
             if let Some((reason, kept)) = &no_machine
                 && !(freed > 0 && *kept)
+                && vims.is_none()
             {
                 leave(self, reason.clone());
                 continue;
@@ -2102,17 +2126,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             let now = world.clock.now();
             // Blocked as last read, unchanged since and read recently: it waits, with no read.
-            // Else, once room was refused this pass, it waits with that refusal and no read. Else
-            // it is read live, once. The body is the snapshot's, as #412 asks; #463 has the claim
-            // check its live body's Depends on.
-            let kept = self.memo.kept_blocked(&repo, n, now);
-            if kept.is_none()
-                && let Some(why) = &no_room
-            {
-                wait(self, why.clone());
-                continue;
-            }
-            let blocked = match kept {
+            // Else it is read live, once. The body is the snapshot's, as #412 asks; #463 has the
+            // claim check its live body's Depends on.
+            let blocked = match self.memo.kept_blocked(&repo, n, now) {
                 Some(blocked) => Some(blocked),
                 None => {
                     let read = read_blockers(world.tracker, &repo, n, &snapped.body)?;
@@ -2124,15 +2140,6 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             if let Some(blocked) = blocked {
                 wait(self, blocked);
-                continue;
-            }
-            // Room for the build template's machine is counted only for an issue that could be
-            // claimed, since each count asks Vims.
-            if world.project.host.is_some()
-                && let Err(why) = world.worker.host().map_or(Ok(()), |host| host.room(false))
-            {
-                no_room = Some(why.clone());
-                wait(self, why);
                 continue;
             }
             // The slot is taken now, under the book's lock: another project's pass may have
@@ -2163,30 +2170,44 @@ impl<'a, 'w> Pass<'a, 'w> {
                     name: name.clone(),
                 })
                 .collect();
-            // Placement is not asked for a project on a host: its claim is at the host. A
-            // machine of the fleet is picked and held under the book's lock: another project's
+            // A machine of the fleet is picked and held under the book's lock: another project's
             // pass may have placed a run on it since this one began.
-            let placed = match world.project.host {
-                Some(kind) => Ok(Target::Host(kind)),
-                None => placing::place_claim(
-                    world.view,
-                    world.shared,
-                    &world.project.login,
-                    reserved,
-                    &kept,
-                    &[],
-                ),
-            };
+            let placed = placing::place_claim(
+                world.view,
+                world.shared,
+                &world.project.login,
+                reserved,
+                &kept,
+                &[],
+            );
             let target = match placed {
                 Ok(target) => target,
                 Err(refused) => {
-                    give_back(book);
                     let reason = no_machine_reason(&refused);
                     if taken {
                         no_machine = Some((reason.clone(), !refused.kept_for.is_empty()));
                     }
-                    leave(self, reason);
-                    continue;
+                    let room = vims.map(|kind| {
+                        world
+                            .worker
+                            .host()
+                            .map_or(Ok(()), |host| host.room(false))
+                            .map(|()| Target::Host(kind))
+                    });
+                    match room {
+                        Some(Ok(target)) => target,
+                        Some(Err(why)) => {
+                            no_room = Some(why);
+                            give_back(book);
+                            leave(self, reason);
+                            continue;
+                        }
+                        None => {
+                            give_back(book);
+                            leave(self, reason);
+                            continue;
+                        }
+                    }
                 }
             };
             let ctx = self.ctx(self.config);
@@ -2222,10 +2243,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         Err(error) => format!("claimed on {target}; {}", ending(error)?),
                     };
                     self.note(&run, said);
-                    host_state = world
-                        .project
-                        .host
-                        .and(world.worker.host().and_then(|host| host.host_state()));
+                    host_state =
+                        host_kind.and(world.worker.host().and_then(|host| host.host_state()));
                 }
                 ClaimOutcome::Skipped { reason } => {
                     book.unclaimed(ticket);

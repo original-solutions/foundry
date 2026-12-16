@@ -32,7 +32,7 @@ crates/foundryd/src/api/schedules.rs 50
 crates/foundryd/src/api/terminals.rs 11
 crates/foundryd/src/api/tests.rs 194
 crates/foundryd/src/api/trail.rs 4
-crates/foundryd/src/attention.rs 318
+crates/foundryd/src/attention.rs 313
 crates/foundryd/src/base64.rs 12
 crates/foundryd/src/clock.rs 29
 crates/foundryd/src/coordinator.rs 612
@@ -62,8 +62,8 @@ crates/foundryd/src/factory/lifecycle/mod.rs 5
 crates/foundryd/src/factory/lifecycle/result_line.rs 40
 crates/foundryd/src/factory/lifecycle/state.rs 47
 crates/foundryd/src/factory/messages.rs 309
-crates/foundryd/src/factory/mod.rs 390
-crates/foundryd/src/factory/pass.rs 572
+crates/foundryd/src/factory/mod.rs 374
+crates/foundryd/src/factory/pass.rs 562
 crates/foundryd/src/factory/placing.rs 131
 crates/foundryd/src/factory/runs/building.rs 608
 crates/foundryd/src/factory/runs/feedback.rs 736

@@ -184,33 +184,21 @@ pub fn github_repo(url: &str) -> Option<String> {
 }
 
 /// The projects whose repo is on GitHub and whose factory is on with a login, or whose host is
-/// on with a login and whose factory is off (built on its host). A repo that more than one of
-/// them names is watched from none of them: the lease is one ref of the repo, and two passes over
-/// the same runs would claim the same issues twice. A project whose factory and host switches are
-/// both on is watched from none, as the factory builds it on neither. The service writes each of
-/// them a status that says so.
+/// on with a login and whose factory is off. A repo that more than one of them names is watched
+/// from none of them: the lease is one ref of the repo, and two passes over the same runs would
+/// claim the same issues twice. The service writes each of them a status that says so.
 pub fn watched(settings: &SharedSettings) -> Vec<Watched> {
     watched_and_left_out(settings).0
 }
 
-/// [`watched`], with the projects left out, each with why the factory is idle for it: both
-/// switches on ([`both_on_reason`]), a switch on with no valid login ([`no_login_reason`]), a
-/// repo not on GitHub, or a repo another project names, naming those projects. A project with
-/// both switches on still counts toward another sharing its repo, which is left out as shared.
+/// [`watched`], with the projects left out, each with why the factory is idle for it: a switch
+/// on with no valid login ([`no_login_reason`]), a repo not on GitHub, or a repo another project
+/// names, naming those projects.
 fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<ProjectId, String>) {
     let mut found = Vec::new();
-    // The projects that count toward sharing a repo, each with the repo it names in lower case:
-    // those watched, and those with both switches on.
     let mut naming: Vec<(ProjectId, String)> = Vec::new();
     let mut reasons = BTreeMap::new();
     for project in &settings.projects {
-        if let Some(reason) = both_on_reason(settings, project.id) {
-            if let Some(repo) = github_repo(&project.repo) {
-                naming.push((project.id, repo.to_ascii_lowercase()));
-            }
-            reasons.insert(project.id, reason);
-            continue;
-        }
         let factory = settings.project_factory.get(&project.id);
         let logins: Vec<String> = factory
             .map(|factory| {
@@ -227,23 +215,22 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             .map(|factory| factory.arbiter.clone())
             .unwrap_or_default();
         let fleet_on = factory_on && !logins.is_empty();
-        // A project whose host is on and whose factory is off is built on its host, as the
-        // host's login. Both on was left out above.
         let host_on = settings
             .project_host
             .get(&project.id)
             .filter(|host| host.on);
         let (logins, host) = if fleet_on {
             (logins, None)
+        } else if factory_on {
+            reasons.insert(
+                project.id,
+                no_login_reason("its fleet switch (factory:<project>)"),
+            );
+            continue;
         } else if let Some(host) = host_on.filter(|host| crate::secrets::is_login(&host.login)) {
             (vec![host.login.clone()], Some(host.clone()))
         } else {
-            if factory_on {
-                reasons.insert(
-                    project.id,
-                    no_login_reason("its fleet switch (factory:<project>)"),
-                );
-            } else if let Some(host) = host_on {
+            if let Some(host) = host_on {
                 let switch = format!("its {} switch (host:<project>)", host.kind());
                 reasons.insert(project.id, no_login_reason(&switch));
             }
@@ -292,23 +279,6 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
         }
     }
     (alone, reasons)
-}
-
-/// Why the factory is idle for `project`, when its `factory:<project>` switch and its host's
-/// `host:<project>` switch are both on: the factory builds it on neither. `None` otherwise. The
-/// watch and the attention list both read it.
-pub fn both_on_reason(settings: &SharedSettings, project: ProjectId) -> Option<String> {
-    let on = settings.project_factory.get(&project)?.on;
-    let host = settings.project_host.get(&project).filter(|host| host.on)?;
-    on.then(|| both_switches_reason(host.kind()))
-}
-
-/// Why the factory is idle for a project whose fleet switch and `kind` switch are both on.
-fn both_switches_reason(kind: HostKind) -> String {
-    format!(
-        "both its fleet switch (factory:<project>) and its {kind} switch (host:<project>) are \
-         on, so the factory builds it on neither; turn one of them off"
-    )
 }
 
 fn no_login_reason(switch: &str) -> String {
@@ -1233,6 +1203,11 @@ fn one_pass<H: Host>(
     let guard = lease.guard();
     let fleet_worker = shared.host.worker();
     let mut project = run_project(&*shared.host, watched);
+    project.overflow = settings
+        .project_host
+        .get(&watched.project)
+        .filter(|host| host.on && watched.host.is_none())
+        .map(ProjectHost::kind);
     // A pass reads which unfinished runs were claimed at a host and the project's host runs from
     // the store first, the lock let go before Vims is called: the store's lock is the whole
     // daemon's. A project with a run on a host then reads Vims once, and its worker calls it.
@@ -1249,7 +1224,9 @@ fn one_pass<H: Host>(
         };
         (claimed, store.host_runs(&watched.repo))
     };
-    let needs_runs = watched.host.is_some() || claimed.values().any(Option::is_some);
+    let needs_runs = watched.host.is_some()
+        || project.overflow.is_some()
+        || claimed.values().any(Option::is_some);
     let runs = match read {
         Ok(runs) => runs,
         Err(error) if !needs_runs => {
@@ -1278,7 +1255,7 @@ fn one_pass<H: Host>(
         HostRunBody::Vims(vims) => !vims.workspaces.is_empty(),
     });
     let host_settings = watched.host.as_ref().or_else(|| {
-        (!project.finishing.is_empty() || left)
+        (!project.finishing.is_empty() || left || project.overflow.is_some())
             .then(|| settings.project_host.get(&watched.project))
             .flatten()
     });

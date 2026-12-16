@@ -1534,10 +1534,9 @@ mod two_factories_at_once {
     }
 
     #[test]
-    fn a_vims_project_claims_at_its_host_with_no_placement() {
+    fn an_overflowing_project_with_no_machine_claims_at_vims_with_no_placement() {
         let mut rig = Rig::new();
-        rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
-        rig.host_online = Some(true);
+        super::overflow::overflowing(&mut rig);
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
@@ -1556,19 +1555,6 @@ mod two_factories_at_once {
             "{:?}",
             rig.hub.writes()
         );
-    }
-
-    #[test]
-    fn a_vims_project_claims_nothing_while_vims_does_not_answer() {
-        let mut rig = Rig::new();
-        rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
-        rig.host_online = Some(false);
-        rig.hub.ready(5);
-        let report = rig.pass();
-        assert_eq!(report.failed, None, "{report:?}");
-        assert!(rig.claimed_issues().is_empty());
-        let reason = waiting_reason(&report, 5).expect("a reason");
-        assert!(reason.contains("does not answer"), "{reason}");
     }
 
     #[test]
@@ -4790,8 +4776,7 @@ mod pool_pressure {
 
     fn on_vims(pool: Pool) -> Rig {
         let mut rig = deferring(pool);
-        rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
+        super::overflow::overflowing(&mut rig);
         rig
     }
 
@@ -4951,7 +4936,7 @@ mod pool_pressure {
     }
 
     #[test]
-    fn a_host_state_that_waits_still_shows_its_own_reason_before_the_pools() {
+    fn a_vims_step_that_waits_leaves_the_pools_reason_on_a_plain_issue() {
         let mut rig = on_vims(spent());
         rig.hub.ready(5);
         rig.worker.inner.on_host_state(Some(HostState {
@@ -4960,9 +4945,10 @@ mod pool_pressure {
         }));
         let report = rig.pass();
         assert!(
-            held_reason(&report, 5).contains("QUOTA_EXCEEDED"),
+            held_reason(&report, 5).contains("model pool is spent"),
             "{report:?}"
         );
+        assert!(rig.worker.inner.rooms().is_empty());
     }
 }
 
@@ -5455,8 +5441,7 @@ mod stuck_rounds {
     #[test]
     fn the_hold_is_decided_before_a_vims_room_is_asked_for() {
         let (mut rig, wall) = capped(3);
-        rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
+        super::overflow::overflowing(&mut rig);
         rig.hub.ready(5);
         wedges(&rig, &wall, 5, &[3, 2, 1]);
         let report = rig.pass();
@@ -8283,10 +8268,23 @@ mod a_project_on_a_host_that_waits {
 
     fn on_vims() -> Rig {
         let mut rig = Rig::new();
-        rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
+        super::overflow::overflowing(&mut rig);
         rig.claimed_at = Some(Target::Host(HostKind::Vims));
         rig
+    }
+
+    fn finishing_on_vims() -> Rig {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        rig.project
+            .finishing
+            .insert(RunId::new(REPO, 9, 1).unwrap(), HostKind::Vims);
+        rig
+    }
+
+    fn left_for_no_machine(report: &PassReport, issue: u64) -> bool {
+        waiting_reason(report, issue).is_some_and(|r| r.starts_with("no machine can take it now"))
     }
 
     fn waits(why: &str) -> Option<HostState> {
@@ -8335,7 +8333,7 @@ mod a_project_on_a_host_that_waits {
     }
 
     #[test]
-    fn a_condition_that_fails_leaves_the_issue_in_ready_and_the_project_idle_at_once() {
+    fn a_condition_that_fails_rules_vims_out_and_leaves_the_issue_in_ready() {
         let mut rig = on_vims();
         rig.hub.ready(5);
         rig.worker.inner.on_host_state(Some(HostState {
@@ -8346,26 +8344,24 @@ mod a_project_on_a_host_that_waits {
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(claim_writes(&rig), 0);
         assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
-        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(REFUSED));
-        assert_eq!(rig.status().idle.as_deref(), Some(REFUSED));
-        assert_eq!(rig.book.waiting_pass(project_id()), None);
+        assert!(left_for_no_machine(&report, 5), "{report:?}");
+        assert!(rig.worker.inner.rooms().is_empty());
+        assert_eq!(rig.status().idle, None);
+        assert!(rig.book.waiting_pass(project_id()).is_some());
     }
 
     #[test]
-    fn a_step_that_waits_on_a_refusal_keeps_a_ready_issue_in_ready_with_no_comment() {
+    fn a_step_that_waits_on_a_refusal_rules_vims_out_and_keeps_a_ready_issue_in_ready_with_no_comment()
+     {
         let mut rig = on_vims();
         rig.hub.ready(5);
         rig.worker.inner.on_host_state(waits(QUOTA));
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
-        let reason = waiting_reason(&report, 5).expect("a reason");
-        assert!(
-            reason.contains("a step waits on Vims, so nothing new is claimed"),
-            "{reason}"
-        );
-        assert!(reason.contains(QUOTA), "{reason}");
-        assert_eq!(rig.book.waiting_pass(project_id()), None);
+        assert!(left_for_no_machine(&report, 5), "{report:?}");
+        assert!(rig.worker.inner.rooms().is_empty());
+        assert!(rig.book.waiting_pass(project_id()).is_some());
     }
 
     #[test]
@@ -8376,9 +8372,9 @@ mod a_project_on_a_host_that_waits {
         rig.worker.inner.on_room(Err(no_room.into()));
         let report = rig.pass();
         assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
-        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(no_room));
+        assert!(left_for_no_machine(&report, 5), "{report:?}");
         assert_eq!(rig.worker.inner.rooms(), [false]);
-        assert_eq!(rig.book.waiting_pass(project_id()), None);
+        assert!(rig.book.waiting_pass(project_id()).is_some());
         let report = rig.pass();
         assert_eq!(report.claimed.len(), 1, "{report:?}");
     }
@@ -8395,7 +8391,7 @@ mod a_project_on_a_host_that_waits {
 
     #[test]
     fn factory_idle_is_raised_with_vims_s_reason_on_the_third_pass_of_a_wait_and_not_the_second() {
-        let mut rig = on_vims();
+        let mut rig = finishing_on_vims();
         rig.worker.inner.on_host_state(waits(QUOTA));
         rig.pass();
         assert_eq!(rig.status().idle, None);
@@ -8415,7 +8411,7 @@ mod a_project_on_a_host_that_waits {
 
     #[test]
     fn three_passes_that_could_not_ask_vims_raise_idle_though_its_sign_in_answered() {
-        let mut rig = on_vims();
+        let mut rig = finishing_on_vims();
         rig.worker.inner.on_host_state(Some(HostState {
             unasked: Some("Vims did not answer `templates show`".into()),
             ..HostState::default()
@@ -8459,7 +8455,7 @@ mod a_project_on_a_host_that_waits {
 
     #[test]
     fn three_passes_on_which_vims_could_not_be_reached_raise_idle_and_two_do_not() {
-        let mut rig = on_vims();
+        let mut rig = finishing_on_vims();
         rig.host_online = Some(false);
         rig.pass();
         rig.pass();
@@ -8722,8 +8718,7 @@ mod a_project_on_a_host_that_waits {
         });
         let report = rig.pass();
         assert_eq!(report.claimed.len(), 1, "{report:?}");
-        let reason = waiting_reason(&report, 6).expect("the second waits");
-        assert!(reason.contains(QUOTA), "{reason}");
+        assert!(left_for_no_machine(&report, 6), "{report:?}");
         assert_eq!(rig.claimed_issues(), vec![5]);
     }
 
@@ -9056,10 +9051,13 @@ mod room_once_claimable {
 
     fn on_vims() -> Rig {
         let mut rig = Rig::new();
-        rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
+        super::overflow::overflowing(&mut rig);
         rig.worker.inner.on_room(Err(NO_ROOM.into()));
         rig
+    }
+
+    fn left_for_no_machine(report: &PassReport, issue: u64) -> bool {
+        waiting_reason(report, issue).is_some_and(|r| r.starts_with("no machine can take it now"))
     }
 
     #[test]
@@ -9096,7 +9094,7 @@ mod room_once_claimable {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(rig.worker.inner.rooms(), [false]);
-        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        assert!(left_for_no_machine(&report, 5), "{report:?}");
         assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
         assert_eq!(rig.book.runs_free(1), 1);
     }
@@ -9118,16 +9116,16 @@ mod room_once_claimable {
         }
         let report = rig.pass();
         for n in [5, 6] {
-            assert_eq!(waiting_reason(&report, n).as_deref(), Some(NO_ROOM));
+            assert!(left_for_no_machine(&report, n), "{report:?}");
         }
         assert_eq!(rig.worker.inner.rooms(), [false]);
         assert_eq!(dependency_reads(&rig, 5), 1, "{:?}", rig.hub.calls());
         assert_eq!(dependency_reads(&rig, 6), 0, "{:?}", rig.hub.calls());
-        assert_eq!(rig.book.waiting_pass(project_id()), None);
+        assert!(rig.book.waiting_pass(project_id()).is_some());
     }
 
     #[test]
-    fn a_later_issue_kept_as_blocked_waits_on_its_blocker_after_room_is_refused() {
+    fn a_later_issue_kept_as_blocked_is_left_with_no_read_once_neither_host_has_room() {
         let mut rig = on_vims();
         rig.hub.issue(5, &["factory:ready", "postponed"]);
         rig.hub.ready(6);
@@ -9139,9 +9137,9 @@ mod room_once_claimable {
             .edit(5, |issue| issue.labels = vec!["factory:ready".into()]);
         rig.clock.advance(SNAPSHOT_EVERY);
         let report = rig.pass();
-        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
-        let reason = waiting_reason(&report, 6).expect("a reason");
-        assert!(reason.contains("blocked by #2"), "{reason}");
+        assert!(left_for_no_machine(&report, 5), "{report:?}");
+        assert!(left_for_no_machine(&report, 6), "{report:?}");
+        assert_eq!(rig.worker.inner.rooms(), [false]);
         assert_eq!(dependency_reads(&rig, 6), 1, "{:?}", rig.hub.calls());
     }
 
@@ -9150,7 +9148,7 @@ mod room_once_claimable {
         let mut rig = on_vims();
         rig.hub.ready(5);
         let report = rig.pass();
-        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        assert!(left_for_no_machine(&report, 5), "{report:?}");
         rig.hub.issue(2, &[]);
         rig.hub.edit(5, |issue| issue.linked = vec![2]);
         rig.clock.advance(Duration::from_secs(29));
@@ -13069,9 +13067,8 @@ mod relay_claims {
     #[test]
     fn a_pass_on_a_vims_project_with_relay_on_claims_on_the_relay() {
         let mut rig = Rig::new();
-        rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
         rig.shared.host = with_relay(true).host;
+        super::overflow::overflowing(&mut rig);
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
@@ -16904,8 +16901,7 @@ mod pass_routing_recovery {
     #[test]
     fn a_slotless_triage_run_is_not_a_slot_freed_for_its_issue_s_claim() {
         let mut rig = Rig::new();
-        rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
+        super::overflow::overflowing(&mut rig);
         rig.claimed_at = Some(Target::Host(HostKind::Vims));
         rig.fleet_settings(|f| f.max_runs = 1);
         let holder = rig.run_in(6, 1, State::Building);
@@ -18531,26 +18527,40 @@ mod overflow {
         }
     }
 
-    fn both_on() -> Rig {
-        let mut rig = Rig::new();
+    fn switch_both_on(rig: &mut Rig) {
         rig.project.overflow = Some(HostKind::Vims);
         rig.project.host_login = Some(LOGIN.into());
         rig.host_online = Some(true);
         rig.shared
             .project_host
             .insert(project_id(), vims_switch(LOGIN));
-        rig.shared.host.insert(
-            HostKind::Vims,
-            HostSettings::Vims(VimsSettings {
-                login: LOGIN.into(),
-                ..VimsSettings::default()
-            }),
-        );
+        match rig.shared.host.get_mut(&HostKind::Vims) {
+            Some(HostSettings::Vims(vims)) => vims.login = LOGIN.into(),
+            _ => {
+                rig.shared.host.insert(
+                    HostKind::Vims,
+                    HostSettings::Vims(VimsSettings {
+                        login: LOGIN.into(),
+                        ..VimsSettings::default()
+                    }),
+                );
+            }
+        }
+    }
+
+    fn both_on() -> Rig {
+        let mut rig = Rig::new();
+        switch_both_on(&mut rig);
         rig
     }
 
     fn no_machine(rig: &mut Rig) {
         rig.shared.limits.insert(builder_machine(), limits(0));
+    }
+
+    pub(super) fn overflowing(rig: &mut Rig) {
+        switch_both_on(rig);
+        no_machine(rig);
     }
 
     fn targets(rig: &Rig) -> Vec<Target> {

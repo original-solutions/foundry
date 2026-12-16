@@ -131,7 +131,9 @@ pub struct RunProject {
 
 impl RunProject {
     pub fn owns_host_claim(&self, kind: foundry_proto::factory::HostKind, run: &RunId) -> bool {
-        self.host == Some(kind) || self.finishing.get(run) == Some(&kind)
+        self.host == Some(kind)
+            || self.overflow == Some(kind)
+            || self.finishing.get(run) == Some(&kind)
     }
 
     pub fn login_on(&self, host: Option<foundry_proto::factory::HostKind>) -> &str {
@@ -143,7 +145,7 @@ impl RunProject {
 
     pub fn identity(&self) -> FactoryIdentity {
         let mut logins: Vec<String> = Vec::new();
-        let on_host = self.host.is_some() || !self.finishing.is_empty();
+        let on_host = self.host.is_some() || self.overflow.is_some() || !self.finishing.is_empty();
         for login in std::iter::once(&self.login)
             .chain(&self.logins)
             .chain(self.host_login.iter().filter(|_| on_host))
@@ -6477,6 +6479,38 @@ mod tests {
             let rig = fleet_with_host_off();
             rig.sim.comment_as(HOST_LOGIN, &marked);
             assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        }
+    }
+
+    mod overflow {
+        use foundry_proto::factory::HostKind;
+
+        use super::*;
+
+        fn overflowing() -> Rig {
+            let mut rig = Rig::new();
+            rig.project.overflow = Some(HostKind::Vims);
+            rig.project.host_login = Some("vims-login".into());
+            rig
+        }
+
+        #[test]
+        fn a_project_that_overflows_owns_its_vims_claims() {
+            let rig = overflowing();
+            let run = RunId::new(REPO, ISSUE, 1).unwrap();
+            assert!(rig.project.owns_host_claim(HostKind::Vims, &run));
+            let mut fleet = rig.project.clone();
+            fleet.overflow = None;
+            assert!(!fleet.owns_host_claim(HostKind::Vims, &run));
+        }
+
+        #[test]
+        fn the_identity_of_a_project_that_overflows_covers_its_vims_login() {
+            let rig = overflowing();
+            assert!(rig.project.identity().is_own_login("vims-login"));
+            let mut fleet = rig.project.clone();
+            fleet.overflow = None;
+            assert!(!fleet.identity().is_own_login("vims-login"));
         }
     }
 
