@@ -484,7 +484,7 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
 }
 
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<Written<ProjectFactorySaved>> {
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority; arbiter?: string }): Promise<Written<ProjectFactorySaved>> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };

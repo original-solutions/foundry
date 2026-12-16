@@ -336,6 +336,7 @@ fn build_heavy_fleet(
                     logins: vec!["bot0".to_owned()],
                     paused: false,
                     priority: Priority::Normal,
+                    arbiter: String::new(),
                     legacy_login: false,
                 },
             );
@@ -1309,6 +1310,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             logins: vec!["bot0".to_owned()],
             paused: false,
             priority: Priority::Normal,
+            arbiter: String::new(),
             legacy_login: false,
         },
     );

@@ -17,6 +17,7 @@ export interface FactoryEdit {
   on: boolean;
   paused: boolean;
   logins: string[];
+  arbiter?: string;
 }
 
 export function parseLogins(text: string): string[] {
@@ -27,15 +28,23 @@ export const showLogins = (logins: string[]): string => logins.join(", ");
 
 export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => login === b[i]);
 
-export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority): Promise<ProjectFactory> {
+export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority, heldArbiter?: string): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
-  const { factory: answer, unreadable, default_login } = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
+  const arbiter = factory.arbiter?.trim();
+  const { factory: answer, unreadable, default_login } = await setProjectFactory(id, {
+    on: factory.on,
+    paused: factory.paused,
+    ...(logins.length === 0 ? {} : { logins }),
+    ...(priority === undefined ? {} : { priority }),
+    ...(arbiter === undefined ? {} : { arbiter }),
+  });
   if (!unreadable) return answer;
   const shown = logins.length === 0 && default_login !== undefined ? [default_login] : answer.logins.map((_, i) => logins[i] ?? "").filter((login) => login !== "");
-  return { ...answer, logins: shown, login: shown[0] ?? "", priority: priority ?? held ?? answer.priority };
+  const kept = arbiter ?? heldArbiter ?? (answer.arbiter === undefined ? undefined : "");
+  return { ...answer, logins: shown, login: shown[0] ?? "", priority: priority ?? held ?? answer.priority, ...(kept === undefined ? {} : { arbiter: kept }) };
 }
 
-export type FactoryField = "logins" | "on" | "paused" | "priority";
+export type FactoryField = "logins" | "on" | "paused" | "priority" | "arbiter";
 
 export function factoryRefusalField(field: string | undefined): FactoryField | undefined {
   switch (field) {
@@ -45,6 +54,7 @@ export function factoryRefusalField(field: string | undefined): FactoryField | u
     case "on":
     case "paused":
     case "priority":
+    case "arbiter":
       return field;
     default:
       return undefined;
