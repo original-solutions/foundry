@@ -28,7 +28,7 @@ Under **Machines**, each machine has its own entry, marked `offline`, `update re
 
 Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add skills**, **Add machine**, **Add Claude account**). A page's parts sit under small headings with a rule beneath, such as **Side by side** and **Coordinator order** on **Machines**.
 
-On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**.
+On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, each category with its line of values, every machine with its mark and Vims with its login, and one tap opens any of them.
 
 ## Save your changes
 

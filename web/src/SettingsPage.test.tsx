@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState } from "./fleet";
 import { SettingsPage } from "./SettingsPage";
@@ -58,6 +58,54 @@ describe("SettingsPage on a phone's tab row", () => {
       if (had) Object.defineProperty(Element.prototype, "scrollIntoView", had);
       else delete (Element.prototype as Partial<Element>).scrollIntoView;
     }
+  });
+});
+
+describe("SettingsPage's All settings on a phone", () => {
+  const sample = { load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null };
+  const machines = [
+    { id: "m1", name: "studio", listed: true, status: "online" as const, acting: true, sample, workspaces: [] },
+    { id: "m2", name: "build-box", listed: true, status: "offline" as const, sample, workspaces: [] },
+  ];
+
+  async function phone(path: string) {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview), json(200, overview));
+    const state = { ...emptyState, synced: true, settings: settings({ host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } } }) };
+    const view = await renderApp(<SettingsPage {...pageProps({ state, machines })} />, path);
+    const trigger = screen.getByRole("button", { name: "All settings" });
+    expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+    fireEvent.click(trigger);
+    return { ...view, sheet: await screen.findByRole("dialog", { name: "All settings" }) };
+  }
+
+  it("opens every category in a dialog with what it holds now, the machines with their chips and the integrations, the open page marked", async () => {
+    const { sheet } = await phone("/settings/notifications");
+    const links = within(sheet).getAllByRole("link");
+    const row = document.querySelector<HTMLElement>('nav[aria-label="Settings"]')!;
+    expect(links.map((l) => l.getAttribute("href"))).toEqual([...row.querySelectorAll("a")].map((l) => l.getAttribute("href")));
+    expect(within(sheet).getByText("Fleet")).toBeDefined();
+    expect(within(sheet).getByText("This browser")).toBeDefined();
+    expect(within(sheet).getByRole("link", { name: /^Machines/ }).textContent).toContain("2 machines · 1 offline");
+    expect(within(sheet).getByRole("link", { name: /^build-box/ }).textContent).toContain("offline");
+    expect(within(sheet).getByRole("link", { name: /^studio/ }).textContent).toContain("coordinator");
+    expect(within(sheet).getByRole("link", { name: /^Vims/ }).textContent).toContain("tomkaczocha · 8 vCPU");
+    const open = within(sheet).getByRole("link", { name: /^Notifications/ });
+    expect(open.getAttribute("aria-current")).toBe("page");
+    await waitFor(() => expect(document.activeElement).toBe(open));
+    expect(open.textContent).toContain("cards · catch-up");
+    for (const element of [sheet, ...sheet.querySelectorAll("[class]")]) expect(element.getAttribute("class") ?? "").not.toMatch(/(^|\s)hidden(\s|$)/);
+  });
+
+  it("opens the page picked in the dialog, even a machine's, and closes the dialog", async () => {
+    const { sheet, router } = await phone("/settings/factory");
+    fireEvent.click(within(sheet).getByRole("link", { name: /^build-box/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/machines/m2"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "All settings" })).toBeNull());
+  });
+
+  it("is a phone's control: hidden beside the nav column on a wide screen", async () => {
+    await at("/settings/factory");
+    expect(screen.getByRole("button", { name: "All settings" }).className.split(" ")).toContain("min-[720px]:hidden");
   });
 });
 

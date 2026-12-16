@@ -80,7 +80,7 @@ THIS BROWSER
 
 Factory's summary is today's `settingsLine`. A machine's chip is the first that applies of: offline, update ready, coordinator. Each chip is a word as well as a colour. A "← Board" link at the top of the nav goes back to `/`.
 
-Below 720px the nav becomes a row of categories that scrolls sideways above the page. Summaries and machine entries are hidden there, and the Machines page lists the machines instead.
+Below 720px the nav becomes a row of categories that scrolls sideways above the page. Summaries and machine entries are hidden there, and the Machines page lists the machines instead. An "All settings" button stays at the row's right end and opens the whole nav in a dialog: both groups, every summary, each machine with its chip and each integration with its summary, the open page marked and focused. Picking an entry opens its page and closes the dialog.
 
 Browser settings belong to the address the page was opened from. Opening the UI from another machine's address can show different ones.
 
