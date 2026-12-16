@@ -734,6 +734,61 @@ describe("a refused start", () => {
     expect(modal.getByRole("radio", { name: "foundry-w5" }).getAttribute("aria-checked")).toBe("false");
   });
 
+  it.each([
+    ["Escape", () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })],
+    ["its Close button", () => fireEvent.click(within(screen.getByTestId("add-claude-account-modal")).getByRole("button", { name: "Close" }))],
+  ])("leaves New Session as it was when Add Claude account is closed with %s", async (_, close) => {
+    const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"));
+    fireEvent.change(within(dialog).getByLabelText("Prompt"), { target: { value: "Keep this prompt" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
+    await screen.findByTestId("add-claude-account-modal");
+    close();
+    await waitFor(() => expect(screen.queryByTestId("add-claude-account-modal")).toBeNull());
+    expect(screen.getByTestId("new-session-dialog")).toBe(dialog);
+    expect((within(dialog).getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("Keep this prompt");
+    expect(within(within(dialog).getByTestId("signed-out-notice")).getByRole("alert").textContent).toBe(SIGNED_OUT);
+  });
+
+  it("keeps the notice when Try again is refused again, and still sends try_again on the next Try again", async () => {
+    const { dialog, calls } = await refused(refusal(AT_LIMIT, "account_at_limit"), refusal(AT_LIMIT, "account_at_limit"), json(201, { id: "s2" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    const notice = await within(dialog).findByTestId("usage-limit-notice");
+    expect(within(notice).getByRole("alert").textContent).toBe(AT_LIMIT);
+    fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.map((c) => c.body)).toEqual([
+      { model: "opus", effort: "high", account: "acme/alex.personal@gmail.com" },
+      { model: "opus", effort: "high", account: "acme/alex.personal@gmail.com", try_again: true },
+      { model: "opus", effort: "high", account: "acme/alex.personal@gmail.com", try_again: true },
+    ]);
+  });
+
+  it("opens with no notice and no Account menu after closing a refused dialog with the menu open", async () => {
+    const { dialog } = await refused(refusal(AT_LIMIT, "account_at_limit"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pick another account" }));
+    await screen.findByTestId("account-menu");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    const again = await screen.findByTestId("new-session-dialog");
+    expect(within(again).queryByTestId("usage-limit-notice")).toBeNull();
+    expect(screen.queryByTestId("account-menu")).toBeNull();
+    expect(screen.queryByTestId("add-claude-account-modal")).toBeNull();
+  });
+
+  it("does not send try_again from Try again where the machine takes no start choices", async () => {
+    const calls = mockFetch(refusal(AT_LIMIT, "account_at_limit"), json(201, { id: "s2" }));
+    const state = { ...fleet({ defaults }), capabilities: { m1: { machine_settings: true, hosts: true } } };
+    const dialog = await openServed(state, "m0");
+    start(dialog);
+    const notice = await within(dialog).findByTestId("usage-limit-notice");
+    fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).not.toHaveProperty("try_again");
+    expect(calls[1].body).toEqual(calls[0].body);
+  });
+
   it("opens the Account menu from the signed-out notice's Pick another account", async () => {
     const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Pick another account" }));
