@@ -26,3 +26,7 @@ export async function storeSecret(machine: string, name: string, value: string):
 export async function setDefaultLogin(machine: string, login: string): Promise<void> {
   await send(`/api/machines/${encodeURIComponent(machine)}/github/default`, { login });
 }
+
+export async function clearSecret(machine: string, name: string): Promise<void> {
+  await send(`/api/machines/${encodeURIComponent(machine)}/secrets/clear`, { name });
+}
