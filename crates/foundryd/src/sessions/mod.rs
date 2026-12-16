@@ -25,7 +25,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
@@ -40,6 +40,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::lock::lock;
 use crate::secrets::{GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::skills::Delivery;
 use crate::skills::fetch::Fetcher;
@@ -2371,12 +2372,6 @@ async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, SessionError> {
     Ok(tokio::task::spawn_blocking(work).await?)
-}
-
-/// Locks `mutex`, taking the value a panicked holder of the lock left: every value kept under
-/// these locks is whole between statements.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// [`Sessions::adopt`] against a store that is busy for a while. The sessions are ones whose

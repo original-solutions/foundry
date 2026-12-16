@@ -2738,7 +2738,7 @@ mod review_session {
             _: crate::workspaces::ReviewSetup,
         ) -> BoxFuture<'static, Result<std::path::PathBuf, crate::api::review_round::Unprepared>>
         {
-            crate::sync::lock(&self.ends_at_prepare).push(self.sessions.factory_ends(workspace));
+            crate::lock::lock(&self.ends_at_prepare).push(self.sessions.factory_ends(workspace));
             self.prepares
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.not_ready.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2815,7 +2815,7 @@ mod review_session {
                 setup: None,
             },
         });
-        crate::sync::lock(&api.store).apply(&record, me).unwrap();
+        crate::lock::lock(&api.store).apply(&record, me).unwrap();
         (api, held, id)
     }
 
@@ -2891,7 +2891,7 @@ mod review_session {
             }
             tokio::task::yield_now().await;
         }
-        assert_eq!(*crate::sync::lock(&held.ends_at_prepare), [1]);
+        assert_eq!(*crate::lock::lock(&held.ends_at_prepare), [1]);
     }
 
     #[tokio::test]
@@ -3136,7 +3136,7 @@ mod arbiter {
                 setup: None,
             },
         });
-        crate::sync::lock(&api.store).apply(&record, me).unwrap();
+        crate::lock::lock(&api.store).apply(&record, me).unwrap();
         (api, id)
     }
 

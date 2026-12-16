@@ -45,10 +45,11 @@ use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::attention::{Fleet, Item, Kind, Source};
+use crate::lock::lock;
 use crate::machine::{self, Over, over_limits};
 use crate::store::{Store, StoreError};
 use crate::sync::call::CallError;
-use crate::sync::{lock, on_store};
+use crate::sync::on_store;
 
 /// How often the waiting requests are tried again. A machine samples every 5 seconds, so a
 /// request is placed within 6 seconds of a machine qualifying.

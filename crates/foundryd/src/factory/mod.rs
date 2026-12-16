@@ -85,7 +85,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -99,6 +99,7 @@ use crate::api::Api;
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
 use crate::git_auth::{GITHUB_WEB, first_login_with_token};
+use crate::lock::lock;
 use crate::secrets::Secrets;
 use crate::skills::fetch::Fetcher;
 use crate::store::{Store, StoreError};
@@ -948,10 +949,6 @@ impl Offline {
             .map(|(machine, since)| (*machine, now.saturating_sub(*since)))
             .collect()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Waits until `span` has passed on `clock` since `from`.
