@@ -1,3 +1,111 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use foundry_proto::ids::WorkspaceId;
+use tokio::task::JoinHandle;
+
+use crate::lock::lock;
+
+struct Job<K, V> {
+    key: K,
+    value: V,
+    stopped: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+impl<K, V> Job<K, V> {
+    fn stop(self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.task.abort();
+    }
+}
+
+pub(crate) struct Jobs<K, V> {
+    jobs: Arc<Mutex<HashMap<WorkspaceId, Job<K, V>>>>,
+}
+
+impl<K, V> Clone for Jobs<K, V> {
+    fn clone(&self) -> Self {
+        Self {
+            jobs: self.jobs.clone(),
+        }
+    }
+}
+
+impl<K, V> Default for Jobs<K, V> {
+    fn default() -> Self {
+        Self {
+            jobs: Arc::default(),
+        }
+    }
+}
+
+impl<K: PartialEq, V> Jobs<K, V> {
+    pub(crate) fn begin(
+        &self,
+        workspace: WorkspaceId,
+        key: K,
+        value: V,
+        spawn: impl FnOnce(Arc<AtomicBool>) -> JoinHandle<()>,
+    ) {
+        let mut jobs = lock(&self.jobs);
+        if jobs.get(&workspace).is_some_and(|job| job.key == key) {
+            return;
+        }
+        if let Some(old) = jobs.remove(&workspace) {
+            old.stop();
+        }
+        let stopped = Arc::new(AtomicBool::new(false));
+        let task = spawn(stopped.clone());
+        jobs.insert(
+            workspace,
+            Job {
+                key,
+                value,
+                stopped,
+                task,
+            },
+        );
+    }
+
+    pub(crate) fn has(&self, workspace: WorkspaceId, key: &K) -> bool {
+        lock(&self.jobs)
+            .get(&workspace)
+            .is_some_and(|job| job.key == *key)
+    }
+
+    pub(crate) fn with<R>(
+        &self,
+        workspace: WorkspaceId,
+        read: impl FnOnce(&K, &V) -> R,
+    ) -> Option<R> {
+        lock(&self.jobs)
+            .get(&workspace)
+            .map(|job| read(&job.key, &job.value))
+    }
+
+    pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
+        match lock(&self.jobs).remove(&workspace) {
+            Some(job) => {
+                job.stop();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn forget(&self, workspace: WorkspaceId, stopped: &Arc<AtomicBool>) {
+        let mut jobs = lock(&self.jobs);
+        if jobs
+            .get(&workspace)
+            .is_some_and(|job| Arc::ptr_eq(&job.stopped, stopped))
+        {
+            jobs.remove(&workspace);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
