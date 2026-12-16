@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
 import { refusedField } from "./api";
 import type { MachineView } from "./fleet";
+import { MachineGateway } from "./MachineGateway";
 import { MachineKept } from "./MachineKept";
 import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
@@ -27,6 +28,7 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
       <div key={machine.id} className="flex flex-col gap-8">
         <Update machine={machine} machines={machines} here={here} />
         <Shared machine={machine} />
+        <MachineGateway machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
         <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
         {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
       </div>

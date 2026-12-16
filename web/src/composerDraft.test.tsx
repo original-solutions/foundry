@@ -1,6 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { createElement, StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { withFleet } from "./test-utils";
+import { emptyState } from "./fleet";
 import { ComposerDraftsContext, ComposerDraftsProvider, createComposerDrafts, useComposerDraft, type Draft } from "./composerDraft";
 
 function boxes(strict = false) {
@@ -237,5 +239,45 @@ describe("composerDraft", () => {
     again.unmount();
     const given = box("task", { task: "new", machine: "m2" }, false);
     expect(given.result.current[0]).toMatchObject({ task: "new", machine: "m2", base: "" });
+  });
+});
+
+describe("composerDraft shared default model", () => {
+  it("starts drafts on the model the store was made with", () => {
+    const store = createComposerDrafts("sonnet");
+    const box = renderHook(() => useComposerDraft("task"), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(ComposerDraftsContext.Provider, { value: store }, children),
+    });
+    expect(box.result.current[0].model).toBe("sonnet");
+    expect(store.read("never-opened").model).toBe("sonnet");
+    expect(store.read("a")).toBe(store.read("b"));
+    expect(Object.isFrozen(store.read("a"))).toBe(true);
+  });
+
+  it("moves drafts whose model was not changed to a later default, and keeps one the person changed", () => {
+    const store = createComposerDrafts();
+    store.open("untouched", {}, true);
+    store.open("changed", {}, true);
+    store.change("changed", { model: "haiku" });
+    store.change("typed", { task: "Fix it" });
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.setDefaultModel("sonnet");
+    expect(listener).toHaveBeenCalled();
+    expect(store.read("untouched").model).toBe("sonnet");
+    expect(store.read("typed").model).toBe("sonnet");
+    expect(store.read("changed").model).toBe("haiku");
+    expect(store.read("unopened").model).toBe("sonnet");
+    store.clear("changed");
+    store.open("changed", {}, true);
+    store.setDefaultModel("opus");
+    expect(store.read("changed").model).toBe("opus");
+  });
+
+  it("reads the model from the settings above it", () => {
+    const fleet = { ...emptyState, synced: true, settings: { ...emptyState.settings, accounts: { defaults: { provider: "claude", model: "sonnet", effort: "low" } } } };
+    const wrapper = ({ children }: { children: ReactNode }) => withFleet(createElement(ComposerDraftsProvider, null, children), { state: fleet });
+    const box = renderHook(() => useComposerDraft("task"), { wrapper });
+    expect(box.result.current[0].model).toBe("sonnet");
   });
 });

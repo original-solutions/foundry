@@ -16,6 +16,10 @@ export function machineAccess(machine: MachineView, capabilities: Record<string,
   return { shared, kept: { editable: true } };
 }
 
+export function takesStartChoices(machine: { id: string }, capabilities: Record<string, Capabilities>, here: string | undefined): boolean {
+  return machine.id === here || capabilities[machine.id]?.start_choices === true;
+}
+
 export function hostTokenAccess(machine: MachineView, capabilities: Record<string, Capabilities>, here: string | undefined, integration: Integration, held: MachineHeld | undefined): Access["kept"] {
   const kept = machineAccess(machine, capabilities, here).kept;
   if (!kept.editable || machine.id === here) return kept;

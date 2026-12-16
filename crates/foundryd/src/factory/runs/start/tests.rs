@@ -2019,6 +2019,47 @@ mod the_launch {
             );
         }
 
+        fn finishing_on_vims(rig: &mut Rig, attempt: u32) {
+            rig.project.host = None;
+            rig.project
+                .finishing
+                .insert(run_id(1), foundry_proto::factory::HostKind::Vims);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.sim.comment_as(
+                LOGIN,
+                &crate::factory::github::claim_comment(
+                    &run_id(attempt),
+                    &Target::Host(foundry_proto::factory::HostKind::Vims),
+                ),
+            );
+        }
+
+        #[test]
+        fn a_vims_claim_of_a_run_still_finishing_on_vims_is_taken_over_with_the_switch_off() {
+            let mut rig = Rig::new();
+            finishing_on_vims(&mut rig, 1);
+            let step = advance(&rig.ctx(), &run_id(1));
+            assert!(
+                !matches!(&step, Ok(StartStep::Skipped { reason }) if reason.contains("another factory's")),
+                "{step:?}"
+            );
+        }
+
+        #[test]
+        fn a_vims_claim_of_another_attempt_is_left_alone_while_this_run_finishes_on_vims() {
+            let mut rig = Rig::new();
+            finishing_on_vims(&mut rig, 2);
+            let step = pass(&rig, &run_id(1));
+            assert_eq!(
+                step,
+                StartStep::Skipped {
+                    reason: "the issue's newest claim is another factory's".into()
+                }
+            );
+            assert!(calls(&rig).is_empty());
+        }
+
         #[test]
         fn a_vims_projects_own_claim_at_a_machine_is_carried_on_at_that_machine() {
             let mut rig = Rig::new();

@@ -54,6 +54,15 @@ describe("NewTask", () => {
     expect(created).toHaveBeenCalledWith("s9");
   });
 
+  it("starts on Cmd+Enter from the other fields too, since the hint beside Start promises it", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Harness onCreated={() => {}} />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Add search to the board." } });
+    fireEvent.keyDown(within(dialog).getByLabelText("Base"), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(calls).toHaveLength(2));
+  });
+
   describe("what it keeps", () => {
     function TwoWays() {
       const [shown, setShown] = useState(false);
@@ -822,6 +831,12 @@ describe("NewTask attachments", () => {
   const start = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement;
   const MB = 1024 * 1024;
 
+  const removeFocused = (dialog: HTMLElement, name: string) => {
+    const button = within(dialog).getByRole("button", { name: `Remove ${name}` });
+    button.focus();
+    fireEvent.click(button);
+  };
+
   function recording(over: (url: string) => Response | undefined = () => undefined) {
     const calls: { url: string; body: unknown }[] = [];
     vi.stubGlobal(
@@ -842,6 +857,16 @@ describe("NewTask attachments", () => {
     );
     return calls;
   }
+
+  it("puts the keyboard on Attach files when the last attached file is removed", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    stubUrls();
+    pick(dialog, shot());
+    removeFocused(dialog, "shot.png");
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Attach files"));
+  });
 
   it("shows a paperclip beside the task box that opens a multiple file input with no filter", async () => {
     mockFetch();
@@ -936,9 +961,13 @@ describe("NewTask attachments", () => {
     expect(chips(dialog)).toEqual([]);
     expect(within(dialog).getByRole("alert").textContent).toBe("video.mov is over 25 MB");
 
-    pick(dialog, ...Array.from({ length: 11 }, (_, i) => new File(["x"], `f${i}.txt`)));
+    pick(dialog, ...Array.from({ length: 12 }, (_, i) => new File(["x"], `f${i}.txt`)));
     expect(chips(dialog)).toHaveLength(10);
-    expect(within(dialog).getByRole("alert").textContent).toBe("At most 10 files");
+    expect(within(dialog).getAllByRole("alert").map((a) => a.textContent)).toEqual(["At most 10 files. Left out f10.txt, f11.txt."]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove f0.txt" }));
+    expect(chips(dialog)).toHaveLength(9);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
   it("keeps Start off with files and no task, saying what to write, on the button and on screen", async () => {

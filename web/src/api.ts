@@ -10,6 +10,7 @@ import type {
   GatewayKeys,
   HeldUp as HeldUpFields,
   HostSession,
+  IdentityKey,
   HostSettings,
   HostWorkspace,
   Lesson,
@@ -179,8 +180,19 @@ export function cannotFetch(error: unknown): boolean {
   return error instanceof ApiError && error.reason === "git_fetch";
 }
 
+export const unreachable = (): string => `Can't reach the daemon at ${location.host}. Check your connection, then try again.`;
+
+export async function reach(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await (init === undefined ? fetch(path) : fetch(path, init));
+  } catch (error) {
+    if (error instanceof TypeError) throw new TypeError(unreachable(), { cause: error });
+    throw error;
+  }
+}
+
 export async function post(path: string, body?: unknown, { signal }: { signal?: AbortSignal } = {}): Promise<{ status: number; json: Record<string, unknown> }> {
-  const response = await fetch(path, {
+  const response = await reach(path, {
     method: "POST",
     headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -222,7 +234,7 @@ export async function searchIssues(query: { q: string; project?: string; state?:
 }
 
 export async function get(path: string): Promise<Record<string, unknown>> {
-  const response = await fetch(path);
+  const response = await reach(path);
   let json: Record<string, unknown> = {};
   try {
     json = (await response.json()) as Record<string, unknown>;
@@ -286,8 +298,22 @@ export async function cancelPlacement(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-export async function startSession(workspace: string, model: string, prompt?: string): Promise<string> {
-  const { status, json } = await post(`/api/workspaces/${workspace}/sessions`, prompt === undefined ? { model } : { model, prompt });
+export interface SessionPick {
+  model: string;
+  effort?: string;
+  account?: IdentityKey;
+  try_again?: boolean;
+}
+
+export async function startSession(workspace: string, pick: SessionPick, prompt?: string): Promise<string> {
+  const body = {
+    model: pick.model,
+    ...(pick.effort === undefined ? {} : { effort: pick.effort }),
+    ...(pick.account === undefined ? {} : { account: pick.account }),
+    ...(pick.try_again ? { try_again: true } : {}),
+    ...(prompt === undefined ? {} : { prompt }),
+  };
+  const { status, json } = await post(`/api/workspaces/${workspace}/sessions`, body);
   if (status !== 201) throw refused(status, json);
   return String(json.id);
 }
@@ -379,7 +405,7 @@ export async function installUpdate(machine: string, tag: string): Promise<{ sta
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), INSTALL_WAIT_MS);
   try {
-    const response = await fetch(`/api/machines/${machine}/update`, {
+    const response = await reach(`/api/machines/${machine}/update`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ tag }),
@@ -412,14 +438,14 @@ export const MAX_FILE = MAX_FILE_BYTES;
 export const MAX_CARRIED_FILE = 4 * 1024 * 1024;
 
 export async function sendFile(id: string, file: File): Promise<string> {
-  const response = await fetch(`/api/terminals/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+  const response = await reach(`/api/terminals/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
   const { status, json } = await answered(response);
   if (status !== 201) throw refused(status, json);
   return String(json.path);
 }
 
 export async function sendWorkspaceFile(id: string, file: File, signal?: AbortSignal): Promise<string> {
-  const response = await fetch(`/api/workspaces/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file, signal });
+  const response = await reach(`/api/workspaces/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file, signal });
   const { status, json } = await answered(response);
   if (status !== 201) throw refused(status, json);
   return String(json.path);
@@ -458,7 +484,7 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
 }
 
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<Written<ProjectFactorySaved>> {
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority; arbiter?: string }): Promise<Written<ProjectFactorySaved>> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };

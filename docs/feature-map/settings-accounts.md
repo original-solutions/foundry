@@ -1,0 +1,45 @@
+# Settings: AI accounts
+
+A user sets the provider, model and effort new sessions start with, and signs Claude accounts in on a machine through Claude Code's own `claude auth login`, at `/settings/accounts`. A machine's page says whether that machine runs through a gateway instead.
+
+Source: web/src/SettingsAccounts.tsx, web/src/AddAccount.tsx, web/src/accounts.ts, web/src/accountIcons.tsx, web/src/MachineGateway.tsx, crates/foundryd/src/api/accounts.rs, crates/foundryd/src/accounts.rs
+
+## Sub-features
+
+- **Nav entry**: under `Fleet` in navigation `Settings`, link `AI accounts` sits between `Machines` and `Integrations`, followed by a summary (`None` with no account).
+- **Defaults for new sessions**: buttons `Provider Claude`, `Model <model>` and `Effort <effort>`, each with a line of help, then `The factory keeps its own model and effort.` Each button opens a menu of menuitemradios: Provider `Claude`; Model `opus`, `sonnet`, `haiku`; Effort `low`, `medium`, `high`, `xhigh`, `max`. A pick is stored at once with `POST /api/accounts/defaults`, which sends all three.
+- **Claude list**: heading `Claude`, `Preferred where signed in, top to bottom`, and a note that each account is its own Claude Code home that does not carry `~/.claude`. With no account, no list shows, only button `Add Claude account`.
+- **Add Claude account**: dialog `Add Claude account` says a terminal opens on the chosen machine running `claude auth login`, finished in Anthropic's own flow, and that Foundry never sees the token. It has radiogroup `Machine` and buttons `Cancel` and `Open sign-in terminal`.
+- **Sign-in result**: `Open sign-in terminal` calls `POST /api/machines/<id>/accounts/sign-in` `{"provider":"claude"}`, which answers `{"sign_in":"<id>","terminal":"<id>"}`, then polls `POST /api/machines/<id>/accounts/sign-in/<sign_in>`. A failed sign-in shows its reason in the dialog with button `Done`.
+- **Model gateway (machine page)**: region `Model gateway` on `/settings/machines/<id>` says `Off by default. Sessions on <machine> sign in with the AI accounts list.`, has radiogroup `Route this machine's Claude sessions through a gateway` (`Off · default`, `On · shown below`), group `Gateway URL`, the usage-policy warning, and the line that the AI accounts list does not apply while the gateway is on.
+- **New session and New task**: their model, effort and account fields are mapped in [new-task](new-task.md) (`Stored defaults`, `New session`).
+
+## How to get to it (user POV)
+
+- URL `/settings/accounts`.
+- Link `Settings` in the top bar (role `banner`), then link `AI accounts` in navigation `Settings`.
+- The gateway section: `Settings`, then `Machines`, then the machine; or URL `/settings/machines/<id>`.
+
+## Driving it
+
+Preconditions:
+
+- The app from the README's `Run the app`. Its machine is a gateway machine: `launch.sh` sets `FOUNDRY_GATEWAY_URL` and the `gateway` secret.
+- No model or effort stored, or the ones this area's Cleanup and [new-task](new-task.md)'s leave: buttons `Model opus` and `Effort high`.
+- No Claude account signed in.
+
+- **Open.** Click link `Settings` in the top bar, then link `AI accounts` (it reads `AI accounts None`). The URL is `/settings/accounts`. Heading `AI accounts` reads `Which model new sessions start with, and which accounts they run on.` Heading `Defaults for new sessions` has buttons `Provider Claude`, `Model opus` and `Effort high`. Heading `Claude` has `Preferred where signed in, top to bottom` and button `Add Claude account`, and no list.
+- **Menus.** Click button `Provider Claude`: the menu holds menuitemradio `Claude`, checked. Press `Escape`. Button `Model opus` lists `opus` (checked), `sonnet`, `haiku`; button `Effort high` lists `low`, `medium`, `high` (checked), `xhigh`, `max`. Press `Escape` after each.
+- **Pick.** Click button `Model opus`, then menuitemradio `sonnet`. `POST /api/accounts/defaults` sends `{"provider":"claude","model":"sonnet","effort":"high"}` and answers `200`, and the button reads `Model sonnet`. Click button `Effort high`, then menuitemradio `medium` (match it exactly: `high` also matches `xhigh`). The call sends `{"provider":"claude","model":"sonnet","effort":"medium"}`.
+- **Persistence.** Reload. The buttons still read `Model sonnet` and `Effort medium`.
+- **Add dialog.** Click button `Add Claude account`. Dialog `Add Claude account` reads `Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.` Radiogroup `Machine` has radio `fm-machine` (`fm-machine online`), checked. Click button `Cancel`: the dialog closes.
+- **Sign-in against the fake agent.** Click button `Add Claude account`, then button `Open sign-in terminal`. `POST /api/machines/<id>/accounts/sign-in` answers `200` with `{"sign_in":"<id>","terminal":"<id>"}`, and the poll of `/accounts/sign-in/<sign_in>` answers `{"state":"failed","reason":"sessions cannot start: Claude Code's login could not be checked; see the daemon log"}`. The dialog shows that reason with button `Done`. Press `Escape`: the page is as before, with no account listed.
+- **Model gateway.** Open `/settings/machines/<id of fm-machine>`. Region `Model gateway` reads `Off by default. Sessions on fm-machine sign in with the AI accounts list.` Radiogroup `Route this machine's Claude sessions through a gateway` has radio `On · shown below` checked, and both radios are disabled, because `FOUNDRY_GATEWAY_URL` set it at install. Group `Gateway URL` reads `Set`. Below: `Gateway key: under Kept on this machine.`, `A gateway is for upstreams you are permitted to call. Anthropic's Usage Policy prohibits services that route requests through consumer subscriptions. Foundry does not check what is behind it.` and `While the gateway is on, this machine's sessions use it and the AI accounts list does not apply here. Model and effort defaults still do.`
+- **Cleanup.** On `/settings/accounts`, click button `Model sonnet`, then menuitemradio `opus`, and button `Effort medium`, then menuitemradio `high` (exact). The buttons read `Model opus` and `Effort high`.
+
+## Gotchas
+
+- The fake agent stands in for `claude`, so `claude auth login` and `claude auth status` fail and a sign-in never succeeds here. An account row, its sign-in lines (`Ready`, `Signed out`, `At limit`, `Failed`), reordering, `Disable`, `Enable` and `Remove`, the default login, and New session's refusals (`Try again`, `Sign in again`, `Pick another account`) cannot be driven in this app. Their behaviour is in `docs/specs/ai-accounts.md` and the unit tests.
+- The launch machine is a gateway machine, so New session's `Account` reads `Gateway` and the gateway radios are locked. A machine with no `FOUNDRY_GATEWAY_URL` takes the radios and the `Gateway URL` input; this app does not have one.
+- Menu items match by substring: `high` also finds `xhigh`, so pick it with an exact match.
+- A model or effort pick is saved at once: there is no review bar and no `Save` button on this page.

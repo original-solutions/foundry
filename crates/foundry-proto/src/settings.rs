@@ -5822,6 +5822,49 @@ pub(crate) mod tests {
         }
     }
 
+    mod the_arbiter_login {
+        use super::*;
+
+        #[test]
+        fn a_project_setting_naming_an_arbiter_reads_in_a_protocol_12_build_with_its_other_fields()
+        {
+            let mut settings = settings_with_factory();
+            let project = settings.projects[0].id;
+            settings.project_factory.insert(
+                project,
+                ProjectFactory {
+                    arbiter: "foundry-arbiter".into(),
+                    ..project_factory()
+                },
+            );
+            let copy = serde_json::to_string(&settings.for_protocol(12)).unwrap();
+            assert!(copy.contains("\"arbiter\":\"foundry-arbiter\""), "{copy}");
+            let read: super::lesson_setting::v12::SharedSettings =
+                serde_json::from_str(&copy).expect(&copy);
+            assert_eq!(read.project_factory, settings.project_factory);
+            assert_eq!(
+                read.project_factory.0[&project].logins,
+                vec!["rawphp".to_owned()]
+            );
+        }
+
+        #[test]
+        fn a_settings_copy_from_before_the_arbiter_reads_each_project_with_none() {
+            let settings = settings_with_factory();
+            let mut json = serde_json::to_value(&settings).unwrap();
+            for factory in json["project_factory"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                factory.as_object_mut().unwrap().remove("arbiter");
+            }
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert!(read.project_factory.values().all(|f| f.arbiter.is_empty()));
+            assert_eq!(read, settings);
+        }
+    }
+
     mod lesson_setting {
         use super::*;
         use crate::messages::LESSONS_SINCE;

@@ -27,7 +27,7 @@ const FROM_SHELL: [&str; 4] = [
     "PATH",
     "FOUNDRY_GATEWAY_URL",
     "FOUNDRY_PORT",
-    "CLAUDE_CONFIG_DIR",
+    crate::sessions::claude::CONFIG_DIR_VAR,
 ];
 
 /// The binary that holds a terminal's child; it sits beside `foundryd`.

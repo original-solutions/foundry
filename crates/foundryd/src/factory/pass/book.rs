@@ -279,7 +279,7 @@ impl placing::GateRoom for Queueing<'_> {
             state
                 .queue
                 .retain(|entry| entry.project != project || &entry.run != run);
-            if need == placing::Need::GateSession {
+            if reviews(need) {
                 let holds = state.holds.entry(self.ticket.project).or_default();
                 holds.retain(|hold| hold.gate.is_none() || hold.run.as_ref() != Some(run));
                 holds.push(Hold {
@@ -294,7 +294,7 @@ impl placing::GateRoom for Queueing<'_> {
 }
 
 fn reviews(need: placing::Need) -> bool {
-    need == placing::Need::GateSession
+    matches!(need, placing::Need::GateSession | placing::Need::Arbiter)
 }
 
 pub(super) struct Booking<'a> {
@@ -404,7 +404,7 @@ impl BookState {
             if !entry.live_for(viewer) || !entry.room {
                 continue;
             }
-            if entry.need == placing::Need::GateSession && placing != placing::Need::GateSession {
+            if reviews(entry.need) && !reviews(placing) {
                 continue;
             }
             gates += 1;

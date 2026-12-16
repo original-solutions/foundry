@@ -113,7 +113,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
             .fold(MACHINE_SETTINGS_SINCE, u16::max),
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
         ["", "api", "machines", _, "accounts", "sign-in"]
-        | ["", "api", "machines", _, "accounts", "sign-in", _] => ACCOUNTS_SINCE,
+        | ["", "api", "machines", _, "accounts", "sign-in", _]
+        | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
         ["", "api", "projects", _, "host"] => HOSTS_SINCE,
         ["", "api", "projects", _, "factory-config"]
@@ -1368,6 +1369,24 @@ mod tests {
             assert_eq!(
                 needs(&format!("/api/machines/{id}/accounts"), b""),
                 CALLS_SINCE
+            );
+        }
+    }
+
+    mod gateway_url_clear {
+        use foundry_proto::messages::ACCOUNTS_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn a_clear_of_the_gateway_url_needs_accounts_since() {
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                needs(
+                    &format!("/api/machines/{id}/secrets/clear"),
+                    br#"{"name":"gateway-url"}"#
+                ),
+                ACCOUNTS_SINCE
             );
         }
     }

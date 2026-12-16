@@ -75,7 +75,7 @@ A session limit of 0 pauses the machine, and its card says **Paused**. [Pause a 
 
 ## A machine with no gateway
 
-A machine can run with no gateway. Its sessions then run Claude Code on the login of the user that runs `foundryd`, for tasks you start by hand and for factory runs alike. While that login is logged out, the machine raises a **Claude Code logged out** item, and no session starts on it. [Before you install](../install.md#before-you-install) says how to set this up and log in.
+A machine can run with no gateway. Its sessions then run Claude Code on the account each start chose from **Settings → AI accounts**, for tasks you start by hand and for factory runs alike. A start whose account is not signed in and ready on that machine is refused with the reason. While the machine's default login (the one `claude auth login` makes for the user that runs `foundryd`) is logged out, the machine raises a **Claude Code logged out** item. The item is about the default login only: a machine whose accounts were all signed in from **Settings → AI accounts** shows it and still starts sessions, and you can leave it. [Before you install](../install.md#before-you-install) says how to set this up and sign in.
 
 ## Change a machine
 

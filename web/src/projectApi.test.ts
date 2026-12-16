@@ -95,6 +95,30 @@ describe("saveProjectFactory", () => {
   });
 });
 
+describe("saveProjectFactory and the arbiter login", () => {
+  const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, arbiter: "•••" } });
+
+  it("keeps the arbiter login the caller holds when the answer is unreadable and none was sent", async () => {
+    mockFetch(unreadable());
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, "normal", "foundry-arbiter")).arbiter).toBe("foundry-arbiter");
+  });
+
+  it("gives the arbiter login sent, trimmed, in place of the one held when the answer is unreadable", async () => {
+    mockFetch(unreadable());
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, arbiter: " new-arbiter " }, undefined, "normal", "foundry-arbiter")).arbiter).toBe("new-arbiter");
+  });
+
+  it("gives a cleared arbiter login sent over the one held when the answer is unreadable", async () => {
+    mockFetch(unreadable());
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, arbiter: "" }, undefined, "normal", "foundry-arbiter")).arbiter).toBe("");
+  });
+
+  it("never shows the daemon's placeholder as the arbiter login when nothing is sent or held", async () => {
+    mockFetch(unreadable());
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false })).arbiter).toBe("");
+  });
+});
+
 describe("parseLogins and showLogins", () => {
   it("splits on commas and spaces, drops blanks and keeps the order", () => {
     expect(parseLogins(" tomkaczocha,rawphp  bot ,, ")).toEqual(["tomkaczocha", "rawphp", "bot"]);

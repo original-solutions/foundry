@@ -43,6 +43,17 @@ describe("NextSteps", () => {
     expect((commit as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("says a pressed step was sent once it reached the session, and only then", async () => {
+    let reach = () => {};
+    const send = vi.fn(() => new Promise<void>((resolve) => (reach = resolve)));
+    render(<StepChips steps={[{ label: "Push and open a PR", prompt: "Push this branch and open a pull request." }]} name="opus" send={send} look="header" />);
+    fireEvent.click(screen.getByRole("button", { name: "Push and open a PR" }));
+    expect(screen.queryByRole("status")).toBeNull();
+    await act(async () => reach());
+    expect(screen.getByRole("status").textContent).toBe("Sent");
+    expect(screen.getByRole("status").title).toBe("Push and open a PR went to opus");
+  });
+
   it("keeps a sent step down for as long as the steps stay the same, and lets one be pressed again once they change", () => {
     const push = { label: "Push and open a PR", prompt: "Push this branch and open a pull request." };
     const checks = { label: "Fix failing checks", prompt: "Fix the failing checks.", urgent: true };

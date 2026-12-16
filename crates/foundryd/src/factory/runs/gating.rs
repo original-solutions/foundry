@@ -337,6 +337,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -350,7 +351,7 @@ use super::resume::ResumeStep;
 use super::{
     ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, STUCK_RESUMED, Stop,
     StuckEnd, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
-    issue_detail, post_once, progress_from, recorded_decision, recorded_reason, session_id,
+    issue_detail, post_once, progress_from, recorded_decision, recorded_reason, ruling, session_id,
     without_session, workspace_id,
 };
 use crate::factory::gate::{self, CommandResult, GateResult};
@@ -360,7 +361,7 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
-use crate::factory::ledger::steps::{SessionStuck, Step};
+use crate::factory::ledger::steps::{Ruled, SessionStuck, Step};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
@@ -368,6 +369,7 @@ use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
 use crate::factory::worker::{CreateWorkspace, FileRead, Target, WorkerError};
+use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -1010,6 +1012,19 @@ struct Log {
     reread: BTreeSet<u32>,
     checks_spent: Duration,
     reread_since: Option<(u64, u64)>,
+    passed: BTreeMap<u32, (String, u32)>,
+    kept_checks: BTreeMap<u32, Vec<String>>,
+    ruled_from: BTreeMap<u32, u32>,
+    ruling_heads: BTreeMap<u32, String>,
+    last_ruling: Option<(u32, bool)>,
+    ruled_gate: Option<RuledGate>,
+}
+
+#[derive(Clone, Debug)]
+struct RuledGate {
+    attempt: u32,
+    from: u32,
+    head: String,
 }
 
 /// The state a `checks_read` line writes for `state`.
@@ -1149,11 +1164,17 @@ impl Log {
                     {
                         // A round starts again when the run comes back to building.
                         let (attempt, k) = (log.max_attempt, log.max_k);
+                        let kept_checks = log.kept_checks();
                         log = Log {
                             run: log.run.take(),
                             base_attempt: attempt,
                             max_attempt: attempt,
                             max_k: k,
+                            passed: std::mem::take(&mut log.passed),
+                            kept_checks,
+                            ruling_heads: std::mem::take(&mut log.ruling_heads),
+                            last_ruling: log.last_ruling,
+                            ruled_gate: log.ruled_gate.take(),
                             ..Log::default()
                         };
                     }
@@ -1192,6 +1213,17 @@ impl Log {
                 }
                 names::STEP_CHANGED => {
                     if let Some(Event::StepChanged { step }) = decoded() {
+                        if let Step::GatePassed { sha, n } = Step::parse(&step)
+                            && let Some(attempt) = event
+                                .cause
+                                .as_ref()
+                                .and_then(|cause| cause.get("attempt"))
+                                .and_then(serde_json::Value::as_u64)
+                                .and_then(|attempt| u32::try_from(attempt).ok())
+                        {
+                            log.passed.insert(attempt, (sha.to_lowercase(), n));
+                            log.last_ruling = None;
+                        }
                         log.step(&step);
                     }
                 }
@@ -1686,10 +1718,42 @@ impl Log {
                     .map(|(_, req)| (req.attempt, req.sha.clone()));
                 self.posted = posted;
             }
-            Step::RulingRequested { .. }
-            | Step::RulingSaved { .. }
-            | Step::RulingUnseen { .. }
-            | Step::RulingGateRequested { .. } => {}
+            Step::RulingRequested { k, head, .. } => {
+                self.ruling_heads.insert(k, head.to_lowercase());
+            }
+            Step::RulingSaved { k, rulings, .. } => {
+                let wrong = !rulings.is_empty()
+                    && rulings.iter().all(|ruling| ruling.ruling == Ruled::Wrong);
+                self.last_ruling = Some((k, wrong));
+                self.ruled_gate = None;
+            }
+            Step::RulingUnseen { .. } | Step::RulingStarted { .. } => {}
+            Step::RulingGateRequested {
+                attempt,
+                k,
+                head,
+                target,
+                from,
+            } => {
+                self.note(attempt, k);
+                self.queued_now = None;
+                self.queued.remove(&(attempt, true));
+                self.ruled_from.insert(attempt, from);
+                self.gates.reqs.push(Req {
+                    attempt,
+                    k,
+                    sha: head.clone(),
+                    machine: target,
+                    session: true,
+                    receipt: Some(true),
+                    ..Req::default()
+                });
+                self.ruled_gate = Some(RuledGate {
+                    attempt,
+                    from,
+                    head: head.to_lowercase(),
+                });
+            }
         }
     }
 
@@ -1756,11 +1820,36 @@ impl Log {
     /// Whether `attempt` was gated in CI.
     fn is_ci(&self, attempt: u32) -> bool {
         self.ci_of(attempt).is_some()
+            || self.ruled_from.get(&attempt).is_some_and(|from| {
+                self.ci_of(*from).is_some() || self.kept_checks.contains_key(from)
+            })
+    }
+
+    fn kept_checks(&self) -> BTreeMap<u32, Vec<String>> {
+        let mut kept = self.kept_checks.clone();
+        let attempts: BTreeSet<u32> = self
+            .ci
+            .iter()
+            .map(|(wait, _)| wait.attempt)
+            .chain(self.ruled_from.keys().copied())
+            .collect();
+        for attempt in attempts {
+            if self.is_ci(attempt) {
+                kept.insert(attempt, self.ci_passed_checks(attempt));
+            }
+        }
+        kept
     }
 
     /// The checks attempt `attempt`, gated in CI, recorded as passed: the names its
     /// `required check <name>` lines with exit code 0 give.
     fn ci_passed_checks(&self, attempt: u32) -> Vec<String> {
+        if let Some(from) = self.ruled_from.get(&attempt) {
+            return match self.kept_checks.get(from) {
+                Some(checks) => checks.clone(),
+                None => self.ci_passed_checks(*from),
+            };
+        }
         self.lines
             .iter()
             .filter(|(line_attempt, _, code)| *line_attempt == attempt && *code == 0)
@@ -1890,35 +1979,88 @@ fn failing_of(event: &RunEvent) -> Option<(u32, Kind)> {
     }
 }
 
-fn interrupted_since_failing(events: &[RunEvent], attempt: u32) -> bool {
-    let failing = events
-        .iter()
-        .rposition(|event| failing_of(event).is_some_and(|(n, _)| n == attempt));
-    matches!((failing, resume_interruption(events)), (Some(failing), Some(interrupted)) if interrupted > failing)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anchor {
+    Failing,
+    Ruled,
+}
+
+fn interrupted_since(events: &[RunEvent], attempt: u32, anchor: Anchor) -> bool {
+    let at = events.iter().rposition(|event| match anchor {
+        Anchor::Failing => failing_of(event).is_some_and(|(n, _)| n == attempt),
+        Anchor::Ruled => ruling::saved_of(event).is_some(),
+    });
+    matches!((at, resume_interruption(events)), (Some(at), Some(interrupted)) if interrupted > at)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owed {
+    Failure(Kind),
+    Ruling(u32),
 }
 
 pub(super) fn owed_attempt(events: &[RunEvent]) -> Option<(usize, u32)> {
     owed(events).map(|(at, attempt, _)| (at, attempt))
 }
 
-fn owed(events: &[RunEvent]) -> Option<(usize, u32, Kind)> {
+fn sent_back_of(event: &RunEvent) -> Option<u32> {
+    if event.event != names::GATE_SENT_BACK {
+        return None;
+    }
+    match Event::from_parts(&event.event, &event.data) {
+        Some(Event::GateSentBack { attempt, .. }) => Some(attempt),
+        _ => None,
+    }
+}
+
+fn sending_of(event: &RunEvent) -> Option<u32> {
+    match Step::parse(&step_text(event)?) {
+        Step::GateSending { attempt, .. } => Some(attempt),
+        _ => None,
+    }
+}
+
+fn sent_unrecorded(events: &[RunEvent], attempt: u32, ordinal: u32) -> bool {
+    let Some(at) = events.iter().rposition(|event| {
+        step_text(event)
+            .is_some_and(|text| Step::parse(&text) == Step::GateSending { attempt, ordinal })
+    }) else {
+        return false;
+    };
+    !events[at..]
+        .iter()
+        .filter_map(sent_back_of)
+        .any(|sent| sent == attempt)
+}
+
+fn owed(events: &[RunEvent]) -> Option<(usize, u32, Owed)> {
     let interrupted = resume_interruption(events)?;
     let from = events[..interrupted]
         .iter()
         .rposition(|event| event.event == names::SESSION_LAUNCHED)
         .map_or(0, |at| at + 1);
-    let window = &events[from..interrupted];
-    let sent: BTreeSet<u32> = window
+    let sent: BTreeSet<u32> = events[from..interrupted]
         .iter()
-        .filter(|event| event.event == names::GATE_SENT_BACK)
-        .filter_map(|event| match Event::from_parts(&event.event, &event.data) {
-            Some(Event::GateSentBack { attempt, .. }) => Some(attempt),
-            _ => None,
-        })
+        .filter_map(sent_back_of)
         .collect();
-    window.iter().rev().find_map(|event| {
-        let (attempt, kind) = failing_of(event)?;
-        (!sent.contains(&attempt)).then_some((interrupted, attempt, kind))
+    (from..interrupted).rev().find_map(|at| {
+        let event = &events[at];
+        if let Some((attempt, kind)) = failing_of(event) {
+            return (!sent.contains(&attempt)).then_some((
+                interrupted,
+                attempt,
+                Owed::Failure(kind),
+            ));
+        }
+        let (k, true) = ruling::saved_of(event)? else {
+            return None;
+        };
+        let attempt = events[..at].iter().rev().find_map(sending_of)?;
+        let sent = events[at..interrupted]
+            .iter()
+            .filter_map(sent_back_of)
+            .any(|sent| sent == attempt);
+        (!sent).then_some((interrupted, attempt, Owed::Ruling(k)))
     })
 }
 
@@ -1928,8 +2070,12 @@ pub(super) fn owed_failure(
     events: &[RunEvent],
     room: usize,
 ) -> Result<Option<Message>, RunError> {
-    let Some((_, attempt, kind)) = owed(events) else {
+    let Some((_, attempt, owed)) = owed(events) else {
         return Ok(None);
+    };
+    let kind = match owed {
+        Owed::Failure(kind) => kind,
+        Owed::Ruling(k) => return ruling::ruled_message(ctx, run, events, k),
     };
     let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
         return Err(RunError::Invalid(format!(
@@ -2352,13 +2498,10 @@ impl Gate<'_, '_> {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };
             if state.is_ended() {
-                if turn.is_some_and(|turn| turn > u64::from(owed.run_ordinal)) {
-                    return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
-                }
-                return self.owed_after_a_send(owed.attempt, Some(owed.run_ordinal));
+                return self.owed_send_to_ended(owed.attempt, owed.run_ordinal, Anchor::Failing);
             }
             if self.builder_out_of_reach(&seen, state)? {
-                return self.owed_after_a_send(owed.attempt, None);
+                return self.owed_after_a_send(owed.attempt, None, Anchor::Failing);
             }
             if !can_take_a_message(state) || turn.is_none() {
                 return Ok(GateStep::NotReady);
@@ -2398,6 +2541,9 @@ impl Gate<'_, '_> {
                 if busy(state, &seen, shown) || turn.is_none() || !seen.pr_reported {
                     return Ok(GateStep::NotReady);
                 }
+                if let Some(step) = self.after_ruling(&seen, &log, slots)? {
+                    return Ok(step);
+                }
                 self.attempt(&seen, &log, slots, turn)
             }
         }
@@ -2413,12 +2559,7 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
-        let closed = |attempt: u32| {
-            seen.sent_back_attempts.contains(&attempt)
-                || seen.passed_attempts.contains(&attempt)
-                || log.moved.contains(&attempt)
-                    && !(log.free_moves.contains(&attempt) && Self::session_open(log, attempt))
-        };
+        let closed = |attempt: u32| Self::closed(seen, log, attempt);
         match log.gates.reqs.last() {
             Some(req) if !req.session && !req.cnr && req.ended.is_none() && req.held() => {
                 return self.read_gate(req.clone(), slots, false);
@@ -2445,17 +2586,7 @@ impl Gate<'_, '_> {
                 return Ok(step);
             }
         }
-        let latest = log
-            .max_attempt
-            .max(seen.command_attempts.last().copied().unwrap_or(0))
-            .max(seen.sent_back_attempts.last().copied().unwrap_or(0));
-        let attempt = if latest == 0 {
-            1
-        } else if closed(latest) {
-            latest + 1
-        } else {
-            latest
-        };
+        let (latest, attempt) = Self::next_attempt(seen, log);
         if let Some(step) = self.wait_out_could_not_run(ReqKind::Gate, log, attempt)? {
             return Ok(step);
         }
@@ -2560,6 +2691,124 @@ impl Gate<'_, '_> {
             ..Req::default()
         };
         self.read_gate(req, slots, true)
+    }
+
+    fn closed(seen: &Seen, log: &Log, attempt: u32) -> bool {
+        seen.sent_back_attempts.contains(&attempt)
+            || seen.passed_attempts.contains(&attempt)
+            || log.moved.contains(&attempt)
+                && !(log.free_moves.contains(&attempt) && Self::session_open(log, attempt))
+    }
+
+    fn next_attempt(seen: &Seen, log: &Log) -> (u32, u32) {
+        let latest = log
+            .max_attempt
+            .max(seen.command_attempts.last().copied().unwrap_or(0))
+            .max(seen.sent_back_attempts.last().copied().unwrap_or(0));
+        let attempt = if latest == 0 {
+            1
+        } else if Self::closed(seen, log, latest) {
+            latest + 1
+        } else {
+            latest
+        };
+        (latest, attempt)
+    }
+
+    fn after_ruling(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        slots: &mut Slots,
+    ) -> Result<Option<GateStep>, RunError> {
+        if let Some(ruled) = &log.ruled_gate {
+            let passed = log.passed.contains_key(&ruled.attempt)
+                || seen.passed_attempts.contains(&ruled.attempt)
+                || seen.sent_back_attempts.contains(&ruled.attempt);
+            let Some((_, n)) = log.passed.get(&ruled.from).filter(|_| !passed) else {
+                return Ok(None);
+            };
+            self.write(
+                &Step::GatePassed {
+                    sha: ruled.head.clone(),
+                    n: *n,
+                },
+                "gate-passed",
+                Some(ruled.attempt),
+            )?;
+            return Ok(Some(GateStep::Running));
+        }
+        let Some((ruling, true)) = log.last_ruling else {
+            return Ok(None);
+        };
+        let Some(&from) = seen.sent_back_attempts.last() else {
+            return Ok(None);
+        };
+        let Some((head, n)) = log.passed.get(&from) else {
+            return Ok(None);
+        };
+        if log.ruling_heads.get(&ruling) != Some(head) {
+            return Ok(None);
+        }
+        let (latest, attempt) = Self::next_attempt(seen, log);
+        let retrying = latest == from + 1
+            && log
+                .lane(ReqKind::Review)
+                .active_cnr()
+                .is_some_and(|cnr| cnr.attempt == latest);
+        if attempt != from + 1 || (latest != from && !retrying) {
+            return Ok(None);
+        }
+        let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
+        if pull.is_none_or(|pull| !pull.open || pull.head_sha.to_lowercase() != *head) {
+            return Ok(None);
+        }
+        if let Some(step) = self.wait_out_could_not_run(ReqKind::Review, log, attempt)? {
+            return Ok(Some(step));
+        }
+        if slots.gates_free == 0 {
+            self.queue(log, attempt, placing::Need::GateSession, false)?;
+            return Ok(Some(GateStep::Queued));
+        }
+        let k = log.max_k + 1;
+        let target = match self.place_on(placing::Need::GateSession, &gate::name(self.run, k)) {
+            Ok(target) => target,
+            Err(refused) if refused.busy => {
+                return self
+                    .waiting_for_room(log, attempt, placing::Need::GateSession, &refused)
+                    .map(Some);
+            }
+            Err(refused) => {
+                let reason = format!(
+                    "no machine can take the gate: {}",
+                    refused.reasons.join("; ")
+                );
+                return self
+                    .could_not_run_as(ReqKind::Review, log, attempt, k, &reason, None)
+                    .map(Some);
+            }
+        };
+        slots.gates_free -= 1;
+        self.write(
+            &Step::RulingGateRequested {
+                attempt,
+                k,
+                head: head.clone(),
+                target: target.to_string(),
+                from,
+            },
+            "ruling-gate-requested",
+            Some(attempt),
+        )?;
+        self.write(
+            &Step::GatePassed {
+                sha: head.clone(),
+                n: *n,
+            },
+            "gate-passed",
+            Some(attempt),
+        )?;
+        Ok(Some(GateStep::Running))
     }
 
     fn has_no_criteria(&self) -> Result<bool, RunError> {
@@ -3046,24 +3295,75 @@ impl Gate<'_, '_> {
     ) -> Result<Result<WorkspaceId, GateStep>, RunError> {
         match self.ctx.create(target, request) {
             Ok(id) => Ok(Ok(id)),
-            Err(RunError::Worker(error)) => {
-                let reason = gate::could_not_run(Some(&error), Duration::ZERO, None)
-                    .unwrap_or_else(|| error.to_string());
-                let (_, log) = self.fresh()?;
-                // A refusal made nothing (P1 answers a workspace it made with its id):
-                // nothing waits to be found, so the gate is left at once.
-                let refused = matches!(error, WorkerError::Failed(_));
-                self.could_not_run_left(
-                    &log,
-                    req.attempt,
-                    req.k,
-                    &reason,
-                    refused.then_some(LEFT_CREATE_REFUSED),
-                )
-                .map(Err)
-            }
+            Err(RunError::Worker(error)) => self.create_refused(req, &error).map(Err),
             Err(error) => Err(error),
         }
+    }
+
+    fn create_refused(&self, req: &Req, error: &WorkerError) -> Result<GateStep, RunError> {
+        let reason = gate::could_not_run(Some(error), Duration::ZERO, None)
+            .unwrap_or_else(|| error.to_string());
+        let (_, log) = self.fresh()?;
+        // A refusal made nothing (P1 answers a workspace it made with its id):
+        // nothing waits to be found, so the gate is left at once.
+        let refused = matches!(error, WorkerError::Failed(_));
+        self.could_not_run_left(
+            &log,
+            req.attempt,
+            req.k,
+            &reason,
+            refused.then_some(LEFT_CREATE_REFUSED),
+        )
+    }
+
+    fn session_workspace(
+        &self,
+        req: &Req,
+        target: Target,
+    ) -> Result<Result<WorkspaceId, WorkerError>, RunError> {
+        let ctx = self.ctx;
+        let name = gate::name(self.run, req.k);
+        let found = ctx
+            .view
+            .workspace_named(ctx.project.id, &name)
+            .map(|record| record.body.id);
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let request = CreateWorkspace {
+                    project: ctx.project.id,
+                    name,
+                    checkout: Checkout::Commit {
+                        sha: req.sha.clone(),
+                    },
+                    setup: Setup::None,
+                    tag: FactoryTag {
+                        project: ctx.project.id,
+                        run: self.run.to_string(),
+                    },
+                    turn_mode: Default::default(),
+                    login: ctx
+                        .view
+                        .protocol(target)
+                        .is_some_and(|speaks| speaks >= CREATE_LOGIN_SINCE)
+                        .then(|| ctx.project.login.clone()),
+                };
+                match ctx.create(target, request) {
+                    Ok(id) => id,
+                    Err(RunError::Worker(error)) => return Ok(Err(error)),
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        self.write(
+            &Step::GateCreated {
+                k: req.k,
+                workspace: id.0.to_string(),
+            },
+            "gate-created",
+            Some(req.attempt),
+        )?;
+        Ok(Ok(id))
     }
 
     fn created(&self, req: &Req, id: WorkspaceId) -> Result<(), RunError> {
@@ -3485,6 +3785,7 @@ impl Gate<'_, '_> {
     fn rereads(&self, log: &Log, pass: &PassRecord) -> bool {
         self.ctx.config.review_gate
             && log.is_ci(pass.attempt)
+            && !log.ruled_from.contains_key(&pass.attempt)
             && log.session_req(pass.attempt).is_some()
             && log.passed_review(pass.attempt, &pass.sha).is_some()
             && !log.reread.contains(&pass.attempt)

@@ -1,11 +1,11 @@
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { useMemo, useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./generated/wire";
 import { locate, type MachineView } from "./fleet";
 import { useSettledNow } from "./FleetView";
-import { usePanes } from "./panes";
+import { focusHolders, holdTerminalFocus, refocusTerminal, releaseTerminalFocus, usePanes } from "./panes";
 import { ATTACHED_MAX } from "./tabs";
 import { renderApp } from "./test-utils";
 
@@ -389,6 +389,15 @@ describe("usePanes and a settled session", () => {
     expect(paths()).toEqual(["/terminals/t1", "/terminals/t3"]);
   });
 
+  it("attaches the terminal a resume opened when the old session's record goes in the same step", async () => {
+    await renderApp(<SettledProbe initial={[talk("s1", "t1", "failed", Date.now() - DAY), terminalRecord("t1")]} />, "/terminals/t1");
+    await settle();
+    click("resume s1 into t3");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t3"));
+    await settle();
+    expect(read().attached).toEqual(["t3"]);
+  });
+
   it("leaves a closed terminal whose session has no conversation, and clears its split", async () => {
     await renderApp(<SettledProbe initial={[talk("s1", "t1", "idle", Date.now(), { conversation: "" }), talk("s2", "t2", "idle", Date.now())]} />, "/terminals/t2");
     click("beside t1");
@@ -396,5 +405,85 @@ describe("usePanes and a settled session", () => {
     click("close t1");
     await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
     expect(read().split).toBeNull();
+  });
+});
+
+describe("refocusTerminal", () => {
+  it("gives the keyboard back to the open terminal once focus has fallen to the page, and leaves focus that landed on a control", () => {
+    vi.useFakeTimers();
+    const focus = vi.fn();
+    holdTerminalFocus(focus);
+    const control = document.createElement("button");
+    document.body.append(control);
+    try {
+      control.focus();
+      refocusTerminal();
+      vi.runAllTimers();
+      expect(focus).not.toHaveBeenCalled();
+      control.remove();
+      refocusTerminal();
+      vi.runAllTimers();
+      expect(focus).toHaveBeenCalledTimes(1);
+      releaseTerminalFocus(() => {});
+      refocusTerminal();
+      vi.runAllTimers();
+      expect(focus).toHaveBeenCalledTimes(2);
+      releaseTerminalFocus(focus);
+      refocusTerminal();
+      vi.runAllTimers();
+      expect(focus).toHaveBeenCalledTimes(2);
+    } finally {
+      control.remove();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("focus holders", () => {
+  it("falls back to the holder before when the latest lets go, in either order of release", () => {
+    const held = focusHolders();
+    const page = vi.fn();
+    const dialog = vi.fn();
+    held.hold(page);
+    held.hold(dialog);
+    expect(held.current()).toBe(dialog);
+    held.release(dialog);
+    expect(held.current()).toBe(page);
+    held.hold(dialog);
+    held.release(page);
+    expect(held.current()).toBe(dialog);
+    held.release(dialog);
+    expect(held.current()).toBeUndefined();
+    held.release(dialog);
+    expect(held.current()).toBeUndefined();
+  });
+
+  it("gives the keyboard to the terminal that held it before, once a later terminal lets go", () => {
+    vi.useFakeTimers();
+    const page = vi.fn();
+    const signIn = vi.fn();
+    holdTerminalFocus(page);
+    holdTerminalFocus(signIn);
+    try {
+      refocusTerminal();
+      vi.runAllTimers();
+      expect(signIn).toHaveBeenCalledTimes(1);
+      expect(page).not.toHaveBeenCalled();
+      releaseTerminalFocus(signIn);
+      refocusTerminal();
+      vi.runAllTimers();
+      expect(page).toHaveBeenCalledTimes(1);
+      releaseTerminalFocus(page);
+      expect(() => {
+        refocusTerminal();
+        vi.runAllTimers();
+      }).not.toThrow();
+      expect(page).toHaveBeenCalledTimes(1);
+      expect(signIn).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseTerminalFocus(signIn);
+      releaseTerminalFocus(page);
+      vi.useRealTimers();
+    }
   });
 });

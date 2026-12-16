@@ -16,7 +16,7 @@ export type AtLimit = { session: SessionId, name: string, };
 
 export type Bytes = number;
 
-export type Capabilities = { machine_settings: boolean, hosts: boolean, };
+export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, };
 
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
@@ -34,7 +34,9 @@ export type ForeignClaim = { issue: number, title: string, state: string, };
 
 export type GateInfraDetail = { run: RunId, reason: string, failures: number, passes_left: number, };
 
-export type GatewayKeys = { key: boolean, management: boolean, };
+export type GatewayKeys = { key: boolean, management: boolean, url?: GatewayUrlSource, };
+
+export type GatewayUrlSource = "stored" | "install" | "none";
 
 export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, };
 
@@ -104,7 +106,7 @@ export type Priority = "high" | "normal" | "low";
 
 export type Project = { id: ProjectId, name: string, repo: string, };
 
-export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, };
+export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, };
 
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 
@@ -134,7 +136,9 @@ export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name:
 
 export type ScheduleId = string;
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, };
+
+export type SessionAccount = { identity: IdentityKey, directory: string, };
 
 export type SessionDefaults = { provider: string, model: string, effort: string, };
 

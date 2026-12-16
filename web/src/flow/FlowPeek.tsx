@@ -6,14 +6,16 @@ import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { stepStage } from "../factory";
 import { branchOf } from "../fleet";
+import { plural } from "../labels";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { useNow } from "../StepsPanel";
 import { TerminalPane } from "../TerminalPane";
 import { usePeekEscape } from "../usePeekEscape";
 import { StopDialog } from "./CardMenu";
-import { Head, leadOf, liveOf, rowLook, titleOf } from "./FlowCard";
+import { Head, leadOf, liveOf, MergeActions, rowLook, titleOf } from "./FlowCard";
 import { LucideLoader, LucideMaximize2, LucideSquare, LucideSquareTerminal, LucideTerminal, LucideX } from "./icons";
+import { NeedActions, needOf, TONE } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
@@ -149,23 +151,38 @@ function Changes({ workspace }: { workspace: string }) {
     <dl className="flex w-full flex-col pt-1.5 leading-[normal]">
       <div className="flex items-start gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
         <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">Changes</dt>
-        <dd className="font-flow-mono text-[11px] text-(--flow-text)">{`+${sum.added} −${sum.removed} · ${sum.files} files`}</dd>
+        <dd className="font-flow-mono text-[11px] text-(--flow-text)">{`+${sum.added} −${sum.removed} · ${plural(sum.files, "file")}`}</dd>
       </div>
     </dl>
   );
 }
 
-const BUTTON = "flex h-[30px] items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold";
+function NeedPart({ card }: { card: Placed }) {
+  const need = needOf(card);
+  return (
+    <div data-need className="flex flex-col gap-1.5">
+      {need && (
+        <p data-reason className={`text-xs leading-[17px] break-words ${TONE[need.tone]}`}>
+          {need.reason}
+        </p>
+      )}
+      <NeedActions card={card} />
+    </div>
+  );
+}
 
-export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: () => void }) {
+const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
+
+export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
+  const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
   const { connected } = useFleetView();
   const [stopping, setStopping] = useState(false);
   const live = liveOf(card);
   const first = card.workspaces[0];
   const lead = leadOf(card);
 
-  usePeekEscape(panel, onClose);
+  usePeekEscape(panel, close);
 
   const title = titleOf(card);
   return (
@@ -178,7 +195,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         <div className="flex items-center gap-2 leading-[normal]">
           <Head card={card} projects={projects} peek />
           <span className="ml-auto font-flow-mono text-[10px] text-(--flow-dim)">esc</span>
-          <button type="button" aria-label="Close peek" title="Close (Esc)" onClick={onClose} className="grid size-4 place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text)">
+          <button type="button" aria-label="Close peek" title="Close (Esc)" onClick={close} className="grid size-4 place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text)">
             <LucideX className="size-4" />
           </button>
         </div>
@@ -186,12 +203,14 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         {card.kind === "run" && live && <StageTrack stages={stagesOf(card, live)} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
+        {card.column === "need" && <NeedPart card={card} />}
+        <MergeActions card={card} />
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="text-[14px] font-semibold text-(--flow-text)">Workspace</h3>
             {first && (
               <span className="min-w-0 truncate font-flow-mono text-[11px] text-(--flow-dim)">
-                {[`${card.terminals.length} sessions`, first.machine?.name, branchOf(first.workspace)].filter(Boolean).join(" · ")}
+                {[plural(card.terminals.length, "session"), first.machine?.name, branchOf(first.workspace)].filter(Boolean).join(" · ")}
               </span>
             )}
           </div>
@@ -226,7 +245,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
             Stop
           </button>
         )}
-        <span className="ml-auto font-flow-hint text-[10px] text-(--flow-dim)">space peek · ↵ open · J/K next card</span>
+        <span className="ml-auto font-flow-hint text-[10px] text-(--flow-dim) max-md:hidden">space peek · ↵ open · J/K next card</span>
       </div>
       {stoppable(card) && <StopDialog card={card} open={stopping} onOpenChange={setStopping} />}
     </aside>

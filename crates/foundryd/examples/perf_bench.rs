@@ -336,6 +336,7 @@ fn build_heavy_fleet(
                     logins: vec!["bot0".to_owned()],
                     paused: false,
                     priority: Priority::Normal,
+                    arbiter: String::new(),
                     legacy_login: false,
                 },
             );
@@ -439,6 +440,7 @@ fn build_heavy_fleet(
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             }));
         }
@@ -925,6 +927,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                     conversation: None,
                     transcript: None,
                     resumed_from: None,
+                    account: None,
                 },
             });
             st.apply(&rec, me).expect("apply sentinel");
@@ -1307,6 +1310,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             logins: vec!["bot0".to_owned()],
             paused: false,
             priority: Priority::Normal,
+            arbiter: String::new(),
             legacy_login: false,
         },
     );

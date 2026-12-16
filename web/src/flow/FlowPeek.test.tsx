@@ -1,11 +1,13 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Changes, LiveRun, Project, SessionState, TerminalState } from "../api";
+import type { Changes, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
+import type { AttentionItem } from "../attention/attention";
 import type { MachineView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import { FlowCard } from "./FlowCard";
 import { FlowPeek } from "./FlowPeek";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
@@ -79,11 +81,11 @@ const noShell: ShellValue = {
   notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
 };
 
-async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: () => void } = {}) {
+async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: (held: boolean) => void; shell?: Partial<ShellValue> } = {}) {
   const onClose = opts.onClose ?? vi.fn();
   const shown = await renderApp(
     withFleet(
-      <Shell.Provider value={noShell}>
+      <Shell.Provider value={{ ...noShell, ...opts.shell }}>
         <FlowPeek card={card} projects={projects} here={"here" in opts ? opts.here : ME} onClose={onClose} />
       </Shell.Provider>,
       { connected: opts.connected ?? true },
@@ -130,6 +132,20 @@ describe("flow peek header", () => {
     for (const c of ["font-flow", "text-[20px]", "font-semibold"]) expect(title.className).toContain(c);
     fireEvent.click(within(drawer).getByRole("button", { name: "Close peek" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("says on close whether the keyboard was inside it, so the board knows whether to take the keyboard back", async () => {
+    const onClose = vi.fn();
+    const { drawer } = await peek(placed(), { onClose });
+    const close = within(drawer).getByRole("button", { name: "Close peek" });
+    close.focus();
+    fireEvent.click(close);
+    expect(onClose).toHaveBeenLastCalledWith(true);
+    const outside = document.body.appendChild(document.createElement("button"));
+    outside.focus();
+    fireEvent.click(close);
+    expect(onClose).toHaveBeenLastCalledWith(false);
+    outside.remove();
   });
 
   it("closes on Esc pressed inside it and keeps the key from the terminal", async () => {
@@ -268,6 +284,12 @@ describe("flow peek workspace", () => {
     expect(within(drawer).getByText("2 sessions · foundry-studio · login-fix")).toBeDefined();
     const live = within(drawer).getByText("live");
     expect((live.parentElement?.querySelector("[data-dot]") as HTMLElement).className).toContain("bg-(--flow-ok)");
+  });
+
+  it("says 1 session for a workspace with one terminal", async () => {
+    const lead = sessionRow("working");
+    const { drawer } = await peek(placed({ terminals: [lead], lead }));
+    expect(within(drawer).getByText("1 session · foundry-studio · login-fix")).toBeDefined();
   });
 
   it("leaves the machine out of the workspace line when it is not known", async () => {
@@ -447,6 +469,12 @@ describe("flow peek changes", () => {
     expect(daemon.reads.some((r) => r.url === "/api/workspaces/w1/changes")).toBe(true);
   });
 
+  it("says 1 file when one file changed", async () => {
+    fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { ...changes, files: changes.files.slice(0, 1) }) });
+    await peek(placed());
+    await waitFor(() => expect(screen.getByText("+10 −3 · 1 file")).toBeDefined());
+  });
+
   it("reads nothing and shows nothing for a workspace on another machine", async () => {
     const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, changes) });
     await peek(placed({ workspaces: [{ workspace: view(), machine: elsewhere }] }));
@@ -485,6 +513,12 @@ describe("flow peek footer", () => {
     expect(hint.className).not.toContain("JetBrains_Mono");
   });
 
+  it("drops the key hint on a phone, where there is no keyboard to press it on, so Open workspace keeps one line", async () => {
+    const { drawer } = await peek(placed());
+    expect(within(drawer).getByText("space peek · ↵ open · J/K next card").className.split(/\s+/)).toContain("max-md:hidden");
+    expect(within(drawer).getByRole("link", { name: "Open workspace" }).className.split(/\s+/)).toContain("shrink-0");
+  });
+
   it("shows Stop with today's confirm for a live run", async () => {
     await peek(runCard({ step: "building" }, "building"));
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
@@ -516,5 +550,327 @@ describe("flow peek footer", () => {
     const item = heldUp({ run: "o__r__42__1", kind: "stuck" });
     await peek(placed({ key: item.run, kind: "run", column: "need", issue: 42, run: { item, held: item.kind } }));
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+});
+
+describe("flow peek need you and merge", () => {
+  const PR = "https://github.com/o/r/pull/7";
+
+  const item = (kind: string, extra: Partial<AttentionItem> = {}): AttentionItem => ({
+    id: "i1",
+    kind,
+    machine: ME,
+    machine_name: "foundry-studio",
+    what: "Something happened: the detail of it",
+    todo: "do it",
+    terminal: null,
+    issue_url: null,
+    pr_url: null,
+    ...extra,
+  });
+
+  const onFleet = () => {
+    const workspace = view({ id: "w9", name: "fac-42-1", branch: "fac/42-1" });
+    return { workspace, machine: { ...studio, workspaces: [workspace] } };
+  };
+
+  const held = (up: HeldUp, items: AttentionItem[], extra: Partial<Placed> = {}): Placed =>
+    placed({ key: up.run, kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: up, held: up.kind }, items, workspaces: [onFleet()], terminals: [], lead: undefined, ...extra });
+
+  const reasonIn = (drawer: HTMLElement) => drawer.querySelector("[data-reason]") as HTMLElement | null;
+  const actionsIn = (drawer: HTMLElement) => [...drawer.querySelectorAll("[data-actions] > *")].map((e) => e.textContent);
+  const above = (first: Element, second: Element) => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const workspaceHeading = (drawer: HTMLElement) => within(drawer).getByRole("heading", { name: "Workspace" });
+
+  it("shows a needs-info run's reason in warn, wrapping with no clamp, first in the body above Workspace", async () => {
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "Which base branch should this land on?" }), [item("run_needs_info")]));
+    const reason = reasonIn(drawer);
+    expect(reason?.textContent).toBe("Which base branch should this land on?");
+    expect(reason?.className).toContain("text-(--flow-warn)");
+    for (const clamp of ["truncate", "line-clamp", "whitespace-nowrap"]) expect(reason?.className).not.toContain(clamp);
+    expect(above(reason as HTMLElement, workspaceHeading(drawer))).toBe(true);
+    expect(above(within(drawer).getByRole("heading", { name: "Fix the login" }), reason as HTMLElement)).toBe(true);
+  });
+
+  it("shows a stuck run's reason in err", async () => {
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: "gate red three times" }), [item("run_stuck")]));
+    expect(reasonIn(drawer)?.textContent).toBe("gate red three times");
+    expect(reasonIn(drawer)?.className).toContain("text-(--flow-err)");
+  });
+
+  it("shows the card's own buttons under the reason and above Workspace, and Retry on a retryable stuck run posts the retry", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes), "POST /api/attention/:id/retry": () => json(200, {}) });
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: "gate red three times" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    expect(actionsIn(drawer)).toEqual(["Retry", "Changes"]);
+    const retry = within(drawer).getByRole("button", { name: "Retry" });
+    expect(above(reasonIn(drawer) as HTMLElement, retry)).toBe(true);
+    expect(above(retry, workspaceHeading(drawer))).toBe(true);
+    fireEvent.click(retry);
+    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
+  });
+
+  it("shows why a refused Retry failed under the buttons", async () => {
+    fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes), "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
+    const alert = await within(drawer).findByRole("alert");
+    expect(alert.textContent).toBe("the run already moved on");
+    expect(alert.className).toContain("text-(--flow-err)");
+  });
+
+  it("opens the changes of a held-up run's workspace on the fleet from Changes", async () => {
+    const openChanges = vi.fn();
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [item("run_needs_info")]), { shell: { openChanges } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Changes" }));
+    expect(openChanges).toHaveBeenCalledWith("w9");
+  });
+
+  it("shows a needs-info run with no workspace on the fleet its reason alone, then No workspace on this fleet", async () => {
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "Which base branch?" }), [item("run_needs_info")], { workspaces: [] }));
+    const reason = reasonIn(drawer) as HTMLElement;
+    expect(reason.textContent).toBe("Which base branch?");
+    expect(drawer.querySelector("[data-actions]")).toBeNull();
+    for (const name of ["Retry", "Changes", "Dismiss", "Close terminal", "Merge"]) expect(within(drawer).queryByRole("button", { name })).toBeNull();
+    expect(within(drawer).queryByRole("link", { name: "Open" })).toBeNull();
+    const none = within(drawer).getByText("No workspace on this fleet");
+    expect(above(workspaceHeading(drawer), none)).toBe(true);
+    expect(above(reason, none)).toBe(true);
+  });
+
+  it("shows a waiting session's question and Open on a manual Need you card's peek", async () => {
+    const session = { id: "s1", model: "opus", name: "claude", state: "waiting_for_you" as const, terminal: "t1", said: "Which base branch?\n\nI found two." };
+    const workspace = view({ sessions: [session] });
+    const machine = { ...studio, workspaces: [workspace] };
+    const lead = sessionRow("waiting_for_you", { machine });
+    const { drawer } = await peek(placed({ column: "need", workspaces: [{ workspace, machine }], terminals: [lead], lead, items: [item("session_waiting", { terminal: "t1" })] }));
+    expect(reasonIn(drawer)?.textContent).toBe("Which base branch?");
+    expect(reasonIn(drawer)?.className).toContain("text-(--flow-warn)");
+    expect(actionsIn(drawer)).toEqual(["Open"]);
+    expect(within(drawer).getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/terminals/t1");
+    expect(within(drawer).getByRole("link", { name: "Open workspace" }).getAttribute("href")).toBe("/terminals/t1");
+  });
+
+  const ready = () => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR }, "merge", { prUrl: PR });
+
+  it("shows Merge and Open PR on a Ready for merge run, first in the body above Workspace", async () => {
+    const { drawer } = await peek(ready());
+    const merge = within(drawer).getByRole("button", { name: "Merge" });
+    expect(merge.className).toContain("bg-(--flow-ok)");
+    const open = within(drawer).getByRole("link", { name: "Open PR" });
+    expect(open.getAttribute("href")).toBe(PR);
+    expect(open.getAttribute("target")).toBe("_blank");
+    expect(above(merge, workspaceHeading(drawer))).toBe(true);
+    expect(reasonIn(drawer)).toBeNull();
+  });
+
+  it("asks Merge PR #<n>? before it merges, then posts the merge and reads Merged", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) }, json(200, { merged: true }));
+    const { drawer } = await peek(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    const dialog = screen.getByRole("dialog", { name: "Merge PR #7?" });
+    expect(daemon.calls).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Merge" }));
+    const merged = await within(drawer).findByRole("button", { name: "Merged" });
+    expect((merged as HTMLButtonElement).disabled).toBe(true);
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/factory/runs/o__r__42__1/merge"]]);
+  });
+
+  it("shows a refused merge in err under Merge", async () => {
+    fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) }, json(409, { error: "the gate has not passed on this pull request's head" }));
+    const { drawer } = await peek(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    const alert = await within(drawer).findByRole("alert");
+    expect(alert.textContent).toContain("the gate has not passed on this pull request's head");
+    expect(alert.className).toContain("text-(--flow-err)");
+  });
+
+  it("shows no reason and no card button on a Building run's peek", async () => {
+    const { drawer } = await peek(runCard({ step: "building", pr_url: PR }, "building", { prUrl: PR }));
+    expect(reasonIn(drawer)).toBeNull();
+    expect(drawer.querySelector("[data-actions]")).toBeNull();
+    for (const name of ["Merge", "Retry", "Changes", "Dismiss", "Close terminal"]) expect(within(drawer).queryByRole("button", { name })).toBeNull();
+    expect(within(drawer).queryByRole("link", { name: "Open PR" })).toBeNull();
+    expect(within(drawer).queryByRole("link", { name: "Open" })).toBeNull();
+  });
+});
+
+describe("flow peek and card share their actions", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
+
+  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
+
+  const stuck = (): Placed => placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, items: [stuckItem], workspaces: [], terminals: [], lead: undefined });
+
+  const ready = () => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR }, "merge", { prUrl: PR });
+
+  async function both(card: Placed) {
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />
+          <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />
+        </Shell.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    return { board: screen.getByRole("article"), drawer: screen.getByRole("complementary") };
+  }
+
+  it("reads Merged and is disabled on the card once the peek has merged, so the card cannot post the merge again", async () => {
+    const daemon = fakeDaemon(CHANGES, json(200, { merged: true }));
+    const { board, drawer } = await both(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    await within(drawer).findByRole("button", { name: "Merged" });
+    const onCard = await within(board).findByRole("button", { name: "Merged" });
+    expect((onCard as HTMLButtonElement).disabled).toBe(true);
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/factory/runs/o__r__42__1/merge"]]);
+  });
+
+  it("shows a merge the peek was refused on the card as well", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "the gate has not passed on this pull request's head" }));
+    const { board, drawer } = await both(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    await within(drawer).findByRole("alert");
+    expect((await within(board).findByRole("alert")).textContent).toContain("the gate has not passed on this pull request's head");
+  });
+
+  it("clears a refused merge from both when Merge is pressed again", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "the gate has not passed on this pull request's head" }));
+    const { board, drawer } = await both(ready());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    await within(board).findByRole("alert");
+    fireEvent.click(within(board).getByRole("button", { name: "Merge" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("disables the card's Retry while the peek's retry is in flight, and shows a refused retry on both", async () => {
+    let refuse: (r: Response) => void = () => {};
+    fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (refuse = done)) });
+    const { board, drawer } = await both(stuck());
+    fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect((within(board).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+    act(() => refuse(json(409, { error: "the run already moved on" })));
+    expect((await within(board).findByRole("alert")).textContent).toBe("the run already moved on");
+    expect(within(drawer).getByRole("alert").textContent).toBe("the run already moved on");
+    expect((within(board).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  async function twoCards(a: Placed, b: Placed) {
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowCard card={a} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />
+          <FlowCard card={b} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />
+          <FlowPeek card={a} projects={projects} here={ME} onClose={() => {}} />
+        </Shell.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    return { drawer: screen.getByRole("complementary"), other: screen.getByRole("article", { name: b.title }) };
+  }
+
+  const readyOther = () => runCard({ run: "o__r__43__1", title: "Fix the logout", step: "pr-open", pr_url: "https://github.com/o/r/pull/8" }, "merge", { prUrl: "https://github.com/o/r/pull/8", issue: 43 });
+
+  it("keeps another run's Merge enabled and clear when this run merges or is refused", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon(CHANGES, new Promise<Response>((done) => (answer = done)), json(200, { merged: true }));
+    const { drawer, other } = await twoCards(ready(), readyOther());
+    const merge = () => {
+      fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    };
+    merge();
+    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true));
+    expect((within(other).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(false);
+    act(() => answer(json(409, { error: "the gate has not passed on this pull request's head" })));
+    await within(drawer).findByRole("alert");
+    expect(within(other).queryByRole("alert")).toBeNull();
+    merge();
+    await within(drawer).findByRole("button", { name: "Merged" });
+    const theirs = within(other).getByRole("button", { name: "Merge" }) as HTMLButtonElement;
+    expect(theirs.disabled).toBe(false);
+    expect(within(other).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps another card's Retry enabled and clear while this card's retry is in flight and when it is refused", async () => {
+    let refuse: (r: Response) => void = () => {};
+    fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (refuse = done)) });
+    const otherItem: AttentionItem = { ...stuckItem, id: "r2" };
+    const otherCard = placed({ key: "o__r__43__1", kind: "run", column: "need", issue: 43, title: "Fix the logout", run: { item: heldUp({ run: "o__r__43__1", kind: "stuck" }), held: "stuck" }, items: [otherItem], workspaces: [], terminals: [], lead: undefined });
+    const { drawer, other } = await twoCards(stuck(), otherCard);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+    expect((within(other).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+    act(() => refuse(json(409, { error: "the run already moved on" })));
+    await within(drawer).findByRole("alert");
+    expect(within(other).queryByRole("alert")).toBeNull();
+    expect((within(other).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("flow refused action forgotten once its card is gone", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
+  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
+  const stuck = (): Placed => placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, items: [stuckItem], workspaces: [], terminals: [], lead: undefined });
+  const ready = () => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR }, "merge", { prUrl: PR });
+
+  function Board({ card }: { card: Placed }) {
+    const [shown, setShown] = useState({ card: true, peek: true });
+    return (
+      <Shell.Provider value={noShell}>
+        <button type="button" onClick={() => setShown((s) => ({ ...s, peek: false }))}>
+          Hide peek
+        </button>
+        <button type="button" onClick={() => setShown({ card: false, peek: false })}>
+          Leave
+        </button>
+        <button type="button" onClick={() => setShown({ card: true, peek: false })}>
+          Come back
+        </button>
+        {shown.card && <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />}
+        {shown.peek && <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />}
+      </Shell.Provider>
+    );
+  }
+
+  async function board(card: Placed) {
+    await renderApp(withFleet(<Board card={card} />, { connected: true }), "/");
+  }
+
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  it("keeps a refused retry on the card after the peek closes, and drops it once the card has gone and comes back", async () => {
+    fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
+    await board(stuck());
+    fireEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "Retry" }));
+    await within(screen.getByRole("article")).findByRole("alert");
+    press("Hide peek");
+    expect(within(screen.getByRole("article")).getByRole("alert").textContent).toBe("the run already moved on");
+    press("Leave");
+    press("Come back");
+    expect(within(screen.getByRole("article")).queryByRole("alert")).toBeNull();
+    expect((within(screen.getByRole("article")).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("keeps a refused merge on the card after the peek closes, and drops it once the card has gone and comes back", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "the gate has not passed on this pull request's head" }));
+    await board(ready());
+    fireEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "Merge" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+    await within(screen.getByRole("article")).findByRole("alert");
+    press("Hide peek");
+    expect(within(screen.getByRole("article")).getByRole("alert").textContent).toContain("the gate has not passed on this pull request's head");
+    press("Leave");
+    press("Come back");
+    expect(within(screen.getByRole("article")).queryByRole("alert")).toBeNull();
+    expect((within(screen.getByRole("article")).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

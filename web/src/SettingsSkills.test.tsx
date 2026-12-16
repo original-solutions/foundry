@@ -170,6 +170,16 @@ describe("SettingsSkills add", () => {
     expect(rows[0]!.textContent).toContain("new");
   });
 
+  it("leaves out the empty library's line while a pick is under review, and puts it back on Cancel", async () => {
+    await open([], {}, dir("review", { "SKILL.md": skillText("review") }));
+    expect(screen.getByText("No skills yet. Choose Add skills to add one.")).toBeDefined();
+    await add();
+    await screen.findByRole("list", { name: "Review" });
+    expect(screen.queryByText("No skills yet. Choose Add skills to add one.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("No skills yet. Choose Add skills to add one.")).toBeDefined();
+  });
+
   it("shows each skill folder of a library as a row, in folder order", async () => {
     await open([], {}, dir("lib", { alpha: { "SKILL.md": skillText("alpha") }, beta: { "SKILL.md": skillText("beta") }, notes: { "x.md": "x" } }));
     await add();
@@ -503,6 +513,14 @@ describe("SettingsSkills library", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy /foundry:alpha" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("/foundry:alpha"));
     expect(await screen.findByRole("button", { name: "Copied /foundry:alpha" })).toBeDefined();
+  });
+
+  it("puts Copy back two seconds after it copied", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    await open([skill("k1", "alpha")]);
+    fireEvent.click(screen.getByRole("button", { name: "Copy /foundry:alpha" }));
+    await screen.findByRole("button", { name: "Copied /foundry:alpha" });
+    expect(await screen.findByRole("button", { name: "Copy /foundry:alpha" }, { timeout: 3000 })).toBeDefined();
   });
 
   it("selects the command and says to copy it by hand when the clipboard is refused", async () => {

@@ -6,10 +6,19 @@ import { diff, FACES, FONT_FACES, missingFonts, SHOT, size, TEST_CSS, THRESHOLD 
 
 type Api = Record<string, unknown>;
 
+class Answer {
+  constructor(
+    readonly status: number,
+    readonly body: unknown,
+  ) {}
+}
+
+type Snapshot = { protocol: number; records: unknown[] } & Record<string, unknown>;
+
 interface Fixture {
   now: number;
   signIn: { machine: string; sign_in: string; terminal: string; bytes: string; duplicate: unknown };
-  snapshot: { protocol: number };
+  snapshot: Snapshot;
   api: Api;
 }
 
@@ -19,7 +28,7 @@ interface Guard {
 
 type Theme = "dark" | "light";
 
-type Board = "accounts" | "add-account";
+type Board = "accounts" | "add-account" | "new-session" | "start-refused" | "machine-gateway";
 
 interface Target {
   layer: string;
@@ -51,8 +60,47 @@ const PICK: Target = { layer: "Add Claude account Modal", testId: "add-claude-ac
 const SIGNED_IN: Target = { layer: "Signed in Modal", testId: "signed-in-modal" };
 const ALREADY: Target = { layer: "Already signed in Modal", testId: "already-signed-in-modal" };
 
+const DIALOG: Target = { layer: "New Session Dialog", testId: "new-session-dialog" };
+const PICKER: Target = { layer: "Model Picker Popover", testId: "model-picker-popover" };
+const MENU: Target = { layer: "Account Menu", testId: "account-menu" };
+const PROMPT = "Fix the login redirect so people land back on the page they came from after signing in. Add a test for the expired-session case.";
+
 const OUTCOME = `POST /api/machines/${fixture.signIn.machine}/accounts/sign-in/${fixture.signIn.sign_in}`;
 const DUPLICATE: Api = { ...fixture.api, [OUTCOME]: fixture.signIn.duplicate };
+
+const W5 = "0edfa7fb-45b4-5b5e-b820-dea9bd924f00";
+const MAIN_WORKSPACE = "e85bcea6-3b34-5286-b069-5f9e8fe05c8d";
+const CI_WORKSPACE = "5b1f2c3d-4e5f-5a6b-8c7d-9e0f1a2b3c4d";
+const CI_TERMINAL = "6c2a3d4e-5f60-5b7c-9d8e-0f1a2b3c4d5e";
+const CI_SESSION = "7d3b4e5f-6071-5c8d-ae9f-1a2b3c4d5e6f";
+const NOTICE: Target = { layer: "Signed out Notice", testId: "signed-out-notice" };
+const AT_LIMIT = new Answer(503, { error: "alex.personal@gmail.com hit its usage limit on foundry-w4. Try again, or pick another account.", reason: "account_at_limit" });
+const SIGNED_OUT = new Answer(503, { error: "ci@acme.dev is signed out on foundry-w5. Sign in again from Settings › AI accounts, or pick another account.", reason: "account_signed_out" });
+const REFUSED_AT_LIMIT: Api = { ...fixture.api, [`POST /api/workspaces/${MAIN_WORKSPACE}/sessions`]: AT_LIMIT };
+const REFUSED_SIGNED_OUT: Api = {
+  ...fixture.api,
+  [`POST /api/workspaces/${CI_WORKSPACE}/sessions`]: SIGNED_OUT,
+  [`POST /api/workspaces/${CI_WORKSPACE}/pr`]: { branch: "ci", pushed: true, unpushed: 0, pr: null, unreachable: false },
+  [`POST /api/workspaces/${CI_WORKSPACE}/changes`]: { base: "main", commits: [], files: [] },
+};
+const WITH_CI: Snapshot = {
+  ...fixture.snapshot,
+  capabilities: { [W5]: { machine_settings: true, hosts: true, start_choices: true } },
+  records: [
+    ...fixture.snapshot.records,
+    { kind: "workspace", owner: W5, version: 21, deleted: false, body: { id: CI_WORKSPACE, project: "a25c26ea-1811-5562-97c2-aa8a948769b8", name: "ci", branch: "ci", base: "main", setup: null } },
+    { kind: "terminal", owner: W5, version: 22, deleted: false, body: { id: CI_TERMINAL, workspace: CI_WORKSPACE, state: "running", exit_code: null } },
+    { kind: "session", owner: W5, version: 23, deleted: false, body: { id: CI_SESSION, workspace: CI_WORKSPACE, terminal: CI_TERMINAL, model: "opus", state: "waiting", name: "ci-flake", since: fixture.now - 600000 } },
+  ],
+};
+
+const W4 = "34203e7e-117d-5a87-a912-766ff319f5b6";
+const GATEWAY: Target = { layer: "Model gateway Section", testId: "model-gateway-section" };
+const held = fixture.snapshot.held as Record<string, Record<string, unknown>>;
+const GATEWAY_ON: Snapshot = {
+  ...fixture.snapshot,
+  held: { ...held, [W4]: { ...held[W4], gateway: { key: true, management: false, url: "stored" } } },
+};
 
 function appUrl(): string {
   const url = process.env.FOUNDRY_E2E_URL;
@@ -68,14 +116,14 @@ function referenceHtml(board: Board, theme: Theme): string {
 }
 
 function referenceAnswer(pathname: string): { body: string | Buffer; contentType: string } | undefined {
-  const page = /^\/(accounts|add-account)-(dark|light)\.html$/.exec(pathname);
+  const page = /^\/(accounts|add-account|new-session|start-refused|machine-gateway)-(dark|light)\.html$/.exec(pathname);
   if (page) return { body: referenceHtml(page[1] as Board, page[2] as Theme), contentType: "text/html; charset=utf-8" };
   const face = FACES.find(([, , file]) => pathname === `/fonts/${file}`);
   if (face) return { body: readFileSync(path.join(fonts, face[2])), contentType: "font/woff2" };
   return undefined;
 }
 
-async function own(page: Page, api: Api = fixture.api): Promise<Guard> {
+async function own(page: Page, api: Api = fixture.api, snapshot: Snapshot = fixture.snapshot): Promise<Guard> {
   const app = new URL(appUrl());
   const unanswered: string[] = [];
   await page.route(
@@ -95,7 +143,10 @@ async function own(page: Page, api: Api = fixture.api): Promise<Guard> {
     const request = route.request();
     const url = new URL(request.url());
     const key = `${request.method()} ${url.pathname}`;
-    if (url.origin === app.origin && url.search === "" && key in api) return route.fulfill({ status: 200, json: api[key] });
+    if (url.origin === app.origin && url.search === "" && key in api) {
+      const answer = api[key];
+      return answer instanceof Answer ? route.fulfill({ status: answer.status, json: answer.body }) : route.fulfill({ status: 200, json: answer });
+    }
     unanswered.push(url.href);
     return route.abort("blockedbyclient");
   });
@@ -105,7 +156,7 @@ async function own(page: Page, api: Api = fixture.api): Promise<Guard> {
       const url = new URL(ws.url());
       if (url.host === app.host && url.pathname === "/api/events") {
         ws.onMessage(() => {});
-        ws.send(JSON.stringify(fixture.snapshot));
+        ws.send(JSON.stringify(snapshot));
         return;
       }
       if (url.host === app.host && url.pathname === `/api/terminals/${encodeURIComponent(fixture.signIn.terminal)}` && url.searchParams.get("machine") === fixture.signIn.machine) {
@@ -129,10 +180,11 @@ async function own(page: Page, api: Api = fixture.api): Promise<Guard> {
   };
 }
 
-const test = base.extend<{ api: Api; guard: Guard }>({
+const test = base.extend<{ api: Api; snapshot: Snapshot; guard: Guard }>({
   api: [fixture.api, { option: true }],
-  guard: async ({ page, api }, provide) => {
-    const guard = await own(page, api);
+  snapshot: [fixture.snapshot, { option: true }],
+  guard: async ({ page, api, snapshot }, provide) => {
+    const guard = await own(page, api, snapshot);
     await provide(guard);
     guard.check();
   },
@@ -152,12 +204,20 @@ async function settle(page: Page, guard: Guard) {
 }
 
 function lines(locator: Locator): Promise<string[]> {
-  return locator.evaluate((element) =>
-    (element as HTMLElement).innerText
+  return locator.evaluate((element) => {
+    const swaps = [...element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input")].map((area) => {
+      const stand = document.createElement("div");
+      stand.textContent = area.value || area.placeholder;
+      area.replaceWith(stand);
+      return () => stand.replaceWith(area);
+    });
+    const text = (element as HTMLElement).innerText;
+    for (const restore of swaps) restore();
+    return text
       .split("\n")
       .map((line) => line.replace(/\s+/g, " ").trim())
-      .filter((line) => line !== ""),
-  );
+      .filter((line) => line !== "");
+  });
 }
 
 async function referenceShots(page: Page, guard: Guard, theme: Theme, board: Board = "accounts", targets: Target[] = TARGETS): Promise<Map<Target, Shot>> {
@@ -193,11 +253,67 @@ async function openPick(page: Page, guard: Guard, theme: Theme) {
   return modal;
 }
 
+async function openDialog(page: Page, theme: Theme, session = "fix-login", workspace = "main") {
+  await page.goto(`${appUrl()}/settings/appearance`);
+  await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("dialog", { name: "Jump to" }).waitFor();
+  await page.keyboard.type(session);
+  await page.keyboard.press("Tab");
+  await page.getByRole("option", { name: new RegExp(`^New session in ${workspace}`) }).click();
+  const dialog = page.getByTestId(DIALOG.testId);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Prompt" }).fill(PROMPT);
+  await page.addStyleTag({ content: TEST_CSS });
+  return dialog;
+}
+
+async function openPicker(page: Page, guard: Guard, theme: Theme) {
+  const dialog = await openDialog(page, theme);
+  await dialog.getByRole("button", { name: "Claude · opus · high" }).click();
+  await expect(page.getByTestId(PICKER.testId)).toBeVisible();
+  await expect(page.getByTestId(PICKER.testId).getByRole("radio", { name: "high", exact: true })).toBeChecked();
+  await settle(page, guard);
+  return dialog;
+}
+
+async function openMenu(page: Page, guard: Guard, theme: Theme) {
+  const dialog = await openDialog(page, theme);
+  await dialog.getByRole("button", { name: /^Account / }).click();
+  await expect(page.getByTestId(MENU.testId)).toBeVisible();
+  await settle(page, guard);
+}
+
+async function refuse(page: Page, guard: Guard, theme: Theme, email: string, notice: string, session?: string, workspace?: string) {
+  const dialog = await openDialog(page, theme, session, workspace);
+  await dialog.getByRole("button", { name: /^Account / }).click();
+  await page.getByTestId(MENU.testId).getByRole("menuitemradio", { name: new RegExp(email.replace(/[.@]/g, "\\$&")) }).click();
+  await expect(page.getByTestId(MENU.testId)).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Start session", exact: true }).click();
+  await expect(page.getByTestId(notice)).toBeVisible();
+  await settle(page, guard);
+  return dialog;
+}
+
 async function signIn(page: Page, guard: Guard, theme: Theme, result: Target) {
   const modal = await openPick(page, guard, theme);
   await modal.getByRole("button", { name: "Open sign-in terminal", exact: true }).click();
   await expect(page.getByTestId(result.testId)).toBeVisible();
   await settle(page, guard);
+}
+
+async function openGateway(page: Page, guard: Guard, theme: Theme) {
+  await page.goto(`${appUrl()}/settings/appearance`);
+  await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.goto(`${appUrl()}/settings/machines/${W4}`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  const section = page.getByTestId(GATEWAY.testId);
+  await expect(section.getByRole("radio", { name: "On · shown below" })).toHaveAttribute("aria-checked", "true");
+  await page.addStyleTag({ content: TEST_CSS });
+  await settle(page, guard);
+  return section;
 }
 
 async function compare(page: Page, theme: Theme, target: Target, reference: Shot) {
@@ -278,6 +394,43 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
+for (const theme of ["dark", "light"] as const) {
+  test(`${theme}: the New session dialog matches the reference`, async ({ page, guard }) => {
+    const shots = await referenceShots(page, guard, theme, "new-session", [DIALOG]);
+    await openPicker(page, guard, theme);
+    await compare(page, theme, DIALOG, shots.get(DIALOG)!);
+  });
+
+  test(`${theme}: the Model picker popover matches the reference`, async ({ page, guard }) => {
+    const shots = await referenceShots(page, guard, theme, "new-session", [PICKER]);
+    await openPicker(page, guard, theme);
+    await compare(page, theme, PICKER, shots.get(PICKER)!);
+  });
+
+  test(`${theme}: the Account menu matches the reference`, async ({ page, guard }) => {
+    const shots = await referenceShots(page, guard, theme, "new-session", [MENU]);
+    await openMenu(page, guard, theme);
+    await compare(page, theme, MENU, shots.get(MENU)!);
+  });
+}
+
+test("negative control: the picker comparison fails with the model options set in the accent colour", async ({ page, guard }) => {
+  const reference = (await referenceShots(page, guard, "dark", "new-session", [PICKER])).get(PICKER)!;
+  const name = snapshotOf("dark", PICKER, reference.png);
+  await openPicker(page, guard, "dark");
+  const element = page.getByTestId(PICKER.testId);
+  await element.getByRole("group", { name: "Models" }).getByRole("button").evaluateAll((nodes) => nodes.forEach((node) => {
+    (node as HTMLElement).style.fontWeight = "600";
+    (node as HTMLElement).style.color = "#C8F060";
+  }));
+  await settle(page, guard);
+  const shot = await element.screenshot(SHOT);
+  const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
+  test.info().annotations.push({ type: "diff pixels", description: `picker option restyled: ${count}` });
+  console.log(`negative control, picker option restyled: ${count} diff pixels`);
+  await expect(element, "the picker with a restyled option").not.toHaveScreenshot(name, MATCH);
+});
+
 test.describe("a sign-in the machine already holds", () => {
   test.use({ api: DUPLICATE });
 
@@ -353,3 +506,74 @@ for (const [change, apply] of CONTROLS) {
     await expect(element, `the app with ${change}`).not.toHaveScreenshot(name, MATCH);
   });
 }
+
+test.describe("a start refused because the account is at its usage limit", () => {
+  test.use({ api: REFUSED_AT_LIMIT });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`${theme}: the New session dialog with the usage limit notice matches the reference`, async ({ page, guard }) => {
+      const shots = await referenceShots(page, guard, theme, "start-refused", [DIALOG]);
+      await refuse(page, guard, theme, "alex.personal@gmail.com", "usage-limit-notice");
+      await compare(page, theme, DIALOG, shots.get(DIALOG)!);
+    });
+  }
+
+  test("negative control: the refused dialog comparison fails with the notice outlined in the error colour", async ({ page, guard }) => {
+    const reference = (await referenceShots(page, guard, "dark", "start-refused", [DIALOG])).get(DIALOG)!;
+    const name = snapshotOf("dark", DIALOG, reference.png);
+    const element = await refuse(page, guard, "dark", "alex.personal@gmail.com", "usage-limit-notice");
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      root.style.setProperty("--set-warn", getComputedStyle(root).getPropertyValue("--set-err"));
+    });
+    await settle(page, guard);
+    const shot = await element.screenshot(SHOT);
+    const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
+    test.info().annotations.push({ type: "diff pixels", description: `notice in the error colour: ${count}` });
+    console.log(`negative control, notice in the error colour: ${count} diff pixels`);
+    await expect(element, "the dialog with its notice in the error colour").not.toHaveScreenshot(name, MATCH);
+  });
+});
+
+test.describe("a start refused because the account is signed out", () => {
+  test.use({ api: REFUSED_SIGNED_OUT, snapshot: WITH_CI });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`${theme}: the Signed out notice matches the reference`, async ({ page, guard }) => {
+      await page.setViewportSize({ width: WIDTH, height: HEIGHT });
+      const shots = await referenceShots(page, guard, theme, "start-refused", [NOTICE]);
+      await page.setViewportSize({ width: 560, height: HEIGHT });
+      await refuse(page, guard, theme, "ci@acme.dev", NOTICE.testId, "ci-flake", "ci");
+      await compare(page, theme, NOTICE, shots.get(NOTICE)!);
+    });
+  }
+});
+
+test.describe("a machine with its gateway on", () => {
+  test.use({ snapshot: GATEWAY_ON });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`${theme}: the Model gateway section matches the reference`, async ({ page, guard }) => {
+      const shots = await referenceShots(page, guard, theme, "machine-gateway", [GATEWAY]);
+      await openGateway(page, guard, theme);
+      await compare(page, theme, GATEWAY, shots.get(GATEWAY)!);
+    });
+  }
+
+  test("negative control: the gateway comparison fails with the gateway warning's text one word longer", async ({ page, guard }) => {
+    const reference = (await referenceShots(page, guard, "dark", "machine-gateway", [GATEWAY])).get(GATEWAY)!;
+    const name = snapshotOf("dark", GATEWAY, reference.png);
+    const element = await openGateway(page, guard, "dark");
+    const warning = element.getByText("Foundry does not check what is behind it.", { exact: false });
+    await expect(warning).toHaveCount(1);
+    await warning.evaluate((node) => {
+      node.textContent = node.textContent!.replace("does not check", "does not ever check");
+    });
+    await settle(page, guard);
+    const shot = await element.screenshot(SHOT);
+    const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
+    test.info().annotations.push({ type: "diff pixels", description: `the gateway warning one word longer: ${count}` });
+    console.log(`negative control, the gateway warning one word longer: ${count} diff pixels`);
+    await expect(element, "the section with its warning one word longer").not.toHaveScreenshot(name, MATCH);
+  });
+});

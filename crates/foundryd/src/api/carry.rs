@@ -120,7 +120,9 @@ fn body_limit(path: &str) -> usize {
         .map(|rest| rest.split('/').collect::<Vec<_>>())
         .as_deref()
     {
-        Some([_, "secrets"] | [_, "github", "default"]) => SETTINGS_BODY_LIMIT,
+        Some([_, "secrets"] | [_, "secrets", "clear"] | [_, "github", "default"]) => {
+            SETTINGS_BODY_LIMIT
+        }
         _ if is_files(path) => super::files::MAX_FILE,
         _ => BODY_LIMIT,
     }
@@ -222,6 +224,7 @@ fn target(path: &str) -> Option<Target> {
         ] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
+        | ["machines", id, "secrets", "clear"]
         | ["machines", id, "usage"]
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
@@ -1016,6 +1019,26 @@ mod tests {
         }
     }
 
+    mod gateway_url_clear {
+        use super::*;
+
+        #[test]
+        fn a_clear_is_carried_to_the_machine_it_names_with_the_settings_limit() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{id}/secrets/clear");
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+            assert!(worker(&path).is_none());
+            assert_eq!(body_limit(&path), SETTINGS_BODY_LIMIT);
+            for other in [
+                "/api/machines/not-an-id/secrets/clear".to_owned(),
+                format!("/api/machines/{id}/secrets/clear/more"),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
     mod account_choice {
         use foundry_proto::messages::ACCOUNTS_SINCE;
 
@@ -1095,6 +1118,23 @@ mod tests {
             }
             for body in ["", "not json", "[1]"] {
                 assert_eq!(unchosen_left_out(Bytes::from(body)), body, "{body}");
+            }
+        }
+    }
+
+    mod start_choices {
+        use foundry_proto::messages::{ACCOUNTS_SINCE, Capabilities, PROTOCOL};
+
+        use super::*;
+
+        #[test]
+        fn the_relay_refuses_a_choice_exactly_where_the_web_is_told_the_machine_takes_none() {
+            for protocol in 0..=PROTOCOL.max(ACCOUNTS_SINCE) + 1 {
+                assert_eq!(
+                    older(Some(protocol)),
+                    !Capabilities::of(protocol).start_choices,
+                    "protocol {protocol}"
+                );
             }
         }
     }

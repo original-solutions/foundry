@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = ISSUE_SEARCH_SINCE;
+pub const PROTOCOL: u16 = RULING_RESEND_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -65,6 +65,8 @@ pub const ARBITER_SINCE: u16 = 25;
 pub const RE_ADDS_SINCE: u16 = 26;
 
 pub const ISSUE_SEARCH_SINCE: u16 = 27;
+
+pub const RULING_RESEND_SINCE: u16 = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -159,6 +161,9 @@ pub struct Capabilities {
     pub machine_settings: bool,
     #[serde(default)]
     pub hosts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub start_choices: bool,
 }
 
 impl Capabilities {
@@ -166,6 +171,7 @@ impl Capabilities {
         Self {
             machine_settings: protocol >= MACHINE_SETTINGS_SINCE,
             hosts: protocol >= HOSTS_SINCE,
+            start_choices: protocol >= ACCOUNTS_SINCE,
         }
     }
 }
@@ -278,7 +284,7 @@ impl UiMessage {
 mod tests {
     use super::*;
     use crate::factory::tests::{records as factory_records, status};
-    use crate::factory::{FactoryBody, FactoryRecord, GatewayKeys, MachineHeld};
+    use crate::factory::{FactoryBody, FactoryRecord, GatewayKeys, GatewayUrlSource, MachineHeld};
     use crate::record::tests::{machine_sample, session, terminal, workspace};
     use crate::settings::tests::settings;
     use crate::settings::{EditId, Outcome, SettingKey, Stamp};
@@ -658,7 +664,42 @@ mod tests {
         #[test]
         fn an_issue_search_needs_the_protocol_after_re_adds_and_this_build_speaks_it() {
             assert_eq!(ISSUE_SEARCH_SINCE, RE_ADDS_SINCE + 1);
-            assert_eq!(PROTOCOL, ISSUE_SEARCH_SINCE);
+            const { assert!(PROTOCOL >= ISSUE_SEARCH_SINCE) };
+        }
+    }
+
+    mod ruling_resend {
+        use super::super::*;
+
+        #[test]
+        fn an_arbiter_start_sent_again_needs_the_protocol_after_issue_search_and_this_build_speaks_it()
+         {
+            assert_eq!(RULING_RESEND_SINCE, ISSUE_SEARCH_SINCE + 1);
+            assert_eq!(PROTOCOL, RULING_RESEND_SINCE);
+        }
+    }
+
+    mod start_choices {
+        use super::super::*;
+
+        #[test]
+        fn a_machine_takes_a_chosen_account_or_effort_from_the_accounts_protocol() {
+            assert!(!Capabilities::of(ACCOUNTS_SINCE - 1).start_choices);
+            assert!(Capabilities::of(ACCOUNTS_SINCE).start_choices);
+            assert!(Capabilities::of(PROTOCOL).start_choices);
+        }
+
+        #[test]
+        fn start_choices_is_sent_only_when_taken_and_parses_when_absent() {
+            let older = serde_json::to_value(Capabilities::of(ACCOUNTS_SINCE - 1)).unwrap();
+            assert!(older.get("start_choices").is_none(), "{older}");
+            let newer = serde_json::to_value(Capabilities::of(ACCOUNTS_SINCE)).unwrap();
+            assert_eq!(newer["start_choices"], serde_json::json!(true), "{newer}");
+            let parsed: Capabilities = serde_json::from_value(
+                serde_json::json!({"machine_settings": true, "hosts": true}),
+            )
+            .unwrap();
+            assert!(!parsed.start_choices);
         }
     }
 
@@ -912,6 +953,7 @@ mod tests {
         let both = |machine_settings, hosts| Capabilities {
             machine_settings,
             hosts,
+            start_choices: false,
         };
         assert_eq!(Capabilities::of(6), both(false, false));
         assert_eq!(
@@ -920,7 +962,13 @@ mod tests {
         );
         assert_eq!(Capabilities::of(7), both(true, false));
         assert_eq!(Capabilities::of(8), both(true, true));
-        assert_eq!(Capabilities::of(PROTOCOL), both(true, true));
+        assert_eq!(
+            Capabilities::of(PROTOCOL),
+            Capabilities {
+                start_choices: true,
+                ..both(true, true)
+            }
+        );
         assert_eq!(Capabilities::default(), both(false, false));
     }
 
@@ -1031,6 +1079,7 @@ mod tests {
                 gateway: Some(GatewayKeys {
                     key: true,
                     management: false,
+                    url: GatewayUrlSource::None,
                 }),
                 review: false,
             },

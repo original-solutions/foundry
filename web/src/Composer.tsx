@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type KeyboardEvent as KeyEvent, type MutableRefObject } from "react";
-import { AttachButton, addFiles, FileChips } from "./Attachments";
+import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
@@ -82,6 +82,7 @@ export function Composer({
   const { task, name, base, model, projectId, machine: drafted } = draft;
   const setTask = (value: string) => change({ task: value });
   const box = useRef<HTMLTextAreaElement>(null);
+  const attachInput = useRef<HTMLInputElement>(null);
   const [pick, setPick] = useState({ task: "", at: 0, hidden: false });
   const matches = pick.task === task && pick.hidden ? [] : skillMatches(task, Object.values(settings?.skills ?? {}), settings?.stamps);
   const at = pick.task === task ? Math.min(pick.at, matches.length - 1) : 0;
@@ -260,6 +261,11 @@ export function Composer({
           event.preventDefault();
           submit();
         }}
+        onKeyDown={(event) => {
+          if (event.defaultPrevented || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          event.preventDefault();
+          submit();
+        }}
         className="space-y-3"
       >
         <div className="rounded-2xl border bg-neutral-900 focus-within:border-neutral-400 border-neutral-700 shadow-2xl shadow-black/30">
@@ -290,7 +296,7 @@ export function Composer({
               placeholder="Fix the login redirect, add a dark mode, tidy the README…"
               className="block w-full min-w-0 flex-1 resize-none bg-transparent text-base leading-relaxed text-neutral-100 outline-none [field-sizing:content] placeholder:text-neutral-600 max-h-72 min-h-28 rounded-t-2xl px-5 pt-4 pb-2 sm:text-lg"
             />
-            {attachable && !repeating && <AttachButton onFiles={attach} disabled={busy || made} />}
+            {attachable && !repeating && <AttachButton onFiles={attach} disabled={busy || made} inputRef={attachInput} />}
           </div>
           {matches.length > 0 && (
             <ul id={`${id}-skills`} role="listbox" aria-label="Skills" className="max-h-64 overflow-y-auto border-t border-neutral-800 py-1">
@@ -404,7 +410,18 @@ export function Composer({
             </span>
           </div>
         </div>
-        {attaching && <FileChips files={files} disabled={busy || made} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
+        {attaching && (
+          <FileChips
+            files={files}
+            after={attachInput}
+            disabled={busy || made}
+            onRemove={(gone) => {
+              const next = removeFile(files, refusals, gone);
+              setFiles(next.files);
+              setRefusals(next.refused);
+            }}
+          />
+        )}
         {refusals.map((refusal) => (
           <p key={refusal} role="alert" className="px-1 text-xs text-red-400">
             {refusal}

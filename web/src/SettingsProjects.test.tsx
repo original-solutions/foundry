@@ -547,6 +547,85 @@ describe("SettingsProjects", () => {
     });
   });
 
+  describe("arbiter", () => {
+    const ARB = "foundry-arbiter";
+    const arbiter = (name: string) => input(`Arbiter login for ${name}`);
+    const help = "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins. The repo's .dw/config.yml turns the arbiter on with factory.arbiter: true.";
+
+    it("shows an Arbiter column after GitHub logins with what it does, and each project's login, blank for none", async () => {
+      await show({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } });
+      const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
+      expect(headers.indexOf("Arbiter")).toBe(headers.indexOf("GitHub logins") + 1);
+      expect(screen.getByRole("columnheader", { name: "Arbiter" }).getAttribute("title")).toBe(help);
+      expect(within(block("demo")).getByRole("textbox", { name: "Arbiter login for demo" })).toBe(arbiter("demo"));
+      expect(arbiter("demo").value).toBe(ARB);
+      expect(arbiter("foundry").value).toBe("");
+      expect(bar()).toBeNull();
+    });
+
+    it("waits in the bar as the project's arbiter, and leaves it when put back to what is saved", async () => {
+      await show();
+      type("Arbiter login for demo", ` ${ARB} `);
+      expect(bar()!.textContent).toContain("1 change");
+      expect(within(bar()!).getByLabelText("demo arbiter").textContent).toContain(`(none) → ${ARB}`);
+      expect(arbiter("demo").closest("[data-row]")!.hasAttribute("data-changed")).toBe(true);
+      type("Arbiter login for demo", " ");
+      expect(bar()).toBeNull();
+    });
+
+    it("sends the arbiter only when it changed, and a blank as none", async () => {
+      const calls = mockFetch(
+        json(200, { factory: { ...both.p1, arbiter: ARB } }),
+        json(200, { factory: { ...both.p1, arbiter: ARB, paused: true } }),
+        json(200, { factory: { ...both.p1, paused: true } }),
+      );
+      await show();
+      type("Arbiter login for demo", ARB);
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], arbiter: ARB });
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } }));
+      await waitFor(() => expect(bar()).toBeNull());
+
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect("arbiter" in (posts(calls)[1] as unknown as { body: object }).body).toBe(false);
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, arbiter: ARB, paused: true } } }));
+      await waitFor(() => expect(bar()).toBeNull());
+
+      type("Arbiter login for demo", "");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(3));
+      expect(posts(calls)[2]).toMatchObject({ body: { on: true, paused: true, logins: ["bot"], arbiter: "" } });
+    });
+
+    it("keeps the new login shown after an accepted save while the context still holds the old one", async () => {
+      mockFetch(json(200, { factory: { ...both.p1, arbiter: ARB } }));
+      await show();
+      type("Arbiter login for demo", ARB);
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(arbiter("demo").value).toBe(ARB);
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } }));
+      expect(arbiter("demo").value).toBe(ARB);
+    });
+
+    it("shows a refusal that names the arbiter beside it, not the logins, and keeps the edit in the bar", async () => {
+      mockFetch(json(422, { error: "the arbiter must not be one of the project's GitHub logins", field: "arbiter" }));
+      await show();
+      type("Arbiter login for demo", "BOT");
+      type("GitHub logins for demo", "bot, ops");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+
+      const message = await within(block("demo")).findByText("the arbiter must not be one of the project's GitHub logins");
+      expect(arbiter("demo").closest("[data-row]")!.contains(message)).toBe(true);
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
+      expect(arbiter("demo").value).toBe("BOT");
+      expect(bar()?.textContent).toContain("demo arbiter");
+    });
+  });
+
   describe("leaving", () => {
     function WayOut() {
       const path = useRouterState({ select: (s) => s.location.pathname });
@@ -1292,10 +1371,10 @@ describe("SettingsProjects: the projects table", () => {
       "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   };
 
-  it("heads the table with the five columns, each titled with its setting's help, and explains priority under it", async () => {
+  it("heads the table with the six columns, each titled with its setting's help, and explains priority under it", async () => {
     await show();
     const headers = screen.getAllByRole("columnheader");
-    expect(headers.map((h) => h.textContent)).toEqual(["Project", "Factory", "Claims", "Priority", "GitHub logins"]);
+    expect(headers.map((h) => h.textContent)).toEqual(["Project", "Factory", "Claims", "Priority", "GitHub logins", "Arbiter"]);
     for (const [name, text] of Object.entries(help)) expect(headers.find((h) => h.textContent === name)!.getAttribute("title")).toBe(text);
     expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
     expect(screen.getByRole("table").parentElement!.className).toContain("overflow-x-auto");

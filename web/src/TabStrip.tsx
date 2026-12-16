@@ -3,6 +3,7 @@ import { DropdownMenu } from "radix-ui";
 import { useEffect, useRef, type ReactNode } from "react";
 import { rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { useWidth } from "./media";
+import { rove } from "./roving";
 import { Named } from "./Now";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { SessionNameField, useRenaming } from "./SessionName";
@@ -26,11 +27,13 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
     strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active, workspace.id, room, labels]);
   const canAdd = actions !== undefined && actions.here === machine.id;
+  const stop = list.some((row) => row.terminal === active) ? active : list[0]?.terminal;
   return (
     <div
       ref={strip}
       role="tablist"
       aria-label={`Terminals in ${workspace.name}`}
+      onKeyDown={(event) => void rove(event, "a[role=tab]", "x")}
       className={`flex min-w-0 grow items-center gap-0.5 overflow-x-auto scroll-pr-8 [scrollbar-width:none] ${list.length < 2 ? `${apart ? "basis-0" : inline} max-md:grow-[2]` : apart ? ownRow : `${narrowRow} ${inline}`}`}
     >
       {list.map((row) => {
@@ -45,6 +48,7 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
                   params={{ terminalId: row.terminal }}
                   role="tab"
                   aria-selected={current}
+                  tabIndex={row.terminal === stop ? 0 : -1}
                   data-changed={fresh ? "true" : undefined}
                   onDoubleClick={rename}
                   title={`${workspace.name} / ${row.title ?? row.name}: ${row.fullLabel}`}
@@ -53,10 +57,10 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
                   }`}
                 >
                   <StateGlyph glyph={row.glyph} />
-                  <span className={`flex min-w-0 shrink-[8] ${list.length < 2 ? "max-md:hidden" : ""} ${fresh ? "font-semibold text-neutral-100" : ""}`}>
+                  <span className={`flex min-w-0 ${list.length < 2 ? "shrink-[8] max-md:hidden" : "shrink"} ${fresh ? "font-semibold text-neutral-100" : ""}`}>
                     <Named name={row.name} title={row.title} />
                   </span>
-                  {(current || fresh) && <StateLabel of={row} className={`max-w-[calc(100%-1.3125rem)] shrink-0 truncate font-medium ${glyphText[row.glyph]}`} />}
+                  {(current || fresh) && <StateLabel of={row} className={`max-w-[calc(100%-1.3125rem)] ${list.length < 2 ? "shrink-0" : "min-w-0 shrink-[8]"} truncate font-medium ${glyphText[row.glyph]}`} />}
                 </Link>
               </TerminalMenu>
             )}

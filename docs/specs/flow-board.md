@@ -23,13 +23,23 @@ One more desktop frame is the next peek. It is a look only until #1535 builds it
 
 It is 1440 × 1420 and draws the same fixture as `peek-v1`, with the same board left of the drawer. Its drawer adds a row of workspace actions under the `Workspace` head (`Changes`, `New session`, `New shell`, then `Archive` at the right), the buttons `Steps`, `Rename` and `End` beside `Attach` with `read-only while the gate runs` on its own line under them, and the rows `Issue` and `Pull request` above `Changes`, each a link with a `Copy link` button at the right. The fixture's workspace has no ended session, so the frame draws no `Clear ended` button.
 
-Three more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
+Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
 |------|-------------------|----------------------------|---------------|
 | Phone, nothing needs you | `Flow · Mobile, nothing needs you (dark)` | `flow-board/mobile-quiet-v1.png` | `flow-board/mobile-quiet-v1.html` |
 | Phone, needs you | `Flow · Mobile, needs you (dark)` | `flow-board/mobile-needs-you-v1.png` | `flow-board/mobile-needs-you-v1.html` |
 | Phone, blocked issues | `Flow · Mobile, blocked issues (dark)` | `flow-board/mobile-blocked-v1.png` | `flow-board/mobile-blocked-v1.html` |
+| Phone, filter | `Flow · Mobile, filter (dark)` | `flow-board/mobile-filter-v1.png` | `flow-board/mobile-filter-v1.html` |
+| Phone, filter on | `Flow · Mobile, filter on (dark)` | `flow-board/mobile-filter-on-v1.png` | `flow-board/mobile-filter-on-v1.html` |
+
+The two phone filter frames above and the three desktop frames below draw the always-visible filter control. Nothing reads them yet: the pixel test still compares `pipeline-v1` and `peek-v1`, and #1474 builds the control and moves the comparison.
+
+| View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
+|------|-------------------|----------------------------|---------------|
+| Pipeline, filter control | `Flow · Pipeline v2 (dark)` | `flow-board/pipeline-v2.png` | `flow-board/pipeline-v2.html` |
+| Card peek, filter control | `Flow · Card peek v3 (dark)` | `flow-board/peek-v3.png` | `flow-board/peek-v3.html` |
+| Pipeline, filter on | `Flow · Pipeline v2, filter on (dark)` | `flow-board/pipeline-filter-on-v2.png` | `flow-board/pipeline-filter-on-v2.html` |
 
 Strokes and sizes in the .pen. A stroke on some sides of a box only (the `Top Bar`'s and `Fleet Strip`'s bottom lines, the column headers' rules, the cards' session rules) is set to inside. pen.dev exports a centred one as `box-sizing: content-box` without taking off the box's padding, which made the `Top Bar` 1488 px wide and the `Fleet Strip` 76 px tall. An inside one exports as a `border-box` border, which still adds its width to a box whose height fits its content. So the `Fleet Strip` has a fixed height of 48 px, and the HTML's column headers and card session blocks are 1 px taller than the PNG draws them. A stroke on every side stays centred, since the export draws it as an outline that takes no room. The `Needs you Column` has a fixed width of 267.2 px: the export gives each column `flex: 1 1 0`, and Chrome adds that column's padding on top of its share. Keep these settings when a frame changes, so a re-export keeps the sizes the frames show.
 
@@ -265,7 +275,13 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - A stage not yet reached has a hollow dot and no time.
    - The line out of the current stage, toward the next one, is dashed `flow-warn` and 2 px. Every other line is 1 px `flow-border`.
    - Times come from `claimed_at`, `built_at` and `gate_at`. A missing value shows the dot with no time.
-3. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger. Every row's name is `flow-text`, a shell's included, as the export's peek draws it, and a row has no state dot. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
+3. **Need and merge**. First in the body, above `Workspace`:
+   - The peek of a card whose column is `need` shows the card's reason: the same text `needOf(card)` gives the card, in the same tone colour (`flow-warn` or `flow-err`), wrapping, with no clamp.
+   - Under the reason it shows the buttons `NeedActions` draws on that card (`Retry`, `Changes`, `Open`, `Close terminal`, `Dismiss`, `Open Settings`, as its kind allows). Each does what it does on the card, including the error line under them when a retry or dismiss fails. A card with no such button shows the reason alone.
+   - The peek of a `run` card in the `merge` column that draws `Merge` on its card shows `Merge` and `Open PR`, from the card's own `MergeActions`, with the same `Merge PR #<n>?` confirm, the same disabled and `Merged` states and the same error line.
+   - A held-up run with no workspace on the fleet still reads `No workspace on this fleet` under `Workspace`, below its reason.
+   - The peek of a card in any other column shows neither.
+4. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}` (`1 session` for one), where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger. Every row's name is `flow-text`, a shell's included, as the export's peek draws it, and a row has no state dot. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
    - The most urgent row starts expanded, showing today's peek terminal for it and an `Attach` button that opens it. In the peek only, the terminal:
      - uses the bundled JetBrains Mono at 11 px on `flow-term`, with 10 px × 12 px padding;
      - takes its box size from the export's `Live Tail`, with as many rows as the session's visible lines, capped at 12;
@@ -275,8 +291,8 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
      Terminals everywhere else keep today's font and size. While its run gates, it also shows `read-only while the gate runs`.
    - Clicking another row expands that row instead.
    - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows. A workspace with no terminal shows `No terminals in this workspace` and no rows.
-4. **Changes**. `+{added} −{removed} · {files} files`, from today's changes read.
-5. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+5. **Changes**. `+{added} −{removed} · {files} files` (`1 file` for one), from today's changes read.
+6. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
 
 ## Filter
 
@@ -296,7 +312,7 @@ The board can be narrowed to one project, one machine, or both. The filter adds 
 10. **Palette**. `useCommands` adds, in group `Do`, one command `Filter Flow: <project name>` per project in Settings order and one `Filter Flow: <machine name>` per machine in the Slots strip's order. Running one sets that half and navigates to `/`. Running the one that is already chosen turns that half off. While either half is on there is also `Clear Flow filter`, which turns both off. The command for the chosen project or machine shows the hint `On`.
 11. **A card opened from the palette**. A `card` search param naming a card the filter hides turns both halves off and then selects that card.
 
-There is no always-visible filter control. With the filter off, the desktop board looks as it did before the filter, so `## Pixel test` is unchanged.
+There is no always-visible filter control yet. This section, with its opening rule that the filter adds nothing to the page while it is off, describes the board until #1474 builds the control that the filter frames in `## Targets` draw. Until then, with the filter off, the desktop board looks as it did before the filter, so `## Pixel test` is unchanged.
 
 ## Daemon changes
 

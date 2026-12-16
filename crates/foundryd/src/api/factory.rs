@@ -64,7 +64,7 @@
 //!   through the coordinator as every shared setting is, `200 {settings}`. A field left out or
 //!   one it does not have, a value out of range (`poll_seconds` from 10 to 60), or one Claude
 //!   Code would not take as one word (`model`, `effort`), is `422`.
-//! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority}`: the project's factory
+//! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority, arbiter}`: the factory
 //!   setting, sent through the coordinator, `200 {factory}`. `priority` is `high`, `normal` or
 //!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `logins`
 //!   is the logins in order (duplicates, compared without case, drop all but the first; `login`,
@@ -172,7 +172,7 @@ use crate::factory::worker::{
     FactoryFile, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState,
 };
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
-use crate::git_auth::NoToken;
+use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::SessionError;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused, runs_in, runs_on};
@@ -1085,9 +1085,6 @@ fn last_bytes(text: &str, max: usize) -> &str {
     &text[at..]
 }
 
-/// The start every repo URL a factory may be turned on for has.
-pub const GITHUB_HTTPS: &str = "https://github.com/";
-
 /// What the Factory view's routes act on: this machine's store and peers, the coordinator that
 /// sends each settings edit, the secret store that holds the default login and the secrets to
 /// hide, and the leases of the projects this machine runs.
@@ -1827,7 +1824,7 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
 /// Whether a project on `repo` may have its factory on: an `https://github.com/` URL that
 /// names a repo.
 fn on_github_https(repo: &str) -> bool {
-    repo.starts_with(GITHUB_HTTPS) && github_repo(repo).is_some()
+    github_page(repo) && github_repo(repo).is_some()
 }
 
 /// A project's factory setting as an edit sends it: whole, but for a login it may leave out.
@@ -1846,6 +1843,8 @@ struct ProjectEdit {
     /// never resets it.
     #[serde(default)]
     priority: Option<Priority>,
+    #[serde(default)]
+    arbiter: Option<String>,
 }
 
 async fn project_factory(
@@ -1860,6 +1859,13 @@ async fn project_factory(
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
             rules::field::LOGINS,
+        ));
+    }
+    let arbiter = edit.arbiter.as_deref().map(str::trim);
+    if arbiter.is_some_and(|arbiter| !arbiter.is_empty() && !secrets::is_login(arbiter)) {
+        return Err(unprocessable_field(
+            format!("an arbiter login is {}", secrets::LOGIN_RULE),
+            rules::field::ARBITER,
         ));
     }
     // What a client on the previous release sends: the whole setting with `login` alone.
@@ -1888,7 +1894,7 @@ async fn project_factory(
         unprocessable_field(
             format!(
                 "the factory of {:?} cannot be turned on: its repo URL does not start \
-                 {GITHUB_HTTPS} and name a repo there, and a factory reaches GitHub only over HTTPS",
+                 {GITHUB_WEB} and name a repo there, and a factory reaches GitHub only over HTTPS",
                 held_project.name
             ),
             rules::field::ON,
@@ -1971,10 +1977,32 @@ async fn project_factory(
             }
         }
     };
+    let arbiter = match arbiter {
+        Some(arbiter) => arbiter.to_owned(),
+        None => settings
+            .project_factory
+            .get(&project)
+            .map(|factory| factory.arbiter.clone())
+            .unwrap_or_default(),
+    };
+    if let Some(login) = logins
+        .iter()
+        .find(|login| login.eq_ignore_ascii_case(&arbiter))
+    {
+        return Err(unprocessable_field(
+            format!(
+                "the arbiter login of {:?} must not be {login:?}, one of its GitHub logins: \
+                 review-gate ignores a settle by the factory's own logins",
+                held_project.name
+            ),
+            rules::field::ARBITER,
+        ));
+    }
     let factory = ProjectFactory {
         on: edit.on,
         logins,
         paused: edit.paused,
+        arbiter,
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),
@@ -5378,6 +5406,139 @@ mod view_tests {
             .await;
         assert_eq!(status, 200, "{answer}");
         assert_eq!(answer["factory"]["priority"], "high");
+    }
+
+    mod the_arbiter_login {
+        use super::*;
+
+        const ARB: &str = "foundry-arbiter";
+
+        async fn refused(machine: &Served, body: Value) {
+            let (status, answer) = machine.post(&project_path(), Some(body.clone())).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert_eq!(answer["field"], json!("arbiter"), "{body}: {answer}");
+            assert!(answer["error"].is_string(), "{answer}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_naming_an_arbiter_stores_it_one_leaving_it_out_keeps_it_and_a_blank_clears_it()
+         {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "arbiter": ARB })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["arbiter"], ARB);
+            until(|| factory_of(alone).is_some_and(|f| f.arbiter == ARB)).await;
+
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": true })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["arbiter"], ARB);
+            until(|| factory_of(alone).is_some_and(|f| f.paused)).await;
+            assert_eq!(factory_of(alone).unwrap().arbiter, ARB);
+
+            let (_, view) = alone.get("/api/factory").await;
+            assert_eq!(view["projects"][0]["factory"]["arbiter"], ARB);
+
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": true, "arbiter": "" })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
+            until(|| factory_of(alone).is_some_and(|f| f.arbiter.is_empty())).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_arbiter_that_is_no_login_is_refused_naming_arbiter_and_changes_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            for arbiter in [
+                json!("foundry-app[bot]"),
+                json!("bad/name"),
+                json!("x".repeat(40)),
+                json!(7),
+            ] {
+                let body = json!({ "on": false, "paused": false, "arbiter": arbiter });
+                let (status, answer) = alone.post(&project_path(), Some(body.clone())).await;
+                assert_eq!(status, 422, "{body}: {answer}");
+            }
+            refused(
+                alone,
+                json!({ "on": false, "paused": false, "arbiter": "foundry-app[bot]" }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_arbiter_equal_to_a_login_the_save_stores_in_any_case_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            for body in [
+                json!({ "on": true, "paused": false, "logins": ["Builder-Bot"], "arbiter": "builder-bot" }),
+                json!({ "on": true, "paused": false, "logins": ["first", "second"], "arbiter": "SECOND" }),
+                json!({ "on": true, "paused": false, "login": "solo-bot", "arbiter": "Solo-Bot" }),
+            ] {
+                refused(alone, body).await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_arbiter_equal_to_the_coordinators_default_login_it_takes_is_refused() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            let (coordinator, other) = (&fleet[0], &fleet[1]);
+            coordinator
+                .secrets
+                .set(GITHUB_DEFAULT, "coord-bot")
+                .unwrap();
+            refused(
+                other,
+                json!({ "on": true, "paused": false, "arbiter": "COORD-BOT" }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(coordinator), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn logins_that_clash_with_the_held_arbiter_are_refused_and_the_setting_is_kept() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "arbiter": ARB })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            let stored = ProjectFactory {
+                arbiter: ARB.into(),
+                ..Default::default()
+            };
+            until(|| factory_of(alone).as_ref() == Some(&stored)).await;
+            refused(
+                alone,
+                json!({ "on": true, "paused": false, "logins": ["Foundry-Arbiter"] }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), Some(stored));
+        }
     }
 
     // ----- POST /api/factory/settings -----

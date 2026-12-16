@@ -29,9 +29,9 @@ The two binaries are then in `target/release/`.
 
 ## Before you install
 
-A gateway is optional. No gateway: run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Sessions then run Claude Code on that login, and the gateway steps below are skipped.
+A gateway is optional. No gateway: sign in from Settings › AI accounts, or run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Sessions then run Claude Code on the account their start chose, and the gateway steps below are skipped. A login made with `claude auth login` is listed in Settings › AI accounts as that machine's default login.
 
-With no gateway, the daemon checks that login when it starts and every 5 minutes, and before each session starts. While Claude Code is logged out the machine lists a **Claude Code logged out** item, and no session starts on it until you log in.
+With no gateway, the daemon checks the machine's default login (`~/.claude`, or `CLAUDE_CONFIG_DIR` from the service) when it starts and every 5 minutes, and while that check does not answer logged in the machine lists a **Claude Code logged out** item. The item is about the default login only: a machine whose accounts were all signed in from Settings › AI accounts shows it and still starts sessions, and you can leave it. Each session start checks the sign-in its start chose, in that account's own directory, and a start whose sign-in is not Ready is refused with the reason ([ai-accounts.md](specs/ai-accounts.md), A6).
 
 With a gateway, set its address in the shell you install from. `install` writes it into the service.
 
@@ -131,7 +131,7 @@ On macOS this replaces the agent. On Linux it rewrites the unit; run the `sudo` 
 
 ## Set up the factory
 
-A project's factory claims the `factory:ready` issues of its repo and builds each one on a machine of the fleet. [P2-factory.md](specs/P2-factory.md) says how. A machine takes a run only when it holds a token for the project's GitHub login and has the `factory-build` skill. A machine without them still runs manual sessions. A machine with no gateway runs its factory sessions on Claude Code's own login, as [Before you install](#before-you-install) says.
+A project's factory claims the `factory:ready` issues of its repo and builds each one on a machine of the fleet. [P2-factory.md](specs/P2-factory.md) says how. A machine takes a run only when it holds a token for the project's GitHub login and has the `factory-build` skill. A machine without them still runs manual sessions. A machine with no gateway runs its factory sessions on an account from Settings › AI accounts, which [Before you install](#before-you-install) says how to sign in. The factory never picks: a run starts on the first account in the order that is not disabled and has a sign-in on that machine, and pauses with the reason when that sign-in is not Ready ([ai-accounts.md](specs/ai-accounts.md), A6 and A8).
 
 Run the commands below with the same `FOUNDRY_HOME` you gave `install`, as `<home>/current/foundryd …`.
 

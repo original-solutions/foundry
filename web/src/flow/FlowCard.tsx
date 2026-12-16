@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import { type LiveRun, mergeRun, type Project, type SessionState, type TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
@@ -11,7 +11,7 @@ import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
-import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
@@ -42,7 +42,7 @@ export const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.r
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
-    <li className="flex min-w-0 items-center gap-1.5 py-[3px] text-xs leading-[normal]">
+    <li className="flex min-w-0 flex-wrap items-center gap-1.5 py-[3px] text-xs leading-[normal]">
       <span data-dot aria-hidden className={`size-1.5 shrink-0 rounded-full ${dot}`} />
       <span className={nameLook}>{name}</span>
       {model && <span className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim) @max-[200px]:hidden">{model}</span>}
@@ -252,10 +252,17 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
   );
 }
 
-function MergeActions({ card }: { card: Placed }) {
+export function MergeActions({ card }: { card: Placed }) {
   const [asking, setAsking] = useState(false);
-  const merge = useMutation({ mutationFn: mergeRun });
+  const client = useQueryClient();
   const live = liveOf(card);
+  const mutationKey = ["flow-merge", live?.run ?? card.key];
+  const merge = useMutation({ mutationKey, mutationFn: mergeRun });
+  useForgetRefused(mutationKey);
+  const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
+  const last = states.at(-1);
+  const merged = states.some((s) => s.status === "success");
+  const failed = last?.status === "error" ? last.error : null;
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
   if (card.kind !== "run" || card.column !== "merge" || !live || !inReview(live) || !url || pr === undefined) return null;
@@ -269,23 +276,25 @@ function MergeActions({ card }: { card: Placed }) {
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
         <button
           type="button"
-          disabled={merge.isPending || merge.isSuccess}
+          disabled={merged || last?.status === "pending"}
           onClick={() => {
+            const cache = client.getMutationCache();
+            for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
             merge.reset();
             setAsking(true);
           }}
           className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
         >
           <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
-          {merge.isSuccess ? "Merged" : "Merge"}
+          {merged ? "Merged" : "Merge"}
         </button>
         <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
           Open PR
         </a>
       </div>
-      {merge.isError && (
+      {failed && (
         <p role="alert" className={`text-xs ${TONE.err}`}>
-          {merge.error.message}
+          {failed.message}
         </p>
       )}
       <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title}>
@@ -303,6 +312,13 @@ function MergeActions({ card }: { card: Placed }) {
 }
 
 const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
+
+export function focusCard(root: ParentNode | null | undefined, key?: string): boolean {
+  const cards = [...(root?.querySelectorAll<HTMLElement>("article[data-card]") ?? [])];
+  const card = key === undefined ? cards[0] : cards.find((a) => a.dataset.card === key);
+  card?.focus();
+  return card !== undefined;
+}
 
 export function FlowCard({
   card,
@@ -343,6 +359,7 @@ export function FlowCard({
         <article
           ref={box}
           tabIndex={-1}
+          data-card={card.key}
           aria-label={title}
           onClick={onClick}
           className={`group/card flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
@@ -353,7 +370,9 @@ export function FlowCard({
             </div>
             {menu && <CardMenuButton acts={acts} />}
           </div>
-          <h3 className="text-[13px] leading-[18px] font-normal text-(--flow-text)">{title}</h3>
+          <h3 title={title} className="line-clamp-5 break-words text-[13px] leading-[18px] font-normal text-(--flow-text)">
+            {title}
+          </h3>
           {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
             <p data-ready-reason className="text-xs leading-[17px] text-(--flow-muted)">
               {card.ready.reason}

@@ -12,7 +12,7 @@ This is step 1 of three. Step 2 adds Codex CLI for manual sessions. Step 3 adds 
 
 ## Goal
 
-A machine with no gateway runs Claude Code on that machine's own login, for manual sessions and factory runs alike. A machine with a gateway works exactly as it does today.
+A machine with no gateway runs Claude Code on an account signed in on that machine, for manual sessions and factory runs alike. [ai-accounts.md](ai-accounts.md) (A6) says which account a start uses; this spec was written when a machine had one login. A machine with a gateway works exactly as it does today.
 
 Exit criterion: on a machine installed without `FOUNDRY_GATEWAY_URL`, where `claude auth login` has been run as the service user, a manual session and a factory run both start, reach idle and run to the end. Neither child has `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` from Foundry, and the machine shows no "Gateway unhealthy" item.
 
@@ -39,13 +39,13 @@ Out:
 
 | # | Question | Decision |
 |---|---|---|
-| G1 | Which mode a machine is in | Gateway when `FOUNDRY_GATEWAY_URL` is set and not empty. Otherwise its own login. There is no other switch |
+| G1 | Which mode a machine is in | Gateway when the URL is set and not empty. The URL is `FOUNDRY_GATEWAY_URL`, or the machine's `gateway-url` value stored from its settings page; `FOUNDRY_GATEWAY_URL` wins when both are set ([ai-accounts.md](ai-accounts.md), A12). Otherwise each start runs on the account it chose ([ai-accounts.md](ai-accounts.md), A6). G2 and G3 read "the URL" as either source |
 | G2 | A URL with no `gateway` key, or a store that cannot read it | Refused, with today's sentence. A half-set gateway is a mistake. Falling back to the login would put the work on a different account without saying so |
-| G3 | A `gateway` key with no URL | Its own login. The key is not used, and the daemon logs once at start that it is set but unused |
+| G3 | A `gateway` key with no URL | The account the start chose. The key is not used, and the daemon logs once at start that it is set but unused |
 | G4 | What a start without a gateway adds to the child's environment | Nothing for models. The child inherits the daemon's environment, as it does today, so anything set in the service's environment reaches Claude Code. Factory variables (`GH_TOKEN` and the rest) are added as today. Two Anthropic credentials the child inherits are hidden as the gateway key is: a non-empty `ANTHROPIC_API_KEY` on every start, and a non-empty `ANTHROPIC_AUTH_TOKEN` on a start with no gateway (see "What a session was given"). No other inherited variable is held, so a `CLAUDE_CODE_OAUTH_TOKEN` set in the service's environment is not hidden |
 | G5 | A machine where Claude Code is not logged in | Each start on a machine with no gateway first runs the session's `claude` command with `auth status --json`, in the environment the session gets minus the factory variables. Only `"loggedIn": true` with exit 0 lets the start go ahead. Measured on Claude Code 2.1.322 with an empty config directory and no Anthropic variables: it prints `"loggedIn": false` and exits 1, so a `false` answer is read whatever the exit code. Without this check the session would sit on Claude Code's login screen in `Starting` forever, because `Starting` never turns stuck (`sessions/state.rs:122`), and a factory run would wait on it (`factory/runs/building.rs:303`). The check fails closed: any answer it cannot read refuses the start. Only a CLI that prints `true` while logged out would get past it, and the first contract test rules that out before any code is written. The same check also runs at daemon start and every 5 minutes, and while the last check did not answer logged in (`true` with exit 0) the machine lists a "Claude Code logged out" item (see Health) |
 | G6 | Gateway health | No URL means no read and no item. With a URL, health works as today, including the item when `gateway-management` is not set. With no URL the login check of G5 raises its own item instead; with a URL that check never runs |
-| G7 | Factory runs on a machine with no gateway | Same as on one with a gateway: the factory's model through `--model`, its effort through the flags it gives today. They run on that machine's login and its limits |
+| G7 | Factory runs on a machine with no gateway | Same as on one with a gateway: the factory's model through `--model`, its effort through the flags it gives today. They run on the account A6 chooses with no pick, and on its limits ([ai-accounts.md](ai-accounts.md), A8) |
 | G8 | A fleet that mixes the two | Allowed. Nothing about the mode crosses the wire, so there is no protocol change |
 
 The `Starting` hole in G5 also exists for any other reason a session never sends `SessionStart`. Making `Starting` turn stuck after 10 minutes would close it for good, but it changes P1's state table for every session. It stays out of this change. The login check covers the cause this change adds.
@@ -66,7 +66,7 @@ At daemon start (`daemon.rs:250`) the same function decides what is logged. No U
 
 ### The login check
 
-Before writing any session file, a start with no gateway runs `config.claude` followed by `auth status --json`. The child gets the environment the session would get, with the factory variables left out, and stdin from `/dev/null`. Its stdout and stderr are captured, never inherited, so nothing it prints reaches the daemon's own output. It is killed if it has not exited within 10 seconds.
+Before writing any session file, a start with no gateway runs `config.claude` followed by `auth status --json`. It runs per account directory: under the sign-in directory the start chose, with `CLAUDE_CONFIG_DIR` set to it (nothing is set for a default-login account), and the 5-minute check runs once for each directory the machine holds ([ai-accounts.md](ai-accounts.md), A6 and "The account record"). The child gets the environment the session would get, with the factory variables left out, and stdin from `/dev/null`. Its stdout and stderr are captured, never inherited, so nothing it prints reaches the daemon's own output. It is killed if it has not exited within 10 seconds.
 
 The answer is read in this order, and the first match decides:
 
@@ -95,6 +95,8 @@ A machine with no URL watches its login instead, so a lapsed or revoked login is
 While the kept answer is "not logged in" or "could not be checked", the machine lists one item of kind `claude_logged_out`, id `claude_logged_out:<machine id>`. Its text is the sentence the start refusal gives for that case, and what to do is to run `claude auth login` as the user foundryd runs as, or to read the daemon log. The item is raised by the machine it is about and shows in that machine's list only, as "Gateway unhealthy" does. It has no retry action. It clears at the next check that answers logged in, whether the 5-minute one or a start's. With a URL the check never runs and the item is never listed. The page names the kind "Claude Code logged out" ("machines logged out" for several) and shows it on one line. An older page shows the raw kind, so a mixed fleet needs no wire change.
 
 ## Changes to other documents
+
+This list is what this spec changed when it landed, quoted as it was then. [ai-accounts.md](ai-accounts.md) has since reworded the `AGENTS.md` invariant, D9, the `P3-settings.md` line and the install line: where they said the machine's own login, they now say the account the start chose (A6).
 
 - `AGENTS.md`, Invariants: "every model call it makes goes through the gateway: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on every session" becomes "every model call it makes goes through the gateway when the machine has one (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on the session), and through that machine's own Claude Code login when it has none".
 - `P1-core.md`:

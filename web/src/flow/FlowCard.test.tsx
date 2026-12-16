@@ -212,6 +212,13 @@ describe("flow card session rows", () => {
     const model = within(card).getByText("sonnet");
     for (const c of ["font-flow-mono", "text-[10px]", "text-(--flow-dim)", "@max-[200px]:hidden"]) expect(model.className).toContain(c);
   });
+
+  it("lets the state and age wrap under the name in a card too narrow for one line, instead of running past the card", () => {
+    const card = show(placed({ terminals: [sessionRow("idle", { model: "opus" })] }));
+    const [row] = rows(card);
+    expect(row.className.split(" ")).toContain("flex-wrap");
+    expect(within(row).getByText("Idle").parentElement?.className.split(" ")).toContain("ml-auto");
+  });
 });
 
 describe("ended gate session row", () => {
@@ -472,6 +479,15 @@ describe("flow card title", () => {
     const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1", title: "Tidy the login page" }];
     const lead = sessionRow("working");
     expect(within(show(placed({ workspaces: [{ workspace: view({ sessions }), machine: studio }], terminals: [lead], lead }))).getByRole("heading", { name: "Tidy the login page" })).toBeDefined();
+  });
+
+  it("clamps a long title at five lines, breaking long words, with the whole title as its tooltip", () => {
+    const long = `fm-fix ${"a long workspace name ".repeat(15)}`.trim();
+    const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1" }];
+    const lead = sessionRow("working");
+    const title = within(show(placed({ workspaces: [{ workspace: view({ sessions, name: long }), machine: studio }], terminals: [lead], lead }))).getByRole("heading", { name: long });
+    expect(title.className.split(" ")).toEqual(expect.arrayContaining(["line-clamp-5", "break-words"]));
+    expect(title.getAttribute("title")).toBe(long);
   });
 
   it("shows the workspace name when the lead session has no title", () => {

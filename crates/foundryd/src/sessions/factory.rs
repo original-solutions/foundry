@@ -28,7 +28,7 @@ use foundry_proto::state::SessionState;
 
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
 use crate::factory::messages::Message;
-use crate::git_auth::{self, GitAuth};
+use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
@@ -394,7 +394,8 @@ impl std::fmt::Display for GitRefused {
 
 impl std::error::Error for GitRefused {}
 
-const GITHUB: &str = "https://github.com/";
+static URL_REWRITE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("a URL rewrite of {GITHUB_WEB}"));
 
 /// Runs `git` with `args`, giving its stdout when it succeeds.
 fn git_out(mut git: Command, args: &[&OsStr]) -> Option<Vec<u8>> {
@@ -600,8 +601,8 @@ fn rewrite_base(key: &str) -> Option<&str> {
 fn config_finding(key: &str, value: &str) -> Option<&'static str> {
     if rewrite_base(key).is_some() {
         // An empty value is a prefix of every URL: it rewrites them all.
-        return (GITHUB.starts_with(value) || value.starts_with(GITHUB))
-            .then_some("a URL rewrite of https://github.com/");
+        return (GITHUB_WEB.starts_with(value) || value.starts_with(GITHUB_WEB))
+            .then_some(URL_REWRITE.as_str());
     }
     if value.is_empty() {
         return None;
@@ -5526,6 +5527,7 @@ exec "$agent" "$@""#;
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
+                account: None,
             },
         };
         for state in [

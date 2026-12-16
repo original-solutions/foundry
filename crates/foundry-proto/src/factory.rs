@@ -709,6 +709,12 @@ impl IdentityKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn email(&self) -> &str {
+        self.0
+            .split_once('/')
+            .map_or(self.as_str(), |(_, email)| email)
+    }
 }
 
 impl fmt::Display for IdentityKey {
@@ -1377,6 +1383,29 @@ impl MachineHeld {
 pub struct GatewayKeys {
     pub key: bool,
     pub management: bool,
+    #[serde(default, skip_serializing_if = "GatewayUrlSource::is_none")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<GatewayUrlSource>")
+    )]
+    pub url: GatewayUrlSource,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayUrlSource {
+    Stored,
+    Install,
+    #[default]
+    #[serde(other)]
+    None,
+}
+
+impl GatewayUrlSource {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1531,6 +1560,7 @@ pub struct ProjectFactory {
     pub logins: Vec<String>,
     pub paused: bool,
     pub priority: Priority,
+    pub arbiter: String,
     pub legacy_login: bool,
 }
 
@@ -1541,12 +1571,14 @@ impl PartialEq for ProjectFactory {
             logins,
             paused,
             priority,
+            arbiter,
             legacy_login: _,
         } = self;
         *on == other.on
             && *logins == other.logins
             && *paused == other.paused
             && *priority == other.priority
+            && *arbiter == other.arbiter
     }
 }
 
@@ -1564,6 +1596,7 @@ struct ProjectFactoryRead {
     logins: Option<Vec<String>>,
     paused: bool,
     priority: Priority,
+    arbiter: String,
 }
 
 #[derive(Serialize)]
@@ -1580,6 +1613,9 @@ struct ProjectFactoryWrite<'a> {
     login: Option<&'a str>,
     paused: bool,
     priority: Priority,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    arbiter: &'a str,
 }
 
 impl<'de> Deserialize<'de> for ProjectFactory {
@@ -1595,6 +1631,7 @@ impl<'de> Deserialize<'de> for ProjectFactory {
             logins,
             paused: read.paused,
             priority: read.priority,
+            arbiter: read.arbiter,
             legacy_login: false,
         })
     }
@@ -1617,6 +1654,7 @@ impl Serialize for ProjectFactory {
             login: self.legacy_login.then(|| self.first_login()),
             paused: self.paused,
             priority: self.priority,
+            arbiter: &self.arbiter,
         }
         .serialize(serializer)
     }
@@ -2243,6 +2281,7 @@ pub(crate) mod tests {
             gateway: Some(GatewayKeys {
                 key: true,
                 management: false,
+                url: GatewayUrlSource::Stored,
             }),
             review: true,
         }
@@ -2706,6 +2745,45 @@ pub(crate) mod tests {
     fn a_held_record_with_a_default_and_gateway_keys_round_trips() {
         assert_round_trip(&held());
         assert_round_trip(&MachineHeld::default());
+    }
+
+    mod gateway_url_source {
+        use super::*;
+
+        #[test]
+        fn keys_written_before_the_url_parse_as_none_and_none_is_left_out() {
+            let keys: GatewayKeys =
+                serde_json::from_str(r#"{"key":true,"management":false}"#).unwrap();
+            assert_eq!(keys.url, GatewayUrlSource::None);
+            let json = serde_json::to_value(GatewayKeys::default()).unwrap();
+            assert!(json.get("url").is_none(), "{json}");
+        }
+
+        #[test]
+        fn stored_and_install_are_written_under_their_names_and_round_trip() {
+            for (url, name) in [
+                (GatewayUrlSource::Stored, "stored"),
+                (GatewayUrlSource::Install, "install"),
+            ] {
+                let keys = GatewayKeys {
+                    key: true,
+                    management: false,
+                    url,
+                };
+                assert_eq!(serde_json::to_value(keys).unwrap()["url"], name);
+                assert_round_trip(&keys);
+            }
+            let none: GatewayKeys =
+                serde_json::from_str(r#"{"key":false,"management":false,"url":"none"}"#).unwrap();
+            assert_eq!(none.url, GatewayUrlSource::None);
+        }
+
+        #[test]
+        fn a_source_from_a_later_build_parses_as_none() {
+            let keys: GatewayKeys =
+                serde_json::from_str(r#"{"key":true,"management":true,"url":"later"}"#).unwrap();
+            assert_eq!(keys.url, GatewayUrlSource::None);
+        }
     }
 
     mod held_review {
@@ -3205,6 +3283,7 @@ pub(crate) mod tests {
             logins: vec!["rawphp".into()],
             paused: true,
             priority: Priority::High,
+            arbiter: String::new(),
             legacy_login: false,
         };
         assert_eq!(setting.with_legacy_login(), setting);
@@ -3218,6 +3297,7 @@ pub(crate) mod tests {
             logins: vec!["rawphp".into()],
             paused: false,
             priority: Priority::Normal,
+            arbiter: String::new(),
             legacy_login: false,
         };
         let changed = [
@@ -3272,6 +3352,55 @@ pub(crate) mod tests {
         assert!(json.get("login").is_none());
         let back: ProjectFactory = serde_json::from_value(json).unwrap();
         assert_eq!(back, setting);
+    }
+
+    mod the_arbiter_login {
+        use super::*;
+
+        #[test]
+        fn a_project_setting_carries_its_arbiter_login_and_reads_it_back() {
+            let setting = ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                arbiter: "foundry-arbiter".into(),
+                ..ProjectFactory::default()
+            };
+            let json = serde_json::to_value(&setting).unwrap();
+            assert_eq!(json["arbiter"], "foundry-arbiter");
+            assert_round_trip(&setting);
+        }
+
+        #[test]
+        fn a_project_setting_with_no_arbiter_writes_no_field_and_reads_an_absent_one_as_empty() {
+            let setting = ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                ..ProjectFactory::default()
+            };
+            let json = serde_json::to_value(&setting).unwrap();
+            assert!(json.get("arbiter").is_none(), "{json}");
+            let read: ProjectFactory = serde_json::from_str(
+                r#"{"on":true,"logins":["softfac-bot"],"paused":false,"priority":"normal"}"#,
+            )
+            .unwrap();
+            assert_eq!(read.arbiter, "");
+            assert_eq!(read, setting);
+        }
+
+        #[test]
+        fn a_project_setting_differing_only_in_its_arbiter_is_unequal() {
+            let setting = ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                ..ProjectFactory::default()
+            };
+            let other = ProjectFactory {
+                arbiter: "foundry-arbiter".into(),
+                ..setting.clone()
+            };
+            assert_ne!(other, setting);
+            assert_ne!(other.with_legacy_login(), setting);
+        }
     }
 
     #[test]
@@ -4683,6 +4812,18 @@ pub(crate) mod tests {
             );
             assert_round_trip(&key);
             assert_ne!(key, IdentityKey::new("other-org", "tom@example.com"));
+        }
+
+        #[test]
+        fn the_identity_key_gives_back_its_email() {
+            assert_eq!(
+                IdentityKey::new(ORG, "tom@example.com").email(),
+                "tom@example.com"
+            );
+            assert_eq!(
+                IdentityKey::new(ORG, "a/b@example.com").email(),
+                "a/b@example.com"
+            );
         }
 
         #[test]

@@ -40,6 +40,7 @@ pub struct Round<'a> {
     pub gated: &'a str,
     pub head: &'a str,
     pub state_must_name: Option<&'a Saved>,
+    pub arbiter_settled: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,14 +231,18 @@ fn same_head(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-fn names(state: &State, saved: &Saved) -> bool {
+fn names(state: &State, saved: &Saved, arbiter_settled: u64) -> bool {
     match state {
         State::None => false,
         State::Round {
             round,
             head,
             settled,
-        } => *round == saved.round && same_head(head, &saved.head) && *settled <= saved.settled,
+        } => {
+            *round == saved.round
+                && same_head(head, &saved.head)
+                && *settled <= saved.settled + arbiter_settled
+        }
     }
 }
 
@@ -253,7 +258,7 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
     let decided_by_code = matches!(code, Some(HANDED_OFF | FILE_CHANGED));
     if !decided_by_code
         && let (Some(state), Some(saved)) = (&file.state, round.state_must_name)
-        && !names(state, saved)
+        && !names(state, saved, round.arbiter_settled)
     {
         return Some(Outcome::StateChanged);
     }
@@ -462,6 +467,7 @@ mod tests {
             gated: GATED,
             head: GATED,
             state_must_name: None,
+            arbiter_settled: 0,
         }
     }
 
@@ -1034,6 +1040,45 @@ mod tests {
             ] {
                 assert_eq!(outcome.stuck(), None, "{outcome:?}");
             }
+        }
+    }
+
+    mod arbiter {
+        use super::*;
+
+        #[test]
+        fn a_state_counting_the_saved_settles_plus_the_arbiters_is_no_change_and_one_more_is() {
+            let earlier = Saved {
+                settled: 1,
+                ..saved("open", 2, (1, 0))
+            };
+            let round = Round {
+                state_must_name: Some(&earlier),
+                arbiter_settled: 2,
+                ..unmoved()
+            };
+            let next = Some(last("open", 3, (1, 0)));
+            for settled in [3, 2, 1] {
+                let state = format!("round 2 head {GATED} settled {settled}");
+                assert!(
+                    matches!(
+                        verdict(
+                            file(10, Some(&state), &["F1"], next.as_deref()).as_bytes(),
+                            &round
+                        ),
+                        Some(Outcome::Findings { .. })
+                    ),
+                    "{state}"
+                );
+            }
+            let more = format!("round 2 head {GATED} settled 4");
+            assert_eq!(
+                verdict(
+                    file(10, Some(&more), &["F1"], next.as_deref()).as_bytes(),
+                    &round
+                ),
+                Some(Outcome::StateChanged)
+            );
         }
     }
 

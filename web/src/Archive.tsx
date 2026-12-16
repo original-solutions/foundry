@@ -1,7 +1,7 @@
 import { MutationObserver, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
-import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./api";
+import { archiveWorkspace, type Blockers, type FileChange } from "./api";
 import { changesQuery } from "./changesRead";
 import { splitPath } from "./changes";
 import { Stop } from "./FactoryStop";
@@ -10,6 +10,7 @@ import { builtByFactory, rows, runStage, type FactoryRun, type MachineView, type
 import { couldNot, plural, quietGlyph, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { Named } from "./Now";
+import { shippingQuery } from "./shippingRead";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 
 export const LOSING = "Archiving now would lose this work";
@@ -74,12 +75,15 @@ export function ArchiveDialog({
   const elsewhere = here !== undefined && machine.id !== here;
   const changes = useQuery({ ...changesQuery(workspace.id), enabled: !leaving && !elsewhere, retry: false });
   const blockers = held ?? null;
+  const shipping = useQuery({ ...shippingQuery(workspace.id), enabled: !leaving && !elsewhere, retry: false });
+  const unpushed = shipping.data?.unpushed ?? 0;
   const lost = changes.data?.files.filter((f) => f.uncommitted) ?? [];
+  const lostOnly = blockers ? lost.filter((f) => !blockers.uncommitted.includes(f.path)) : lost;
   const terminals = rows(workspace);
   const records = useContext(FleetViewContext)?.state.records ?? [];
   const resumable = records.some((r) => r.kind === "session" && !r.deleted && r.body.workspace === workspace.id && !!r.body.conversation);
   const cuts = terminals.some((r) => cut[r.glyph]);
-  const risky = lost.length > 0 || cuts || blockers !== null;
+  const risky = lost.length > 0 || unpushed > 0 || cuts || blockers !== null || changes.isError || shipping.isError;
   const [seen, setSeen] = useState(workspace.factory);
   if (!workspace.statusUnknown && workspace.factory !== seen) setSeen(workspace.factory);
   const known = workspace.statusUnknown ? seen : workspace.factory;
@@ -117,7 +121,7 @@ export function ArchiveDialog({
               {words.unreadable}. {machine.name} lists any work that would be lost before it archives.
             </p>
           ) : changes.isError ? (
-            <p className="text-xs text-neutral-500">{changes.error instanceof ApiError ? changes.error.message.trim().replace(/\.$/, "") : words.unreadable}.</p>
+            <p className="text-xs text-amber-300">{couldNot("read its changes", changes.error)} Anything not committed is lost with the worktree.</p>
           ) : !changes.data ? (
             <p className="text-xs text-neutral-600">Reading what it changed…</p>
           ) : changes.data.commits.length === 0 ? (
@@ -133,14 +137,20 @@ export function ArchiveDialog({
               {changes.data.commits.length > SHOWN && <li className="text-neutral-500">and {plural(changes.data.commits.length - SHOWN, "older commit")}</li>}
             </ul>
           )}
-          {changes.data && lost.length === 0 && changes.data.files.length > 0 && <p className="mt-1.5 text-xs text-emerald-400">Every change is committed.</p>}
+          {shipping.isError ? (
+            <p className="mt-1.5 text-xs text-amber-300">{couldNot("check what is not pushed", shipping.error)}</p>
+          ) : unpushed > 0 ? (
+            <p className="mt-1.5 text-xs text-amber-300">{plural(unpushed, "commit")} not pushed.</p>
+          ) : (
+            changes.data && lost.length === 0 && changes.data.files.length > 0 && <p className="mt-1.5 text-xs text-emerald-400">Every change is committed.</p>
+          )}
         </Part>
 
-        {lost.length > 0 && (
+        {lostOnly.length > 0 && (
           <Part title="Lost with the worktree" tone="text-amber-300" icon="M8 2.5l6 11H2zM8 6.5v3M8 11.5v.01" warn>
-            <p className="mb-1 text-xs text-neutral-400">{plural(lost.length, "file")} with work not committed:</p>
+            <p className="mb-1 text-xs text-neutral-400">{plural(lostOnly.length, "file")} with work not committed:</p>
             <ul className="flex flex-col gap-0.5 font-mono text-xs">
-              {lost.map((f) => (
+              {lostOnly.map((f) => (
                 <Lost key={f.path} file={f} />
               ))}
             </ul>

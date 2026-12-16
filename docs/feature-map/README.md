@@ -41,6 +41,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [settings-schedules](settings-schedules.md): list, pause, resume, run now and remove scheduled tasks.
 - [settings-skills](settings-skills.md): the fleet's skill library: copy a skill's command, remove it, and review lessons.
 - [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.
+- [settings-accounts](settings-accounts.md): the model and effort new sessions start with, signing Claude accounts in on a machine, and a machine's model gateway switch.
 - [settings-integrations](settings-integrations.md): the hosts runs can build on besides the fleet, and Vims's login, vCPU limit and relay.
 - [settings-browser](settings-browser.md): this browser's notification switches, theme and keyboard list.
 

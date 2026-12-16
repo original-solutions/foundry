@@ -1,8 +1,9 @@
+use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::{
-    CONFIG_DIFFERS, Gate, GateStep, Kind, Log, SESSION_ENDED, attempts, can_take_a_message, gone,
-    interrupted_since_failing, resumed,
+    Anchor, CONFIG_DIFFERS, Gate, GateStep, Kind, Log, SESSION_ENDED, attempts, can_take_a_message,
+    gone, interrupted_since, resumed, sent_unrecorded,
 };
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
@@ -16,7 +17,9 @@ use crate::factory::messages::{
     prepare_output_tail,
 };
 use crate::factory::runs::progress::Seen;
-use crate::factory::runs::{ActionPayload, RunError, SendPayload, Stop, apply_actions, resume};
+use crate::factory::runs::{
+    ActionPayload, RunContext, RunError, SendPayload, Stop, apply_actions, resume,
+};
 use crate::factory::text::sanitize;
 use crate::sessions::factory::BODY_PATH;
 
@@ -333,9 +336,14 @@ impl Gate<'_, '_> {
         Ok(GateStep::SentBack { attempt })
     }
 
-    fn owed_to_ended(&self, attempt: u32, state: SessionState) -> Result<GateStep, RunError> {
+    fn owed_to_ended(
+        &self,
+        attempt: u32,
+        state: SessionState,
+        anchor: Anchor,
+    ) -> Result<GateStep, RunError> {
         let events = self.ctx.ledger.read(self.run)?;
-        if interrupted_since_failing(&events, attempt) {
+        if interrupted_since(&events, attempt, anchor) {
             return Ok(GateStep::NotReady);
         }
         let what = if state == SessionState::Finished {
@@ -351,9 +359,10 @@ impl Gate<'_, '_> {
         &self,
         attempt: u32,
         sent_under: Option<u32>,
+        anchor: Anchor,
     ) -> Result<GateStep, RunError> {
         let events = self.ctx.ledger.read(self.run)?;
-        if interrupted_since_failing(&events, attempt) {
+        if interrupted_since(&events, attempt, anchor) {
             return Ok(GateStep::NotReady);
         }
         match resume::gate_failure_owed_after_a_send(self.ctx, self.run, attempt)? {
@@ -363,6 +372,19 @@ impl Gate<'_, '_> {
             },
             Some(step) => resumed(attempt, step),
         }
+    }
+
+    pub(super) fn owed_send_to_ended(
+        &self,
+        attempt: u32,
+        ordinal: u32,
+        anchor: Anchor,
+    ) -> Result<GateStep, RunError> {
+        let turn = self.ctx.view.session_turn(self.session).map(|t| t.turn);
+        if turn.is_some_and(|turn| turn > u64::from(ordinal)) {
+            return self.taken_before_the_end(attempt, ordinal);
+        }
+        self.owed_after_a_send(attempt, Some(ordinal), anchor)
     }
 
     fn mark_failing(&self, log: &Log, attempt: u32, kind: Kind) -> Result<(), RunError> {
@@ -379,31 +401,53 @@ impl Gate<'_, '_> {
         )
     }
 
+    fn reach(&self, attempt: u32, back: Back) -> Result<Reach, RunError> {
+        let (seen, log) = self.fresh()?;
+        if log.session_done() {
+            return self
+                .stuck("session-ended", Stop::new(SESSION_ENDED))
+                .map(Reach::Done);
+        }
+        let state = self.ctx.view.session_state(self.session);
+        if let Some(state) = state.filter(|state| state.is_ended()) {
+            if let Some(ordinal) = back.unsent_back(&self.ctx.ledger.read(self.run)?, attempt) {
+                return self
+                    .owed_send_to_ended(attempt, ordinal, back.anchor())
+                    .map(Reach::Done);
+            }
+            back.mark(self, &log, attempt)?;
+            return self
+                .owed_to_ended(attempt, state, back.anchor())
+                .map(Reach::Done);
+        }
+        let Some(state) = state else {
+            return self
+                .stuck("session-gone", Stop::new(SESSION_GONE))
+                .map(Reach::Done);
+        };
+        if self.builder_out_of_reach(&seen, state)? {
+            back.mark(self, &log, attempt)?;
+            return self
+                .owed_after_a_send(attempt, None, back.anchor())
+                .map(Reach::Done);
+        }
+        if !can_take_a_message(state) {
+            return Ok(Reach::Done(GateStep::NotReady));
+        }
+        Ok(Reach::Ready(Box::new((seen, log))))
+    }
+
     pub(super) fn send_back(
         &self,
         attempt: u32,
         kind: Kind,
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
-        let (seen, log) = self.fresh()?;
-        if log.session_done() {
-            return self.stuck("session-ended", Stop::new(SESSION_ENDED));
-        }
-        let state = self.ctx.view.session_state(self.session);
-        if let Some(state) = state.filter(|state| state.is_ended()) {
-            self.mark_failing(&log, attempt, kind)?;
-            return self.owed_to_ended(attempt, state);
-        }
-        let Some(state) = state else {
-            return self.stuck("session-gone", Stop::new(SESSION_GONE));
+        let back = Back::Failure(kind);
+        let (seen, log) = match self.reach(attempt, back)? {
+            Reach::Done(step) => return Ok(step),
+            Reach::Ready(ready) => *ready,
         };
-        if self.builder_out_of_reach(&seen, state)? {
-            self.mark_failing(&log, attempt, kind)?;
-            return self.owed_after_a_send(attempt, None);
-        }
-        if !can_take_a_message(state) {
-            return Ok(GateStep::NotReady);
-        }
         let ordinal = match seen.sending {
             Some(sending) if sending.attempt == attempt => sending.run_ordinal,
             _ => {
@@ -419,24 +463,41 @@ impl Gate<'_, '_> {
             .pull_request(self.ctx.repo(), self.pr)?
             .ok_or_else(gone)?;
         let message = self.failure_message(&seen, &log, attempt, kind, &pull, None)?;
+        self.deliver(&seen, attempt, ordinal, message, back)
+    }
+
+    fn deliver(
+        &self,
+        seen: &Seen,
+        attempt: u32,
+        ordinal: u32,
+        message: Message,
+        back: Back,
+    ) -> Result<GateStep, RunError> {
         let sending = seen
             .sending
             .is_some_and(|sending| sending.attempt == attempt && sending.run_ordinal == ordinal);
         if !sending {
-            self.write(
-                &Step::GateFailing {
-                    attempt,
-                    kind: kind.name().to_owned(),
-                },
-                "gate-failing",
-                Some(attempt),
-            )?;
+            if let Back::Failure(kind) = back {
+                self.write(
+                    &Step::GateFailing {
+                        attempt,
+                        kind: kind.name().to_owned(),
+                    },
+                    "gate-failing",
+                    Some(attempt),
+                )?;
+            }
             self.write(
                 &Step::GateSending { attempt, ordinal },
                 "gate-sending",
                 Some(attempt),
             )?;
         }
+        self.send(attempt, ordinal, message)
+    }
+
+    fn send(&self, attempt: u32, ordinal: u32, message: Message) -> Result<GateStep, RunError> {
         let (seen, _) = self.fresh()?;
         let mut at = self.at(&seen);
         let (_, actions) = transition(
@@ -461,5 +522,71 @@ impl Gate<'_, '_> {
             },
         )?;
         Ok(GateStep::SentBack { attempt })
+    }
+
+    fn send_ruled(&self, attempt: u32, turn: u64, message: Message) -> Result<GateStep, RunError> {
+        let ordinal = u32::try_from(turn).unwrap_or(u32::MAX);
+        let back = Back::Ruling(ordinal);
+        let seen = match self.reach(attempt, back)? {
+            Reach::Done(step) => return Ok(step),
+            Reach::Ready(ready) => ready.0,
+        };
+        let shown = self.ctx.view.session_turn(self.session).map(|t| t.turn);
+        if shown.is_none_or(|shown| shown < turn) {
+            return Ok(GateStep::NotReady);
+        }
+        self.deliver(&seen, attempt, ordinal, message, back)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Back {
+    Failure(Kind),
+    Ruling(u32),
+}
+
+impl Back {
+    fn anchor(self) -> Anchor {
+        match self {
+            Back::Failure(_) => Anchor::Failing,
+            Back::Ruling(_) => Anchor::Ruled,
+        }
+    }
+
+    fn unsent_back(self, events: &[RunEvent], attempt: u32) -> Option<u32> {
+        match self {
+            Back::Failure(_) => None,
+            Back::Ruling(ordinal) => sent_unrecorded(events, attempt, ordinal).then_some(ordinal),
+        }
+    }
+
+    fn mark(self, gate: &Gate<'_, '_>, log: &Log, attempt: u32) -> Result<(), RunError> {
+        match self {
+            Back::Failure(kind) => gate.mark_failing(log, attempt, kind),
+            Back::Ruling(_) => Ok(()),
+        }
+    }
+}
+
+enum Reach {
+    Done(GateStep),
+    Ready(Box<(Seen, Log)>),
+}
+
+impl RunContext<'_> {
+    pub(in crate::factory::runs) fn send_ruling_back(
+        &self,
+        run: &RunId,
+        attempt: u32,
+        turn: u64,
+        message: Message,
+    ) -> Result<GateStep, RunError> {
+        let seen = self.seen(run)?;
+        let Some(gate) = Gate::of_the_ledger(self, run, &seen)? else {
+            return Err(RunError::Invalid(
+                "the ruling's session or pull request is not on record".into(),
+            ));
+        };
+        gate.send_ruled(attempt, turn, message)
     }
 }

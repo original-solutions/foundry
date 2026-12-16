@@ -1,3 +1,5 @@
+import { sessionDefaults } from "./accounts";
+import { FleetViewContext } from "./FleetView";
 import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 export interface Draft {
@@ -9,9 +11,7 @@ export interface Draft {
   machine?: string;
 }
 
-const fresh = (): Draft => ({ task: "", name: "", base: "", model: "opus" });
-
-const defaults: Draft = Object.freeze(fresh());
+const freshOn = (model: string): Draft => ({ task: "", name: "", base: "", model });
 
 export interface ComposerDrafts {
   subscribe(listener: () => void): () => void;
@@ -22,14 +22,24 @@ export interface ComposerDrafts {
   pickProject(projectId: string): void;
   clear(id: string): void;
   forgetSent(id: string, sent: Draft): void;
+  setDefaultModel(model: string): void;
 }
 
-export function createComposerDrafts(): ComposerDrafts {
+export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
+  let shared = initialModel;
   const drafts = new Map<string, Draft>();
+  const chosen = new Set<string>();
+  const frozen = new Map<string, Draft>();
+  const fresh = () => freshOn(shared);
+  const defaults = () => {
+    const kept = frozen.get(shared) ?? Object.freeze(fresh());
+    frozen.set(shared, kept);
+    return kept;
+  };
   const listeners = new Set<() => void>();
   let added: string | undefined;
   const notify = () => listeners.forEach((l) => l());
-  const read = (id: string) => drafts.get(id) ?? defaults;
+  const read = (id: string) => drafts.get(id) ?? defaults();
   const store: ComposerDrafts = {
     subscribe(listener) {
       listeners.add(listener);
@@ -37,6 +47,7 @@ export function createComposerDrafts(): ComposerDrafts {
     },
     read,
     change(id, part) {
+      if (part.model !== undefined) chosen.add(id);
       drafts.set(id, { ...read(id), ...part });
       notify();
     },
@@ -59,10 +70,17 @@ export function createComposerDrafts(): ComposerDrafts {
     },
     clear(id) {
       drafts.delete(id);
+      chosen.delete(id);
       notify();
     },
     forgetSent(id, sent) {
       if (drafts.get(id) === sent) store.clear(id);
+    },
+    setDefaultModel(model) {
+      if (model === shared) return;
+      shared = model;
+      for (const [id, draft] of drafts) if (!chosen.has(id)) drafts.set(id, { ...draft, model });
+      notify();
     },
   };
   return store;
@@ -71,7 +89,9 @@ export function createComposerDrafts(): ComposerDrafts {
 export const ComposerDraftsContext = createContext<ComposerDrafts | undefined>(undefined);
 
 export function ComposerDraftsProvider({ children }: { children: ReactNode }) {
-  const [store] = useState(createComposerDrafts);
+  const model = sessionDefaults(useContext(FleetViewContext)?.state.settings.accounts).model;
+  const [store] = useState(() => createComposerDrafts(model));
+  useLayoutEffect(() => store.setDefaultModel(model), [store, model]);
   return <ComposerDraftsContext.Provider value={store}>{children}</ComposerDraftsContext.Provider>;
 }
 

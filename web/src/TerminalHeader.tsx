@@ -13,6 +13,7 @@ import { pollEvery } from "./poll";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { button, pressed } from "./Modal";
 import { NextSteps, offersNext } from "./NextSteps";
+import { refocusTerminal } from "./panes";
 import { words } from "./labels";
 import { reply } from "./reply";
 import { StepsIcon } from "./StepsPanel";
@@ -144,7 +145,10 @@ export function TerminalHeader({
           type="button"
           aria-label="Close pane"
           title="Close this side (the terminal keeps running)"
-          onClick={onClosePane}
+          onClick={() => {
+            onClosePane();
+            refocusTerminal();
+          }}
           className="hidden rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 md:block"
         >
           <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">

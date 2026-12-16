@@ -123,6 +123,19 @@ describe("JumpPalette", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
   });
 
+  it("keeps the keyboard in the box when a row's actions button or the back button is pressed with the mouse", async () => {
+    daemon();
+    const { dialog } = await show();
+    const input = within(dialog).getByRole("combobox");
+    const dots = within(dialog).getByRole("button", { name: "Actions for fix login / sonnet" });
+    expect(fireEvent.mouseDown(dots)).toBe(false);
+    fireEvent.click(dots);
+    const back = within(dialog).getByRole("button", { name: /fix login \/ sonnet/ });
+    expect(fireEvent.mouseDown(back)).toBe(false);
+    fireEvent.click(back);
+    expect(within(dialog).getByRole("combobox")).toBe(input);
+  });
+
   it("opens a row's actions from its button, where a session offers its steps and ending it asks first", async () => {
     const { calls } = daemon();
     const { dialog } = await show();
@@ -209,6 +222,16 @@ describe("issues and pull requests in the palette", () => {
 
     expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("New task “4242 things”")]);
     expect(await within(dialog).findByText(/Nothing matches “4242 things”/)).toBeDefined();
+  });
+
+  it("cuts a very long query short in the line that says nothing matches, and wraps that line inside the palette", async () => {
+    daemon();
+    const { dialog, input } = await showCards();
+    fireEvent.change(input, { target: { value: "z".repeat(2000) } });
+
+    const line = await within(dialog).findByText(/^Nothing matches/);
+    expect(line.textContent).toBe(`Nothing matches “${"z".repeat(60)}…”. ↵ makes it a task for Claude.`);
+    expect(line.className.split(" ")).toContain("break-words");
   });
 });
 

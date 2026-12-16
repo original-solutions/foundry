@@ -241,6 +241,16 @@ impl GitAuth {
     }
 }
 
+pub const GITHUB_WEB: &str = "https://github.com/";
+
+pub fn github_page(url: &str) -> bool {
+    url.starts_with(GITHUB_WEB)
+}
+
+pub fn clone_url(repo: &str) -> String {
+    format!("{GITHUB_WEB}{repo}.git")
+}
+
 pub fn harden(command: &mut Command) {
     assert!(
         command.get_args().len() == 0,

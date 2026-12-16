@@ -247,6 +247,7 @@ struct Rig {
     pool: Pool,
     pool_view: Option<Arc<dyn PoolView>>,
     zone: jiff::tz::TimeZone,
+    watched_arbiter: Option<String>,
 }
 
 struct FlipsToFree(AtomicUsize);
@@ -392,6 +393,7 @@ impl Rig {
                 logins: vec![LOGIN.into()],
                 bot: None,
                 host: None,
+                finishing: BTreeMap::new(),
             },
             shared,
             book: Arc::new(Book::default()),
@@ -402,6 +404,7 @@ impl Rig {
             pool: Pool::NoGateway,
             pool_view: None,
             zone: jiff::tz::TimeZone::UTC,
+            watched_arbiter: None,
         }
     }
 
@@ -422,12 +425,24 @@ impl Rig {
     }
 
     fn pass(&mut self) -> PassReport {
+        self.with_world(run)
+    }
+
+    fn with_world<R>(&mut self, act: impl FnOnce(&World<'_>, &mut Memo) -> R) -> R {
         let hosted = HostOnline(&self.view, self.host_online.unwrap_or(false));
         let view: &dyn FleetView = match self.host_online {
             Some(_) => &hosted,
             None => &self.view,
         };
+        let arbiter = self.watched_arbiter.clone().unwrap_or_else(|| {
+            self.shared
+                .project_factory
+                .get(&self.project.id)
+                .map(|factory| factory.arbiter.clone())
+                .unwrap_or_default()
+        });
         let world = World {
+            arbiter: &arbiter,
             credential: self.credential.clone(),
             project: &self.project,
             lease: &self.lease,
@@ -444,7 +459,7 @@ impl Rig {
             pool: self.pool_view.as_deref().unwrap_or(&self.pool),
             zone: &self.zone,
         };
-        run(&world, &mut self.memo)
+        act(&world, &mut self.memo)
     }
 
     fn status(&self) -> FactoryStatus {
@@ -1017,8 +1032,11 @@ mod a_repo_whose_config_is_read {
 mod the_arbiter {
     use super::*;
 
-    fn naming(arbiter: &str) -> String {
-        format!("{CONFIG}  arbiter: \"{arbiter}\"\n")
+    const ON: &str = "  arbiter: true\n";
+
+    fn turned_on(rig: &mut Rig, login: &str) {
+        rig.hub.lock().config = format!("{CONFIG}{ON}");
+        rig.project_settings(|p| p.arbiter = login.into());
     }
 
     fn idle(rig: &Rig) -> String {
@@ -1027,10 +1045,21 @@ mod the_arbiter {
         status.idle.unwrap_or_default()
     }
 
+    fn refused(rig: &Rig) {
+        assert!(rig.claimed_issues().is_empty());
+        let idle = idle(rig);
+        assert!(
+            idle.starts_with("the .dw/config.yml on main does not load: "),
+            "{idle}"
+        );
+        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
+        assert!(idle.contains("Settings → Projects"), "{idle}");
+    }
+
     #[test]
-    fn an_arbiter_that_is_no_project_login_loads_and_the_project_claims() {
+    fn the_arbiter_on_with_a_settings_login_that_is_no_project_login_loads_and_claims() {
         let mut rig = Rig::new();
-        rig.hub.lock().config = naming("foundry-arbiter");
+        turned_on(&mut rig, "foundry-arbiter");
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None);
@@ -1039,53 +1068,149 @@ mod the_arbiter {
     }
 
     #[test]
-    fn an_arbiter_equal_to_the_factory_login_in_any_case_leaves_the_project_idle() {
+    fn the_arbiter_on_with_no_login_in_settings_leaves_the_project_idle() {
         let mut rig = Rig::new();
-        rig.hub.lock().config = naming(&LOGIN.to_uppercase());
+        turned_on(&mut rig, "");
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None);
-        assert!(rig.claimed_issues().is_empty());
-        let idle = idle(&rig);
-        assert!(
-            idle.starts_with("the .dw/config.yml on main does not load: "),
-            "{idle}"
-        );
-        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
+        refused(&rig);
     }
 
     #[test]
-    fn an_arbiter_equal_to_another_of_the_project_logins_leaves_the_project_idle() {
+    fn a_settings_login_equal_to_the_factory_login_in_any_case_leaves_the_project_idle() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, &LOGIN.to_uppercase());
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        refused(&rig);
+    }
+
+    #[test]
+    fn a_settings_login_equal_to_another_of_the_project_logins_leaves_the_project_idle() {
         let mut rig = Rig::new();
         rig.project.logins = vec![LOGIN.into(), "Second-Login".into()];
-        rig.hub.lock().config = naming("second-login");
+        turned_on(&mut rig, "second-login");
         rig.hub.ready(5);
         rig.pass();
-        assert!(rig.claimed_issues().is_empty());
-        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+        refused(&rig);
     }
 
     #[test]
     fn a_login_the_project_takes_on_later_is_refused_though_the_head_has_not_moved() {
         let mut rig = Rig::new();
-        rig.hub.lock().config = naming("second-login");
+        turned_on(&mut rig, "second-login");
         rig.pass();
         assert_eq!(rig.status().idle, None);
         rig.project.logins = vec![LOGIN.into(), "second-login".into()];
         rig.hub.ready(5);
         rig.pass();
-        assert!(rig.claimed_issues().is_empty());
-        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+        refused(&rig);
     }
 
     #[test]
-    fn a_bot_arbiter_leaves_the_project_idle() {
+    fn a_login_in_the_config_leaves_the_project_idle_and_asks_for_no_arbiter_token() {
         let mut rig = Rig::new();
-        rig.hub.lock().config = naming("foundry-app[bot]");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_arbiter_poster(Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Err(crate::factory::github::NoPoster::Never("counted".into()))
+            }));
+        rig.hub.lock().config = format!("{CONFIG}  arbiter: other-bot\n");
+        rig.project_settings(|p| p.arbiter = "foundry-arbiter".into());
+        rig.hub.ready(5);
+        rig.pass();
+        refused(&rig);
+        assert!(!idle(&rig).contains("other-bot"), "{}", idle(&rig));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_clashing_settings_login_with_the_arbiter_off_is_never_read_and_the_project_claims() {
+        let mut rig = Rig::new();
+        rig.project_settings(|p| p.arbiter = LOGIN.into());
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        assert_eq!(rig.status().idle, None);
+        assert_eq!(rig.claimed_issues(), vec![5]);
+    }
+}
+
+mod the_watched_arbiter_login {
+    use super::a_dispute_the_arbiter_rules_on::{ARB, arbiter_starts, disputing};
+    use super::*;
+    use foundry_proto::factory::{HostKind, HostOptions, ProjectHost, VimsOptions};
+
+    fn turned_on(rig: &mut Rig, shared: &str, watched: &str) {
+        rig.hub.lock().config = format!("{CONFIG}  arbiter: true\n");
+        rig.project_settings(|p| p.arbiter = shared.into());
+        rig.watched_arbiter = Some(watched.into());
+    }
+
+    #[test]
+    fn a_watched_login_the_shared_copy_lacks_loads_the_config_and_claims() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, "", "foundry-arbiter");
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        assert_eq!(rig.status().idle, None);
+        assert_eq!(rig.claimed_issues(), vec![5]);
+    }
+
+    #[test]
+    fn a_watched_login_that_clashes_is_refused_though_the_shared_copy_names_another() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, "foundry-arbiter", LOGIN);
         rig.hub.ready(5);
         rig.pass();
         assert!(rig.claimed_issues().is_empty());
-        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+        let idle = rig.status().idle.unwrap_or_default();
+        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
+    }
+
+    #[test]
+    fn a_fleet_projects_run_settings_name_the_watched_login() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, "old-arbiter", "foundry-arbiter");
+        let settings = rig.with_world(|world, _| run_settings(world));
+        assert_eq!(settings.project.arbiter, "foundry-arbiter");
+        assert!(settings.project.on);
+        assert_eq!(settings.project.logins, vec![LOGIN.to_owned()]);
+    }
+
+    #[test]
+    fn a_host_projects_run_settings_name_the_watched_login_and_its_host_pause() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.shared.project_host.insert(
+            project_id(),
+            ProjectHost {
+                on: true,
+                paused: true,
+                login: LOGIN.into(),
+                options: HostOptions::Vims(VimsOptions::default()),
+            },
+        );
+        turned_on(&mut rig, "old-arbiter", "foundry-arbiter");
+        let settings = rig.with_world(|world, _| run_settings(world));
+        assert_eq!(settings.project.arbiter, "foundry-arbiter");
+        assert!(settings.project.paused);
+    }
+
+    #[test]
+    fn a_dispute_starts_the_arbiter_for_the_watched_login_after_the_shared_copy_cleared() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        rig.project_settings(|p| p.arbiter = String::new());
+        rig.watched_arbiter = Some(ARB.into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
     }
 }
 
@@ -3692,6 +3817,7 @@ mod a_comment_made_while_the_gate_waits {
 
     fn pass_with(rig: &mut Rig, tracker: &Honouring) -> PassReport {
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -6458,6 +6584,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     pub(super) fn pass_reviewed(rig: &mut Rig) -> PassReport {
         let tracker = Reviewed(rig.hub.clone());
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -7049,6 +7176,7 @@ mod the_book_and_the_lease {
             forgot: AtomicBool::new(false),
         };
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -8113,6 +8241,7 @@ mod a_project_on_a_host_that_waits {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
         rig
     }
 
@@ -10416,6 +10545,7 @@ mod feedback_and_the_fleets_slots {
             found: Vec::new(),
         });
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -10467,6 +10597,7 @@ mod feedback_and_the_fleets_slots {
             found,
         });
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -10841,6 +10972,7 @@ mod the_book_follows_the_ledger {
 
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting, book: &Book) -> PassReport {
         let world = World {
+            arbiter: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -11492,6 +11624,7 @@ mod one_machine_s_session_limit_across_projects {
 
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting) -> PassReport {
         let world = World {
+            arbiter: "",
             project: &rig.project,
             lease: &rig.lease,
             guard: rig.guard.as_ref(),
@@ -14511,6 +14644,7 @@ mod vims_power {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
         rig
     }
 
@@ -15384,6 +15518,100 @@ mod gate_queue {
             );
         }
     }
+
+    mod arbiter {
+        use super::*;
+
+        #[test]
+        fn two_rulings_placed_in_one_pass_are_counted_against_each_other() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = one_machine(0);
+            assert_eq!(
+                place(&book, a, &view, &gate(5), Need::Arbiter),
+                Ok(builder_machine())
+            );
+            assert_eq!(
+                place(&book, a, &view, &gate(7), Need::Arbiter),
+                Ok(builder_machine())
+            );
+            assert_eq!(on_builder(&book, &view), Some(2));
+        }
+
+        #[test]
+        fn a_ruling_does_not_jump_a_gate_session_queued_before_it() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::GateSession, true, 100);
+            let refused = place(&book, b, &one_machine(0), &gate(7), Need::Arbiter).unwrap_err();
+            assert!(
+                refused
+                    .reasons
+                    .contains(&"builder: kept for a waiting gate".to_owned()),
+                "{refused:?}"
+            );
+        }
+
+        #[test]
+        fn a_ruling_waiting_for_a_machine_keeps_it_from_a_younger_gate_session() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::Arbiter, true, 100);
+            let refused =
+                place(&book, b, &one_machine(0), &gate(7), Need::GateSession).unwrap_err();
+            assert!(
+                refused
+                    .reasons
+                    .contains(&"builder: kept for a waiting gate".to_owned()),
+                "{refused:?}"
+            );
+        }
+
+        #[test]
+        fn a_ruling_waiting_for_a_machine_keeps_none_from_a_younger_local_gate() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::Arbiter, true, 100);
+            assert_eq!(
+                place(&book, b, &one_machine(1), &gate(7), Need::Gate),
+                Ok(builder_machine())
+            );
+        }
+
+        #[test]
+        fn a_ruling_takes_a_gate_slot_and_with_none_free_takes_none() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            assert!(book.take_gate(a, 1, Some(&gate(5))));
+            assert!(!book.take_gate(a, 1, Some(&gate(7))));
+            book.give_gate(a);
+            assert!(book.take_gate(a, 1, Some(&gate(7))));
+        }
+
+        #[test]
+        fn a_refused_ruling_takes_no_machine() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec!["someone-else".into()],
+                        ..Default::default()
+                    },
+                )
+                .speaks(builder_machine(), foundry_proto::messages::PROTOCOL)
+                .build();
+            assert!(place(&book, a, &view, &gate(5), Need::Arbiter).is_err());
+            assert_eq!(on_builder(&book, &view), None);
+        }
+    }
 }
 
 mod gate_queue_across_projects {
@@ -16031,6 +16259,212 @@ mod a_sent_back_run_whose_gate_session_is_still_open {
     }
 }
 
+mod a_dispute_the_arbiter_rules_on {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::gate;
+    use crate::factory::github::Poster;
+    use foundry_proto::messages::ARBITER_SINCE;
+
+    const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
+    pub(super) const ARB: &str = "softfac-arbiter";
+    const STOP: &str = "F1 is wrong: the test already covers it.\n\nFACTORY-STOP: stuck";
+    const FINDING: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
+
+    fn arbiter_workspace() -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xa01))
+    }
+
+    fn write(rig: &Rig, run: &RunId, event: Event) {
+        rig.ledger
+            .write(run, &event, &Cause::new(CauseStep::Start, "test"))
+            .unwrap();
+    }
+
+    fn show(rig: &mut Rig, run: &RunId, arbiter: bool) {
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        let mut view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    review: true,
+                    ..Default::default()
+                },
+            )
+            .speaks(builder_machine(), ARBITER_SINCE)
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Idle).at(3),
+            )
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 2,
+                prompts: 2,
+                question: false,
+            });
+        if arbiter {
+            view = view.workspace(workspace_record(
+                builder_machine(),
+                arbiter_workspace(),
+                &gate::arbiter_name(run, 1),
+            ));
+        }
+        rig.view = view.build();
+    }
+
+    pub(super) fn disputing(rig: &mut Rig) -> RunId {
+        rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: true\n");
+        rig.project_settings(|p| p.arbiter = ARB.into());
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_arbiter_poster(Arc::new(|| {
+                Ok(Poster {
+                    login: ARB.into(),
+                    token: "ghs_arbiter0123456789abcdefghij".into(),
+                })
+            }));
+        let run = building_with_report(rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        write(
+            rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        let machine = builder_machine();
+        let gate_ws = WorkspaceId(uuid::Uuid::from_u128(0x6a7));
+        for text in [
+            "turn-read 1".to_owned(),
+            format!("gate-session-requested 1 1 {SHA} main {machine} [\"It works.\"]"),
+            format!("gate-created 1 {gate_ws}"),
+            "gate-session-started 1 00000000-0000-0000-0000-0000000006e1".to_owned(),
+            "gate-receipt-passed 1".to_owned(),
+            format!("gate-passed {SHA} 16"),
+            "gate-archived 1".to_owned(),
+            format!("review-session-requested 1 2 {SHA} {machine} {gate_ws}"),
+            "review-session-started 2".to_owned(),
+        ] {
+            write(rig, &run, Event::StepChanged { step: text });
+        }
+        write(
+            rig,
+            &run,
+            Event::GateCleanupFailed {
+                dir: gate::review_name(&run, 2),
+                error: format!(
+                    "commit: {SHA}\nexit: 10\nfinding: {FINDING}\nlast: review-gate: open round 1 score 3/5 head {SHA} open 1/0 comment {COMMENT}\n"
+                ),
+            },
+        );
+        for text in [
+            "gate-ended 2 10".to_owned(),
+            "gate-archived 2".to_owned(),
+            format!("review-saved 2 open 1 3 {SHA} 1 0 0 {COMMENT} F1"),
+            "gate-failing 1 review".to_owned(),
+            "gate-sending 1 1".to_owned(),
+            "send-intent gate-failure 1 1 50".to_owned(),
+            "send-typed gate-failure 1 1".to_owned(),
+        ] {
+            write(rig, &run, Event::StepChanged { step: text });
+        }
+        write(
+            rig,
+            &run,
+            Event::GateSentBack {
+                attempt: 1,
+                run_ordinal: 1,
+            },
+        );
+        show(rig, &run, false);
+        for _ in 0..6 {
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: STOP.into(),
+                question: None,
+                api_error: None,
+            }));
+        }
+        run
+    }
+
+    pub(super) fn arbiter_starts(rig: &Rig) -> usize {
+        rig.worker
+            .inner
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::StartArbiter { .. }))
+            .count()
+    }
+
+    fn gates_held(book: &Book) -> Option<u32> {
+        book.lock().held.get(&project_id()).map(|held| held.gates)
+    }
+
+    #[test]
+    fn a_pass_on_a_disputed_stop_starts_the_arbiter_and_holds_one_gate_slot() {
+        let mut rig = Rig::new();
+        let run = disputing(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+        assert_eq!(gates_held(&rig.book), Some(1), "{report:?}");
+        let live = rig
+            .status()
+            .runs
+            .into_iter()
+            .find(|live| live.run == run)
+            .expect("the run is live");
+        assert!(live.holds_gate, "{live:?}");
+    }
+
+    #[test]
+    fn a_ruling_in_flight_keeps_its_gate_slot_on_the_next_pass_and_once_seeded() {
+        let mut rig = Rig::new();
+        let run = disputing(&mut rig);
+        rig.pass();
+        show(&mut rig, &run, true);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+        assert_eq!(gates_held(&rig.book), Some(1), "{report:?}");
+        let book = Book::default();
+        seed(&book, &rig.ledger, project_id(), REPO, LOGIN).unwrap();
+        assert_eq!(gates_held(&book), Some(1));
+    }
+
+    #[test]
+    fn a_stop_by_hand_while_the_arbiter_rules_ends_the_arbiter_session() {
+        let mut rig = Rig::new();
+        let run = disputing(&mut rig);
+        rig.pass();
+        assert_eq!(arbiter_starts(&rig), 1);
+        write(
+            &rig,
+            &run,
+            Event::StopRequested {
+                by: "operator".into(),
+            },
+        );
+        show(&mut rig, &run, true);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            rig.worker.inner.calls().contains(&Call::EndSessions {
+                workspace: arbiter_workspace()
+            }),
+            "{report:?}"
+        );
+    }
+}
+
 mod pass_routing_recovery {
     use super::following_a_building_run::building_with_report;
     use super::*;
@@ -16428,6 +16862,7 @@ mod pass_routing_recovery {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
         rig.fleet_settings(|f| f.max_runs = 1);
         let holder = rig.run_in(6, 1, State::Building);
         rig.hub.issue(6, &["factory:building"]);
@@ -16723,6 +17158,7 @@ mod pass_routing_recovery {
         let mut rig = Rig::new();
         rig.project.host = Some(HostKind::Vims);
         rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
         let run = rig.run_in(3, 1, State::Building);
         rig.worker.inner.on_host_place(&run, place_on_host(true));
         rig.book.seed(
@@ -16780,7 +17216,7 @@ mod a_host_project_s_resume {
             .collect()
     }
 
-    fn interrupted_with_its_resume_owed(rig: &mut Rig) -> RunId {
+    pub(super) fn interrupted_with_its_resume_owed(rig: &mut Rig) -> RunId {
         let run = building_with_report(rig);
         let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
         let session = SessionId(uuid::Uuid::from_u128(0x56));
@@ -17058,6 +17494,379 @@ mod a_host_project_s_resume {
     #[test]
     fn a_claim_moved_off_a_fleet_machine_long_gone_does_not_wait_on_a_silent_or_full_host() {
         a_claim_moved_off_a_fleet_machine_long_gone(false, Some("no room on the host"));
+    }
+}
+
+mod each_run_on_its_own_host {
+    use super::*;
+    use crate::factory::worker::HostPlace;
+
+    fn vims_run_finishing(rig: &mut Rig, issue: u64) -> RunId {
+        let run = RunId::new(REPO, issue, 1).unwrap();
+        rig.project.host = None;
+        rig.project.finishing.insert(run.clone(), HostKind::Vims);
+        run
+    }
+
+    fn create_targets(rig: &Rig) -> Vec<Target> {
+        rig.worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { target, .. } => Some(target),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn building(rig: &Rig, issue: u64) -> RunId {
+        let run = rig.run_in(issue, 1, State::Building);
+        rig.hub.issue(issue, &[State::Building.label()]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        run
+    }
+
+    fn claimed_at_vims(rig: &Rig, issue: u64, attempt: u32) {
+        let run = RunId::new(REPO, issue, attempt).unwrap();
+        rig.hub.issue(issue, &["factory:triage"]);
+        rig.hub
+            .edit(issue, |issue| issue.assignees = vec![LOGIN.into()]);
+        rig.hub.comment_as(
+            issue,
+            LOGIN,
+            &crate::factory::github::claim_comment(&run, &Target::Host(HostKind::Vims)),
+        );
+    }
+
+    #[test]
+    fn a_vims_claim_of_a_run_that_finishes_on_vims_is_not_foreign() {
+        let mut rig = Rig::new();
+        vims_run_finishing(&mut rig, 5);
+        claimed_at_vims(&rig, 5, 1);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(report.foreign, vec![], "{report:?}");
+    }
+
+    #[test]
+    fn a_vims_claim_of_an_attempt_that_is_not_finishing_stays_foreign() {
+        let mut rig = Rig::new();
+        vims_run_finishing(&mut rig, 5);
+        claimed_at_vims(&rig, 5, 2);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            report.foreign,
+            vec![ForeignClaim {
+                issue: 5,
+                title: "Issue 5".into(),
+                state: "triage".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_vims_run_resumes_on_vims_with_the_projects_vims_switch_off() {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        vims_run_finishing(&mut rig, 5);
+        let run = super::a_host_project_s_resume::interrupted_with_its_resume_owed(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Host(HostKind::Vims)],
+            "{run}: {report:?}"
+        );
+        assert!(rig.worker.inner.rooms().is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_ready_issue_is_claimed_on_the_fleet_while_a_vims_run_finishes() {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        vims_run_finishing(&mut rig, 5);
+        building(&rig, 5);
+        rig.hub.ready(6);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![6], "{report:?}");
+        assert!(
+            create_targets(&rig)
+                .iter()
+                .all(|target| matches!(target, Target::Machine(_))),
+            "{:?}",
+            create_targets(&rig)
+        );
+    }
+
+    #[test]
+    fn a_vims_run_shows_its_host_with_the_projects_vims_switch_off() {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        let run = vims_run_finishing(&mut rig, 5);
+        building(&rig, 5);
+        rig.worker.inner.on_host_place(
+            &run,
+            HostPlace {
+                workspace: "fac/5-1".into(),
+                waits_on: None,
+                rested: false,
+                slotless: false,
+                excused: Vec::new(),
+                power: None,
+                workspaces: Vec::new(),
+            },
+        );
+        rig.pass();
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert_eq!(
+            live.host.as_ref().map(|host| host.kind),
+            Some(HostKind::Vims),
+            "{live:?}"
+        );
+    }
+
+    #[test]
+    fn a_fleet_run_of_a_project_on_vims_has_no_place_on_vims() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let run = building(&rig, 5);
+        rig.pass();
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert_eq!(live.host, None, "{live:?}");
+    }
+
+    #[test]
+    fn a_vims_run_s_order_comes_from_its_host_with_the_projects_vims_switch_off() {
+        let mut rig = Rig::new();
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        rig.project.host = None;
+        let carrying_on = building(&rig, 1);
+        let gating = building(&rig, 2);
+        rig.ledger
+            .write(
+                &gating,
+                &Event::PrOpened {
+                    pr: 12,
+                    url: "https://github.com/rawphp/softfac/pull/12".into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        let rested = building(&rig, 3);
+        let both = building(&rig, 4);
+        rig.ledger
+            .write(
+                &both,
+                &Event::StepChanged {
+                    step: format!("gate-requested 1 1 {SHA} {SHA2} vims"),
+                },
+                &Cause::new(CauseStep::Gate, "test"),
+            )
+            .unwrap();
+        rig.claimed_at = None;
+        let fleet = building(&rig, 5);
+        rig.ledger
+            .write(
+                &fleet,
+                &Event::PrOpened {
+                    pr: 15,
+                    url: "https://github.com/rawphp/softfac/pull/15".into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        for run in [&carrying_on, &gating, &rested, &both] {
+            rig.project.finishing.insert(run.clone(), HostKind::Vims);
+        }
+        for run in [&rested, &both] {
+            rig.worker.inner.on_host_place(
+                run,
+                HostPlace {
+                    workspace: "fac/5-1".into(),
+                    waits_on: None,
+                    rested: true,
+                    slotless: false,
+                    excused: Vec::new(),
+                    power: None,
+                    workspaces: Vec::new(),
+                },
+            );
+        }
+        let report = rig.pass();
+        let order: Vec<RunId> = report.runs.iter().map(|(run, _)| run.clone()).collect();
+        assert_eq!(
+            order,
+            [rested, gating, both, carrying_on, fleet],
+            "{:?}",
+            report.runs
+        );
+    }
+
+    fn refused_place() -> HostPlace {
+        HostPlace {
+            workspace: "fac/5-1".into(),
+            waits_on: Some("QUOTA_EXCEEDED: the quota is spent".into()),
+            rested: false,
+            slotless: true,
+            excused: Vec::new(),
+            power: None,
+            workspaces: Vec::new(),
+        }
+    }
+
+    fn triage_on_vims(rig: &mut Rig, issue: u64) -> RunId {
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        vims_run_finishing(rig, issue);
+        let run = rig.run_in(issue, 1, State::Triage);
+        rig.hub.issue(issue, &[State::Triage.label()]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        rig.claimed_at = None;
+        rig.worker.inner.on_host_place(&run, refused_place());
+        run
+    }
+
+    #[test]
+    fn a_vims_run_whose_create_was_refused_holds_no_slot_with_the_projects_vims_switch_off() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let run = triage_on_vims(&mut rig, 5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.worker.inner.grants(), std::slice::from_ref(&run));
+        assert_eq!(rig.book.runs_free(1), 1);
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert!(!live.holds_slot, "{live:?}");
+    }
+
+    #[test]
+    fn a_ready_issue_takes_the_slot_a_refused_vims_run_does_not_hold() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_runs = 1);
+        triage_on_vims(&mut rig, 5);
+        rig.hub.ready(6);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![6], "{report:?}");
+    }
+
+    #[test]
+    fn a_fleet_run_of_a_project_on_vims_holds_its_slot_whatever_vims_says_of_it() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let run = building(&rig, 5);
+        rig.worker.inner.on_host_place(&run, refused_place());
+        rig.pass();
+        assert!(rig.worker.inner.grants().is_empty());
+        assert_eq!(rig.book.runs_free(1), 0);
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert!(live.holds_slot, "{live:?}");
+    }
+
+    #[test]
+    fn three_passes_on_which_vims_could_not_be_reached_raise_idle_with_the_projects_vims_switch_off()
+     {
+        let mut rig = Rig::new();
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        vims_run_finishing(&mut rig, 5);
+        building(&rig, 5);
+        rig.host_online = Some(false);
+        rig.pass();
+        rig.pass();
+        assert_eq!(rig.status().idle, None);
+        rig.pass();
+        let idle = rig.status().idle.expect("idle on the third pass");
+        assert!(
+            idle.contains("Vims has not answered for 3 passes"),
+            "{idle}"
+        );
+    }
+
+    #[test]
+    fn the_hosts_the_unfinished_runs_were_claimed_at_are_read_without_a_run_s_events() {
+        let mut rig = Rig::new();
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        let on_vims = rig.run_in(5, 1, State::Building);
+        let ended = rig.run_in(6, 1, State::Building);
+        rig.ledger
+            .write(
+                &ended,
+                &Event::Finished {
+                    outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        rig.claimed_at = None;
+        let on_fleet = rig.run_in(7, 1, State::Building);
+        let ids_and_claims = 3 + 3;
+        let before = Store::run_rows_read();
+        let hosts = run_hosts(&rig.store.lock().unwrap(), REPO).unwrap();
+        assert_eq!(Store::run_rows_read() - before, ids_and_claims);
+        assert_eq!(
+            hosts,
+            BTreeMap::from([(on_vims, Some(HostKind::Vims)), (on_fleet, None)])
+        );
+    }
+
+    #[test]
+    fn a_run_claimed_again_keeps_the_host_of_its_first_claim_as_the_pass_reads_it() {
+        let mut rig = Rig::new();
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        let run = rig.run_in(5, 1, State::Building);
+        rig.ledger
+            .write(
+                &run,
+                &Event::Claimed {
+                    machine: builder_machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        let hosts = run_hosts(&rig.store.lock().unwrap(), REPO).unwrap();
+        let known = known_of(&rig.ledger, REPO).unwrap();
+        let pass_reads = known
+            .iter()
+            .find(|known| known.info.id == run)
+            .map(Known::host);
+        assert_eq!(pass_reads, Some(Some(HostKind::Vims)));
+        assert_eq!(hosts.get(&run).copied(), pass_reads);
     }
 }
 
