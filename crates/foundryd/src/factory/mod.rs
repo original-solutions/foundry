@@ -1278,16 +1278,25 @@ fn one_pass<H: Host>(
             .flatten()
     });
     let vims: Option<Arc<dyn Vims>> = host_settings.and_then(|_| shared.host.vims());
-    let vims_login = watched.acting_on_host();
+    let scope = host_settings.map(|host| {
+        let HostOptions::Vims(options) = &host.options;
+        Scope {
+            me: shared.me,
+            repo: watched.repo.clone(),
+            project: watched.project,
+            login: watched.acting_on_host().to_owned(),
+            options: options.clone(),
+            hide: shared.host.hide(),
+        }
+    });
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
     // whether the sign-in works, then `templates show` for each template and `profile show`,
     // which with it give the conditions of P2c's "Claiming".
-    let vims_view = host_settings.map(|host| {
-        let HostOptions::Vims(options) = &host.options;
+    let vims_view = scope.as_ref().map(|scope| {
         let ask = Ask {
-            login: vims_login,
-            repo: &watched.repo,
-            options,
+            login: &scope.login,
+            repo: &scope.repo,
+            options: &scope.options,
         };
         VimsView::read_asked(
             vims.as_deref(),
@@ -1313,22 +1322,14 @@ fn one_pass<H: Host>(
             .as_ref()
             .map(|view| (HostKind::Vims, view as &dyn HostSource)),
     };
-    let vims_worker = host_settings.map(|host| {
-        let HostOptions::Vims(options) = &host.options;
+    let vims_worker = scope.map(|scope| {
         let worker = VimsWorker::new(
             vims,
             shared.vims.clone(),
             &shared.store,
             &*guard,
             &*tracker,
-            Scope {
-                me: shared.me,
-                repo: watched.repo.clone(),
-                project: watched.project,
-                login: vims_login.to_owned(),
-                options: options.clone(),
-                hide: shared.host.hide(),
-            },
+            scope,
             runs,
         );
         let worker = match &shared.skills {
