@@ -233,19 +233,6 @@ pub trait Source: Send + Sync {
     fn items(&self, fleet: &Fleet) -> Vec<Item>;
 }
 
-fn logged_out_what(out: crate::sessions::claude::LoggedOut) -> &'static str {
-    match out {
-        crate::sessions::claude::LoggedOut::NotLoggedIn => {
-            "Claude Code's default login on this machine, the one `claude auth login` makes for \
-             the user foundryd runs as, is not logged in"
-        }
-        crate::sessions::claude::LoggedOut::Unchecked => {
-            "Claude Code's default login on this machine, the one `claude auth login` makes for \
-             the user foundryd runs as, could not be checked; see the daemon log"
-        }
-    }
-}
-
 impl Source for crate::sessions::claude::Login {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         self.logged_out()
@@ -254,7 +241,7 @@ impl Source for crate::sessions::claude::Login {
                     Kind::ClaudeLoggedOut,
                     fleet.me,
                     fleet.me,
-                    logged_out_what(out).to_owned(),
+                    out.what().to_owned(),
                     out.todo().to_owned(),
                 )
             })
