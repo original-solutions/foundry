@@ -12,7 +12,7 @@ This is step 1 of three. Step 2 adds Codex CLI for manual sessions. Step 3 adds 
 
 ## Goal
 
-A machine with no gateway runs Claude Code on that machine's own login, for manual sessions and factory runs alike. A machine with a gateway works exactly as it does today.
+A machine with no gateway runs Claude Code on an account signed in on that machine, for manual sessions and factory runs alike. [ai-accounts.md](ai-accounts.md) (A6) says which account a start uses; this spec was written when a machine had one login. A machine with a gateway works exactly as it does today.
 
 Exit criterion: on a machine installed without `FOUNDRY_GATEWAY_URL`, where `claude auth login` has been run as the service user, a manual session and a factory run both start, reach idle and run to the end. Neither child has `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` from Foundry, and the machine shows no "Gateway unhealthy" item.
 

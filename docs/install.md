@@ -131,7 +131,7 @@ On macOS this replaces the agent. On Linux it rewrites the unit; run the `sudo` 
 
 ## Set up the factory
 
-A project's factory claims the `factory:ready` issues of its repo and builds each one on a machine of the fleet. [P2-factory.md](specs/P2-factory.md) says how. A machine takes a run only when it holds a token for the project's GitHub login and has the `factory-build` skill. A machine without them still runs manual sessions. A machine with no gateway runs its factory sessions on Claude Code's own login, as [Before you install](#before-you-install) says.
+A project's factory claims the `factory:ready` issues of its repo and builds each one on a machine of the fleet. [P2-factory.md](specs/P2-factory.md) says how. A machine takes a run only when it holds a token for the project's GitHub login and has the `factory-build` skill. A machine without them still runs manual sessions. A machine with no gateway runs its factory sessions on an account from Settings › AI accounts, which [Before you install](#before-you-install) says how to sign in. The factory never picks: a run starts on the first account in the order that is not disabled and has a sign-in on that machine, and pauses with the reason when that sign-in is not Ready ([ai-accounts.md](specs/ai-accounts.md), A6 and A8).
 
 Run the commands below with the same `FOUNDRY_HOME` you gave `install`, as `<home>/current/foundryd …`.
 

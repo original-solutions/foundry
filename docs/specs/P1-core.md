@@ -37,7 +37,7 @@ In:
 - Projects as a repo URL and a name.
 - Workspaces: a git worktree and branch on one machine, with setup commands.
 - Terminals: PTYs that outlive the UI and the daemon.
-- Agent sessions: Claude Code in a terminal, with the gateway address and key set when the machine has a gateway, and on Claude Code's own login otherwise.
+- Agent sessions: Claude Code in a terminal, with the gateway address and key set when the machine has a gateway, and on the account its start chose otherwise ([ai-accounts.md](ai-accounts.md), A6).
 - Session state from Claude Code's hooks.
 - Load, memory, disk and session counts per machine, with limits.
 - Placement by headroom, with a visible wait queue.
