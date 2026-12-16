@@ -254,9 +254,9 @@ Unlike today's lanes, a held run always shows, whether or not one of its session
 
 ## Selecting a card and the peek
 
-- Clicking a card selects it and opens its peek. While focus is on the board (not in the palette, a dialog or the phone's Blocked view, `## Phone` rule 10) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order.
+- Clicking a card selects it and opens its peek. While focus is on the board (not in the palette, a dialog or the phone's Blocked view, `## Phone` rule 10) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order and move keyboard focus to the card they select.
 - ⌘-click opens the lead terminal directly. Esc or the close button closes the peek, and the selection stays.
-- The selected card takes a 1.5 px `flow-accent` stroke.
+- The selected card takes a 1.5 px `flow-accent` stroke and carries `aria-current="true"`.
 - A ready-entry card and an alert card have no peek. Clicking a ready entry opens its issue in a new tab, and clicking an alert does what its primary action does.
 
 The peek is a 540 px drawer on the right, over the page, with a `flow-border` left edge and the `flow-shadow` shadow. The board does not move.
