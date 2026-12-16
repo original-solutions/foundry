@@ -336,6 +336,54 @@ describe("MachineGateway", () => {
     });
   });
 
+  describe("a report that repeats the URL source", () => {
+    it("drops the remembered clear when the machine reports stored again, and Off clears again", async () => {
+      const calls = mockFetch(json(200, {}), json(200, {}));
+      function Harness() {
+        const [record, setRecord] = useState(() => held("stored"));
+        return (
+          <>
+            <button type="button" onClick={() => setRecord(held("stored"))}>
+              report
+            </button>
+            <MachineGateway machine={w4} held={record} capabilities={{ [OTHER]: { machine_settings: true, hosts: true } }} here={ME} />
+          </>
+        );
+      }
+      await renderApp(<Harness />);
+      fireEvent.click(option("Off · default"));
+      await screen.findByRole("status");
+      expect(option("Off · default").getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "report" }));
+      expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+      expect(within(urlRow()).getByText("Set")).toBeTruthy();
+      fireEvent.click(option("Off · default"));
+      await waitFor(() => expect(calls).toHaveLength(2));
+      expect(calls[1]).toEqual({ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway-url" } });
+    });
+  });
+
+  describe("the switch from the keyboard", () => {
+    it("is one Tab stop, on the checked option", async () => {
+      await show({ held: held("stored") });
+      expect(option("On · shown below").tabIndex).toBe(0);
+      expect(option("Off · default").tabIndex).toBe(-1);
+    });
+
+    it("moves focus with the arrow keys without picking, so arrowing onto Off clears nothing", async () => {
+      const calls = mockFetch(json(200, {}));
+      await show({ held: held("stored") });
+      option("On · shown below").focus();
+      fireEvent.keyDown(option("On · shown below"), { key: "ArrowLeft" });
+      expect(document.activeElement).toBe(option("Off · default"));
+      fireEvent.keyDown(option("Off · default"), { key: "ArrowRight" });
+      expect(document.activeElement).toBe(option("On · shown below"));
+      await new Promise((done) => setTimeout(done, 0));
+      expect(calls).toEqual([]);
+      expect(option("On · shown below").getAttribute("aria-checked")).toBe("true");
+    });
+  });
+
   it("gives the switch and the URL row's button a disabled look", async () => {
     await show({ held: held("none") });
     for (const control of [option("Off · default"), option("On · shown below"), within(urlRow()).getByRole("button", { name: "Set" })]) {
