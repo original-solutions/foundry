@@ -13,7 +13,7 @@ import type { ManualWorkspace, MachineHeld, PoolMode } from "../generated/wire";
 import type { AttentionItem } from "../attention/attention";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "../test-fixtures";
-import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
+import { fakeDaemon, FakeSocket, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { useFlowBoard } from "./useFlowBoard";
@@ -165,9 +165,11 @@ async function showFlow(over: Partial<FleetViewValue>, answer: () => Response = 
   const daemon = fakeDaemon({ "GET /api/factory": answer, ...routes });
   const shown = await renderApp(
     withFleet(
-      <Shell.Provider value={{ ...noShell, ...shell }}>
-        <FlowRoute />
-      </Shell.Provider>,
+      withBoard(
+        <Shell.Provider value={{ ...noShell, ...shell }}>
+          <FlowRoute />
+        </Shell.Provider>,
+      ),
       over,
     ),
     "/",
@@ -450,9 +452,11 @@ describe("flow launchpad", () => {
           Workspace arrives
         </button>
         {withFleet(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-          </Shell.Provider>,
+          withBoard(
+            <Shell.Provider value={noShell}>
+              <FlowRoute />
+            </Shell.Provider>,
+          ),
           arrived ? after : before,
         )}
       </>
@@ -748,15 +752,9 @@ describe("flow cards", () => {
 });
 
 describe("flow PR reads", () => {
-  function Probe() {
-    useFlowBoard();
-    return null;
-  }
-
   function Harness() {
     const [version, setVersion] = useState(1);
     const [, setTick] = useState(0);
-    const [late, setLate] = useState(false);
     const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w2", "fac", "working", { factory: { run: "o__r__1__1" } })] })];
     const records = [
       workspace(ME, "w1", "first"),
@@ -774,15 +772,12 @@ describe("flow PR reads", () => {
         <button type="button" onClick={() => setTick((t) => t + 1)}>
           Rerender
         </button>
-        <button type="button" onClick={() => setLate(true)}>
-          Mount
-        </button>
         {withFleet(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-            <Probe />
-            {late && <Probe />}
-          </Shell.Provider>,
+          withBoard(
+            <Shell.Provider value={noShell}>
+              <FlowRoute />
+            </Shell.Provider>,
+          ),
           fleet({ factory: busy, records }, { machines }),
         )}
       </>
@@ -795,13 +790,12 @@ describe("flow PR reads", () => {
     onlineManager.setOnline(true);
   });
 
-  it("reads a manual workspace's PR once for every caller, and again only when its records' version changes", async () => {
+  it("reads a manual workspace's PR once, and again only when its records' version changes", async () => {
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(<Harness />, "/");
     await waitFor(() => expect(reads("w1")).toBe(1));
     fireEvent.click(screen.getByRole("button", { name: "Rerender" }));
-    fireEvent.click(screen.getByRole("button", { name: "Mount" }));
     act(() => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
@@ -825,9 +819,11 @@ describe("flow PR reads", () => {
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: busy }, { machines }),
       ),
       "/",
@@ -848,9 +844,11 @@ describe("flow PR reads", () => {
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: undefined, settings: on }, { machines }),
       ),
       "/",
@@ -873,9 +871,11 @@ describe("flow PR reads", () => {
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: {}, settings: on }, { machines }),
       ),
       "/",
@@ -891,9 +891,11 @@ describe("flow PR reads", () => {
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: busy, settings: on }, { machines }),
       ),
       "/",
@@ -1040,9 +1042,11 @@ describe("flow PR reads", () => {
     const state = fleet({ factory: busy, hostSessions: [relay("v1", "h1"), relay("v2", "h2"), relay("v3", "h3")], hostWorkspaces: [made("h1"), made("h2", { removed: true }), made("h3", { removal_asked: true })] });
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         state,
       ),
       "/",
@@ -1298,9 +1302,11 @@ describe("selecting a card and the peek", () => {
             Run ends
           </button>
           {withFleet(
-            <Shell.Provider value={noShell}>
-              <FlowRoute />
-            </Shell.Provider>,
+            withBoard(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+            ),
             gone ? after : before,
           )}
         </>
@@ -1329,9 +1335,11 @@ describe("opening a card from the jump palette", () => {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()), ...routes });
     return renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         fleet({ factory: statuses, records }, { machines: [studio()] }),
       ),
       path,
@@ -1611,9 +1619,11 @@ describe("flow board on a phone", () => {
               Blockers merge
             </button>
             {withFleet(
-              <Shell.Provider value={noShell}>
-                <FlowRoute />
-              </Shell.Provider>,
+              withBoard(
+                <Shell.Provider value={noShell}>
+                  <FlowRoute />
+                </Shell.Provider>,
+              ),
               fleet({ factory: done ? freed : factory, settings: shared }),
             )}
           </>
@@ -1684,9 +1694,11 @@ describe("flow board on a phone", () => {
       fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
       const shown = await renderApp(
         withFleet(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-          </Shell.Provider>,
+          withBoard(
+            <Shell.Provider value={noShell}>
+              <FlowRoute />
+            </Shell.Provider>,
+          ),
           fleet({ factory: board }),
         ),
         "/",
@@ -1776,9 +1788,11 @@ describe("flow board on a phone", () => {
       fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
       const shown = await renderApp(
         withFleet(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-          </Shell.Provider>,
+          withBoard(
+            <Shell.Provider value={noShell}>
+              <FlowRoute />
+            </Shell.Provider>,
+          ),
           fleet({ factory: board }),
         ),
         "/",
@@ -2018,10 +2032,12 @@ describe("flow filter", () => {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()), "/api/attention": () => json(200, { items: [offline, stuck] }) });
     await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <Bar />
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <Bar />
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         view(),
       ),
       "/",
@@ -2060,9 +2076,11 @@ describe("flow filter", () => {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
     const { router } = await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         view(),
       ),
       "/?card=o__r__1__1",
@@ -2079,9 +2097,11 @@ describe("flow filter", () => {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
     const { router } = await renderApp(
       withFleet(
-        <Shell.Provider value={noShell}>
-          <FlowRoute />
-        </Shell.Provider>,
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
         view(),
       ),
       "/?card=o__r__1__1",
