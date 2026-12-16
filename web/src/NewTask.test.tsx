@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useComposerDraft } from "./composerDraft";
 import { fleet } from "./fleet";
 import { field, fieldLook, inlineField } from "./Modal";
-import { NewTask } from "./NewTask";
+import { NewTask, useNewTask } from "./NewTask";
 import { ME, session, settings, terminal, workspace } from "./test-fixtures";
-import { json, mockFetch, renderApp, type Call } from "./test-utils";
+import { fakeDaemon, json, mockFetch, renderApp, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -1156,5 +1156,35 @@ describe("NewTask attachments", () => {
     const alert = await within(dialog).findByText("The workspace was made, but shot.png could not be sent: disk full. Its session did not start.");
     expect(alert).toBeTruthy();
     expect(calls.some((c) => c.url.endsWith("/sessions"))).toBe(false);
+  });
+});
+
+describe("useNewTask", () => {
+  function Hooked() {
+    const { openCreate, dialog } = useNewTask({ projects, workspaces: open, settings: settings({ projects }), held: undefined, onCreated: () => {} });
+    return (
+      <>
+        <button type="button" onClick={() => openCreate("fix the flaky test", "m1")}>
+          Fix it
+        </button>
+        {dialog}
+      </>
+    );
+  }
+
+  it("opens New task on the task openCreate is given", async () => {
+    mockFetch();
+    await renderApp(<Hooked />);
+    fireEvent.click(await screen.findByRole("button", { name: "Fix it" }));
+    const dialog = screen.getByRole("dialog", { name: "New task" });
+    expect(taskBox(dialog).value).toBe("fix the flaky test");
+  });
+
+  it("opens New task with the share the address names, then drops it from the address", async () => {
+    fakeDaemon({ "/api/shares/5f0c": () => json(200, { title: "", text: "The header overlaps the cart", url: "", files: [] }) });
+    const { router } = await renderApp(<Hooked />, "/?share=5f0c");
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect(taskBox(dialog).value).toBe("The header overlaps the cart");
+    await waitFor(() => expect(router.state.location.searchStr).toBe(""));
   });
 });
