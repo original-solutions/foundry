@@ -728,9 +728,8 @@ fn named(found: &[Operation]) -> Option<String> {
 
 fn open(operation: &Operation) -> bool {
     match &operation.state {
-        OpState::Running => true,
-        OpState::Other(_) => !refusal_state(operation),
-        OpState::Finished | OpState::Failed | OpState::Cancelled => false,
+        OpState::Running | OpState::Other(_) => true,
+        OpState::Finished | OpState::Failed | OpState::Cancelled | OpState::Refused => false,
     }
 }
 
@@ -787,7 +786,7 @@ fn ended(operation: Operation, made: Option<String>) -> Creation {
 }
 
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
-    matches!(&operation.state, OpState::Other(state) if state == "refused" || state == "rejected")
+    operation.state == OpState::Refused
 }
 
 pub(crate) fn taken(found: Vec<Operation>) -> Vec<Operation> {
@@ -4259,7 +4258,7 @@ mod tests {
         }
 
         fn refused(id: &str) -> Operation {
-            entry(id, OpState::Other("refused".to_owned()), None)
+            entry(id, OpState::Refused, None)
         }
 
         #[test]
@@ -4269,7 +4268,7 @@ mod tests {
             let finished = entry("op_1", OpState::Finished, None);
             let failed = entry("op_1", OpState::Failed, None);
             let cancelled = entry("op_1", OpState::Cancelled, None);
-            let rejected = entry("op_1", OpState::Other("rejected".to_owned()), None);
+            let rejected = entry("op_1", OpState::Refused, None);
             let rows: Vec<(&str, Vec<Operation>, Creation)> = vec![
                 ("nothing under the key", vec![], Creation::Unsent),
                 (

@@ -35,6 +35,7 @@ pub enum OpState {
     Failed,
     /// Cancelled.
     Cancelled,
+    Refused,
     /// A state no other variant names, lowercased.
     Other(String),
 }
@@ -51,6 +52,7 @@ impl OpState {
             }
             "failed" | "fail" | "error" | "errored" => OpState::Failed,
             "cancelled" | "canceled" => OpState::Cancelled,
+            "refused" | "rejected" => OpState::Refused,
             _ => OpState::Other(status),
         }
     }
@@ -214,7 +216,7 @@ impl Change {
         let id = named.id.as_deref();
         let operation_state = state
             .as_ref()
-            .is_some_and(|state| !matches!(state, OpState::Other(_)));
+            .is_some_and(|state| !matches!(state, OpState::Other(_) | OpState::Refused));
         let operation = named.operation
             || (id.is_some() && !named.is_workspace() && (operation_state || !made));
         if operation {
@@ -232,7 +234,9 @@ impl Change {
             None => grant == Grant::Put,
             Some(OpState::Finished) => true,
             Some(OpState::Other(word)) => id.is_some() && grant.words().contains(&word.as_str()),
-            Some(OpState::Running | OpState::Failed | OpState::Cancelled) => false,
+            Some(OpState::Running | OpState::Failed | OpState::Cancelled | OpState::Refused) => {
+                false
+            }
         };
         (!failed && made_state).then_some(Change::Done)
     }
