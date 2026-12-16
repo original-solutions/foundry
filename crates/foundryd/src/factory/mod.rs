@@ -132,8 +132,7 @@ pub struct Watched {
     pub repo: String,
     /// The login the factory acts as there: the first of `logins` this machine holds a usable
     /// token for, or the first of them when it holds none (the service sets it each scan, see
-    /// [`Host::acting_login`]). A claim assigns it, a session runs with its token, and
-    /// placing and messages name it.
+    /// [`Host::acting_login`]).
     pub login: String,
     /// The project's logins in order, those passing [`crate::secrets::is_login`]. They are
     /// the fallback of the project's credential: see [`Trackers::credential`].
@@ -141,6 +140,7 @@ pub struct Watched {
     /// The host the project builds on, when its host setting is on and its factory is not: its
     /// `login` is then the one login of `logins`. `None` for a fleet project.
     pub host: Option<ProjectHost>,
+    pub host_login: Option<String>,
     pub arbiter: String,
 }
 
@@ -148,6 +148,10 @@ impl Watched {
     /// The URL the lease fetches and pushes, over https so the project's credential (a login, or `app:<owner>`) answers for it.
     pub fn remote_url(&self) -> String {
         crate::git_auth::clone_url(&self.repo)
+    }
+
+    pub fn acting_on_host(&self) -> &str {
+        self.host_login.as_deref().unwrap_or(&self.login)
     }
 }
 
@@ -257,6 +261,11 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             login: logins[0].clone(),
             logins,
             host,
+            host_login: settings
+                .project_host
+                .get(&project.id)
+                .map(|host| host.login.clone())
+                .filter(|login| crate::secrets::is_login(login)),
             arbiter,
         });
     }
@@ -1274,15 +1283,25 @@ fn one_pass<H: Host>(
             .flatten()
     });
     let vims: Option<Arc<dyn Vims>> = host_settings.and_then(|_| shared.host.vims());
+    let scope = host_settings.map(|host| {
+        let HostOptions::Vims(options) = &host.options;
+        Scope {
+            me: shared.me,
+            repo: watched.repo.clone(),
+            project: watched.project,
+            login: watched.acting_on_host().to_owned(),
+            options: options.clone(),
+            hide: shared.host.hide(),
+        }
+    });
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
     // whether the sign-in works, then `templates show` for each template and `profile show`,
     // which with it give the conditions of P2c's "Claiming".
-    let vims_view = host_settings.map(|host| {
-        let HostOptions::Vims(options) = &host.options;
+    let vims_view = scope.as_ref().map(|scope| {
         let ask = Ask {
-            login: &watched.login,
-            repo: &watched.repo,
-            options,
+            login: &scope.login,
+            repo: &scope.repo,
+            options: &scope.options,
         };
         VimsView::read_asked(
             vims.as_deref(),
@@ -1308,22 +1327,14 @@ fn one_pass<H: Host>(
             .as_ref()
             .map(|view| (HostKind::Vims, view as &dyn HostSource)),
     };
-    let vims_worker = host_settings.map(|host| {
-        let HostOptions::Vims(options) = &host.options;
+    let vims_worker = scope.map(|scope| {
         let worker = VimsWorker::new(
             vims,
             shared.vims.clone(),
             &shared.store,
             &*guard,
             &*tracker,
-            Scope {
-                me: shared.me,
-                repo: watched.repo.clone(),
-                project: watched.project,
-                login: watched.login.clone(),
-                options: options.clone(),
-                hide: shared.host.hide(),
-            },
+            scope,
             runs,
         );
         let worker = match &shared.skills {
@@ -1438,6 +1449,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         bot: host.bot(owner),
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
+        host_login: watched.host_login.clone(),
     }
 }
 
@@ -1990,6 +2002,7 @@ mod tests {
                 login: "bot".into(),
                 logins: vec!["bot".into()],
                 host: None,
+                host_login: None,
                 arbiter: String::new(),
             }]
         );
@@ -2043,6 +2056,7 @@ mod tests {
                     login: "tom".into(),
                     logins: vec!["tom".into()],
                     host: Some(vims_host("tom")),
+                    host_login: Some("tom".into()),
                     arbiter: String::new(),
                 }]
             );
@@ -2091,6 +2105,7 @@ mod tests {
             login: "tom".into(),
             logins: vec!["tom".into()],
             host: Some(vims_host("tom")),
+            host_login: Some("tom".into()),
             arbiter: String::new(),
         };
         let host = fake_host();
@@ -2103,6 +2118,112 @@ mod tests {
             ..watched
         };
         assert_eq!(run_project(&*host, &fleet).host, None);
+    }
+
+    mod each_run_as_its_own_hosts_login {
+        use super::*;
+
+        fn fleet_on_and_host_off(host_login: &str) -> SharedSettings {
+            let mut settings = settings_of("https://github.com/o/one");
+            let mut host = vims_host(host_login);
+            host.on = false;
+            settings.project_host.insert(project(1), host);
+            settings.project_factory.insert(
+                project(1),
+                ProjectFactory {
+                    on: true,
+                    logins: vec!["fleet".into(), "spare".into()],
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        #[test]
+        fn a_fleet_project_keeps_its_hosts_login_while_the_host_is_off() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].login, "fleet");
+            assert_eq!(
+                found[0].logins,
+                vec!["fleet".to_owned(), "spare".to_owned()]
+            );
+            assert_eq!(found[0].host, None);
+            assert_eq!(found[0].host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn an_edit_of_the_fleets_logins_leaves_the_hosts_login() {
+            let mut settings = fleet_on_and_host_off("tom");
+            settings
+                .project_factory
+                .get_mut(&project(1))
+                .unwrap()
+                .logins = vec!["other".into()];
+            let found = watched(&settings);
+            assert_eq!(found[0].login, "other");
+            assert_eq!(found[0].host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn a_host_login_that_is_no_login_is_not_read() {
+            let found = watched(&fleet_on_and_host_off("bad/login"));
+            assert_eq!(found[0].host_login, None);
+        }
+
+        #[test]
+        fn a_passs_project_carries_the_hosts_login() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            let host = fake_host();
+            let project = run_project(&*host, &found[0]);
+            assert_eq!(project.login, "fleet");
+            assert_eq!(project.host_login.as_deref(), Some("tom"));
+        }
+
+        #[test]
+        fn what_the_host_is_asked_for_is_the_hosts_login_and_else_the_fleets() {
+            let found = watched(&fleet_on_and_host_off("tom"));
+            assert_eq!(found[0].acting_on_host(), "tom");
+            let none = Watched {
+                host_login: None,
+                ..found[0].clone()
+            };
+            assert_eq!(none.acting_on_host(), "fleet");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_with_two_logins_acts_as_the_one_with_a_token_whatever_the_hosts_login() {
+            let (_dir, store) = open_store();
+            let mut settings = settings_with(&[(1, "a")]);
+            settings
+                .project_factory
+                .get_mut(&project(1))
+                .unwrap()
+                .logins = vec!["a".into(), "b".into()];
+            let mut host = vims_host("vims-login");
+            host.on = false;
+            settings.project_host.insert(project(1), host);
+            store.lock().unwrap().apply_settings(settings).unwrap();
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert("b".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let host2 = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("the project runs as b", || {
+                    *host2.made_as.lock().unwrap() == ["b"]
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(*host.made_as.lock().unwrap(), ["b"]);
+            running.abort();
+        }
     }
 
     /// A secret store that cannot be read.
@@ -3208,6 +3329,7 @@ mod tests {
             login: "tomkaczocha".into(),
             logins: vec!["tomkaczocha".into()],
             host: None,
+            host_login: None,
             arbiter: String::new(),
         };
         let host = fake_host();
@@ -3229,6 +3351,7 @@ mod tests {
                 bot: Some("original-solutions-foundry[bot]".into()),
                 host: None,
                 finishing: BTreeMap::new(),
+                host_login: None,
             }
         );
         let elsewhere = Watched {
@@ -3324,6 +3447,7 @@ mod tests {
                 login: "bot".into(),
                 logins: vec!["bot".into()],
                 host: None,
+                host_login: None,
                 arbiter: String::new(),
             }]
         );
@@ -5692,6 +5816,83 @@ mod tests {
             assert!(vims_read(vec![claimed_at_vims()]).await);
         }
 
+        mod each_run_as_its_own_hosts_login {
+            use super::*;
+
+            async fn asked_past_the_login(named: &str) -> bool {
+                let (_dir, store) = open_store();
+                let mut settings = settings_with(&[(1, LOGIN)]);
+                settings
+                    .project_factory
+                    .get_mut(&project(1))
+                    .unwrap()
+                    .logins = vec!["edited".into()];
+                let mut off = vims_host("vims-login");
+                off.on = false;
+                settings.project_host.insert(project(1), off);
+                store.lock().unwrap().apply_settings(settings).unwrap();
+                put(&store, host_run(Vec::new()));
+                put(&store, stepped());
+                let host = fake_host();
+                host.trackers
+                    .lock()
+                    .unwrap()
+                    .insert("edited".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+                let vims = Arc::new(FakeVims::new());
+                for _ in 0..200 {
+                    vims.on(
+                        "github",
+                        crate::factory::vims::fake::Reply::ok(
+                            crate::factory::vims::fake::real::github(&[("rawphp", named)]),
+                        ),
+                    );
+                }
+                *host.vims.lock().unwrap() = Some(vims.clone());
+                let clock = Arc::new(FakeClock::new());
+                let freshness = Arc::new(Freshness::new(clock.clone()));
+                let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+                let running = tokio::spawn(service.serve());
+                let watched = vims.clone();
+                let asked = tokio::task::spawn_blocking(move || {
+                    let templates = || {
+                        watched
+                            .calls()
+                            .iter()
+                            .any(|call| call.command() == "templates show")
+                    };
+                    let mut moved_after = 0;
+                    came(|| {
+                        if templates() {
+                            return true;
+                        }
+                        let Some(status) = status_of(&store, project(1)) else {
+                            return false;
+                        };
+                        if status.pass > moved_after {
+                            moved_after = status.pass;
+                            clock.advance(Duration::from_secs(3600));
+                        }
+                        status.pass >= 3
+                    });
+                    templates()
+                })
+                .await
+                .unwrap();
+                running.abort();
+                asked
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_finishing_vims_run_has_vims_asked_as_the_hosts_login_after_a_logins_edit() {
+                assert!(asked_past_the_login("vims-login").await);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_finishing_vims_run_has_vims_asked_as_no_fleet_login() {
+                assert!(!asked_past_the_login("edited").await);
+            }
+        }
+
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_fleet_project_s_passes_go_on_past_a_host_run_this_build_cannot_read() {
             let (dir, store) = open_store();
@@ -7521,6 +7722,7 @@ mod tests {
                 login: "softfac-bot".into(),
                 logins: vec!["softfac-bot".into()],
                 host: None,
+                host_login: None,
                 arbiter: String::new(),
             };
             tokio::task::spawn_blocking(move || {
@@ -7542,6 +7744,7 @@ mod tests {
                 login: "softfac-bot".into(),
                 logins: vec!["softfac-bot".into()],
                 host: None,
+                host_login: None,
                 arbiter: arbiter.into(),
             }
         }

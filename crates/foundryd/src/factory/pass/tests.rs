@@ -394,6 +394,7 @@ impl Rig {
                 bot: None,
                 host: None,
                 finishing: BTreeMap::new(),
+                host_login: None,
             },
             shared,
             book: Arc::new(Book::default()),
@@ -1211,6 +1212,48 @@ mod the_watched_arbiter_login {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+    }
+}
+
+mod each_run_as_its_own_hosts_login {
+    use super::*;
+
+    fn arbiter_is_the_hosts_login(finishing: bool) -> Rig {
+        let mut rig = Rig::new();
+        rig.project.host_login = Some("Vims-Login".into());
+        if finishing {
+            rig.project.finishing.insert(
+                RunId::new(REPO, 9, 1).unwrap(),
+                foundry_proto::factory::HostKind::Vims,
+            );
+        }
+        rig.hub.lock().config = format!("{CONFIG}  arbiter: true\n");
+        rig.project_settings(|p| p.arbiter = "vims-login".into());
+        rig.hub.ready(5);
+        rig.pass();
+        rig
+    }
+
+    fn idle_reason(rig: &Rig) -> String {
+        rig.status().idle.unwrap_or_default()
+    }
+
+    #[test]
+    fn an_arbiter_equal_to_the_hosts_login_leaves_the_project_idle() {
+        let rig = arbiter_is_the_hosts_login(true);
+        assert!(rig.claimed_issues().is_empty());
+        assert!(
+            idle_reason(&rig).contains("the arbiter login in Settings → Projects is `Vims-Login`"),
+            "{:?}",
+            rig.status()
+        );
+    }
+
+    #[test]
+    fn an_arbiter_equal_to_an_off_hosts_login_with_no_run_there_is_not_refused() {
+        let rig = arbiter_is_the_hosts_login(false);
+        assert_eq!(rig.status().idle, None);
+        assert_eq!(rig.claimed_issues(), vec![5]);
     }
 }
 
