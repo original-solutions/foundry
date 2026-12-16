@@ -4177,6 +4177,36 @@ mod tests {
         }
 
         #[test]
+        fn a_pass_that_has_not_begun_overflows_from_the_one_settings_read_its_world_shares() {
+            let (_dir, store) = open_store();
+            let settings = project_two_on_both_switches(false);
+            store
+                .lock()
+                .unwrap()
+                .apply_settings(settings.clone())
+                .unwrap();
+            let (watched, _) = watched_and_left_out(&settings);
+            let two = watched
+                .iter()
+                .find(|w| w.project == project(2))
+                .expect("project 2 is watched");
+            let (made, read) = not_begun_project(&*fake_host(), two, &store);
+            assert_eq!(made.overflow, Some(foundry_proto::factory::HostKind::Vims));
+            assert!(
+                made.identity()
+                    .logins
+                    .iter()
+                    .any(|login| login == "tomkaczocha"),
+                "{:?}",
+                made.identity()
+            );
+            assert_eq!(
+                read.project_host.get(&project(2)),
+                settings.project_host.get(&project(2))
+            );
+        }
+
+        #[test]
         fn a_project_with_both_switches_on_shares_its_repo_as_any_watched_project() {
             let settings = project_two_on_both_switches(true);
             let (watched, left_out) = watched_and_left_out(&settings);
