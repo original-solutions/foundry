@@ -1450,6 +1450,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
         host_login: watched.host_login.clone(),
+        overflow: None,
     }
 }
 
@@ -2063,9 +2064,8 @@ mod tests {
         }
     }
 
-    /// Both switches on is built neither on the fleet nor on the host (#359's rule).
     #[test]
-    fn a_project_with_both_its_factory_and_its_host_on_is_watched_at_neither() {
+    fn a_project_with_both_its_factory_and_its_host_on_is_watched_on_the_fleet() {
         let mut settings = settings_of("https://github.com/o/one");
         settings.project_host.insert(project(1), vims_host("tom"));
         settings.project_factory.insert(
@@ -2076,8 +2076,18 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(watched(&settings), vec![]);
-        assert!(both_on_reason(&settings, project(1)).is_some());
+        assert_eq!(
+            watched(&settings),
+            vec![Watched {
+                project: project(1),
+                repo: "o/one".into(),
+                login: "fleet".into(),
+                logins: vec!["fleet".into()],
+                host: None,
+                host_login: Some("tom".into()),
+                arbiter: String::new(),
+            }]
+        );
     }
 
     #[test]
@@ -3352,6 +3362,7 @@ mod tests {
                 host: None,
                 finishing: BTreeMap::new(),
                 host_login: None,
+                overflow: None,
             }
         );
         let elsewhere = Watched {
@@ -4144,8 +4155,6 @@ mod tests {
         assert!(!third.idle.unwrap_or_default().contains("neither"));
     }
 
-    /// Project 2 of `settings_with(&[(1, LOGIN), (2, "b-bot")])` with its host switch on too, and
-    /// project 1 naming its repo when `shared`.
     fn project_two_on_both_switches(shared: bool) -> SharedSettings {
         let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
         if shared {
@@ -4165,96 +4174,83 @@ mod tests {
         settings
     }
 
-    #[test]
-    fn a_project_with_both_switches_on_is_told_so_whatever_its_logins() {
-        let mut settings = project_two_on_both_switches(false);
-        let reason = both_on_reason(&settings, project(2)).expect("both on");
-        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
-            assert!(reason.contains(words), "{words} in {reason}");
+    mod overflow {
+        use super::*;
+
+        #[test]
+        fn a_project_with_both_switches_on_is_watched_on_the_fleet_with_its_vims_login() {
+            let mut settings = project_two_on_both_switches(false);
+            let (watched, left_out) = watched_and_left_out(&settings);
+            let two = watched
+                .iter()
+                .find(|w| w.project == project(2))
+                .expect("project 2 is watched");
+            assert_eq!(two.login, "b-bot");
+            assert_eq!(two.host, None);
+            assert_eq!(two.host_login.as_deref(), Some("tomkaczocha"));
+            assert!(!left_out.contains_key(&project(2)), "{left_out:?}");
+            settings
+                .project_factory
+                .get_mut(&project(2))
+                .unwrap()
+                .logins
+                .clear();
+            let (watched, left_out) = watched_and_left_out(&settings);
+            assert_eq!(
+                watched.iter().map(|w| w.project).collect::<Vec<_>>(),
+                [project(1)]
+            );
+            assert_eq!(
+                left_out.get(&project(2)),
+                Some(&no_login_reason("its fleet switch (factory:<project>)")),
+                "{left_out:?}"
+            );
+            settings.project_factory.get_mut(&project(2)).unwrap().on = false;
+            let two = watched_and_left_out(&settings)
+                .0
+                .into_iter()
+                .find(|w| w.project == project(2))
+                .expect("only its host on is watched");
+            assert_eq!(two.login, "tomkaczocha");
+            assert!(two.host.is_some());
         }
-        assert_eq!(both_on_reason(&settings, project(1)), None);
-        let (watched, left_out) = watched_and_left_out(&settings);
-        assert_eq!(
-            watched.iter().map(|w| w.project).collect::<Vec<_>>(),
-            [project(1)]
-        );
-        assert_eq!(left_out.get(&project(2)), Some(&reason));
-        settings
-            .project_factory
-            .get_mut(&project(2))
-            .unwrap()
-            .logins
-            .clear();
-        assert!(watched_and_left_out(&settings).1.contains_key(&project(2)));
-        // With only one switch on, it is left out for neither.
-        settings.project_host.get_mut(&project(2)).unwrap().on = false;
-        assert_eq!(both_on_reason(&settings, project(2)), None);
-        let (watched, left_out) = watched_and_left_out(&settings);
-        assert_eq!(watched.len(), 1);
-        assert_eq!(
-            left_out.get(&project(2)),
-            Some(&no_login_reason("its fleet switch (factory:<project>)")),
-            "{left_out:?}"
-        );
-        settings.project_host.get_mut(&project(2)).unwrap().on = true;
-        settings.project_factory.get_mut(&project(2)).unwrap().on = false;
-        assert_eq!(both_on_reason(&settings, project(2)), None);
-    }
 
-    #[test]
-    fn a_project_with_both_switches_on_still_counts_toward_sharing_its_repo() {
-        let settings = project_two_on_both_switches(true);
-        let (watched, left_out) = watched_and_left_out(&settings);
-        // Project 1 stays left out as shared, naming project 2; project 2 is told both-on.
-        assert!(watched.is_empty(), "{watched:?}");
-        assert!(left_out[&project(1)].contains("p2"), "{left_out:?}");
-        assert!(left_out[&project(1)].contains("also named"), "{left_out:?}");
-        assert_eq!(
-            left_out.get(&project(2)),
-            both_on_reason(&settings, project(2)).as_ref()
-        );
-    }
+        #[test]
+        fn a_project_with_both_switches_on_shares_its_repo_as_any_watched_project() {
+            let settings = project_two_on_both_switches(true);
+            let (watched, left_out) = watched_and_left_out(&settings);
+            assert!(watched.is_empty(), "{watched:?}");
+            assert!(left_out[&project(1)].contains("p2"), "{left_out:?}");
+            assert!(left_out[&project(2)].contains("p1"), "{left_out:?}");
+        }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_project_with_both_switches_on_gets_no_pass_and_a_status_naming_the_rule() {
-        let (_dir, store) = open_store();
-        store
-            .lock()
-            .unwrap()
-            .apply_settings(project_two_on_both_switches(false))
-            .unwrap();
-        let host = fake_host();
-        for login in [LOGIN, "b-bot"] {
-            host.trackers
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_project_with_both_switches_on_gets_its_own_lease_and_pass() {
+            let (_dir, store) = open_store();
+            store
                 .lock()
                 .unwrap()
-                .insert(login.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+                .apply_settings(project_two_on_both_switches(false))
+                .unwrap();
+            let host = fake_host();
+            for login in [LOGIN, "b-bot"] {
+                host.trackers
+                    .lock()
+                    .unwrap()
+                    .insert(login.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            }
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let host2 = host.clone();
+            let both =
+                tokio::task::spawn_blocking(move || came(|| host2.made.lock().unwrap().len() == 2))
+                    .await
+                    .unwrap();
+            running.abort();
+            assert!(both, "each project has a lease");
         }
-        let clock = Arc::new(FakeClock::new());
-        let freshness = Arc::new(Freshness::new(clock.clone()));
-        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
-        let running = tokio::spawn(service.serve());
-        let (store2, host2) = (store.clone(), host.clone());
-        let said = tokio::task::spawn_blocking(move || {
-            let both = came(|| {
-                status_of(&store2, project(1)).is_some() && status_of(&store2, project(2)).is_some()
-            });
-            (both, host2.made.lock().unwrap().len())
-        })
-        .await
-        .unwrap();
-        running.abort();
-        assert!(said.0, "each project has a status");
-        assert_eq!(said.1, 1, "only project 1 has a lease");
-        let status = status_of(&store, project(2)).unwrap();
-        assert!(!status.holds, "{status:?}");
-        assert_eq!(status.pass, 0, "{status:?}");
-        assert_eq!(status.not_holding, None, "{status:?}");
-        let idle = status.idle.unwrap_or_default();
-        assert!(idle.contains("factory:<project>"), "{idle}");
-        assert!(idle.contains("host:<project>"), "{idle}");
-        let one = status_of(&store, project(1)).unwrap();
-        assert!(!one.idle.unwrap_or_default().contains("neither"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

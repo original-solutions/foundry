@@ -126,6 +126,7 @@ pub struct RunProject {
     pub host: Option<foundry_proto::factory::HostKind>,
     pub finishing: BTreeMap<RunId, foundry_proto::factory::HostKind>,
     pub host_login: Option<String>,
+    pub overflow: Option<foundry_proto::factory::HostKind>,
 }
 
 impl RunProject {
@@ -2687,6 +2688,7 @@ pub(crate) mod testing {
                     host: None,
                     finishing: BTreeMap::new(),
                     host_login: None,
+                    overflow: None,
                 },
                 config: config(),
                 settings: RunSettings {
