@@ -17711,6 +17711,31 @@ mod each_run_on_its_own_host {
             BTreeMap::from([(on_vims, Some(HostKind::Vims)), (on_fleet, None)])
         );
     }
+
+    #[test]
+    fn a_run_claimed_again_keeps_the_host_of_its_first_claim_as_the_pass_reads_it() {
+        let mut rig = Rig::new();
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        let run = rig.run_in(5, 1, State::Building);
+        rig.ledger
+            .write(
+                &run,
+                &Event::Claimed {
+                    machine: builder_machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        let hosts = run_hosts(&rig.store.lock().unwrap(), REPO).unwrap();
+        let known = known_of(&rig.ledger, REPO).unwrap();
+        let pass_reads = known
+            .iter()
+            .find(|known| known.info.id == run)
+            .map(Known::host);
+        assert_eq!(pass_reads, Some(Some(HostKind::Vims)));
+        assert_eq!(hosts.get(&run).copied(), pass_reads);
+    }
 }
 
 mod run_notes_and_gate_detail {

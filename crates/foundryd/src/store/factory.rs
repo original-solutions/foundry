@@ -1928,6 +1928,69 @@ mod run_read_tests {
         store.run_has_event(&eight, "finished").unwrap();
         assert_eq!(read() - before, 0);
     }
+
+    mod each_run_on_its_own_host {
+        use std::collections::BTreeMap;
+
+        use foundry_proto::ids::MachineId;
+        use serde_json::json;
+
+        use super::{open, put, run};
+
+        #[test]
+        fn a_runs_first_event_of_a_name_is_its_lowest_generation_then_version_and_other_repos_are_left_out()
+         {
+            let (_dir, mut store) = open();
+            let (a, b) = (MachineId::random(), MachineId::random());
+            let eight = run("rawphp/softfac", 8, 1);
+            let nine = run("rawphp/softfac", 9, 1);
+            let beside = run("rawphp/softfac-x", 8, 1);
+            put(
+                &mut store,
+                b,
+                1,
+                &eight,
+                2,
+                "claimed",
+                json!({"machine": "fleet"}),
+            );
+            put(
+                &mut store,
+                a,
+                5,
+                &eight,
+                1,
+                "claimed",
+                json!({"machine": "vims"}),
+            );
+            put(
+                &mut store,
+                a,
+                6,
+                &eight,
+                1,
+                "claimed",
+                json!({"machine": "later"}),
+            );
+            put(&mut store, a, 7, &nine, 1, "claimed", json!({"machine": 3}));
+            put(
+                &mut store,
+                a,
+                8,
+                &beside,
+                1,
+                "claimed",
+                json!({"machine": "vims"}),
+            );
+            let first = store
+                .first_event_text("rawphp/softfac", "claimed", "machine")
+                .unwrap();
+            assert_eq!(
+                first,
+                BTreeMap::from([(eight, Some("vims".to_owned())), (nine, None)])
+            );
+        }
+    }
 }
 
 #[cfg(test)]
