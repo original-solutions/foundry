@@ -17,6 +17,7 @@ use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::progress::{PassRecord, parse_machine};
+use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
@@ -198,7 +199,7 @@ impl Gate<'_, '_> {
                     )?;
                     if gate_req.end_refused + 1 >= ARCHIVE_TRIES {
                         return self.archive_stuck(
-                            "gate-end-refused",
+                            StuckCode::GateEndRefused,
                             "a gate session could not be ended",
                             &error.to_string(),
                         );
@@ -896,7 +897,7 @@ impl Gate<'_, '_> {
             .map(|(saved, findings)| prepare_output_tail(&summary(saved, findings)))
             .filter(|text| !text.is_empty());
         self.stuck(
-            stuck.reason(),
+            stuck.into(),
             Stop {
                 reason: reason.clone(),
                 detail: detail.map(|detail| format!("{reason}: {detail}")),

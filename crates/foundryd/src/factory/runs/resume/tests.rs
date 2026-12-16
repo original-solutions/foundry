@@ -4383,7 +4383,7 @@ mod a_session_that_fails_at_launch {
                         "{case}"
                     );
                     let (code, recorded) = stuck_line(&rig, &run);
-                    assert_eq!(code, STUCK_AT_LAUNCH, "{case}");
+                    assert_eq!(code, StuckCode::SessionFailedAtLaunch.as_str(), "{case}");
                     assert!(recorded.contains(SESSION), "{recorded}");
                     assert!(recorded.contains("failed when it launched"), "{recorded}");
                     assert!(recorded.contains(&format!("ended as {what}")), "{recorded}");
@@ -4435,7 +4435,7 @@ mod a_session_that_fails_at_launch {
         assert!(rig.finished(&run));
         assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
         let (code, recorded) = stuck_line(&rig, &run);
-        assert_eq!(code, STUCK_AT_LAUNCH);
+        assert_eq!(code, StuckCode::SessionFailedAtLaunch.as_str());
         assert!(recorded.contains(SESSION), "{recorded}");
         assert!(
             !rig.worker
@@ -4525,7 +4525,10 @@ mod a_first_turn_that_never_shows {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
     }
 
     fn records(rig: &Rig, run: &RunId) -> Vec<String> {
@@ -4678,7 +4681,10 @@ mod a_first_turn_that_never_shows {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
         let recorded = stuck.data["reason"].as_str().unwrap();
         assert!(recorded.contains(SESSION), "{recorded}");
         assert!(recorded.contains("ended as failed"), "{recorded}");
@@ -4715,7 +4721,10 @@ mod a_first_turn_that_never_shows {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
         let recorded = stuck.data["reason"].as_str().unwrap();
         assert!(recorded.contains("pull/12"), "{recorded}");
         assert!(
@@ -4751,7 +4760,10 @@ mod a_first_turn_that_never_shows {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
         let recorded = stuck.data["reason"].as_str().unwrap();
         assert!(!recorded.contains("pull/12"), "{recorded}");
         let comment = the_stuck_comment(&rig);
@@ -4887,7 +4899,10 @@ mod a_turn_probe_that_keeps_failing {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_TURN);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::TurnUnreadable.as_str()
+        );
         assert!(stuck.data.to_string().contains("older Foundry"));
         let comment = the_stuck_comment(rig);
         assert!(comment.contains(TURN_UNREADABLE), "{comment}");
@@ -5460,7 +5475,10 @@ mod a_reported_pull_request_cut_off_at_work {
             .into_iter()
             .find(|e| e.event == "stuck")
             .unwrap();
-        assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        assert_eq!(
+            stuck.cause.unwrap()["reason"],
+            StuckCode::SessionFailedAtLaunch.as_str()
+        );
         let recorded = stuck.data["reason"].as_str().unwrap();
         assert!(
             recorded.contains(&resumed_session().to_string()),

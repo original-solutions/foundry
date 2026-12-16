@@ -30,7 +30,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use serde_json::Value;
 
-use super::{RunContext, RunError, TextAnswer};
+use super::{RunContext, RunError, StuckCode, TextAnswer};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{CheckRead, Event, ModelOption, names};
@@ -42,10 +42,6 @@ use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANG
 use crate::factory::text::elapsed_ms;
 use crate::factory::worker::Target;
 
-/// The reason on the cause of the `stuck` line of a run that hit its time limit: what the building
-/// step writes and a later attempt's launch reads to continue from its branch.
-pub const TIME_LIMIT: &str = "time-limit";
-pub const API_ERROR_CODE: &str = "session-api-error";
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
@@ -2009,14 +2005,6 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
     found
 }
 
-/// The code of the stuck path a building run takes when its issue text was changed since the
-/// approval by someone who is not an instructor.
-pub(super) const TEXT_CODE: &str = "text-changed-during-build";
-/// The code of the stuck path when the edits since the approval cannot be judged.
-pub(super) const UNVERIFIED_CODE: &str = "edits-unverifiable";
-/// The code of the stuck path of a run with no `approved` step.
-pub(super) const UNCONFIRMED_CODE: &str = "approval-unconfirmed";
-
 /// Why the issue text no longer stands for a building run, as the code and the public reason, or
 /// `None`. A run with no `approved` step fails closed without a read; otherwise every rename and
 /// body edit since the approval must be an instructor's. A history that cannot be judged counts
@@ -2027,7 +2015,7 @@ pub(super) fn text_stop(
     seen: &Seen,
 ) -> Result<TextAnswer, RunError> {
     let Some(approved_at) = &seen.approved_at else {
-        return Ok(Some((UNCONFIRMED_CODE, CANNOT_CONFIRM)));
+        return Ok(Some((StuckCode::ApprovalUnconfirmed, CANNOT_CONFIRM)));
     };
     let check = ctx.tracker()?.text_check(
         ctx.repo(),
@@ -2038,8 +2026,8 @@ pub(super) fn text_stop(
     )?;
     Ok(match check {
         TextCheck::Unchanged => None,
-        TextCheck::Changed => Some((TEXT_CODE, CHANGED_DURING_BUILD)),
-        TextCheck::Unjudged => Some((UNVERIFIED_CODE, CANNOT_VERIFY_DURING_BUILD)),
+        TextCheck::Changed => Some((StuckCode::TextChangedDuringBuild, CHANGED_DURING_BUILD)),
+        TextCheck::Unjudged => Some((StuckCode::EditsUnverifiable, CANNOT_VERIFY_DURING_BUILD)),
     })
 }
 
@@ -2063,7 +2051,8 @@ pub(super) fn watched_text_stop(
         return Ok(kept);
     }
     let answer = text_stop(ctx, issue, seen)?;
-    ctx.reads().keep_text_stop(run, &updated_at, now, answer);
+    ctx.reads()
+        .keep_text_stop(run, &updated_at, now, answer.clone());
     Ok(answer)
 }
 
@@ -5813,7 +5802,7 @@ mod tests {
             rig.sim.set_approval(edited_by_the_bot());
             assert_eq!(
                 text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(),
-                Some((TEXT_CODE, CHANGED_DURING_BUILD))
+                Some((StuckCode::TextChangedDuringBuild, CHANGED_DURING_BUILD))
             );
         }
     }
