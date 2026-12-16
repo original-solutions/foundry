@@ -38,6 +38,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/join.rs` | One-time join codes and each machine's identity and keys. |
 | `crates/foundryd/src/lessons.rs` | Skill field lessons: the lessons files a session is given, the harvest of what it appends, and the queue that adds them. |
 | `crates/foundryd/src/lister.rs` | Lists a machine that joined, through the acting coordinator. |
+| `crates/foundryd/src/lock.rs` | Takes a mutex's lock, also after a panic poisoned it. |
 | `crates/foundryd/src/machine.rs` | Load, memory and disk samples, and the machine limits. |
 | `crates/foundryd/src/placement.rs` | Picks a machine for a workspace, or says why none fits, and holds requests that wait. |
 | `crates/foundryd/src/process.rs` | Runs a child process with a time bound and kills its process group when the bound passes. |

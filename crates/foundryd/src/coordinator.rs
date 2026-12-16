@@ -119,8 +119,9 @@ use crate::factory::vims::relay::keys::{WorkspaceStep, create_key_of, workspace_
 use crate::factory::vims::relay::manual::{refusal_state, taken};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{ActingCoordinator, Answering, github_repo};
+use crate::lock::lock;
 use crate::store::{Store, StoreError};
-use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, lock, on_store};
+use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
 pub(crate) use crate::workspaces::fold;
 use futures::future::BoxFuture;
 
@@ -12796,7 +12797,7 @@ mod grants {
             listing(&fake, "paused", "AUTO_SLEEP");
             assert!(coordinator.grant_room(&[], Some(&*vims), 8, AT).is_empty());
             assert!(
-                crate::sync::lock(&coordinator.grants).idle(),
+                crate::lock::lock(&coordinator.grants).idle(),
                 "the pass at AT let the unread grant go"
             );
             let listed = lists(&fake);

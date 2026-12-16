@@ -17,10 +17,11 @@ use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
 use foundry_proto::settings::SharedSettings;
 use serde::Serialize;
 
+use crate::lock::lock;
 use crate::secrets::{Hider, redact};
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::{at_one_revision, lock, store_revision};
+use crate::sync::{at_one_revision, store_revision};
 
 use super::{Api, ApiError, factory, on_store, shown};
 
@@ -1439,7 +1440,7 @@ mod factory_events {
 
     fn write_workspace(served: &Served) -> WorkspaceId {
         let id = WorkspaceId::random();
-        let mut store = crate::sync::lock(&served.store);
+        let mut store = crate::lock::lock(&served.store);
         let version = store.own_next_version().unwrap();
         let record = foundry_proto::record::AnyRecord::Workspace(foundry_proto::record::Record {
             owner: served.me,
@@ -1581,7 +1582,7 @@ mod factory_events {
         assert!(Arc::ptr_eq(&second.settings, &third.settings));
         assert!(!Arc::ptr_eq(&second.helds, &third.helds));
         {
-            let mut store = crate::sync::lock(&served.store);
+            let mut store = crate::lock::lock(&served.store);
             let mut settings = store.settings().unwrap();
             settings.seq += 1;
             store.apply_settings(settings).unwrap();
@@ -1604,9 +1605,9 @@ mod factory_events {
                 [&machine],
             )
             .unwrap();
-        let mut changes = crate::sync::lock(&served.store).changes();
+        let mut changes = crate::lock::lock(&served.store).changes();
         changes.borrow_and_update();
-        let before = crate::sync::lock(&served.store).revision().unwrap();
+        let before = crate::lock::lock(&served.store).revision().unwrap();
         for _ in 0..2 {
             load_events_meta(&served.api).await.unwrap();
         }
@@ -1616,7 +1617,7 @@ mod factory_events {
             .filter(|warning| warning.contains(&format!("what {machine} holds is left out")))
             .count();
         assert_eq!(warned, 1, "{:?}", logged.warnings());
-        assert_eq!(crate::sync::lock(&served.store).revision().unwrap(), before);
+        assert_eq!(crate::lock::lock(&served.store).revision().unwrap(), before);
         assert!(!changes.has_changed().unwrap());
     }
 

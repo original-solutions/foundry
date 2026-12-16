@@ -11,9 +11,10 @@ use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::attention::{Fleet, Item, Kind, Source};
+use crate::lock::lock;
 use crate::skills::bundle;
 use crate::store::Store;
-use crate::sync::{Peers, lock, on_store};
+use crate::sync::{Peers, on_store};
 
 pub const TICK: Duration = Duration::from_secs(15);
 pub const CALL_LIMIT: Duration = Duration::from_secs(20);
@@ -529,9 +530,9 @@ mod tests {
 
     use super::{BACKGROUND, CALL_LIMIT, CHUNK, Chunk, Chunks, Fetcher, TICK};
     use crate::attention::{Fleet, Item, Kind, Source as _};
+    use crate::lock::lock;
     use crate::skills::bundle;
     use crate::store::Store;
-    use crate::sync::lock;
     use crate::test_log::Logged;
 
     const WAIT: Duration = Duration::from_secs(30);

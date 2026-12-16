@@ -254,7 +254,7 @@ impl Api {
             workspaces.data_dir(),
             Arc::new(crate::coordinator::SystemWall),
         );
-        let store_changes = crate::sync::lock(&store).changes();
+        let store_changes = crate::lock::lock(&store).changes();
         let rounds = review_round::Rounds::new(Arc::new(review_round::LiveHost::new(
             workspaces.clone(),
             sessions.clone(),

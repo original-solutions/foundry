@@ -10,7 +10,8 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::coordinator::Coordinator;
-use crate::sync::{Conn, Dialer, Peers, lock};
+use crate::lock::lock;
+use crate::sync::{Conn, Dialer, Peers};
 use crate::test_log::Logged;
 
 struct NoDial;

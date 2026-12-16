@@ -108,7 +108,7 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -117,6 +117,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Clock;
 use crate::git_auth::{GitAuth, NoToken};
+use crate::lock::lock;
 use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
@@ -1691,10 +1692,6 @@ fn holds_project(store: &mut Store, project: ProjectId) -> Result<bool, StoreErr
         .projects
         .iter()
         .any(|p| p.id == project))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {
