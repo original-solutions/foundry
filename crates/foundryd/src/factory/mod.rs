@@ -132,8 +132,7 @@ pub struct Watched {
     pub repo: String,
     /// The login the factory acts as there: the first of `logins` this machine holds a usable
     /// token for, or the first of them when it holds none (the service sets it each scan, see
-    /// [`Host::acting_login`]). A claim assigns it, a session runs with its token, and
-    /// placing and messages name it.
+    /// [`Host::acting_login`]).
     pub login: String,
     /// The project's logins in order, those passing [`crate::secrets::is_login`]. They are
     /// the fallback of the project's credential: see [`Trackers::credential`].
@@ -2179,6 +2178,40 @@ mod tests {
                 ..found[0].clone()
             };
             assert_eq!(none.acting_on_host(), "fleet");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fleet_with_two_logins_acts_as_the_one_with_a_token_whatever_the_hosts_login() {
+            let (_dir, store) = open_store();
+            let mut settings = settings_with(&[(1, "a")]);
+            settings
+                .project_factory
+                .get_mut(&project(1))
+                .unwrap()
+                .logins = vec!["a".into(), "b".into()];
+            let mut host = vims_host("vims-login");
+            host.on = false;
+            settings.project_host.insert(project(1), host);
+            store.lock().unwrap().apply_settings(settings).unwrap();
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert("b".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let host2 = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("the project runs as b", || {
+                    *host2.made_as.lock().unwrap() == ["b"]
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(*host.made_as.lock().unwrap(), ["b"]);
+            running.abort();
         }
     }
 
