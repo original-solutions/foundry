@@ -330,7 +330,7 @@ export function NewSession({
       model: chosenModel,
       ...(chosenEffort === undefined ? {} : { effort: chosenEffort }),
       ...(picked === undefined || gatewayed || !choosing ? {} : { account: picked.identity }),
-      ...(tryAgain ? { try_again: true } : {}),
+      ...(tryAgain && choosing && !gatewayed ? { try_again: true } : {}),
     };
     sending.current = new AbortController();
     start.mutate(
