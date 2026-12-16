@@ -62,6 +62,7 @@ struct Watched {
     after_archive: Mutex<Option<ArchiveHook>>,
     place_from: Mutex<Option<PlaceHook>>,
     host_create: Mutex<std::collections::VecDeque<Result<WorkspaceId, WorkerError>>>,
+    no_host: AtomicBool,
 }
 
 impl Watched {
@@ -176,7 +177,7 @@ impl Worker for Watched {
         self.inner.keep(w)
     }
     fn host(&self) -> Option<&dyn HostWorker> {
-        Some(self)
+        (!self.no_host.load(Ordering::SeqCst)).then_some(self as &dyn HostWorker)
     }
 }
 
@@ -381,6 +382,7 @@ impl Rig {
                 after_archive: Mutex::new(None),
                 place_from: Mutex::new(None),
                 host_create: Mutex::default(),
+                no_host: AtomicBool::new(false),
             },
             view: fleet(),
             guard: Box::new(AlwaysHeld(1)),
@@ -18758,6 +18760,24 @@ mod overflow {
     }
 
     #[test]
+    fn a_daemon_with_no_vims_worker_claims_nothing_on_vims_and_the_project_waits() {
+        let mut rig = both_on();
+        no_machine(&mut rig);
+        rig.worker.no_host.store(true, Ordering::SeqCst);
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(rig.claimed_issues().is_empty(), "{report:?}");
+        assert!(targets(&rig).is_empty());
+        assert!(rig.worker.inner.rooms().is_empty());
+        assert!(
+            waiting_reason(&report, 5).is_some_and(|r| r.starts_with("no machine can take it now")),
+            "{report:?}"
+        );
+        assert!(rig.book.waiting_pass(project_id()).is_some());
+    }
+
+    #[test]
     fn vims_not_answering_rules_vims_out() {
         ruled_out(|rig| rig.host_online = Some(false));
     }
@@ -18884,6 +18904,35 @@ mod overflow {
         assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
         assert!(rig.worker.inner.rooms().is_empty());
         assert!(targets(&rig).is_empty());
+    }
+
+    #[test]
+    fn the_only_host_reason_stays_the_idle_reason_over_a_refusal_of_the_host() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(VIMS);
+        let live = rig.run_in(4, 1, State::Building);
+        rig.project.finishing.insert(live, HostKind::Vims);
+        rig.hub.issue(4, &["factory:building"]);
+        rig.hub.ready(5);
+        rig.worker.inner.on_host_state(Some(HostState {
+            refused: Some("the Vims profile does not hold the factory-build skill".into()),
+            waits: Some("QUOTA_EXCEEDED: the quota is spent".into()),
+            ..HostState::default()
+        }));
+        for _ in 0..3 {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                rig.status().idle.as_deref(),
+                Some(
+                    "only its vims switch (host:<project>) is on, and vims is overflow only, so \
+                     nothing is claimed; turn its factory on"
+                )
+            );
+        }
+        assert!(rig.claimed_issues().is_empty());
     }
 
     #[test]
