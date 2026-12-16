@@ -38,7 +38,7 @@ impl Gate<'_, '_> {
             match archive_call(self.ctx, workspace) {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
-                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
+                Err(RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))) => {
                     let waited = self.waited(
                         log.build_waiting,
                         |generation, ms| Step::BuildArchiveWaiting { generation, ms },
@@ -174,8 +174,10 @@ impl Gate<'_, '_> {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
                 Err(error) => {
-                    let unreachable =
-                        matches!(error, RunError::Worker(WorkerError::Unreachable(_)));
+                    let unreachable = matches!(
+                        error,
+                        RunError::Worker(WorkerError::Unreachable(_) | WorkerError::NotRouted(_))
+                    );
                     if mode == Mode::Exit {
                         return left(if unreachable {
                             LEFT_UNREACHABLE
