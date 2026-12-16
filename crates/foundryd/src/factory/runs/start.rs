@@ -189,7 +189,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         &run,
         Event::Claimed {
             machine: target.to_string(),
-            github_user: ctx.project.login.clone(),
+            github_user: ctx.claiming_login(&target).to_owned(),
         },
         &cause,
     )?;
@@ -203,10 +203,10 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
                 .map_err(RunError::from)
         })
         .and_then(|()| ctx.set_state(issue, State::Triage))
-        .and_then(|()| ctx.assign(issue));
+        .and_then(|()| ctx.assign(issue, ctx.claiming_login(&target)));
     if let Err(error) = applied {
         // The edit may have landed all the same. See `repair_claim`.
-        repair_claim(ctx, issue, &run, error)?;
+        repair_claim(ctx, issue, &run, ctx.claiming_login(&target), error)?;
     }
     ctx.record(
         &run,
@@ -449,6 +449,7 @@ fn repair_claim(
     ctx: &RunContext<'_>,
     issue: u64,
     run: &RunId,
+    login: &str,
     error: RunError,
 ) -> Result<(), RunError> {
     let end_run = |why: &str| {
@@ -477,7 +478,7 @@ fn repair_claim(
     if seen.closed || !swapped || !(ours || nobody) {
         return Err(error);
     }
-    let assigned = !nobody || ctx.assign(issue).is_ok();
+    let assigned = !nobody || ctx.assign(issue, login).is_ok();
     let labelled = assigned
         && (seen.state == Some(State::Triage) || ctx.set_state(issue, State::Triage).is_ok());
     if assigned && labelled {
@@ -650,11 +651,11 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             &Step::ClaimAssigning,
             &Cause::new(CauseStep::Start, "claim-resumed"),
         )?;
-        ctx.assign(issue)?;
+        ctx.assign(issue, ctx.acting_login(&seen))?;
     } else if !ours {
         return skipped(format!(
             "issue #{issue} is not assigned to {} alone",
-            ctx.project.login
+            ctx.acting_login(&seen)
         ));
     }
     let cause = Cause::new(CauseStep::Start, "claimed");
@@ -921,7 +922,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         run,
         Event::Claimed {
             machine: target.to_string(),
-            github_user: ctx.project.login.clone(),
+            github_user: ctx.claiming_login(&target).to_owned(),
         },
         &cause,
     )?;
@@ -1025,20 +1026,15 @@ fn launch_message(
     run: &RunId,
     base: &str,
     resumed: Option<&Resumed>,
+    login: &str,
 ) -> Message {
     let named = (base != ctx.config.base).then_some(base);
     let first = match resumed {
-        None => messages::launch(
-            ctx.repo(),
-            run.issue(),
-            &ctx.project.login,
-            named,
-            BODY_PATH,
-        ),
+        None => messages::launch(ctx.repo(), run.issue(), login, named, BODY_PATH),
         Some(resumed) => messages::resumed(
             ctx.repo(),
             run.issue(),
-            &ctx.project.login,
+            login,
             &resumed.resume_from(),
             named,
             BODY_PATH,
@@ -1698,7 +1694,8 @@ fn start_session(
 ) -> Result<StartStep, RunError> {
     let issue = run.issue();
     let workspace = record.body.id;
-    let message = launch_message(ctx, run, base, resumed);
+    let login = ctx.acting_login(&at.seen);
+    let message = launch_message(ctx, run, base, resumed, login);
     let model = at
         .seen
         .launch_model
@@ -1741,7 +1738,7 @@ fn start_session(
     }
     let start = FactoryStart {
         project: ctx.project.id,
-        login: ctx.project.login.clone(),
+        login: login.to_owned(),
         model: model.clone(),
         effort: ctx.settings.fleet.effort.clone(),
     };
@@ -1848,7 +1845,7 @@ pub(super) fn launched(
         return Ok(StartStep::Started { session });
     }
     let (base, resumed) = recorded_decision(ctx, run, seen)?;
-    let message = launch_message(ctx, run, &base, resumed.as_ref());
+    let message = launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen));
     // One line for asks in a row that typed nothing: when the ledger's newest step is this one,
     // the ask before it was refused as busy or its send failed, and nothing has happened since,
     // so a view that stays behind the worker's does not grow the ledger by a line a pass.

@@ -7022,6 +7022,156 @@ mod resume_recovery_gaps {
     }
 }
 
+mod each_run_as_its_own_hosts_login {
+    use foundry_proto::factory::HostKind;
+    use foundry_proto::ids::ProjectId;
+    use foundry_proto::record::Workspace;
+
+    use crate::factory::worker::{HostSource, HostedView};
+
+    use super::*;
+
+    const HOST_LOGIN: &str = "vims-login";
+
+    fn seen_on(machine: &str) -> Seen {
+        Seen {
+            claimed: true,
+            machine: Some(machine.into()),
+            ..Seen::default()
+        }
+    }
+
+    fn body(rig: &Rig, run: &RunId, seen: &Seen, branch: Option<&str>) -> String {
+        launch_message(&rig.ctx(), run, &[], seen, branch)
+            .unwrap()
+            .body
+            .unwrap()
+    }
+
+    struct SetUp(Vec<Record<Workspace>>);
+
+    impl HostSource for SetUp {
+        fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
+            self.0
+                .iter()
+                .filter(|record| record.body.project == project && record.body.name == name)
+                .collect()
+        }
+        fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            Some((TerminalState::Exited, Some(0)))
+        }
+        fn online(&self) -> bool {
+            true
+        }
+        fn unreachable_for(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    fn resumed_as(claimed_on: &str, edit: impl FnOnce(&mut Rig)) -> String {
+        let mut rig = Rig::new();
+        let run = run_id(1);
+        rig.project.host = Some(HostKind::Vims);
+        rig.project.host_login = Some(HOST_LOGIN.into());
+        rig.step(&run, &format!("approved {LABELED_AT}"));
+        rig.write(
+            &run,
+            Event::Claimed {
+                machine: claimed_on.into(),
+                github_user: LOGIN.into(),
+            },
+        );
+        rig.moved(&run, State::Ready, State::Triage);
+        rig.step(&run, "launch-model opus");
+        rig.step(&run, &format!("workspace-requested {BRANCH}"));
+        rig.step(&run, &format!("workspace-created {OLD}"));
+        rig.step(&run, "approval-rechecked");
+        rig.write(&run, launch(Some(BRANCH), Some("main")));
+        rig.moved(&run, State::Triage, State::Building);
+        rig.sim.set_labels(&["factory:building"]);
+        rig.view = failed();
+        never_written(&rig);
+        pass_one(&rig, &run);
+        rig.view = archived();
+        rig.step(&run, "resume-machine 1 vims");
+        edit(&mut rig);
+        rig.worker.takes_hosts();
+        rig.worker.on_start_session(Ok(resumed_session()));
+        let host = SetUp(vec![workspace_record(m1(), fresh(), "fac/8-1-r1").with(
+            |w| {
+                w.branch = BRANCH.into();
+                w.setup = Some(setup_terminal());
+            },
+        )]);
+        let view = HostedView {
+            fleet: &rig.view,
+            host: Some((HostKind::Vims, &host)),
+        };
+        for _ in 0..4 {
+            let ctx = RunContext {
+                view: &view,
+                ..rig.ctx()
+            };
+            if matches!(advance(&ctx, &run), Ok(ResumeStep::Started { .. })) {
+                break;
+            }
+        }
+        match &start_calls(&rig)[..] {
+            [Call::StartSession { login, .. }] => login.clone(),
+            other => panic!("{other:?} {:?}", rig.steps(&run)),
+        }
+    }
+
+    #[test]
+    fn a_vims_runs_resume_round_starts_its_session_as_the_hosts_login() {
+        assert_eq!(resumed_as("vims", |_| ()), HOST_LOGIN);
+    }
+
+    #[test]
+    fn a_vims_runs_resume_round_starts_its_session_as_the_hosts_login_after_a_logins_edit_with_the_host_off()
+     {
+        let edit = |rig: &mut Rig| {
+            rig.project.host = None;
+            rig.project.login = "edited".into();
+            rig.project.logins = vec!["edited".into()];
+        };
+        assert_eq!(resumed_as("vims", edit), HOST_LOGIN);
+    }
+
+    #[test]
+    fn a_fleet_runs_resume_round_on_the_host_starts_its_session_as_the_fleets_login() {
+        assert_eq!(resumed_as(&m1().to_string(), |_| ()), LOGIN);
+    }
+
+    #[test]
+    fn a_vims_runs_resume_acts_as_the_hosts_login_after_a_logins_edit() {
+        let mut rig = Rig::new();
+        rig.project.login = "edited".into();
+        rig.project.logins = vec!["edited".into()];
+        rig.project.host_login = Some(HOST_LOGIN.into());
+        let run = run_id(1);
+        let seen = seen_on("vims");
+        for branch in [Some(BRANCH), None] {
+            let text = body(&rig, &run, &seen, branch);
+            assert!(
+                text.contains(&messages::token_sentence(HOST_LOGIN)),
+                "{text}"
+            );
+            assert!(!text.contains(&messages::token_sentence("edited")));
+        }
+    }
+
+    #[test]
+    fn a_fleet_runs_resume_keeps_the_fleets_login() {
+        let mut rig = Rig::new();
+        rig.project.host_login = Some(HOST_LOGIN.into());
+        let run = run_id(1);
+        let text = body(&rig, &run, &seen_on(&m1().to_string()), Some(BRANCH));
+        assert!(text.contains(&messages::token_sentence(LOGIN)), "{text}");
+        assert!(!text.contains(&messages::token_sentence(HOST_LOGIN)));
+    }
+}
+
 mod a_claim_placed_away_from_its_archived_workspace {
     use super::foundry::claimed_not_built;
     use super::*;

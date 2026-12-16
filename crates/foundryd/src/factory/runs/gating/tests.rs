@@ -12467,6 +12467,47 @@ mod local_gate_session {
         assert!(!has_step(&rig, &run, "gate-requested 1 2"));
     }
 
+    mod each_run_as_its_own_hosts_login {
+        use super::*;
+
+        #[test]
+        fn a_vims_runs_gate_session_carries_the_fleet_login_not_the_hosts() {
+            let (mut rig, run, hub) =
+                built_claimed_at(Rig::new(), "vims", Some(BRANCH), None, Some("main"));
+            rig.config.review_gate = true;
+            rig.config.required_checks = vec!["lint".into(), "test".into()];
+            rig.sim.set_body(AC);
+            hub.set_changed(&[("src/lib.rs", None)]);
+            rig.view = local_view(&run, REVIEW_SESSION_SINCE, &[], None, false);
+            rig.project.host = None;
+            rig.project.host_login = Some("vims-login".into());
+            rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
+            rig.write(
+                &run,
+                Event::GateCleanupFailed {
+                    dir: gate::name(&run, 1),
+                    error: PASS_TAIL.into(),
+                },
+            );
+            rig.step(&run, "gate-ended 1 0");
+            rig.worker.on_create(Ok(gate_ws(2)));
+            rig.worker.on_start_session(Ok(gsession(2)));
+            let mut step = go(&rig, &run);
+            for _ in 0..UNSEEN_PASSES {
+                if step != GateStep::NotReady {
+                    break;
+                }
+                step = go(&rig, &run);
+            }
+            assert_eq!(step, GateStep::Running);
+            let [(target, request)] = &sessions(&rig)[..] else {
+                panic!("expected one fleet session workspace in {:?}", calls(&rig));
+            };
+            assert_eq!(*target, Target::Machine(machine()));
+            assert_eq!(request.login.as_deref(), Some(LOGIN));
+        }
+    }
+
     #[test]
     fn a_machine_that_does_not_speak_the_create_login_takes_no_gate_session() {
         let (mut rig, run, _hub) = on_speaking(GATE_SESSION_SINCE);
