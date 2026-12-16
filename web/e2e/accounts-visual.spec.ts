@@ -567,7 +567,7 @@ test.describe("a machine with its gateway on", () => {
     const warning = element.getByText("Foundry does not check what is behind it.", { exact: false });
     await expect(warning).toHaveCount(1);
     await warning.evaluate((node) => {
-      node.textContent = node.textContent!.replace("behind it.", "behind it today.");
+      node.textContent = node.textContent!.replace("does not check", "does not ever check");
     });
     await settle(page, guard);
     const shot = await element.screenshot(SHOT);
