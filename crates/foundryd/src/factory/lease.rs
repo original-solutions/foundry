@@ -1,47 +1,3 @@
-//! The lease on `refs/factory/lease` that says which coordinator runs a project's factory.
-//!
-//! One ref in the project's repo, `refs/factory/lease`, points at a commit with no parent
-//! whose message holds the holder's machine id, a generation and a renewal count. A machine
-//! acts on a project only while less than 120 seconds have passed since it started its last
-//! successful push of that ref ([`LeaseGuard::check`]). The age is counted from before the
-//! push began, since GitHub may take the push long before the answer arrives. Every age and
-//! wait reads the factory's [`Clock`], which counts through sleep; nothing here compares two
-//! machines' clocks.
-//!
-//! A [`Lease`] keeps a small bare git directory of its own for the ref alone. It is no clone:
-//! it holds the empty tree and lease commits, and it fetches nothing but this ref, and of that
-//! the commit object alone (`--depth=1 --filter=tree:0`, from a partial clone whose one remote,
-//! `lease`, has no fetch refspec), so a commit with a big snapshot costs one object. Every git
-//! call runs with a token in its environment only (see [`GitAuth::apply`]), never in
-//! an argument; a lease made with [`Lease::with_source`] takes the token at each call, so an
-//! installation token that expires mid-tick is never used past its expiry. Each git call ends
-//! within [`PUSH_LIMIT`] on the clock or is killed with everything it started. Nothing git says on stderr is kept, so no error or reason can quote a URL.
-//!
-//! [`Lease::tick`] reads the ref and acts on what it finds:
-//!
-//! - A missing ref is taken at once, at one more than the highest generation seen, with the
-//!   push expecting no ref.
-//! - A ref that names this machine is renewed at once when this machine holds nothing yet (a
-//!   restart) and otherwise once 60 seconds have passed since the last push began. A commit
-//!   naming this machine at a generation below one seen since is an old one the ref was put
-//!   back to, and counts as another machine's.
-//! - A ref that names another machine, or holds a commit the lease did not write, is taken
-//!   over once the same commit has been seen unchanged for 180 seconds, at
-//!   `max(ref generation, highest seen) + 1`: the ref's generation raised by one unless the
-//!   caller or this lease has seen higher.
-//! - A generation or count that cannot be raised is never pushed, and a message that holds a
-//!   count above [`MAX_COUNT`] (`i64::MAX`) is a commit the lease did not write.
-//! - A commit that is listed but could not be fetched has no known generation, so it is never
-//!   taken over; the wait counts on, and it is taken over once a fetch reads it.
-//!
-//! Every push is a compare-and-swap (`--force-with-lease`), so a race has one winner. A
-//! refused push drops the hold before the ref is read again, so the loser stops acting at
-//! once. The hold is put back, to lapse by age, only when the ref is unchanged: the remote's
-//! own rules refused the push and no other machine won.
-//!
-//! The lease directory stays small: a commit that is no lease is dropped after it is read, and
-//! a tick that wrote an object ends with `git gc --auto` (see [`Lease::collect`]).
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,78 +12,30 @@ use crate::factory::worker::{Guard, LeaseLost};
 use crate::git_auth::GitAuth;
 use crate::process;
 
-/// The ref that holds the lease.
 pub const REF: &str = "refs/factory/lease";
 
-/// How long after the start of its last push a holder renews.
 pub const RENEW_AFTER: Duration = Duration::from_secs(60);
 
-/// How long after the start of its last successful push a holder may still act.
 pub const ACT_WITHIN: Duration = Duration::from_secs(120);
 
-/// How long another machine sees one lease commit unchanged before it takes over.
 pub const TAKE_OVER_AFTER: Duration = Duration::from_secs(180);
 
-/// How long a git call of the lease may run before it is killed. A push is one of them.
 pub const PUSH_LIMIT: Duration = Duration::from_secs(30);
 
-/// The most git's output the lease keeps. The rest is read and dropped.
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 
-/// The largest generation or renewal count the lease reads or writes. Generations are kept in
-/// SQLite records, which hold an `i64`, so a larger number is no lease's: a commit that names
-/// one is read as a commit foundryd did not write, and a count that could not be raised to
-/// at most this is never pushed. Whatever the lease pushes therefore parses as its own.
 pub const MAX_COUNT: u64 = i64::MAX as u64;
 
-/// The first line of every lease commit's message.
 const SUBJECT: &str = "foundry factory lease";
 
-/// What a tick found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaseState {
-    /// This machine holds the lease at `generation` and may act.
-    Held {
-        /// The generation of the lease.
-        generation: u64,
-    },
-    /// This machine may not act. `machine` and `generation` are the holder and generation last
-    /// read in the ref. That is this machine itself when its own hold has lapsed.
-    HeldBy {
-        /// The holder named in the ref.
-        machine: MachineId,
-        /// The generation named in the ref.
-        generation: u64,
-    },
-    /// The lease was made with no token, so it runs no git.
+    Held { generation: u64 },
+    HeldBy { machine: MachineId, generation: u64 },
     NoToken,
-    /// This machine does not hold the lease and no holder is known, so there is no honest
-    /// [`MachineId`] to name for [`LeaseState::HeldBy`]. `reason` is one of these fixed texts,
-    /// never git's own words:
-    ///
-    /// - "the lease ref could not be read": this tick's read failed.
-    /// - "the lease commit could not be fetched": the ref is listed but its commit could not
-    ///   be fetched, so nothing is known of its holder.
-    /// - "the lease ref holds a commit foundryd did not write".
-    /// - "the lease could not be pushed": a push over such a commit failed.
-    /// - "the lease ref is missing and could not be taken": no ref, and the take failed or
-    ///   could not be raised.
-    /// - "the lease ref has not been read": a released lease that never ticked.
-    ///
-    /// A push that fails over a lease commit read this tick gives
-    /// [`LeaseState::HeldBy`] with the holder and generation read, as the spec has a machine
-    /// that does not hold say who does.
-    ///
-    /// A pass writes it as a `FactoryStatus` with `holds: false`, `not_holding: None` and
-    /// `reason` as `idle`, since `NotHolding` has only `NoToken` and `HeldBy`, and neither can
-    /// name an unknown holder.
-    Unknown {
-        /// Why no holder is known: a fixed text.
-        reason: &'static str,
-    },
+    Unknown { reason: &'static str },
 }
 
-/// The holder, generation and renewal count a lease commit's message names.
 #[derive(Clone, Copy, Debug)]
 struct Parsed {
     holder: MachineId,
@@ -136,7 +44,6 @@ struct Parsed {
 }
 
 impl Parsed {
-    /// The fields of a lease commit's message, or `None` for any other message.
     fn from_message(message: &str) -> Option<Parsed> {
         let (subject, body) = message.split_once("\n\n")?;
         if subject.trim() != SUBJECT {
@@ -160,35 +67,25 @@ impl Parsed {
     }
 }
 
-/// What this machine holds: its last successful push.
 #[derive(Clone, Debug)]
 struct Hold {
     generation: u64,
-    /// The clock reading taken before the push child was started.
     started: Duration,
     sha: String,
 }
 
-/// The commit last read in the ref.
 #[derive(Clone, Debug)]
 struct Seen {
     sha: String,
-    /// The clock reading when this lease first read this commit.
     since: Duration,
-    /// `None` when the message is not one the lease writes, or the commit could not be
-    /// fetched to be read.
     lease: Option<Parsed>,
-    /// Whether the commit is in the lease directory. A commit that could not be fetched is
-    /// still waited for, but never taken over: its generation is unknown.
     fetched: bool,
 }
 
-/// What went wrong in one tick, for its report.
 #[derive(Clone, Copy, Debug, Default)]
 struct Notes {
     read_failed: bool,
     push_failed: bool,
-    /// An object was written to the lease directory: a commit made, or a fetch run.
     wrote: bool,
 }
 
@@ -196,16 +93,12 @@ struct Notes {
 struct State {
     hold: Option<Hold>,
     seen: Option<Seen>,
-    /// Whether the ref was ever read, as missing or as a commit.
     has_read: bool,
-    /// What went wrong in the tick that is running or ran last.
     note: Notes,
-    /// The highest generation seen anywhere: told by the caller, read in the ref, or pushed.
     highest: u64,
     released: bool,
 }
 
-/// What a lease and its guards share.
 struct Shared {
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
@@ -216,7 +109,6 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The generation while the lease is held at `now`, else why not.
     fn check_at(&self, now: Duration) -> Result<u64, LeaseLost> {
         let state = self.state();
         let lost = |reason: String| Err(LeaseLost { reason });
@@ -238,25 +130,19 @@ impl Shared {
     }
 }
 
-/// How one git call ended.
 #[derive(Debug)]
 enum Outcome {
-    /// The call exited: `code` is `None` when a signal ended it.
     Exit { code: Option<i32>, stdout: String },
-    /// The call was still running at [`PUSH_LIMIT`] and was killed.
     TimedOut,
-    /// The call could not be started or waited for.
     NotStarted,
 }
 
-/// A git call's end and the clock reading taken before it started.
 struct Ran {
     started: Duration,
     outcome: Outcome,
 }
 
 impl Ran {
-    /// The stdout of a call that exited 0, as it was printed.
     fn ok_raw(&self) -> Option<&str> {
         match &self.outcome {
             Outcome::Exit {
@@ -267,7 +153,6 @@ impl Ran {
         }
     }
 
-    /// The trimmed stdout of a call that exited 0.
     fn ok_stdout(&self) -> Option<&str> {
         match &self.outcome {
             Outcome::Exit {
@@ -279,7 +164,6 @@ impl Ran {
     }
 }
 
-/// What reading the ref found.
 enum Found {
     Missing,
     Present {
@@ -290,43 +174,30 @@ enum Found {
     Failed,
 }
 
-/// What a tick does after it read the ref.
 enum Plan {
     Nothing,
     Push {
         generation: u64,
         renewals: u64,
-        /// The commit the ref must be at for the push to land, or none for no ref.
         expect: Option<String>,
-        /// Whether the commit expected is another's, so what a fetch brought of it is
-        /// dropped before the push (see [`Lease::forget`]).
         forget: bool,
     },
 }
 
-/// How a push ended.
 enum Pushed {
     Landed,
     Refused,
     Failed,
 }
 
-/// Where the lease gets the token of a git call, at each call: see [`Lease::with_source`]. It
-/// gives none when no token can be had now.
 pub type AuthSource = Arc<dyn Fn() -> Option<GitAuth> + Send + Sync>;
 
-/// The token a lease's git calls run with.
 enum Auth {
-    /// No token: the lease runs no git.
     None,
-    /// One token for every call.
     Fixed(GitAuth),
-    /// A token asked for at each call.
     Source(AuthSource),
 }
 
-/// One project's lease on this machine. Share it between a task that ticks and the guards it
-/// gives out: [`Lease::tick`] blocks on git children and is called from a blocking thread.
 pub struct Lease {
     project: ProjectId,
     url: String,
@@ -335,7 +206,6 @@ pub struct Lease {
     dir: PathBuf,
     git: PathBuf,
     shared: Arc<Shared>,
-    /// Held for a whole tick, so two ticks never read and push at once.
     ticking: Mutex<()>,
 }
 
@@ -350,9 +220,6 @@ impl fmt::Debug for Lease {
 }
 
 impl Lease {
-    /// The lease for `project` in the repo at `remote_url`, held by `me`, with its bare git
-    /// directory at `lease_dir`, made on first use. With no `git_auth` the lease runs no git
-    /// and every tick is [`LeaseState::NoToken`].
     pub fn new(
         project: ProjectId,
         remote_url: impl Into<String>,
@@ -371,10 +238,6 @@ impl Lease {
         )
     }
 
-    /// The lease as [`Self::new`] makes it, with the token of each git call taken from `source`
-    /// at that call, so a token that expires between two calls of a tick is never used past its
-    /// expiry. A call for which `source` gives none does not run; a tick whose source gives
-    /// none at its start is [`LeaseState::NoToken`].
     pub fn with_source(
         project: ProjectId,
         remote_url: impl Into<String>,
@@ -423,40 +286,28 @@ impl Lease {
         }
     }
 
-    /// The same lease running `program` in place of `git`, for tests.
     #[cfg(test)]
     fn with_git(mut self, program: impl Into<PathBuf>) -> Self {
         self.git = program.into();
         self
     }
 
-    /// The guard that says whether this machine may act now. It never waits on a push.
     pub fn guard(&self) -> LeaseGuard {
         LeaseGuard {
             shared: self.shared.clone(),
         }
     }
 
-    /// Stops acting for good: a released lease never acts again, and a machine that acts
-    /// again makes a new [`Lease`], which renews at once since the ref still names it. The
-    /// guard fails from now on and no later tick pushes. Nothing is pushed
-    /// here. A machine that stops acting stops renewing, and the next coordinator takes over
-    /// after the wait.
     pub fn release(&self) {
         let mut state = self.shared.state();
         state.released = true;
         state.hold = None;
     }
 
-    /// Reads the ref and takes, renews or takes over the lease as the module doc says, then
-    /// says what this machine may do. `highest_seen_generation` is the highest generation the
-    /// caller knows for the project, from a `run_event` or a `factory_status`. Blocking: it
-    /// runs git children, each ended within [`PUSH_LIMIT`], so call it from a blocking thread.
     pub fn tick(&self, highest_seen_generation: u64) -> LeaseState {
         let _ticking = self.ticking.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut state = self.shared.state();
-            // Above the bound it is ignored down to the bound: no generation past it is pushed.
             state.highest = state.highest.max(highest_seen_generation.min(MAX_COUNT));
             if !matches!(self.auth, Auth::None) && state.released {
                 drop(state);
@@ -490,20 +341,10 @@ impl Lease {
         self.report()
     }
 
-    /// Keeps the lease directory small after a tick that wrote an object. A holder never
-    /// fetches, so each renewal leaves one loose commit; `gc --auto` does nothing below git's
-    /// threshold of loose objects (6700 by default, about four days of renewals) and above it
-    /// packs what the ref reaches and prunes the rest at once. The directory therefore stays
-    /// within the threshold plus one pack of the current lease commit.
     fn collect(&self) {
         if !self.shared.state().note.wrote {
             return;
         }
-        // Every filtered fetch is a promisor pack, and `gc` keeps every promisor object, so a
-        // watcher would keep each lease commit it ever fetched. A lease commit's tree is the
-        // empty tree, which git always has, so once the ref reads as a lease commit nothing
-        // that is needed is missing: the marks go and `gc` prunes what the ref does not reach.
-        // A commit with a tree that is missing is `forget`-ed, not collected.
         let complete = self
             .git(&["rev-parse", "--verify", "--quiet", REF], true)
             .ok_stdout()
@@ -529,22 +370,17 @@ impl Lease {
         );
     }
 
-    /// What this machine may do, from what it holds and last read.
     fn report(&self) -> LeaseState {
         let now = self.shared.clock.now();
         if let Ok(generation) = self.shared.check_at(now) {
             return LeaseState::Held { generation };
         }
         let state = self.shared.state();
-        // A failed read first: a machine that could not look must not name a holder it read
-        // before as if it had just looked.
         if state.note.read_failed {
             return LeaseState::Unknown {
                 reason: "the lease ref could not be read",
             };
         }
-        // Who holds the lease, as this tick read it in the ref, whether or not a push of this
-        // tick failed.
         if let Some(Seen {
             lease: Some(lease), ..
         }) = &state.seen
@@ -554,8 +390,6 @@ impl Lease {
                 generation: lease.generation,
             };
         }
-        // No lease commit was read. A push that failed over a commit the lease did not write
-        // says so; for a missing ref the take that failed is "missing and could not be taken".
         let reason = match &state.seen {
             Some(_) if state.note.push_failed => "the lease could not be pushed",
             Some(seen) if !seen.fetched => "the lease commit could not be fetched",
@@ -566,7 +400,6 @@ impl Lease {
         LeaseState::Unknown { reason }
     }
 
-    /// Records what was read in the ref, without deciding anything.
     fn observe(&self, read: &Found, now: Duration) {
         let mut state = self.shared.state();
         match read {
@@ -598,7 +431,6 @@ impl Lease {
         }
     }
 
-    /// Updates what was seen and held after a read, and says what to push, if anything.
     fn decide(&self, read: &Found, now: Duration) -> Plan {
         self.observe(read, now);
         let mut state = self.shared.state();
@@ -621,16 +453,10 @@ impl Lease {
                 parsed,
                 fetched,
             } => {
-                // A commit that could not be fetched has a generation nobody has read, so a
-                // take at `highest + 1` could repeat or lower it. It is never taken over: the
-                // wait counts from the first time it was listed, and goes on once a fetch
-                // succeeds and it reads as another machine's or as no lease at all.
                 if !fetched {
                     state.hold = None;
                     return Plan::Nothing;
                 }
-                // A commit naming this machine at a generation below one seen since is an old
-                // one that the ref was put back to: it is treated as another machine's.
                 let mine = parsed.filter(|parsed| {
                     parsed.holder == self.me && parsed.generation >= state.highest
                 });
@@ -641,7 +467,6 @@ impl Lease {
                     if fresh {
                         return Plan::Nothing;
                     }
-                    // A count that cannot be raised is not renewed this tick.
                     return match raised(parsed.renewals) {
                         Some(renewals) => Plan::Push {
                             generation: parsed.generation,
@@ -657,7 +482,6 @@ impl Lease {
                 if now.saturating_sub(since) < TAKE_OVER_AFTER {
                     return Plan::Nothing;
                 }
-                // `highest` is at least the ref's own generation: it was raised when it was read.
                 match raised(state.highest) {
                     Some(generation) => Plan::Push {
                         generation,
@@ -671,11 +495,6 @@ impl Lease {
         }
     }
 
-    /// Makes a lease commit with no parent and pushes it as the ref, expecting the ref to be
-    /// at `expect` (or missing). A landed push is the hold. A refused one drops the hold
-    /// before it re-reads the ref, and puts the hold back, to lapse by age, only when the ref
-    /// is unchanged (the remote's rules refused it, no other machine won). One that failed or
-    /// timed out changes nothing, and the hold lapses by age.
     fn push(&self, generation: u64, renewals: u64, expect: Option<&str>) {
         let Some(tree) = self
             .git(&["hash-object", "-t", "tree", "-w", "--stdin"], true)
@@ -706,7 +525,6 @@ impl Lease {
         );
         match pushed(&ran.outcome) {
             Pushed::Landed => {
-                // The local ref keeps the current lease commit reachable, so `gc` keeps it.
                 self.git(&["update-ref", REF, &commit], true);
                 let now = self.shared.clock.now();
                 let mut state = self.shared.state();
@@ -731,9 +549,6 @@ impl Lease {
                 }
             }
             Pushed::Refused => {
-                // The hold goes at once. It comes back only if the ref proves unchanged: then
-                // a rule or a hook of the remote refused the push, no other machine won, and
-                // the hold lapses by age like that of any push that failed.
                 let held = self.shared.state().hold.take();
                 let read = self.read_ref();
                 self.observe(&read, self.shared.clock.now());
@@ -754,14 +569,6 @@ impl Lease {
         }
     }
 
-    /// Reads the ref in the remote and parses its commit. The ref is listed first, and only
-    /// a line naming exactly [`REF`] counts, so a branch or tag that ends in the same words is
-    /// no lease. The commit is fetched (one commit, no history) only when the lease directory
-    /// has not got it, so a holder never fetches its own commit. A commit that cannot be
-    /// fetched is still `Present`, with no message: the wait counts on, but it is not taken over.
-    ///
-    /// Before it, any lock file a killed git call left in the lease directory is removed (see
-    /// [`remove_stale`]).
     fn read_ref(&self) -> Found {
         remove_stale(&self.dir);
         if !self.dir.join("HEAD").exists() {
@@ -776,7 +583,6 @@ impl Lease {
                 false,
             );
             if init.ok_stdout().is_none() || !self.configure() {
-                // Half made: made again whole by the next read.
                 let _ = std::fs::remove_dir_all(&self.dir);
                 return Found::Failed;
             }
@@ -788,7 +594,6 @@ impl Lease {
                 code: Some(0),
                 stdout,
             } => {
-                // The pattern matches the tail of a name, so other refs may be listed.
                 let named = stdout.lines().find_map(|line| {
                     let mut parts = line.split_whitespace();
                     let sha = parts.next()?;
@@ -804,9 +609,6 @@ impl Lease {
             }
             _ => return Found::Failed,
         };
-        // A commit already read is not read again: a sha names one message, so what it said
-        // is known. That covers a holder's own commit, which needs no `cat-file` each tick,
-        // and a commit found to be no lease, whose objects were dropped.
         let known = self
             .shared
             .state()
@@ -829,10 +631,6 @@ impl Lease {
         let mut fetched = have || self.fetch(&sha);
         let mut parsed = None;
         if fetched {
-            // Only a commit that was read (`cat-file` exited 0), and whose message is no
-            // lease's, is foreign: a commit with no body at all has an empty message. One that
-            // could not be read (git failed or was killed) is as good as not fetched:
-            // nothing is dropped or remembered, and the next tick reads it again.
             match self.git(&["cat-file", "commit", &sha], true).ok_raw() {
                 Some(commit) => {
                     let message = commit.split_once("\n\n").map_or("", |(_, message)| message);
@@ -851,14 +649,6 @@ impl Lease {
         }
     }
 
-    /// Makes the directory a partial clone of the lease alone, so that a fetch can ask for the
-    /// commit object without its tree and blobs (`--filter=tree:0`, which git takes only from
-    /// a repository with a promisor remote). The remote, named `lease`, has no fetch refspec:
-    /// every fetch names the one ref it wants. Its URL is not stored: `remote.<name>.url` is
-    /// a list and git reads the first entry, so a stored one would outlive an edit of the
-    /// project's repo URL. Every fetch gives the current URL as `-c remote.lease.url`. No
-    /// token is in the config: it reaches git through the environment only. `GIT_NO_LAZY_FETCH`, set by [`GitAuth::apply`],
-    /// keeps every other call from fetching a missing tree.
     fn configure(&self) -> bool {
         let settings = [
             ("core.repositoryformatversion", "1"),
@@ -873,11 +663,6 @@ impl Lease {
         })
     }
 
-    /// Drops every object a fetch brought: the ref, the shallow file, the promisor marks of
-    /// the packs, and then, by `gc --prune=now`, the objects. It is done for a commit that
-    /// is no lease, which can bring a whole snapshot, and before a take-over push, which
-    /// would otherwise need the tree of the commit it swaps out, a tree this partial clone
-    /// never fetched. The take-over needs only the commit's id, which the lease keeps.
     fn forget(&self) {
         self.git(&["update-ref", "-d", REF], true);
         let _ = std::fs::remove_file(self.dir.join("shallow"));
@@ -888,9 +673,6 @@ impl Lease {
         );
     }
 
-    /// Fetches the lease ref, one commit deep, and says whether it is `sha`. Until the check
-    /// the ref fetched could be another that the name resolved to in a race, so the check is
-    /// what makes the read exact.
     fn fetch(&self, sha: &str) -> bool {
         self.shared.state().note.wrote = true;
         let refspec = format!("+{REF}:{REF}");
@@ -917,11 +699,8 @@ impl Lease {
                 == Some(sha)
     }
 
-    /// Runs git with `args` and the token, ending within [`PUSH_LIMIT`] on the clock. A call
-    /// that `in_repo` reads the lease directory and no other repository.
     fn git(&self, args: &[&str], in_repo: bool) -> Ran {
         let mut command = Command::new(&self.git);
-        // The token is taken now, for this call alone.
         match &self.auth {
             Auth::None => {
                 return Ran {
@@ -941,7 +720,6 @@ impl Lease {
             },
         }
         if in_repo {
-            // After `apply`, which removes any inherited: git reads this repo and no other.
             crate::git_auth::in_repo(&mut command, &self.dir);
             command.current_dir(&self.dir);
         }
@@ -967,8 +745,6 @@ impl Lease {
     }
 }
 
-/// Removes the `.promisor` mark of every pack in `dir`, so that `gc` treats its objects as
-/// any others.
 fn remove_promisor_marks(dir: &Path) {
     if let Ok(packs) = std::fs::read_dir(dir.join("objects/pack")) {
         for pack in packs.flatten() {
@@ -979,17 +755,10 @@ fn remove_promisor_marks(dir: &Path) {
     }
 }
 
-/// `n` raised by one, or `None` when that is above [`MAX_COUNT`].
 fn raised(n: u64) -> Option<u64> {
     n.checked_add(1).filter(|raised| *raised <= MAX_COUNT)
 }
 
-/// Removes every `*.lock` file under `dir`, outside the loose-object buckets, and every
-/// `objects/pack/tmp_*` file, which a git call killed at the limit may have left, and which
-/// would make every later read fail for good. It is safe because no git child of this lease
-/// is alive when it runs: it is called under the lock that serialises ticks, and every child
-/// is killed and reaped before [`Lease::git`] returns. There is one daemon per machine and
-/// one lease per directory, so no other process writes there.
 fn remove_stale(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1002,9 +771,6 @@ fn remove_stale(dir: &Path) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if kind.is_dir() {
-            // The loose-object buckets (`objects/00` to `objects/ff`) can hold thousands of
-            // files and never a lock: git writes a loose object to a temporary name and renames
-            // it.
             let bucket = dir.ends_with("objects")
                 && name.len() == 2
                 && name.chars().all(|c| c.is_ascii_hexdigit());
@@ -1020,12 +786,10 @@ fn remove_stale(dir: &Path) {
     }
 }
 
-/// How a push ended, from the `--porcelain` line for the lease ref.
 fn pushed(outcome: &Outcome) -> Pushed {
     let Outcome::Exit { code, stdout } = outcome else {
         return Pushed::Failed;
     };
-    // `<flag>\t<from>:<to>\t<summary>`; the flag may be a space, so lines are not trimmed.
     let flag = stdout.lines().find_map(|line| {
         let mut parts = line.split('\t');
         let flag = parts.next()?;
@@ -1039,8 +803,6 @@ fn pushed(outcome: &Outcome) -> Pushed {
     }
 }
 
-/// The guard of one [`Lease`]: it passes only while less than 120 seconds have passed since
-/// the start of the lease's last successful push. It reads no git and waits on no push.
 #[derive(Clone)]
 pub struct LeaseGuard {
     shared: Arc<Shared>,
@@ -1048,7 +810,6 @@ pub struct LeaseGuard {
 
 impl Guard for LeaseGuard {
     fn check(&self) -> Result<u64, LeaseLost> {
-        // Read before the lock is taken, so a read of the clock never holds up the lease.
         let now = self.shared.clock.now();
         self.shared.check_at(now)
     }
@@ -1084,13 +845,11 @@ mod tests {
         Duration::from_millis(n)
     }
 
-    /// Runs git on the bare repo at `git_dir`.
     fn git_out(git_dir: &Path, args: &[&str]) -> std::process::Output {
         Command::new("git")
             .arg("--git-dir")
             .arg(git_dir)
             .args(args)
-            // The lease directory is a partial clone: a test must not fetch what it asks for.
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_AUTHOR_NAME", "test")
             .env("GIT_AUTHOR_EMAIL", "test@localhost")
@@ -1101,7 +860,6 @@ mod tests {
             .unwrap()
     }
 
-    /// The trimmed stdout of a git call that must succeed.
     fn git_text(git_dir: &Path, args: &[&str]) -> String {
         let out = git_out(git_dir, args);
         assert!(
@@ -1128,7 +886,6 @@ mod tests {
         }
     }
 
-    /// Runs git on the bare repo at `git_dir` with `input` on stdin.
     fn git_stdin(git_dir: &Path, args: &[&str], input: &str) -> String {
         use std::io::Write;
         let mut child = Command::new("git")
@@ -1150,9 +907,6 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// Writes `count` blobs that nothing reaches into the repository at `git_dir`, each one
-    /// whose id starts with `17`, so all of them are loose objects in `objects/17`, the
-    /// directory `gc --auto` counts. Returns their files.
     fn unreachable_blobs_in_bucket_17(git_dir: &Path, count: usize) -> Vec<PathBuf> {
         let mut files = Vec::new();
         for n in 0u64.. {
@@ -1178,7 +932,6 @@ mod tests {
         files
     }
 
-    /// The reason of an `Unknown` state, whatever type it is held as.
     fn reason_of(state: &LeaseState) -> String {
         match state {
             LeaseState::Unknown { reason } => reason.to_string(),
@@ -1194,7 +947,6 @@ mod tests {
     const MAX_COUNT: &str = "9223372036854775807";
     const ABOVE_MAX_COUNT: &str = "9223372036854775808";
 
-    /// A lease commit's message.
     fn lease_message(holder: impl std::fmt::Display, generation: &str, renewals: &str) -> String {
         format!(
             "foundry factory lease\n\nholder: {holder}\ngeneration: {generation}\nrenewals: {renewals}\n"
@@ -1211,7 +963,6 @@ mod tests {
         nix::sys::signal::kill(Pid::from_raw(pid), None).is_err()
     }
 
-    /// The fields of a lease commit's message.
     struct Fields {
         subject: String,
         holder: String,
@@ -1219,7 +970,6 @@ mod tests {
         renewals: u64,
     }
 
-    /// The project's repo: a bare repo with a `main` branch.
     struct Remote {
         _dir: tempfile::TempDir,
         path: PathBuf,
@@ -1288,14 +1038,10 @@ mod tests {
                 - 1
         }
 
-        /// Points the lease ref at a commit this lease did not make: it has a parent and a
-        /// tree that is not empty. Returns the parent.
         fn write_foreign(&self, message: &str) -> String {
             self.write_foreign_with(message).0
         }
 
-        /// As [`Remote::write_foreign`], and returns the parent, the tree and the blob, whose
-        /// content is known.
         fn write_foreign_with(&self, message: &str) -> (String, String, String) {
             let blob = git_stdin(
                 &self.path,
@@ -1329,7 +1075,6 @@ mod tests {
         }
     }
 
-    /// One machine's lease, its clock and the markers that steer its fake git.
     struct Machine {
         me: MachineId,
         fake: Arc<FakeClock>,
@@ -1396,12 +1141,10 @@ mod tests {
         rx.recv_timeout(WAIT).expect("the tick returned")
     }
 
-    /// A remote and the room for the machines that use it.
     struct Rig {
         remote: Remote,
         dir: tempfile::TempDir,
         next: Cell<usize>,
-        /// The token source the next machine's lease is made with, instead of a fixed token.
         source: std::cell::RefCell<Option<AuthSource>>,
     }
 
@@ -1434,7 +1177,6 @@ mod tests {
             self.build(me, fake, clock, token, None)
         }
 
-        /// A machine whose lease directory is `dir`, one an earlier machine used.
         fn machine_in(&self, dir: PathBuf) -> Machine {
             let fake = Arc::new(FakeClock::new());
             self.build(MachineId::random(), fake.clone(), fake, true, Some(dir))
@@ -1464,8 +1206,6 @@ mod tests {
             fs::write(marks.join("needfilter"), "").unwrap();
             fs::write(&wrapper, wrapper_script(&marks)).unwrap();
             fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-            // Another test's fork may hold the script open for a moment after it is written, and
-            // an exec of it then fails with "text file busy". Run it until it starts.
             wait_until("the fake git can be started", || {
                 Command::new(&wrapper).arg("--probe").status().is_ok()
             });
@@ -1499,12 +1239,6 @@ mod tests {
         }
     }
 
-    /// A `git` that logs its arguments and, for a push, does what the marker files in `marks`
-    /// ask: `autopack` (git packs after 3 packs, not 50), `needfilter` (a fetch without `--filter=tree:0` fails), `catfail` (the next `cat-file commit`
-    /// fails, once), `configfail` (every `config` call fails), `readfail` (a fetch or ls-remote fails), `fetchfail` (only a fetch fails), `reject` (the
-    /// remote rejects the push with a `!` line, as a ruleset does), `linger` (the push leaves a child holding the
-    /// pipes and exits 0), `fail` (the push fails), `hang` (it never returns), `hold` (it waits for `go`
-    /// before it pushes), `after` (it pushes, then waits for `go` before it exits) and `landlinger` (it pushes, then leaves a child holding the pipes and exits with git's status).
     fn wrapper_script(marks: &Path) -> String {
         format!(
             r#"#!/bin/sh
@@ -1559,7 +1293,6 @@ exec git "$@"
         )
     }
 
-    /// A clock that can be put to sleep: while asleep, a read blocks.
     struct Sleepy {
         inner: Arc<FakeClock>,
         state: Mutex<(bool, usize)>,
@@ -1659,7 +1392,6 @@ exec git "$@"
         let b = rig.machine();
         b.mark("hold");
         let loser = b.spawn_tick(0);
-        // B has read the ref as missing and is about to push.
         wait_for(&b.at("pushing"));
         assert_eq!(a.tick(0), held(1));
         b.mark("go");
@@ -1676,7 +1408,6 @@ exec git "$@"
         let b = rig.machine();
         assert_eq!(a.tick(0), held(1));
         assert_eq!(b.tick(0), a.held_by(1));
-        // A died: it ticks no more. Both clocks move.
         a.advance(millis(179_999));
         b.advance(millis(179_999));
         assert_eq!(b.tick(0), a.held_by(1));
@@ -1717,7 +1448,6 @@ exec git "$@"
         let c = rig.machine();
         assert_eq!(c.tick(1), held(2));
         assert_eq!(rig.remote.fields().generation, 2);
-        // The old holder finds the ref held by C and stops.
         assert_eq!(a.tick(0), c.held_by(2));
         assert!(a.check().is_err());
     }
@@ -1749,13 +1479,11 @@ exec git "$@"
         a.mark("hold");
         let renewal = a.spawn_tick(0);
         wait_for(&a.at("pushing"));
-        // The guard never waits on a push.
         assert_eq!(guard.check(), Ok(1));
         assert_eq!(b.tick(0), held(2));
         assert_eq!(guard.check(), Ok(1));
         a.mark("go");
         assert_eq!(answer(&renewal), b.held_by(2));
-        // Its last successful push began only 60 seconds ago on its own clock.
         assert!(guard.check().is_err());
         assert!(a.check().is_err());
         assert_eq!(b.check(), Ok(2));
@@ -1822,7 +1550,6 @@ exec git "$@"
         assert!(!matches!(state, LeaseState::Held { .. }), "{state:?}");
         assert!(a.check().is_err());
         assert!(goes_away(a.pid()));
-        // The wrapper's own background child, in the same group, is killed too.
         let child: i32 = fs::read_to_string(a.at("gpid"))
             .unwrap()
             .trim()
@@ -1839,7 +1566,6 @@ exec git "$@"
         a.mark("linger");
         let running = a.spawn_tick(0);
         wait_for(&a.at("gpid"));
-        // Written before the child's id is: wait for the id to be whole.
         wait_until("the child's id is written", || {
             fs::read_to_string(a.at("gpid")).is_ok_and(|id| id.trim().parse::<i32>().is_ok())
         });
@@ -1898,20 +1624,17 @@ exec git "$@"
         assert_eq!(a.tick(0), held(1));
         assert_eq!(b.tick(0), a.held_by(1));
         a.mark("fail");
-        // 60 s: A's renewal fails and A still holds; B sees the same commit.
         a.advance(secs(60));
         b.advance(secs(60));
         assert_eq!(a.tick(0), held(1));
         assert_eq!(b.tick(0), a.held_by(1));
         never_both(&a, &b);
-        // 120 s: A's age is 120 and it no longer acts, though it is the holder in the ref.
         a.advance(secs(60));
         b.advance(secs(60));
         assert!(a.check().is_err());
         assert_eq!(a.tick(0), a.held_by(1));
         assert_eq!(b.tick(0), a.held_by(1));
         never_both(&a, &b);
-        // 180 s: B has seen the commit unchanged for 180 s.
         a.advance(secs(60));
         b.advance(secs(60));
         assert_eq!(b.tick(0), held(2));
@@ -1947,10 +1670,7 @@ exec git "$@"
         assert_eq!(b.tick(0), a.held_by(1));
         for machine in [&a, &b] {
             let refs = git_text(&machine.dir, &["for-each-ref", "--format=%(refname)"]);
-            // The directory fetches nothing but the lease ref, and a machine that only pushed
-            // has no ref at all.
             assert!(refs.lines().all(|name| name == REF), "{refs}");
-            // One remote, for the fetch of the lease alone: no fetch refspec, no branch.
             let remotes = git_text(&machine.dir, &["config", "--get-regexp", r"^remote\."]);
             let mut keys: Vec<&str> = remotes
                 .lines()
@@ -1998,7 +1718,6 @@ exec git "$@"
         let calls = fs::read_to_string(a.at("calls")).unwrap();
         assert!(tokens.len() >= 4, "{tokens:?}");
         assert_eq!(tokens.len(), calls.lines().count());
-        // One token per call, each newer than the one before: none is kept across calls.
         let numbers: Vec<usize> = tokens
             .iter()
             .map(|t| t.strip_prefix("ghs_token").unwrap().parse().unwrap())
@@ -2044,7 +1763,6 @@ exec git "$@"
         let a = rig.machine();
         let mut seen = Vec::new();
         a.mark("fail");
-        // A missing ref that cannot be taken.
         let unknown = a.tick(0);
         assert_eq!(reason_of(&unknown), NOT_TAKEN);
         if let LeaseState::Unknown { reason } = &unknown {
@@ -2058,7 +1776,6 @@ exec git "$@"
         seen.push(format!("{:?}", a.tick(0)));
         a.advance(secs(120));
         seen.push(format!("{:?}", a.check().unwrap_err()));
-        // A repo that is not there.
         let gone = Rig::new();
         let fake = Arc::new(FakeClock::new());
         let c = gone.machine_with(MachineId::random(), fake.clone(), fake, true);
@@ -2081,7 +1798,6 @@ exec git "$@"
         let rig = Rig::new();
         let a = rig.machine();
         assert_eq!(a.tick(0), held(1));
-        // What a git call killed at 30 s may leave behind.
         let locks = [
             a.dir.join("refs/factory/lease.lock"),
             a.dir.join("shallow.lock"),
@@ -2153,7 +1869,6 @@ exec git "$@"
         let old = rig.remote.sha();
         rig.remote.delete_lease();
         assert_eq!(b.tick(1), held(2));
-        // The ref goes back to the old commit, which names B at generation 1.
         rig.remote.set_lease(&old);
         b.advance(secs(60));
         let state = b.tick(0);
@@ -2374,9 +2089,6 @@ exec git "$@"
                     &rig.remote.main,
                 ],
             );
-            // git itself resolves a push to `refs/factory/lease` to such a branch when the ref
-            // is missing, and the push expecting no ref is refused: the lease cannot be taken
-            // there. What matters is that the branch is neither read as the lease nor moved.
             assert_eq!(reason_of(&a.tick(0)), NOT_TAKEN);
             let ref_name = format!("refs/{namespace}/refs/factory/lease");
             assert_eq!(
@@ -2402,8 +2114,6 @@ exec git "$@"
             assert_eq!(reason_of(&b.tick(0)), NOT_FETCHED);
             assert_eq!(rig.remote.sha(), sha);
         }
-        // Healed at 400 s: the commit is read as A's at generation 1, unchanged for over
-        // 180 s, and taken at once at 2.
         b.unmark("fetchfail");
         assert_eq!(b.tick(0), held(2));
         assert_eq!(rig.remote.fields().holder, b.me.to_string());
@@ -2459,21 +2169,15 @@ exec git "$@"
         let rig = Rig::new();
         let a = rig.machine();
         assert_eq!(a.tick(0), held(1));
-        // Enough loose objects to be over git's default threshold of 6700: it samples one of
-        // the 256 directories, so 40 in `objects/17` is over it. They are real objects that
-        // nothing reaches, as superseded lease commits are: a newer git (2.56 does, 2.50 does
-        // not) reads every loose object when it prunes, and stops at one that is not one.
         let left = unreachable_blobs_in_bucket_17(&a.dir, 40);
         a.advance(secs(60));
         assert_eq!(a.tick(0), held(1));
         for file in &left {
             assert!(!file.exists(), "{} is still there", file.display());
         }
-        // The current lease commit is kept: the local ref names it.
         assert_eq!(git_text(&a.dir, &["rev-parse", REF]), rig.remote.sha());
         let has = git_out(&a.dir, &["cat-file", "-e", &rig.remote.sha()]);
         assert!(has.status.success());
-        // And the holder still renews without a fetch.
         a.advance(secs(60));
         assert_eq!(a.tick(0), held(1));
         let calls = fs::read_to_string(a.at("calls")).unwrap();
@@ -2556,7 +2260,6 @@ exec git "$@"
         b.mark("catfail");
         assert_eq!(reason_of(&b.tick(0)), NOT_FETCHED);
         assert_eq!(rig.remote.sha(), sha);
-        // The next tick reads it: A's, at generation 5.
         assert_eq!(b.tick(0), a.held_by(5));
         b.advance(millis(179_999));
         assert_eq!(b.tick(0), a.held_by(5));
@@ -2570,7 +2273,6 @@ exec git "$@"
         let rig = Rig::new();
         let b = rig.machine();
         let other = MachineId::random();
-        // A lease commit with a tree of a file: the tree and the blob must not come.
         let (_, tree, blob) = rig
             .remote
             .write_foreign_with(&lease_message(other, "3", "0"));
@@ -2599,7 +2301,6 @@ exec git "$@"
         let b = rig.machine();
         assert_eq!(a.tick(0), held(1));
         rig.remote.delete_lease();
-        // The caller knows generation 1 from A's `factory_status`.
         assert_eq!(b.tick(1), held(2));
         a.mark("fetchfail");
         a.advance(secs(30));
@@ -2616,7 +2317,6 @@ exec git "$@"
         let watcher = old.machine();
         assert_eq!(holder.tick(0), held(1));
         assert_eq!(watcher.tick(0), holder.held_by(1));
-        // The project's repo URL changes: the same lease directory, another repo.
         let new = Rig::new();
         let other = MachineId::random();
         new.remote.write_foreign(&lease_message(other, "3", "0"));
@@ -2666,7 +2366,6 @@ exec git "$@"
         }
         let has = git_out(&b.dir, &["cat-file", "-e", &current]);
         assert!(has.status.success());
-        // A dies; B still reads and takes over.
         b.advance(secs(180));
         assert_eq!(b.tick(0), held(2));
     }
@@ -2749,8 +2448,6 @@ exec git "$@"
         assert_eq!(a.tick(0), held(1));
         a.advance(secs(60));
         assert_eq!(a.tick(0), held(1));
-        // A `cat-file commit` of the lease directory would fail now: the commit the ref names
-        // is the one this lease pushed, so it is not read again and the hold stays.
         a.mark("catfail");
         fs::remove_file(a.at("calls")).unwrap();
         a.advance(secs(10));
