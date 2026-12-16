@@ -3929,7 +3929,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     #[test]
                     fn a_ruling_asked_while_the_login_is_no_login_records_none() {
-                        for login in ["", "a_b"] {
+                        for login in ["", "a.b"] {
                             let mut flow = arbitrated();
                             sent_back(&mut flow);
                             let step = stops(&mut flow, STOP);
