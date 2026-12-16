@@ -1535,16 +1535,6 @@ impl Inner {
 /// commands of its `.dw/config.yml`, or a setup that fails saying why the file could not be
 /// read. `None` when there is no file or no command in it.
 async fn setup(worktree: &Path) -> Option<Vec<String>> {
-    #[derive(Deserialize)]
-    struct Config {
-        factory: Option<Factory>,
-    }
-    #[derive(Deserialize)]
-    struct Factory {
-        #[serde(default)]
-        provision: Vec<String>,
-    }
-
     let unreadable = |e: &dyn fmt::Display| {
         let reason = format!(".dw/config.yml could not be read: {e}");
         sh(SETUP_UNREADABLE, [reason])
@@ -1554,13 +1544,29 @@ async fn setup(worktree: &Path) -> Option<Vec<String>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
         Err(e) => return Some(unreadable(&e)),
     };
-    match serde_yaml_ng::from_str::<Config>(&text) {
-        Ok(Config {
-            factory: Some(Factory { provision }),
-        }) if !provision.is_empty() => Some(sh(SETUP, provision)),
+    match provision_of(&text) {
+        Ok(provision) if !provision.is_empty() => Some(sh(SETUP, provision)),
         Ok(_) => None,
         Err(e) => Some(unreadable(&e)),
     }
+}
+
+pub fn provision_of(text: &str) -> Result<Vec<String>, serde_yaml_ng::Error> {
+    #[derive(Deserialize)]
+    struct Checkout {
+        factory: Option<FactoryBlock>,
+    }
+    #[derive(Deserialize)]
+    struct FactoryBlock {
+        #[serde(default)]
+        provision: Vec<String>,
+    }
+
+    let checkout: Checkout = serde_yaml_ng::from_str(text)?;
+    Ok(checkout
+        .factory
+        .map(|block| block.provision)
+        .unwrap_or_default())
 }
 
 /// One worktree as `git worktree list --porcelain` gives it.
