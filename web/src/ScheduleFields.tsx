@@ -3,7 +3,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import type { Project, When } from "./api";
 import { scheduleOf } from "./composerPlan";
 import { inlineField } from "./Modal";
-import { browserZone, createSchedule, days, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
+import { browserZone, clockOf, createSchedule, days, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
 
 interface ScheduleState {
   repeating: boolean;
@@ -46,7 +46,7 @@ export function ScheduleFields({
   onState: (state: ScheduleState) => void;
 }) {
   const [repeat, setRepeat] = useState<"" | When["every"]>(initial?.every ?? "");
-  const [time, setTime] = useState(initial ? `${String(initial.hour).padStart(2, "0")}:${String(initial.minute).padStart(2, "0")}` : "09:00");
+  const [time, setTime] = useState(initial ? clockOf(initial.hour, initial.minute) : "09:00");
   const [day, setDay] = useState<Day>(initial?.every === "week" ? initial.day : "mon");
   const schedule = useMutation({ mutationFn: createSchedule });
   const repeating = repeat !== "";

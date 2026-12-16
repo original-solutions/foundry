@@ -1,5 +1,5 @@
 import type { When } from "./api";
-import { days, firstLine, slotText, type Day, type ListedSchedule } from "./scheduleApi";
+import { clockOf, days, firstLine, slotText, type Day, type ListedSchedule } from "./scheduleApi";
 
 export interface WeekMark {
   minute: number;
@@ -42,8 +42,6 @@ function daysOf(when: When): Day[] {
   }
 }
 
-const twoDigits = (n: number) => String(n).padStart(2, "0");
-
 function dayIn(ms: number, zone: string): Day | undefined {
   let short: string;
   try {
@@ -63,7 +61,7 @@ export function weekOf(schedules: ListedSchedule[], projects: { id: string }[]):
     for (const s of listed) {
       if (!daysOf(s.when).includes(day)) continue;
       const minute = s.when.hour * 60 + s.when.minute;
-      const at = `${twoDigits(s.when.hour)}:${twoDigits(s.when.minute)}`;
+      const at = clockOf(s.when.hour, s.when.minute);
       const key = `${minute} ${s.zone}`;
       const mark = marks.get(key) ?? { minute, share: minute / MINUTES_A_DAY, at, zone: s.zone, ids: [], running: 0, next: false, title: "", names: [] };
       mark.ids.push(s.id);

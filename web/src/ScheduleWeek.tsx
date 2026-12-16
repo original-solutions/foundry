@@ -1,6 +1,6 @@
 import { useId, useState, type MouseEvent, type PointerEvent } from "react";
 import type { When } from "./api";
-import type { Day, ListedSchedule } from "./scheduleApi";
+import { clockOf, type Day, type ListedSchedule } from "./scheduleApi";
 import { weekAt, weekOf, type WeekMark } from "./weekOfSchedules";
 
 const hours = [0, 6, 12, 18, 24];
@@ -16,8 +16,6 @@ const shareOf = (event: MouseEvent | PointerEvent) => {
   return box.width > 0 ? (event.clientX - box.left) / box.width : MORNING;
 };
 
-const clock = (slot: Slot) => `${String(slot.hour).padStart(2, "0")}:${String(slot.minute).padStart(2, "0")}`;
-
 function Aim({ slot, label }: { slot: Slot; label: string }) {
   const share = (slot.hour * 60 + slot.minute) / (24 * 60);
   const edge = share < 0.12 ? "translate-x-0" : share > 0.88 ? "-translate-x-full" : "-translate-x-1/2";
@@ -27,7 +25,7 @@ function Aim({ slot, label }: { slot: Slot; label: string }) {
       <span
         className={`absolute bottom-2 ${edge} rounded-md border border-(--set-border) bg-(--set-raised) px-1.5 py-0.5 font-flow-mono text-[10px] leading-none whitespace-nowrap text-(--set-text) tabular-nums shadow-sm`}
       >
-        + {label} {clock(slot)}
+        + {label} {clockOf(slot.hour, slot.minute)}
       </span>
     </span>
   );
