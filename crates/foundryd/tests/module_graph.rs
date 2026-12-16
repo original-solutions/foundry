@@ -64,6 +64,46 @@ fn the_known_two_module_cycles_are_the_only_ones() {
     );
 }
 
+#[test]
+fn the_known_import_components_are_the_only_ones() {
+    let found = components(&production_graph());
+    let listed: BTreeSet<BTreeSet<String>> = KNOWN_COMPONENTS
+        .iter()
+        .map(|(members, _)| set(members))
+        .collect();
+    let new: Vec<_> = found.difference(&listed).collect();
+    let gone: Vec<_> = listed.difference(&found).collect();
+    assert!(
+        new.is_empty() && gone.is_empty(),
+        "import components found and not listed: {new:?}; listed components not found: {gone:?}; update KNOWN_COMPONENTS in the same change"
+    );
+}
+
+#[test]
+fn components_are_the_strongly_connected_groups_of_two_or_more() {
+    let edges = [
+        ("a", "b"),
+        ("b", "c"),
+        ("c", "a"),
+        ("c", "d"),
+        ("d", "e"),
+        ("e", "d"),
+        ("f", "a"),
+    ];
+    let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (from, to) in edges {
+        graph
+            .entry(from.to_owned())
+            .or_default()
+            .insert(to.to_owned());
+    }
+    graph.entry("g".to_owned()).or_default();
+    assert_eq!(
+        components(&graph),
+        BTreeSet::from([set(&["a", "b", "c"]), set(&["d", "e"])])
+    );
+}
+
 const CUT_EDGES: &[(&str, &str, &str)] = &[
     (
         "api",
