@@ -543,6 +543,19 @@ impl LoggedOut {
         }
     }
 
+    pub fn what(self) -> &'static str {
+        match self {
+            Self::NotLoggedIn => {
+                "Claude Code's default login on this machine, the one `claude auth login` makes for \
+                 the user foundryd runs as, is not logged in"
+            }
+            Self::Unchecked => {
+                "Claude Code's default login on this machine, the one `claude auth login` makes for \
+                 the user foundryd runs as, could not be checked; see the daemon log"
+            }
+        }
+    }
+
     pub fn todo(self) -> &'static str {
         match self {
             Self::NotLoggedIn => {
