@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P1's sessions (D9), to P3's settings, and to the machine mode set by [optional-gateway.md](optional-gateway.md).
 
-Status: draft 2026-12-13. Drafted from a brainstorm the same day. A council of five models (Claude Fable, Gemini, Grok, Astra, GLMu) said ready after three rounds, with no blocker standing. The vendor terms it rests on were re-fetched on 2026-12-13 (see "Terms this rests on"). See [docs/specs/README.md](README.md) for build status.
+Status: approved; 2026-12-13. Drafted from a brainstorm the same day. A council of five models (Claude Fable, Gemini, Grok, Astra, GLMu) said ready after three rounds, with no blocker standing. The vendor terms it rests on were re-fetched on 2026-12-13 (see "Terms this rests on"). See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
