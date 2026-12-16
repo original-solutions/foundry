@@ -5377,6 +5377,139 @@ mod view_tests {
         assert_eq!(answer["factory"]["priority"], "high");
     }
 
+    mod the_arbiter_login {
+        use super::*;
+
+        const ARB: &str = "foundry-arbiter";
+
+        async fn refused(machine: &Served, body: Value) {
+            let (status, answer) = machine.post(&project_path(), Some(body.clone())).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert_eq!(answer["field"], json!("arbiter"), "{body}: {answer}");
+            assert!(answer["error"].is_string(), "{answer}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_naming_an_arbiter_stores_it_one_leaving_it_out_keeps_it_and_a_blank_clears_it()
+         {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "arbiter": ARB })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["arbiter"], ARB);
+            until(|| factory_of(alone).is_some_and(|f| f.arbiter == ARB)).await;
+
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": true })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["factory"]["arbiter"], ARB);
+            until(|| factory_of(alone).is_some_and(|f| f.paused)).await;
+            assert_eq!(factory_of(alone).unwrap().arbiter, ARB);
+
+            let (_, view) = alone.get("/api/factory").await;
+            assert_eq!(view["projects"][0]["factory"]["arbiter"], ARB);
+
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": true, "arbiter": "" })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
+            until(|| factory_of(alone).is_some_and(|f| f.arbiter.is_empty())).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_arbiter_that_is_no_login_is_refused_naming_arbiter_and_changes_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            for arbiter in [
+                json!("foundry-app[bot]"),
+                json!("bad/name"),
+                json!("x".repeat(40)),
+                json!(7),
+            ] {
+                let body = json!({ "on": false, "paused": false, "arbiter": arbiter });
+                let (status, answer) = alone.post(&project_path(), Some(body.clone())).await;
+                assert_eq!(status, 422, "{body}: {answer}");
+            }
+            refused(
+                alone,
+                json!({ "on": false, "paused": false, "arbiter": "foundry-app[bot]" }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_arbiter_equal_to_a_login_the_save_stores_in_any_case_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            for body in [
+                json!({ "on": true, "paused": false, "logins": ["Builder-Bot"], "arbiter": "builder-bot" }),
+                json!({ "on": true, "paused": false, "logins": ["first", "second"], "arbiter": "SECOND" }),
+                json!({ "on": true, "paused": false, "login": "solo-bot", "arbiter": "Solo-Bot" }),
+            ] {
+                refused(alone, body).await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_arbiter_equal_to_the_coordinators_default_login_it_takes_is_refused() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            let (coordinator, other) = (&fleet[0], &fleet[1]);
+            coordinator
+                .secrets
+                .set(GITHUB_DEFAULT, "coord-bot")
+                .unwrap();
+            refused(
+                other,
+                json!({ "on": true, "paused": false, "arbiter": "COORD-BOT" }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(coordinator), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn logins_that_clash_with_the_held_arbiter_are_refused_and_the_setting_is_kept() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "arbiter": ARB })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            let stored = ProjectFactory {
+                arbiter: ARB.into(),
+                ..Default::default()
+            };
+            until(|| factory_of(alone).as_ref() == Some(&stored)).await;
+            refused(
+                alone,
+                json!({ "on": true, "paused": false, "logins": ["Foundry-Arbiter"] }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(factory_of(alone), Some(stored));
+        }
+    }
+
     // ----- POST /api/factory/settings -----
 
     /// The fleet's default factory settings as a body, changed by `change`.

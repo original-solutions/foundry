@@ -2171,6 +2171,40 @@ mod tests {
         assert!(watched(&settings).is_empty());
     }
 
+    mod the_arbiter_login {
+        use super::*;
+
+        fn one(arbiter: &str) -> SharedSettings {
+            let mut settings = SharedSettings::default();
+            settings.projects.push(Project {
+                id: project(1),
+                name: "p1".into(),
+                repo: "https://github.com/o/one".into(),
+            });
+            settings.project_factory.insert(
+                project(1),
+                ProjectFactory {
+                    on: true,
+                    logins: vec!["bot".into()],
+                    arbiter: arbiter.into(),
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        #[test]
+        fn a_watched_project_carries_the_arbiter_login_its_setting_names() {
+            assert_eq!(watched(&one("foundry-arbiter"))[0].arbiter, "foundry-arbiter");
+            assert_eq!(watched(&one(""))[0].arbiter, "");
+        }
+
+        #[test]
+        fn a_changed_arbiter_login_is_a_changed_project_the_service_restarts() {
+            assert_ne!(watched(&one("foundry-arbiter")), watched(&one("other-bot")));
+        }
+    }
+
     // ----- the service over fakes -----
 
     /// A lease that always holds, or holds no token, and counts its releases.

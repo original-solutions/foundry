@@ -1018,8 +1018,11 @@ mod a_repo_whose_config_is_read {
 mod the_arbiter {
     use super::*;
 
-    fn naming(arbiter: &str) -> String {
-        format!("{CONFIG}  arbiter: \"{arbiter}\"\n")
+    const ON: &str = "  arbiter: true\n";
+
+    fn turned_on(rig: &mut Rig, login: &str) {
+        rig.hub.lock().config = format!("{CONFIG}{ON}");
+        rig.project_settings(|p| p.arbiter = login.into());
     }
 
     fn idle(rig: &Rig) -> String {
@@ -1028,10 +1031,21 @@ mod the_arbiter {
         status.idle.unwrap_or_default()
     }
 
+    fn refused(rig: &Rig) {
+        assert!(rig.claimed_issues().is_empty());
+        let idle = idle(rig);
+        assert!(
+            idle.starts_with("the .dw/config.yml on main does not load: "),
+            "{idle}"
+        );
+        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
+        assert!(idle.contains("Settings → Projects"), "{idle}");
+    }
+
     #[test]
-    fn an_arbiter_that_is_no_project_login_loads_and_the_project_claims() {
+    fn the_arbiter_on_with_a_settings_login_that_is_no_project_login_loads_and_claims() {
         let mut rig = Rig::new();
-        rig.hub.lock().config = naming("foundry-arbiter");
+        turned_on(&mut rig, "foundry-arbiter");
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None);
@@ -1040,53 +1054,75 @@ mod the_arbiter {
     }
 
     #[test]
-    fn an_arbiter_equal_to_the_factory_login_in_any_case_leaves_the_project_idle() {
+    fn the_arbiter_on_with_no_login_in_settings_leaves_the_project_idle() {
         let mut rig = Rig::new();
-        rig.hub.lock().config = naming(&LOGIN.to_uppercase());
+        turned_on(&mut rig, "");
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None);
-        assert!(rig.claimed_issues().is_empty());
-        let idle = idle(&rig);
-        assert!(
-            idle.starts_with("the .dw/config.yml on main does not load: "),
-            "{idle}"
-        );
-        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
+        refused(&rig);
     }
 
     #[test]
-    fn an_arbiter_equal_to_another_of_the_project_logins_leaves_the_project_idle() {
+    fn a_settings_login_equal_to_the_factory_login_in_any_case_leaves_the_project_idle() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, &LOGIN.to_uppercase());
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        refused(&rig);
+    }
+
+    #[test]
+    fn a_settings_login_equal_to_another_of_the_project_logins_leaves_the_project_idle() {
         let mut rig = Rig::new();
         rig.project.logins = vec![LOGIN.into(), "Second-Login".into()];
-        rig.hub.lock().config = naming("second-login");
+        turned_on(&mut rig, "second-login");
         rig.hub.ready(5);
         rig.pass();
-        assert!(rig.claimed_issues().is_empty());
-        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+        refused(&rig);
     }
 
     #[test]
     fn a_login_the_project_takes_on_later_is_refused_though_the_head_has_not_moved() {
         let mut rig = Rig::new();
-        rig.hub.lock().config = naming("second-login");
+        turned_on(&mut rig, "second-login");
         rig.pass();
         assert_eq!(rig.status().idle, None);
         rig.project.logins = vec![LOGIN.into(), "second-login".into()];
         rig.hub.ready(5);
         rig.pass();
-        assert!(rig.claimed_issues().is_empty());
-        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+        refused(&rig);
     }
 
     #[test]
-    fn a_bot_arbiter_leaves_the_project_idle() {
+    fn a_login_in_the_config_leaves_the_project_idle_and_asks_for_no_arbiter_token() {
         let mut rig = Rig::new();
-        rig.hub.lock().config = naming("foundry-app[bot]");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_arbiter_poster(Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Err(crate::factory::github::NoPoster::Never("counted".into()))
+            }));
+        rig.hub.lock().config = format!("{CONFIG}  arbiter: other-bot\n");
+        rig.project_settings(|p| p.arbiter = "foundry-arbiter".into());
         rig.hub.ready(5);
         rig.pass();
-        assert!(rig.claimed_issues().is_empty());
-        assert!(idle(&rig).contains("factory.arbiter"), "{}", idle(&rig));
+        refused(&rig);
+        assert!(!idle(&rig).contains("other-bot"), "{}", idle(&rig));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_clashing_settings_login_with_the_arbiter_off_is_never_read_and_the_project_claims() {
+        let mut rig = Rig::new();
+        rig.project_settings(|p| p.arbiter = LOGIN.into());
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        assert_eq!(rig.status().idle, None);
+        assert_eq!(rig.claimed_issues(), vec![5]);
     }
 }
 
@@ -16190,11 +16226,12 @@ mod a_dispute_the_arbiter_rules_on {
     }
 
     fn disputing(rig: &mut Rig) -> RunId {
-        rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: \"{ARB}\"\n");
+        rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: true\n");
+        rig.project_settings(|p| p.arbiter = ARB.into());
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
-            .with_arbiter_poster(Arc::new(|login: &str| {
+            .with_arbiter_poster(Arc::new(|| {
                 Ok(Poster {
-                    login: login.into(),
+                    login: ARB.into(),
                     token: "ghs_arbiter0123456789abcdefghij".into(),
                 })
             }));

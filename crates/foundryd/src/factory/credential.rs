@@ -471,7 +471,7 @@ pub(super) fn token_mark_in(secrets: &dyn Secrets, login: &str) -> Result<Option
 
 #[cfg(test)]
 mod arbiter {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use super::Trackers;
     use crate::clock::FakeClock;
@@ -482,13 +482,45 @@ mod arbiter {
         Trackers::new(Arc::new(secrets), Arc::new(FakeClock::new()))
     }
 
+    struct Recording {
+        inner: MemorySecrets,
+        read: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Secrets for Recording {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            self.read.lock().unwrap().push(name.to_owned());
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.inner.set(name, value)
+        }
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.inner.update(name, edit)
+        }
+    }
+
+    fn both_held() -> (Recording, Arc<Mutex<Vec<String>>>) {
+        let inner = MemorySecrets::default();
+        inner.set("github:foundry-arbiter", "ghp_arbiter").unwrap();
+        inner.set("github:other-bot", "ghp_other").unwrap();
+        let read = Arc::new(Mutex::new(Vec::new()));
+        (
+            Recording {
+                inner,
+                read: read.clone(),
+            },
+            read,
+        )
+    }
+
     #[test]
     fn the_arbiter_posts_with_the_fleet_secret_of_its_login() {
         let secrets = MemorySecrets::default();
         secrets
             .set("github:foundry-arbiter", "ghp_arbiter")
             .unwrap();
-        let poster = trackers(secrets).arbiter_poster("foundry-arbiter").unwrap();
+        let poster = trackers(secrets).arbiter_posting("foundry-arbiter")().unwrap();
         assert_eq!(
             poster,
             Poster {
@@ -499,10 +531,33 @@ mod arbiter {
     }
 
     #[test]
+    fn the_posting_bound_to_the_settings_login_reads_no_other_login_s_secret() {
+        let (secrets, read) = both_held();
+        let poster = trackers(secrets).arbiter_posting("foundry-arbiter")().unwrap();
+        assert_eq!(poster.login, "foundry-arbiter");
+        let read = read.lock().unwrap().clone();
+        assert!(!read.is_empty());
+        assert!(
+            read.iter().all(|name| name == "github:foundry-arbiter"),
+            "{read:?}"
+        );
+    }
+
+    #[test]
+    fn a_project_naming_no_arbiter_login_never_posts_and_reads_no_secret() {
+        let (secrets, read) = both_held();
+        match trackers(secrets).arbiter_posting("")() {
+            Err(NoPoster::Never(why)) => assert!(why.contains("arbiter"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(*read.lock().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
     fn an_arbiter_login_with_no_secret_never_posts_and_names_the_secret() {
         let secrets = MemorySecrets::default();
         secrets.set("github:tomkaczocha", "ghp_other").unwrap();
-        match trackers(secrets).arbiter_poster("foundry-arbiter") {
+        match trackers(secrets).arbiter_posting("foundry-arbiter")() {
             Err(NoPoster::Never(why)) => assert!(why.contains("github:foundry-arbiter"), "{why}"),
             other => panic!("{other:?}"),
         }
@@ -526,7 +581,7 @@ mod arbiter {
 
     #[test]
     fn a_store_that_cannot_be_read_is_a_later_and_quotes_no_error() {
-        match trackers(Unreadable).arbiter_poster("foundry-arbiter") {
+        match trackers(Unreadable).arbiter_posting("foundry-arbiter")() {
             Err(NoPoster::Later(error)) => {
                 let text = format!("{error:?} {error}");
                 assert!(!text.contains("ghp_leak"), "{text}");
