@@ -136,13 +136,18 @@ impl RunProject {
     }
 
     pub fn login_on(&self, host: Option<foundry_proto::factory::HostKind>) -> &str {
-        let _ = host;
-        &self.login
+        match (host, &self.host_login) {
+            (Some(_), Some(login)) => login,
+            _ => &self.login,
+        }
     }
 
     pub fn identity(&self) -> FactoryIdentity {
         let mut logins: Vec<String> = Vec::new();
-        for login in std::iter::once(&self.login).chain(&self.logins) {
+        for login in std::iter::once(&self.login)
+            .chain(&self.logins)
+            .chain(&self.host_login)
+        {
             if !logins.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
                 logins.push(login.clone());
             }

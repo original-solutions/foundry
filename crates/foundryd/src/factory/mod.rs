@@ -258,7 +258,11 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             login: logins[0].clone(),
             logins,
             host,
-            host_login: None,
+            host_login: settings
+                .project_host
+                .get(&project.id)
+                .map(|host| host.login.clone())
+                .filter(|login| crate::secrets::is_login(login)),
         });
     }
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
@@ -1438,7 +1442,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         bot: host.bot(owner),
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
-        host_login: None,
+        host_login: watched.host_login.clone(),
     }
 }
 
