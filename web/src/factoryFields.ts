@@ -25,6 +25,8 @@ export interface FactoryField extends Field<FactoryTexts> {
   name?: string;
   help: string;
   kind?: "switch" | "word" | "select";
+  step?: number;
+  reads?: "slots" | "every";
 }
 
 export const factoryFields: FactoryField[] = [
@@ -38,8 +40,8 @@ export const factoryFields: FactoryField[] = [
   },
   { key: "model", label: "Model", help: "The model a run's session starts with.", kind: "word" },
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "word" },
-  { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true },
-  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true },
-  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true },
-  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true },
+  { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true, step: 1, reads: "slots" },
+  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true, step: 1, reads: "slots" },
+  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true, step: 5, reads: "every" },
+  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true, step: 60, reads: "every" },
 ];

@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC } from "react";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
 import { factoryKey } from "./factory";
+import { ClaimSwitch, Stepper } from "./FactoryDial";
 import { factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
@@ -113,7 +114,7 @@ function Form({ saved }: { saved: FactorySettings }) {
               }
             >
               {def.kind === "switch" ? (
-                <input id={control} type="checkbox" checked={values.paused} onChange={(e) => set("paused", e.target.checked)} {...name} />
+                <ClaimSwitch id={control} paused={values.paused} onChange={(paused) => set("paused", paused)} />
               ) : def.kind === "select" ? (
                 <select id={control} value={values.pool} onChange={(e) => set("pool", e.target.value as PoolMode)} className={field} {...name}>
                   {POOL_OPTIONS.map((o) => (
@@ -123,7 +124,7 @@ function Form({ saved }: { saved: FactorySettings }) {
                   ))}
                 </select>
               ) : def.numeric ? (
-                <input id={control} type="number" inputMode="numeric" value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={field} {...name} />
+                <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
               ) : (
                 <input id={control} autoComplete="off" spellCheck={false} value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} {...name} />
               )}

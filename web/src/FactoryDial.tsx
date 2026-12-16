@@ -1,0 +1,95 @@
+import { everyWords, slotBars, stepped, type Bar } from "./dial";
+import { fieldLook } from "./Modal";
+
+const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
+
+export function ClaimSwitch({ id, paused, onChange }: { id: string; paused: boolean; onChange: (paused: boolean) => void }) {
+  return (
+    <span className="inline-flex items-center gap-3">
+      <span className="relative inline-flex">
+        <input
+          id={id}
+          type="checkbox"
+          role="switch"
+          checked={paused}
+          onChange={(e) => onChange(e.target.checked)}
+          className="peer h-7 w-12 cursor-pointer appearance-none rounded-full border border-neutral-600 bg-neutral-800 transition-colors checked:border-amber-400/60 checked:bg-amber-400/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent) max-sm:h-8 max-sm:w-14 motion-reduce:transition-none"
+        />
+        <span
+          aria-hidden
+          className="pointer-events-none absolute top-1 left-1 size-5 rounded-full bg-neutral-400 shadow-sm transition-transform duration-200 ease-out peer-checked:translate-x-5 peer-checked:bg-amber-300 max-sm:size-6 max-sm:peer-checked:translate-x-6 motion-reduce:transition-none"
+        />
+      </span>
+      <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${paused ? "text-amber-200" : "text-neutral-300"}`}>
+        {!paused && <span aria-hidden className="size-1.5 rounded-full bg-emerald-400" />}
+        {paused ? "Paused" : "Claiming"}
+      </span>
+    </span>
+  );
+}
+
+const barLook: Record<Bar, string> = {
+  kept: "bg-(--set-accent)",
+  added: "bg-sky-400 motion-safe:animate-state-in",
+  dropped: "border border-neutral-500 bg-transparent",
+};
+
+function Slots({ saved, now }: { saved: string; now: string }) {
+  const { bars, more } = slotBars(num(saved), num(now));
+  if (bars.length === 0) return null;
+  return (
+    <span aria-hidden className="flex flex-wrap items-center gap-1">
+      {bars.map((kind, i) => (
+        <span key={i} data-slot={kind} className={`h-4 w-2 rounded-[2px] ${barLook[kind]}`} />
+      ))}
+      {more > 0 && <span className="ml-1 font-flow-mono text-xs text-neutral-500">+{more}</span>}
+    </span>
+  );
+}
+
+const stepButton =
+  "grid h-9 w-9 place-items-center border border-l-0 border-neutral-600 bg-neutral-900 text-base leading-none text-neutral-300 select-none hover:bg-neutral-800 hover:text-neutral-100 active:bg-neutral-700 focus-visible:relative focus-visible:outline-2 focus-visible:outline-(--set-accent) max-sm:h-11 max-sm:w-11";
+
+export function Stepper({
+  id,
+  name,
+  value,
+  saved,
+  step,
+  reads,
+  onChange,
+}: {
+  id: string;
+  name: string;
+  value: string;
+  saved: string;
+  step: number;
+  reads?: "slots" | "every";
+  onChange: (value: string) => void;
+}) {
+  const every = reads === "every" ? everyWords(num(value)) : undefined;
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="flex items-stretch">
+        <input
+          id={id}
+          type="number"
+          inputMode="numeric"
+          step={step}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={name}
+          className={`h-9 w-24 rounded-l rounded-r-none px-2 text-center font-flow-mono text-sm tabular-nums ${fieldLook} max-sm:h-11`}
+        />
+        <button type="button" aria-label={`Lower ${name}`} onClick={() => onChange(stepped(value, saved, step, -1))} className={stepButton}>
+          −
+        </button>
+        <button type="button" aria-label={`Raise ${name}`} onClick={() => onChange(stepped(value, saved, step, 1))} className={`${stepButton} rounded-r`}>
+          +
+        </button>
+      </div>
+      {reads === "slots" && <Slots saved={saved} now={value} />}
+      {every && <span className="text-xs text-neutral-400">{every}</span>}
+    </div>
+  );
+}
