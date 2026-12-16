@@ -41,6 +41,7 @@ mod round;
 pub mod ruling;
 pub mod start;
 pub mod stop;
+pub mod stuck;
 
 pub use calls::Calls;
 
