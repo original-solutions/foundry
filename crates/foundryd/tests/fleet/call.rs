@@ -934,10 +934,7 @@ fn loaded(sessions: u32, load: f64) -> impl FnOnce(MachineId, u64) -> AnyRecord 
                 free_memory: Bytes(1 << 30),
                 free_data_volume: Bytes(1 << 35),
                 sessions,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-                archive_refused: Vec::new(),
+                ..foundry_proto::record::MachineSample::fixture()
             },
         })
     }

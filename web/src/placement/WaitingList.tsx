@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { cancelPlacement, listPlacements, placementsKey, type Placement } from "../api";
+import { cancelPlacement, listPlacements, type Placement } from "../api";
 import { pollEvery } from "../poll";
 import { useNow } from "../StepsPanel";
-
-export const PLACEMENTS_EVERY = 2000;
+import { PLACEMENTS_EVERY, placementsKey } from "./placementsRead";
 
 const CLOCK_EVERY = 30_000;
 

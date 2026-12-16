@@ -143,7 +143,7 @@ function useSettle(mutationKey: string[], run: (item: AttentionItem) => Promise<
     mutationKey,
     mutationFn: run,
     onSettled: async () => {
-      await Promise.all([client.invalidateQueries({ queryKey: flowAttentionKey }), client.invalidateQueries({ queryKey: ["attention"], exact: true })]);
+      await client.invalidateQueries({ queryKey: flowAttentionKey });
     },
   });
 }

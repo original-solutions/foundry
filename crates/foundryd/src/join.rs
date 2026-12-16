@@ -34,7 +34,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, SystemTime};
 
 use axum::extract::ws::WebSocketUpgrade;
@@ -54,8 +54,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout};
 
-use crate::home::home;
+use crate::home::{DEFAULT_PORT, home};
 use crate::lister::Lister;
+use crate::lock::lock;
 use crate::secrets::{self, IDENTITY_SECRET, KEYS_SECRET, Secrets, SecretsError};
 use crate::store::Store;
 use crate::sync::ws::{PEER_PATH, served};
@@ -76,9 +77,6 @@ pub const REMOVAL_SENT: Duration = Duration::from_secs(2);
 
 /// The path a joining machine posts its code to.
 pub const JOIN_PATH: &str = "/api/join";
-
-/// The port a machine's daemon listens on when `FOUNDRY_PORT` is not set.
-pub const DEFAULT_PORT: u16 = 7433;
 
 /// Letters and digits a person cannot misread: no 0, O, 1 or I. 32 of them, so one random
 /// byte modulo 32 picks each without bias.
@@ -1509,10 +1507,6 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
         .collect()
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

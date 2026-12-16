@@ -8,15 +8,15 @@
 //! [`Workspaces::archive`](crate::workspaces::Workspaces::archive) for a workspace this machine
 //! owns, else carried to the owner the workspace's record names.
 //!
-//! The trait is blocking, as the passes run on blocking threads: each call waits on the
-//! runtime the worker was made on. A call that could not reach its machine, or whose owner is
-//! not known here yet, is [`WorkerError::Unreachable`], which a run asks again next pass; a
-//! machine that answered with a refusal is [`WorkerError::Failed`], with the reason the answer
-//! gives. A turn not written yet while its session runs (`404`) is unreachable for now; one
-//! that will never be written (`410`) is [`WorkerError::NotWritten`], which is what the resume
-//! step reads as an interruption. Any other refusal of a turn read, a `5xx` included, is failed.
-//! No answer holds a token, and every reason is passed through
-//! [`redact`](crate::secrets::redact) before it is kept.
+//! The trait is blocking: each call waits on the runtime the worker was made on. A call that
+//! could not reach its machine, or whose owner is not known here yet, is
+//! [`WorkerError::Unreachable`], which a run asks again next pass, save an end or an archive whose
+//! owner is not known here yet, which is [`WorkerError::NotRouted`]. A refusal is
+//! [`WorkerError::Failed`] with the reason the answer gives, save an end or an archive whose
+//! workspace its owner does not know, which is [`WorkerError::Gone`]. A turn not written yet
+//! (`404`) is unreachable for now; one never written (`410`) is [`WorkerError::NotWritten`], which
+//! the resume step reads as an interruption. Any other refusal of a turn read is failed. No answer
+//! holds a token, and every reason is passed through [`redact`](crate::secrets::redact) first.
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use serde_json::Value;
@@ -26,12 +26,13 @@ use super::worker::{
     CreateWorkspace, FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart,
     Target, Worker, WorkerError, fleet_machine,
 };
-use crate::api::factory::{NotSent, NotSentReason};
+use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
 use crate::api::{self, Api};
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::sync::call::{Answer, CallError};
+use crate::workspaces::WorkspaceError;
 
 /// The worker that calls the fleet.
 #[derive(Clone)]
@@ -171,14 +172,36 @@ fn turn_read(answer: &Answer) -> Result<TurnText, WorkerError> {
     })
 }
 
-/// An answer with no body to read: done when 2xx, else failed with the owner's words, which a
-/// run reads (an archive's "is not a live workspace of this machine" counts as archived).
-fn done(answer: &Answer) -> Result<(), WorkerError> {
+fn done(answer: &Answer, workspace: WorkspaceId) -> Result<(), WorkerError> {
     if success(answer) {
-        Ok(())
-    } else {
-        Err(WorkerError::Failed(reason(answer)))
+        return Ok(());
     }
+    let said = reason(answer);
+    if answer.status == 404 && said == WorkspaceError::Unknown(workspace).to_string() {
+        Err(WorkerError::Gone(said))
+    } else {
+        Err(WorkerError::Failed(said))
+    }
+}
+
+fn end_not_answered(error: &CallError) -> WorkerError {
+    match error {
+        CallError::Refused(said) if said.contains(NOT_ROUTED) => {
+            WorkerError::NotRouted(redact(&error.to_string()))
+        }
+        _ => not_answered(error),
+    }
+}
+
+fn not_known(workspace: WorkspaceId) -> WorkerError {
+    WorkerError::NotRouted(format!("the record of workspace {workspace} {NOT_ROUTED}"))
+}
+
+fn archived_here(archived: Result<(), WorkspaceError>) -> Result<(), WorkerError> {
+    archived.map_err(|e| match e {
+        WorkspaceError::Unknown(_) => WorkerError::Gone(redact(&e.to_string())),
+        _ => WorkerError::Failed(redact(&e.to_string())),
+    })
 }
 
 fn message_json(message: &Message) -> Value {
@@ -502,8 +525,10 @@ impl Worker for FleetWorker {
     }
 
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
-        let answer = self.answered(end_request(workspace))?;
-        done(&answer)
+        let answer = self
+            .call(end_request(workspace))
+            .map_err(|error| end_not_answered(&error))?;
+        done(&answer, workspace)
     }
 
     fn archive(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
@@ -523,14 +548,8 @@ impl Worker for FleetWorker {
                 WorkerError::Failed(redact(&format!("the store could not be read: {e}")))
             })?;
             match archive_at(owner, api.peers.me()) {
-                ArchiveAt::NotKnown => Err(WorkerError::Unreachable(format!(
-                    "the record of workspace {workspace} has not reached this machine yet"
-                ))),
-                ArchiveAt::Here => api
-                    .workspaces
-                    .archive(workspace, true)
-                    .await
-                    .map_err(|e| WorkerError::Failed(redact(&e.to_string()))),
+                ArchiveAt::NotKnown => Err(not_known(workspace)),
+                ArchiveAt::Here => archived_here(api.workspaces.archive(workspace, true).await),
                 ArchiveAt::Owner(owner) => {
                     let request = archive_request(workspace);
                     let body = request.body.map(|b| b.to_string()).unwrap_or_default();
@@ -544,7 +563,7 @@ impl Worker for FleetWorker {
                         )
                         .await
                         .map_err(|error| not_answered(&error))?;
-                    done(&answer)
+                    done(&answer, workspace)
                 }
             }
         })
@@ -834,15 +853,262 @@ mod tests {
 
     #[test]
     fn an_end_or_an_archive_is_done_on_2xx_and_keeps_the_owner_s_words_otherwise() {
-        assert_eq!(done(&answer(204, "")), Ok(()));
-        let said = r#"{"error":"workspace x is not a live workspace of this machine"}"#;
+        let id = WorkspaceId(uuid::Uuid::from_u128(0x77));
+        assert_eq!(done(&answer(204, ""), id), Ok(()));
+        let unknown = WorkspaceError::Unknown(id).to_string();
+        let said = serde_json::json!({ "error": unknown }).to_string();
         assert_eq!(
-            done(&answer(404, said)),
-            Err(WorkerError::Failed(
-                "workspace x is not a live workspace of this machine".into()
-            ))
+            done(&answer(404, &said), id),
+            Err(WorkerError::Gone(unknown))
         );
         assert_eq!(reason(&answer(500, "plain words")), "plain words");
+    }
+
+    mod gone_and_not_routed {
+        use super::*;
+
+        fn id(n: u128) -> WorkspaceId {
+            WorkspaceId(uuid::Uuid::from_u128(n))
+        }
+
+        fn not_found(said: &str) -> Answer {
+            answer(404, &serde_json::json!({ "error": said }).to_string())
+        }
+
+        #[test]
+        fn a_404_that_says_the_named_workspace_is_unknown_is_gone() {
+            let named = id(0x10);
+            let said = WorkspaceError::Unknown(named).to_string();
+            assert_eq!(
+                done(&not_found(&said), named),
+                Err(WorkerError::Gone(said.clone()))
+            );
+            assert_eq!(
+                WorkerError::Gone(said.clone()).to_string(),
+                WorkerError::Failed(said).to_string()
+            );
+        }
+
+        #[test]
+        fn a_404_with_any_other_reason_is_still_failed() {
+            let named = id(0x10);
+            let other = WorkspaceError::Unknown(id(0x11)).to_string();
+            assert_eq!(
+                done(&not_found(&other), named),
+                Err(WorkerError::Failed(other))
+            );
+            let near = format!("{} again", WorkspaceError::Unknown(named));
+            assert_eq!(
+                done(&not_found(&near), named),
+                Err(WorkerError::Failed(near))
+            );
+            assert_eq!(
+                done(&not_found("no workspace here"), named),
+                Err(WorkerError::Failed("no workspace here".into()))
+            );
+            let unknown = WorkspaceError::Unknown(named).to_string();
+            let said = serde_json::json!({ "error": unknown }).to_string();
+            assert_eq!(
+                done(&answer(422, &said), named),
+                Err(WorkerError::Failed(unknown))
+            );
+        }
+
+        #[test]
+        fn an_archive_whose_owner_is_not_known_is_not_routed_with_today_s_words() {
+            let named = id(0x12);
+            assert_eq!(
+                archive_at(None, MachineId(uuid::Uuid::from_u128(1))),
+                ArchiveAt::NotKnown
+            );
+            let not_known = not_known(named);
+            assert_eq!(
+                not_known,
+                WorkerError::NotRouted(format!(
+                    "the record of workspace {named} has not reached this machine yet"
+                ))
+            );
+            assert_eq!(
+                not_known.to_string(),
+                WorkerError::Unreachable(format!(
+                    "the record of workspace {named} has not reached this machine yet"
+                ))
+                .to_string()
+            );
+        }
+
+        #[test]
+        fn an_archive_here_of_an_unknown_workspace_is_gone_and_any_other_refusal_is_failed() {
+            let named = id(0x13);
+            assert_eq!(archived_here(Ok(())), Ok(()));
+            assert_eq!(
+                archived_here(Err(WorkspaceError::Unknown(named))),
+                Err(WorkerError::Gone(
+                    WorkspaceError::Unknown(named).to_string()
+                ))
+            );
+            let other = WorkspaceError::UnknownProject(foundry_proto::ids::ProjectId(
+                uuid::Uuid::from_u128(0x14),
+            ));
+            let said = other.to_string();
+            assert_eq!(archived_here(Err(other)), Err(WorkerError::Failed(said)));
+        }
+
+        #[test]
+        fn an_end_refused_because_its_owner_is_not_known_is_not_routed_and_other_refusals_keep_today_s_mapping()
+         {
+            let named = id(0x15);
+            let path = format!("/api/workspaces/{named}/factory/end");
+            let said = format!(
+                "the record of what {path} names {NOT_ROUTED}, so its owner is not known; \
+                 nothing was sent"
+            );
+            assert_eq!(
+                end_not_answered(&CallError::Refused(said.clone())),
+                WorkerError::NotRouted(said.clone())
+            );
+            assert_eq!(
+                WorkerError::NotRouted(said.clone()).to_string(),
+                not_answered(&CallError::Refused(said)).to_string()
+            );
+            for error in [
+                CallError::Refused("the owner could not be read: disk".into()),
+                CallError::Offline("mac".into()),
+                CallError::Down("mac".into()),
+                CallError::Lost("mac".into()),
+                CallError::Older("mac".into()),
+                CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
+            ] {
+                assert_eq!(end_not_answered(&error), not_answered(&error), "{error}");
+            }
+        }
+
+        mod through_the_worker {
+            use std::sync::{Arc, Mutex};
+
+            use futures::future::BoxFuture;
+
+            use super::*;
+            use crate::sessions::{self, Sessions};
+            use crate::store::Store;
+            use crate::sync::{Conn, Peers};
+            use crate::terminals::Terminals;
+            use crate::workspaces::Workspaces;
+
+            struct NoDial;
+
+            impl crate::sync::Dialer for NoDial {
+                fn dial(
+                    &self,
+                    _: &foundry_proto::settings::Machine,
+                ) -> BoxFuture<'static, std::io::Result<Conn>> {
+                    Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+                }
+            }
+
+            fn worker(dir: &std::path::Path, runtime: &tokio::runtime::Runtime) -> FleetWorker {
+                let me = MachineId::random();
+                let store = Arc::new(Mutex::new(
+                    Store::open(dir.join("foundry.db")).expect("a store opens"),
+                ));
+                let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+                let terminals = Arc::new(Terminals::new(
+                    me,
+                    store.clone(),
+                    dir,
+                    dir.join("no-holder"),
+                ));
+                let workspaces =
+                    Arc::new(Workspaces::new(me, store.clone(), dir, terminals.clone()));
+                let sessions = Arc::new(Sessions::new(
+                    me,
+                    store.clone(),
+                    terminals.clone(),
+                    dir,
+                    sessions::Config {
+                        claude: vec!["claude".into()],
+                        claude_json: dir.join(".claude.json"),
+                        hook_port: 9,
+                        gateway_url: None,
+                    },
+                ));
+                let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+                FleetWorker::new(api, runtime.handle().clone())
+            }
+
+            fn runtime() -> tokio::runtime::Runtime {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .unwrap()
+            }
+
+            #[test]
+            fn an_end_of_a_workspace_whose_record_has_not_come_is_a_not_routed_error() {
+                let dir = tempfile::tempdir().unwrap();
+                let runtime = runtime();
+                let workspace = WorkspaceId::random();
+
+                let ended = worker(dir.path(), &runtime).end_sessions(workspace);
+
+                let Err(WorkerError::NotRouted(said)) = ended else {
+                    panic!("an end with no known owner is not routed, got {ended:?}");
+                };
+                assert!(said.contains(NOT_ROUTED), "{said}");
+            }
+
+            #[test]
+            fn an_archive_of_a_workspace_whose_record_has_not_come_is_a_not_routed_error() {
+                let dir = tempfile::tempdir().unwrap();
+                let runtime = runtime();
+                let workspace = WorkspaceId::random();
+
+                assert_eq!(
+                    worker(dir.path(), &runtime).archive(workspace),
+                    Err(not_known(workspace))
+                );
+            }
+
+            #[test]
+            fn an_archive_of_this_machine_s_workspace_that_is_no_longer_live_is_gone() {
+                use foundry_proto::record::{AnyRecord, Record, Workspace};
+
+                let dir = tempfile::tempdir().unwrap();
+                let runtime = runtime();
+                let worker = worker(dir.path(), &runtime);
+                let me = worker.api.peers.me();
+                let workspace = WorkspaceId::random();
+                worker
+                    .api
+                    .store
+                    .lock()
+                    .unwrap()
+                    .write_own(|version| {
+                        AnyRecord::Workspace(Record {
+                            owner: me,
+                            version,
+                            deleted: true,
+                            body: Workspace {
+                                id: workspace,
+                                project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(0x16)),
+                                name: "archived".into(),
+                                branch: "fac/archived".into(),
+                                base: "main".into(),
+                                setup: None,
+                            },
+                        })
+                    })
+                    .unwrap();
+
+                assert_eq!(
+                    worker.archive(workspace),
+                    Err(WorkerError::Gone(
+                        WorkspaceError::Unknown(workspace).to_string()
+                    ))
+                );
+            }
+        }
     }
 
     #[test]

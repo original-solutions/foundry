@@ -1,17 +1,10 @@
 import { get, post, refused, type Schedule, type When } from "./api";
 import { safeBranch } from "./branch";
+import type { ScheduleAsk } from "./generated/rest";
 
 export type ListedSchedule = Schedule & { next: number | null };
 
-export interface NewSchedule {
-  project: string;
-  base: string;
-  name: string;
-  model: string;
-  prompt: string;
-  when: When;
-  zone: string;
-}
+export type NewSchedule = ScheduleAsk;
 
 export async function listSchedules(): Promise<ListedSchedule[]> {
   const json = await get("/api/schedules");

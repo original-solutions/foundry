@@ -191,6 +191,8 @@ mod tests;
 mod trail;
 
 #[cfg(test)]
+pub(crate) use actions::Start;
+#[cfg(test)]
 pub(crate) use actions::{Chosen, Made, Resumed, Waiting};
 use actions::{
     archive_workspace, check_prompt, close_terminal, create_workspace, rename_session,
@@ -254,7 +256,7 @@ impl Api {
             workspaces.data_dir(),
             Arc::new(crate::coordinator::SystemWall),
         );
-        let store_changes = crate::sync::lock(&store).changes();
+        let store_changes = crate::lock::lock(&store).changes();
         let rounds = review_round::Rounds::new(Arc::new(review_round::LiveHost::new(
             workspaces.clone(),
             sessions.clone(),

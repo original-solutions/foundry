@@ -1,12 +1,13 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet, liveMachines } from "./fleet";
 import { Machines } from "./Machines";
+import { PREVIEW_EVERY } from "./poll";
 import { remember } from "./samples";
 import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { json, renderApp } from "./test-utils";
+import { fakeDaemon, json, renderApp } from "./test-utils";
 
 const twoMachines = settings({
   machines: [
@@ -126,30 +127,25 @@ describe("Machines", () => {
   it("says why an offline machine cannot be reached, and dials it again on Check now", async () => {
     let why = "it sent nothing for 15 s";
     let reached = false;
-    const sent: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit = {}) => {
-        sent.push(`${init.method ?? "GET"} ${url}`);
-        if (url === `/api/machines/${OTHER}/link`) return json(200, { online: false, why, ago_secs: why.startsWith("it sent") ? 3 : 0 });
-        if (url === `/api/machines/${OTHER}/check`) {
-          why = "no answer within 5 s";
-          return json(200, reached ? { reached: true, why: null } : { reached: false, why });
-        }
-        return json(200, {});
-      }),
-    );
+    const { reads } = fakeDaemon({
+      [`/api/machines/${OTHER}/link`]: () => json(200, { online: false, why, ago_secs: why.startsWith("it sent") ? 3 : 0 }),
+      [`/api/machines/${OTHER}/check`]: () => {
+        why = "no answer within 5 s";
+        return json(200, reached ? { reached: true, why: null } : { reached: false, why });
+      },
+    });
+    const sent = () => reads.map((call) => `${call.method} ${call.url}`);
     await show();
     const laptop = card("laptop");
     expect(await within(laptop).findByText("it sent nothing for 15 s")).toBeDefined();
     expect(within(laptop).getByText(/3 s ago/)).toBeDefined();
     expect(within(card("studio")).queryByRole("button", { name: "Check now" })).toBeNull();
-    expect(sent.some((s) => s.includes(ME) && !s.endsWith("/usage"))).toBe(false);
+    expect(sent().some((s) => s.includes(ME) && !s.endsWith("/usage"))).toBe(false);
 
     fireEvent.click(within(laptop).getByRole("button", { name: "Check now" }));
     expect(await within(laptop).findByText(/Still not reached/)).toBeDefined();
     expect(await within(laptop).findByText("no answer within 5 s")).toBeDefined();
-    expect(sent).toContain(`POST /api/machines/${OTHER}/check`);
+    expect(sent()).toContain(`POST /api/machines/${OTHER}/check`);
 
     reached = true;
     fireEvent.click(within(laptop).getByRole("button", { name: "Check now" }));
@@ -374,15 +370,8 @@ describe("Machines", () => {
 
   describe("utilisation", () => {
     const stubUsage = () => {
-      const sent: string[] = [];
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (url: string, init: RequestInit = {}) => {
-          if (url.endsWith("/usage")) sent.push(`${init.method} ${url}`);
-          return json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] });
-        }),
-      );
-      return sent;
+      const { reads } = fakeDaemon({});
+      return () => reads.filter((call) => call.url.endsWith("/usage")).map((call) => `${call.method} ${call.url}`);
     };
     const rowNames = (region: HTMLElement) =>
       within(region)
@@ -397,7 +386,7 @@ describe("Machines", () => {
       await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
       const region = await screen.findByRole("region", { name: "Utilisation" });
       await within(await within(region).findByRole("row", { name: "Fleet" })).findByText("No utilisation recorded in this range");
-      expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
+      expect([...sent()].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
       expect(rowNames(region)).toEqual(["Fleet", "laptop", "studio"]);
     });
 
@@ -410,9 +399,101 @@ describe("Machines", () => {
       await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
       const region = await screen.findByRole("region", { name: "Utilisation" });
       await within(await within(region).findByRole("row", { name: "Fleet" })).findByText("No utilisation recorded in this range");
-      expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
+      expect([...sent()].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
       expect(rowNames(region)).toEqual(["Fleet", "laptop", mine.name]);
     });
+  });
+});
+
+describe("the placement preview's reads", () => {
+  const before = [sample(ME, 2, { load: 0.5, disk: 80_000_000_000, sessions: 3 }), sample(OTHER, 9, { load: 0.3, disk: 90_000_000_000, sessions: 1 })];
+  const answer = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
+  let previews = 0;
+  const counting = (status = 200) => {
+    previews = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url !== "/api/placements/preview") return json(404, {});
+        previews += 1;
+        return status === 200 ? json(200, answer) : json(status, { error: "no such route" });
+      }),
+    );
+  };
+  const swap = (after: AnyRecord) => before.map((r) => (r.owner === after.owner ? after : r));
+  type Fleet = { records: AnyRecord[]; given: typeof twoMachines; online: string[] };
+  const start: Fleet = { records: before, given: twoMachines, online: [ME, OTHER] };
+  function Resample({ after }: { after: Partial<Fleet> }) {
+    const [fleetNow, setFleet] = useState(start);
+    return (
+      <>
+        <button type="button" onClick={() => setFleet({ ...start, ...after })}>
+          new sample
+        </button>
+        <Machines machines={live(fleetNow.records, fleetNow.given, {}, fleetNow.online)} history={{}} here={ME} connected />
+      </>
+    );
+  }
+  const resampled = async (after: Partial<Fleet>) => {
+    counting();
+    await renderApp(<Resample after={after} />);
+    await waitFor(() => expect(screen.getByRole("region", { name: "Next task" }).textContent).toMatch(/laptop takes the next task/));
+    expect(previews).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "new sample" }));
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  it("does not ask again when a new sample moves only a machine's load and free disk", async () => {
+    await resampled({ records: swap(sample(OTHER, 10, { load: 0.9, disk: 40_000_000_000, sessions: 1 })) });
+    await settle();
+    expect(previews).toBe(1);
+  });
+
+  it.each<[string, Partial<Fleet>]>([
+    ["session count", { records: swap(sample(OTHER, 10, { load: 0.3, disk: 90_000_000_000, sessions: 2 })) }],
+    ["status", { online: [ME] }],
+    ["limits", { given: settings({ ...twoMachines, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 1_000_000_000 } } }) }],
+  ])("asks once more when a machine's %s changes", async (_, after) => {
+    await resampled(after);
+    await waitFor(() => expect(previews).toBe(2));
+    await settle();
+    expect(previews).toBe(2);
+  });
+
+  it("asks again every PREVIEW_EVERY while the page is open, and not after it closes", async () => {
+    vi.useFakeTimers();
+    try {
+      counting();
+      const view = await renderApp(<Machines machines={live(before, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(previews).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_EVERY - 1));
+      expect(previews).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(previews).toBe(2);
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_EVERY * 3));
+      expect(previews).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["while the page is disconnected from the daemon", 200, false],
+    ["once a daemon built before the preview answers 404", 404, true],
+  ] as const)("does not ask again on the timer %s", async (_, status, connected) => {
+    vi.useFakeTimers();
+    try {
+      counting(status);
+      await renderApp(<Machines machines={live(before, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected={connected} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(previews).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_EVERY * 3));
+      expect(previews).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

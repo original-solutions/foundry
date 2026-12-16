@@ -574,6 +574,14 @@ pub(crate) async fn logged_in(
     claude: &[String],
     dir: Option<&Path>,
 ) -> Result<Result<SignIn, AuthStatusError>, LoggedOut> {
+    logged_in_within(claude, dir, LOGIN_WITHIN).await
+}
+
+async fn logged_in_within(
+    claude: &[String],
+    dir: Option<&Path>,
+    within: Duration,
+) -> Result<Result<SignIn, AuthStatusError>, LoggedOut> {
     let unchecked = |case: &str| {
         tracing::warn!("Claude Code's login could not be checked: {case}");
         LoggedOut::Unchecked
@@ -586,19 +594,11 @@ pub(crate) async fn logged_in(
     if let Some(dir) = dir {
         command.env(CONFIG_DIR_VAR, dir);
     }
-    let child = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
-    let Ok(child) = child else {
-        return Err(unchecked("spawn failed"));
-    };
-    let output = match tokio::time::timeout(LOGIN_WITHIN, child.wait_with_output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) => return Err(unchecked("wait failed")),
-        Err(_) => return Err(unchecked("timed out")),
+    command.stdin(std::process::Stdio::null());
+    let output = match crate::process::output_within(&mut command, within).await {
+        Some(Ok(output)) => output,
+        Some(Err(_)) => return Err(unchecked("spawn failed")),
+        None => return Err(unchecked("timed out")),
     };
     let Ok(Value::Object(answer)) = serde_json::from_slice(&output.stdout) else {
         return Err(unchecked("not JSON"));
@@ -1533,6 +1533,71 @@ mod tests {
 
     const URL: &str = "http://127.0.0.1:4100/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8";
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    mod login_check_limit {
+        use std::path::Path;
+        use std::time::{Duration, Instant};
+
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        use super::super::{LoggedOut, logged_in_within};
+
+        fn pid_in(file: &Path) -> Pid {
+            let begun = Instant::now();
+            while begun.elapsed() < Duration::from_secs(10) {
+                if let Some(pid) = std::fs::read_to_string(file)
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok())
+                {
+                    return Pid::from_raw(pid);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no pid in {}", file.display());
+        }
+
+        fn goes_away(pid: Pid) -> bool {
+            let begun = Instant::now();
+            while kill(pid, None).is_ok() && begun.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            kill(pid, None).is_err()
+        }
+
+        #[tokio::test]
+        async fn a_login_check_past_its_limit_is_stopped_with_every_process_it_started() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir = tempfile::tempdir().unwrap();
+            let gpid = dir.path().join("gpid");
+            let claude = dir.path().join("claude");
+            std::fs::write(
+                &claude,
+                format!(
+                    "#!/bin/sh\nsleep 7.318 & echo $! > \"{}\"; exec sleep 7.317\n",
+                    gpid.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let answer = logged_in_within(
+                &[claude.display().to_string()],
+                None,
+                Duration::from_millis(200),
+            )
+            .await;
+
+            let grandchild = pid_in(&gpid);
+            let gone = goes_away(grandchild);
+            let _ = kill(grandchild, Signal::SIGKILL);
+            assert!(matches!(answer, Err(LoggedOut::Unchecked)), "{answer:?}");
+            assert!(
+                gone,
+                "the process the login check started outlived the limit"
+            );
+        }
+    }
 
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
