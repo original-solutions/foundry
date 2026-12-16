@@ -6,6 +6,7 @@ import type { MachineView } from "./fleet";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
 import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
+import { ScheduleWeek } from "./ScheduleWeek";
 import { Page, type PageProps } from "./SettingsRow";
 
 const schedulesKey = ["schedules"];
@@ -14,6 +15,7 @@ export function SettingsSchedules({ state, machines }: PageProps) {
   const seq = state.settings.seq;
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
   const projects = state.settings.projects;
+  const [lit, setLit] = useState<string[]>([]);
 
   return (
     <Page title="Schedules">
@@ -25,11 +27,14 @@ export function SettingsSchedules({ state, machines }: PageProps) {
       )}
       {list.data && list.data.length === 0 && <p className="mt-4 text-sm text-neutral-400">No schedules. Choose Repeat in New task to add one.</p>}
       {list.data && list.data.length > 0 && (
-        <ul className="mt-3">
-          {list.data.map((s) => (
-            <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} />
-          ))}
-        </ul>
+        <>
+          <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} />
+          <ul className="mt-3">
+            {list.data.map((s) => (
+              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} />
+            ))}
+          </ul>
+        </>
       )}
     </Page>
   );
@@ -53,10 +58,14 @@ function Row({
   schedule: s,
   project,
   fleet,
+  lit,
+  onLight,
 }: {
   schedule: ListedSchedule;
   project: string | undefined;
   fleet: MachineView[];
+  lit: boolean;
+  onLight: (ids: string[]) => void;
 }) {
   const client = useQueryClient();
   const reread = () => client.invalidateQueries({ queryKey: schedulesKey });
@@ -80,12 +89,17 @@ function Row({
   return (
     <li
       aria-label={name}
+      data-lit={lit || undefined}
+      onMouseEnter={() => onLight([s.id])}
+      onMouseLeave={() => onLight([])}
+      onFocus={() => onLight([s.id])}
+      onBlur={() => onLight([])}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || busy || choice === "closed") return;
         event.stopPropagation();
         setChoice("closed");
       }}
-      className="border-b border-neutral-800 py-3.5"
+      className={`border-b border-neutral-800 py-3.5 transition-[background-color,box-shadow] duration-200 ${lit ? "bg-(--set-accent-wash) shadow-[-8px_0_0_var(--set-accent-wash),8px_0_0_var(--set-accent-wash)]" : ""}`}
     >
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 space-y-0.5">

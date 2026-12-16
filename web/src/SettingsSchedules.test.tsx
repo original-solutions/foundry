@@ -529,3 +529,69 @@ describe("SettingsSchedules run now", () => {
     expect(scheduleCalls(calls)).toEqual([{ url: "/api/schedules", method: "GET", body: undefined }]);
   });
 });
+
+describe("SettingsSchedules week", () => {
+  const week = () => screen.getByRole("region", { name: "The week" });
+  const marks = () => [...week().querySelectorAll<HTMLElement>("[data-mark]")];
+  const lit = () => marks().filter((m) => m.dataset.lit === "true").map((m) => m.title.split("\n")[0]);
+
+  it("draws every schedule's runs across Monday to Sunday above the list, with the runs a week and the next run", async () => {
+    mockFetch(listed(paused, active, orphan));
+    await renderApp(<Harness />);
+    await screen.findByRole("listitem", { name: "Bump the deps" });
+
+    const shown = week();
+    expect(shown.compareDocumentPosition(screen.getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(shown).getByRole("img", { name: "When each schedule runs, Monday to Sunday" })).toBeDefined();
+    expect(marks().map((m) => m.title.split("\n")[0])).toEqual(["Mon 08:30", "Mon 09:00", "Tue 09:00", "Wed 09:00", "Thu 09:00", "Fri 09:00"]);
+    expect(shown.textContent).toContain("5 runs a week · 1 paused");
+    expect(shown.textContent).toContain("Next run Tue 1 Dec, 09:00");
+    expect(shown.textContent).toContain("Times in Australia/Brisbane");
+    expect(marks().filter((m) => m.dataset.next === "true").map((m) => m.title.split("\n")[0])).toEqual(["Tue 09:00"]);
+  });
+
+  it("names the busiest minute when running schedules start together", async () => {
+    mockFetch(listed(active, { ...active, id: "s9", prompt: "Rebuild the index" }));
+    await renderApp(<Harness />);
+    await screen.findByRole("listitem", { name: "Rebuild the index" });
+    expect(week().textContent).toContain("Busiest Mon 09:00 · 2 start together");
+    expect(marks()[0]!.textContent).toBe("2");
+  });
+
+  it("lights a schedule's runs while its row is hovered or holds the focus, and its row while one of its runs is hovered", async () => {
+    mockFetch(listed(paused, active));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    expect(lit()).toEqual([]);
+
+    fireEvent.mouseEnter(on);
+    expect(lit()).toEqual(["Mon 09:00", "Tue 09:00", "Wed 09:00", "Thu 09:00", "Fri 09:00"]);
+    fireEvent.mouseLeave(on);
+    expect(lit()).toEqual([]);
+
+    fireEvent.focus(within(row("Triage the new issues")).getByRole("button", { name: "Resume Triage the new issues" }));
+    expect(lit()).toEqual(["Mon 08:30"]);
+    fireEvent.blur(within(row("Triage the new issues")).getByRole("button", { name: "Resume Triage the new issues" }));
+    expect(lit()).toEqual([]);
+
+    fireEvent.mouseEnter(marks()[1]!);
+    expect(row("Bump the deps").dataset.lit).toBe("true");
+    expect(row("Triage the new issues").dataset.lit).toBeUndefined();
+    fireEvent.mouseLeave(marks()[1]!);
+    expect(row("Bump the deps").dataset.lit).toBeUndefined();
+  });
+
+  it("draws no week when no schedule has a project", async () => {
+    mockFetch(listed(orphan));
+    await renderApp(<Harness />);
+    await screen.findByRole("listitem", { name: "Summarise the week" });
+    expect(screen.queryByRole("region", { name: "The week" })).toBeNull();
+  });
+
+  it("says each schedule keeps its own zone when they differ", async () => {
+    mockFetch(listed(active, { ...paused, zone: "Europe/London" }));
+    await renderApp(<Harness />);
+    await screen.findByRole("listitem", { name: "Bump the deps" });
+    expect(week().textContent).toContain("Each at its own zone's time: Australia/Brisbane, Europe/London");
+  });
+});

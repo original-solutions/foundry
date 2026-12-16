@@ -232,6 +232,8 @@ Settings gains a Schedules category after Projects. Its nav summary is counted f
 
 A project removed while it has schedules leaves them in place. The loop skips them and the page marks them.
 
+Above the rows, The week draws every schedule whose project is listed on seven lines, Monday to Sunday, each a day from 00 to 24 in the schedule's own zone: a dot at its time on each day it runs, filled while it runs and hollow while paused. Schedules in one zone that start in the same minute share one dot with their count. Its title names the day, the time and each schedule. The week says how many runs a week the running schedules make, and how many are paused, `Next run <date>` from the soonest next run the list reports, with a ring on that dot, `Busiest <day> <time> · <n> start together` when two or more running schedules share a minute, and `Times in <zone>`, or `Each at its own zone's time: <zones>` when they differ. It reads only the list. Hovering a row, or moving the focus into it, lights that schedule's dots; hovering a dot lights its rows. On a wide screen it stays at the top of the page while the rows scroll.
+
 ## Risks
 
 - **A run can be lost.** `fired` is recorded before the run is placed, and the placement queue is in memory. If a coordinator stops between the two, or while the run waits for room, that run is lost. The next slot runs as normal. Persisting pending runs would need a store table, recovery, and dedupe on the receiving machine. For a run a day, losing one does less harm than a duplicate branch and a second session, so P4 does not build it.
