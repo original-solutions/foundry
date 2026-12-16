@@ -282,8 +282,6 @@ export async function createWorkspace(input: { project: string; base: string; na
   return where.on === "choose" ? { ...made, machine: String(json.machine) } : made;
 }
 
-export const placementsKey = ["placements"];
-
 export async function placementPreview(): Promise<PlacementPreview> {
   const json = await get("/api/placements/preview");
   if (typeof json.room !== "object" || json.room === null || !Array.isArray(json.reasons)) throw new ApiError("This daemon gives no placement preview.");
@@ -389,8 +387,6 @@ export async function sessionTrail(id: string): Promise<Mark[]> {
   if (status !== 200) throw refused(status, json);
   return (json.steps ?? []) as Mark[];
 }
-
-export const trailQuery = (session: string) => ({ queryKey: ["trail", session], queryFn: () => sessionTrail(session) });
 
 export async function thisMachine(): Promise<string> {
   return String((await get("/api/machine")).id);

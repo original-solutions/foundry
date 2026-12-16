@@ -2,7 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Placement } from "../api";
 import { json, renderApp } from "../test-utils";
-import { PLACEMENTS_EVERY, WaitingList } from "./WaitingList";
+import { PLACEMENTS_EVERY } from "./placementsRead";
+import { WaitingList } from "./WaitingList";
 
 const waiting: Placement = {
   id: "r1",
