@@ -33,6 +33,7 @@ import { upNext } from "./needing";
 import { SplitEnded } from "./SplitTasks";
 import type { ProjectFactory } from "./api";
 import { MachinesRoute, SettingsRoute, Shell } from "./pages";
+import { PageError } from "./PageError";
 
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
@@ -314,6 +315,7 @@ function NewSessionIn({ id, name, machines, onClose, onStarted }: { id: string; 
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
   notFoundComponent: FlowRoute,
+  errorComponent: PageError,
   component: () => (
     <FleetViewProvider>
       <ComposerDraftsProvider>
@@ -322,10 +324,10 @@ const rootRoute = createRootRoute({
     </FleetViewProvider>
   ),
 });
-const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: FlowRoute });
+const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: FlowRoute, errorComponent: PageError });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
-const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines", component: MachinesRoute });
-const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute });
+const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines", component: MachinesRoute, errorComponent: PageError });
+const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute, errorComponent: PageError });
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/" });
 const settingsCategoryRoute = createRoute({ getParentRoute: () => settingsRoute, path: "$category" });
 const settingsMachineRoute = createRoute({ getParentRoute: () => settingsRoute, path: "machines/$machine" });
