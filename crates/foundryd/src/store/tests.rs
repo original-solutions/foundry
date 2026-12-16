@@ -1158,8 +1158,14 @@ fn store_opens_with_full_sync_and_temp_tables_in_memory() {
         .conn()
         .pragma_query_value(None, "temp_store", |row| row.get(0))
         .unwrap();
+    let fullfsync: i64 = store
+        .db
+        .conn()
+        .pragma_query_value(None, "fullfsync", |row| row.get(0))
+        .unwrap();
     assert_eq!(sync_mode, 2); // FULL
     assert_eq!(temp_store, 2); // MEMORY
+    assert_eq!(fullfsync, 1);
 }
 
 #[test]
