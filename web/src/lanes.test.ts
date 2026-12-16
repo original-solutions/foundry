@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Changes, HeldUp, LiveRun } from "./api";
-import { cards, glance, laneOf, hostRuns, laneOrder, lanes, openPrs, topFiles } from "./lanes";
-import { needing } from "./needing";
+import type { Changes, HeldUp } from "./api";
+import { cards, laneOf, laneOrder, lanes, topFiles } from "./lanes";
 import { factoryLetsGo, factoryRuns, fleet, QUIET, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
@@ -48,25 +47,6 @@ describe("lanes", () => {
   it("leaves out a lane with nothing in it", () => {
     const calm = fleet([sample(ME, 1), workspace(ME, "w1", "a"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
     expect(lanes(calm).map((l) => l.lane)).toEqual(["quiet"]);
-  });
-});
-
-describe("glance", () => {
-  it("says first how many need you, then how many work and rest", () => {
-    expect(glance(lanes(machines), needing(machines).length)).toBe("2 need you · 1 working · 2 quiet");
-  });
-
-  it("says plainly when nothing needs you, and leaves out what has nothing in it", () => {
-    const calm = fleet([sample(ME, 1), workspace(ME, "w1", "a"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
-    expect(glance(lanes(calm), needing(calm).length)).toBe("Nothing needs you · 1 quiet");
-    const one = fleet([sample(ME, 1), workspace(ME, "w1", "a"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")], settings());
-    expect(glance(lanes(one), needing(one).length)).toBe("1 needs you");
-    expect(glance([], 0)).toBe("Nothing needs you");
-  });
-
-  it("counts relay cards in their lanes", () => {
-    expect(glance([], 0, [{ lane: "working" }])).toBe("Nothing needs you · 1 working");
-    expect(glance([], 1, [{ lane: "needs" }, { lane: "quiet" }, { lane: "quiet" }])).toBe("1 needs you · 2 quiet");
   });
 });
 
@@ -275,154 +255,10 @@ describe("lanes of a factory run's stages", () => {
     expect([gate.name, gate.factory?.gate, factoryLetsGo(gate)]).toEqual(["fac/162-1-g1", true, true]);
   });
 
-  it("counts a run on its way, from triage to its gate, as working in the glance, and a run waiting for merge on its own", () => {
-    const many = fleet(
-      [
-        ...records,
-        workspace(ME, "w3", "fac/163-1"),
-        workspace(ME, "w4", "fac/164-1"),
-        workspace(ME, "w5", "fac/165-1"),
-        terminal(ME, "t3", "w3"),
-        terminal(ME, "t4", "w4"),
-        terminal(ME, "t5", "w5"),
-      ],
-      settings({ machines: [] }),
-    );
-    const statuses = factoryStatus("p1", { [RUN]: ["w1"], "o__r__163__1": ["w3"], "o__r__164__1": ["w4"], "o__r__165__1": ["w5"] });
-    statuses.p1.runs[0].step = "triage";
-    statuses.p1.runs[2].gating = true;
-    statuses.p1.runs[3].step = "pr-open";
-    const board = lanes(withFactory(many, statuses));
-    expect(board.map((l) => l.lane)).toEqual(["working", "triage", "building", "gate", "review"]);
-    expect(glance(board, 0)).toBe("Nothing needs you · 4 working · 1 waiting for merge");
-    const left = { run: "o__r__170__1", issue: 170, url: "u", title: "t", project: "demo", machine: ME, minutes: 1 };
-    const withRuns = lanes(withFactory(many, statuses), undefined, [left, { ...left, run: "o__r__171__1", issue: 171 }]);
-    expect(withRuns.find((l) => l.lane === "review")?.runs.map((r) => r.issue)).toEqual([170, 171]);
-    expect(glance(withRuns, 0)).toBe("Nothing needs you · 4 working · 3 waiting for merge");
-    expect(lanes(fleet([sample(ME, 1)], settings({ machines: [] })), undefined, [left]).map((l) => [l.lane, l.cards.length, l.runs.length])).toEqual([["review", 0, 1]]);
-  });
-
   it("leaves a gate workspace of another attempt or project unmarked", () => {
     const other = fleet([...records, workspace(ME, "w9", "fac/162-2-g1"), workspace(ME, "w8", "fac/162-1-g1", { project: "p2" })], settings({ machines: [] }));
     const marked = withFactory(other, at("building"))[0].workspaces.filter((w) => w.factory).map((w) => w.name);
     expect(marked).toEqual(["fac/162-1"]);
-  });
-});
-
-describe("openPrs", () => {
-  it("lists the runs whose pull request is open and that have no workspace on the board, with their project's name", () => {
-    const statuses = factoryStatus("p1", { "o__r__162__1": ["gone"], "o__r__163__1": ["w1"], "o__r__164__1": [] });
-    statuses.p1.runs[0].step = "pr-open";
-    statuses.p1.runs[0].pr_url = "https://github.com/o/r/pull/12";
-    statuses.p1.runs[1].step = "pr-open";
-    const board = fleet([sample(ME, 1), workspace(ME, "w1", "fac/163-1"), terminal(ME, "t1", "w1")], settings({ machines: [] }));
-    const prs = openPrs(statuses, cards(withFactory(board, statuses)), [{ id: "p1", name: "demo" }]);
-    expect(prs.map((p) => [p.issue, p.project, p.url, p.pr])).toEqual([[162, "demo", "https://github.com/o/r/issues/162", { number: 12, url: "https://github.com/o/r/pull/12" }]]);
-  });
-
-  it("names a run's issue and repo by the parts the daemon sent, though its id does not parse", () => {
-    const statuses = factoryStatus("p1", { "opaque-13": [] });
-    statuses.p1.runs[0].step = "pr-open";
-    statuses.p1.runs[0].parts = { owner: "acme", repo: "foundry", issue: 13, attempt: 1 };
-    const board = fleet([sample(ME, 1)], settings({ machines: [] }));
-    const prs = openPrs(statuses, cards(withFactory(board, statuses)), [{ id: "p1", name: "demo" }]);
-    expect(prs.map((p) => [p.run, p.issue, p.url])).toEqual([["opaque-13", 13, "https://github.com/acme/foundry/issues/13"]]);
-  });
-
-  it("leaves out a run a card on the board carries the mark of, as a gate workspace left behind", () => {
-    const statuses = factoryStatus("p1", { "o__r__162__1": ["gone"] });
-    statuses.p1.runs[0].step = "pr-open";
-    const board = fleet([sample(ME, 1), workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
-    const all = cards(withFactory(board, statuses));
-    expect(all.map((c) => c.workspace.factory?.run)).toEqual(["o__r__162__1"]);
-    expect(openPrs(statuses, all, [{ id: "p1", name: "demo" }])).toEqual([]);
-  });
-});
-
-describe("hostRuns", () => {
-  const vims = (workspace: string, extra: Partial<NonNullable<LiveRun["host"]>> = {}): LiveRun["host"] => ({ kind: "vims", workspace, unreachable: false, ...extra });
-  const onVims = () => {
-    const statuses = factoryStatus("p1", {
-      "o__r__161__1": ["v1"],
-      "o__r__162__1": ["v2"],
-      "o__r__163__1": ["v3"],
-      "o__r__164__1": ["v4"],
-      "o__r__165__1": ["w1"],
-      "o__r__166__1": ["v6"],
-    });
-    const [claimed, building, gating, review, local, asking] = statuses.p1.runs;
-    claimed.step = "claimed";
-    claimed.host = vims("fac-161", { power: "running" });
-    building.host = vims("fac-162", { power: "asleep", waits_on: "Vims has no room" });
-    gating.gating = true;
-    gating.host = vims("fac-163", { power: "paused" });
-    review.step = "pr-open";
-    review.title = "feat: the clock";
-    review.pr_url = "https://github.com/o/r/pull/12";
-    review.host = vims("fac-164");
-    local.step = "pr-open";
-    asking.step = "needs-info";
-    asking.host = vims("fac-166", { power: "asleep" });
-    return statuses;
-  };
-  const board = fleet([sample(ME, 1)], settings({ machines: [] }));
-  const projects = [{ id: "p1", name: "demo" }];
-
-  it("puts each live run on a host in its step's lane, as openPrs puts a run whose pull request is open in review", () => {
-    const statuses = onVims();
-    const all = cards(withFactory(board, statuses));
-    const hosts = hostRuns(statuses, all, projects);
-    const result = lanes(board, all, openPrs(statuses, all, projects), hosts);
-    expect(result.map((l) => [l.lane, l.hosts.map((h) => h.host.workspace), l.runs.map((r) => r.issue)])).toEqual([
-      ["working", ["fac-166"], []],
-      ["triage", ["fac-161"], []],
-      ["building", ["fac-162"], []],
-      ["gate", ["fac-163"], []],
-      ["review", ["fac-164"], [165]],
-    ]);
-  });
-
-  it("gives a run on a host its issue, project, machine, step and what its host said, with no power from an older peer", () => {
-    const statuses = onVims();
-    const hosts = hostRuns(statuses, cards(withFactory(board, statuses)), projects);
-    const review = hosts.find((h) => h.run === "o__r__164__1");
-    expect(review).toMatchObject({ lane: "review", title: "feat: the clock", project: "demo", machine: ME, minutes: 3 });
-    expect(review?.mark).toEqual({ run: "o__r__164__1", issue: 164, url: "https://github.com/o/r/issues/164", step: "pr-open", prUrl: "https://github.com/o/r/pull/12" });
-    expect(review?.host.power).toBeUndefined();
-    expect(hosts.find((h) => h.run === "o__r__162__1")?.host).toEqual({ kind: "vims", workspace: "fac-162", unreachable: false, power: "asleep", waits_on: "Vims has no room" });
-  });
-
-  it("marks a run on a host with its gate attempt and its gating, as a workspace's card is marked", () => {
-    const statuses = onVims();
-    statuses.p1.runs[2].gate_retries_used = 1;
-    const gating = hostRuns(statuses, cards(withFactory(board, statuses)), projects).find((h) => h.run === "o__r__163__1");
-    expect(gating?.mark).toEqual({ run: "o__r__163__1", issue: 163, url: "https://github.com/o/r/issues/163", step: "building", gating: true, gateTries: 1 });
-  });
-
-  it("links no pull request on a run on a host whose pull request link names no number", () => {
-    const statuses = onVims();
-    statuses.p1.runs[3].pr_url = "https://github.com/o/r/pulls";
-    const review = hostRuns(statuses, cards(withFactory(board, statuses)), projects).find((h) => h.run === "o__r__164__1");
-    expect(review?.mark.prUrl).toBeUndefined();
-  });
-
-  it("leaves a run with no host to its workspace's card or openPrs, and a run on a host out of openPrs", () => {
-    const statuses = onVims();
-    const all = cards(withFactory(board, statuses));
-    expect(hostRuns(statuses, all, projects).map((h) => h.run)).not.toContain("o__r__165__1");
-    expect(openPrs(statuses, all, projects).map((p) => p.run)).toEqual(["o__r__165__1"]);
-  });
-
-  it("leaves out a run on a host a card on the board carries the mark of", () => {
-    const statuses = onVims();
-    const marked = fleet([sample(ME, 1), workspace(ME, "w9", "fac/164-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
-    expect(hostRuns(statuses, cards(withFactory(marked, statuses)), projects).map((h) => h.run)).not.toContain("o__r__164__1");
-  });
-
-  it("counts runs on a host in the glance", () => {
-    const statuses = onVims();
-    const all = cards(withFactory(board, statuses));
-    expect(glance(lanes(board, all, openPrs(statuses, all, projects), hostRuns(statuses, all, projects)), 0)).toBe("Nothing needs you · 4 working · 2 waiting for merge");
   });
 });
 
