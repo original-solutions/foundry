@@ -2481,7 +2481,7 @@ mod tests {
                 "ruling-login 1 ".to_owned(),
                 "ruling-login 01 foundry-arbiter".to_owned(),
                 "ruling-login x foundry-arbiter".to_owned(),
-                "ruling-login 1 a_b".to_owned(),
+                "ruling-login 1 a.b".to_owned(),
                 "ruling-login 1 a/b".to_owned(),
                 "ruling-login 1 foundry-arbiter x".to_owned(),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 2"),
@@ -2516,6 +2516,17 @@ mod tests {
             }
 
             #[test]
+            fn a_ruling_login_with_an_underscore_round_trips() {
+                let text = "ruling-login 1 a_b";
+                let step = Step::RulingLogin {
+                    k: 1,
+                    login: "a_b".to_owned(),
+                };
+                assert_eq!(Step::parse(text), step);
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
             fn a_ruling_requested_line_keeps_its_four_parts() {
                 let text = format!("ruling-requested 1 {HEAD} {VPS} f1,F2");
                 let step = Step::RulingRequested {
@@ -2532,7 +2543,7 @@ mod tests {
             fn a_ruling_login_whose_login_is_no_login_is_unknown() {
                 for text in [
                     "ruling-login 1 ",
-                    "ruling-login 1 not_a_login",
+                    "ruling-login 1 not.a.login",
                     "ruling-login 1 a/b",
                     "ruling-login 1 foundry-arbiter x",
                 ] {
