@@ -101,6 +101,15 @@ pub enum Review {
     ChangesRequested,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrHead {
+    Branch(String),
+    Missing,
+    Fork,
+    Ended(PrState),
+    Unread,
+}
+
 impl Workspaces {
     /// Where live workspace `id`'s branch stands: on `origin` or not, what is only here, and its
     /// pull request.
@@ -108,6 +117,10 @@ impl Workspaces {
     /// [`WorkspaceError::Unknown`], never a half-read of a half-removed worktree.
     pub async fn shipping(&self, id: WorkspaceId) -> Result<Shipping, WorkspaceError> {
         Ok(self.read_shipping(id, false).await?.0)
+    }
+
+    pub async fn pull_request_head(&self, repo: &str, number: u64) -> PrHead {
+        self.inner.gh_pull_request_head(repo, number).await
     }
 
     pub(super) async fn read_shipping(
@@ -304,6 +317,67 @@ impl super::Inner {
         };
         pull_requests_from(&String::from_utf8_lossy(&out.stdout))
     }
+}
+
+impl super::Inner {
+    async fn gh_pull_request_head(&self, repo: &str, number: u64) -> PrHead {
+        let mut run = tokio::process::Command::new(&self.gh);
+        run.args(["pr", "view"])
+            .arg(number.to_string())
+            .args(["--repo", repo, "--json", HEAD_FIELDS])
+            .current_dir(&self.data)
+            .env("NO_COLOR", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null());
+        crate::git_auth::gh_without_prompts(run.as_std_mut());
+        match process::output_within(&mut run, self.gh_within).await {
+            Some(Ok(out)) if out.status.success() => {
+                head_from(&String::from_utf8_lossy(&out.stdout))
+            }
+            Some(Ok(out)) if missing(&String::from_utf8_lossy(&out.stderr)) => PrHead::Missing,
+            Some(Ok(out)) => {
+                tracing::debug!(code = ?out.status.code(), "gh pr view failed");
+                PrHead::Unread
+            }
+            Some(Err(e)) => {
+                tracing::debug!(error = %e, "gh could not be run");
+                PrHead::Unread
+            }
+            None => PrHead::Unread,
+        }
+    }
+}
+
+const HEAD_FIELDS: &str = "headRefName,isCrossRepository,state";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Viewed {
+    head_ref_name: String,
+    is_cross_repository: bool,
+    state: String,
+}
+
+fn head_from(out: &str) -> PrHead {
+    let Ok(viewed) = serde_json::from_str::<Viewed>(out) else {
+        return PrHead::Unread;
+    };
+    if viewed.head_ref_name.is_empty() {
+        return PrHead::Unread;
+    }
+    if viewed.is_cross_repository {
+        return PrHead::Fork;
+    }
+    match viewed.state.as_str() {
+        "OPEN" => PrHead::Branch(viewed.head_ref_name),
+        "MERGED" => PrHead::Ended(PrState::Merged),
+        "CLOSED" => PrHead::Ended(PrState::Closed),
+        _ => PrHead::Unread,
+    }
+}
+
+fn missing(stderr: &str) -> bool {
+    stderr.contains("Could not resolve to a PullRequest")
 }
 
 /// The program [`super::Inner`] runs to ask GitHub.

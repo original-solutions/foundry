@@ -15,7 +15,7 @@ use crate::placement::{Created, Refusal, Started, Want};
 use crate::secrets::redact;
 use crate::sessions::{StartChoice, Unsettled};
 use crate::sync::call::CallError;
-use crate::workspaces::{Restored, WorkspaceError};
+use crate::workspaces::{Checkout, PrHead, PrState, Restored, Setup, WorkspaceError};
 
 use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
 
@@ -57,6 +57,8 @@ pub(super) struct Create {
     model: Option<String>,
     #[serde(default)]
     prompt: Option<String>,
+    #[serde(default)]
+    pr: Option<u64>,
 }
 
 pub(super) fn unprocessable(message: String) -> ApiError {
@@ -79,6 +81,14 @@ pub(super) async fn create_workspace(
 ) -> Result<Response, ApiError> {
     let carried = headers.contains_key(crate::sync::call::CARRIED);
     let takes_session = matches!(create.machine, Some(Pick::Choose | Pick::Vims));
+    if takes_session && create.pr.is_some() {
+        return Err(unprocessable_field(
+            "a create that names a pull request picks this machine or a named one, not \
+             \"choose\" or \"vims\""
+                .to_owned(),
+            "machine",
+        ));
+    }
     if !takes_session && (create.model.is_some() || create.prompt.is_some()) {
         return Err(unprocessable(
             "only a create with \"machine\": \"choose\" or \"vims\" takes a model and a \
@@ -109,8 +119,10 @@ pub(super) async fn create_workspace(
     } else {
         api.placements.warning(&api, me).await?
     };
-    let (status, _, mut made) =
-        create_here(&api, create.project, &create.base, &create.name).await?;
+    let (status, _, mut made) = match create.pr {
+        Some(pr) => create_on_pull_request(&api, create.project, pr, &create.name).await?,
+        None => create_here(&api, create.project, &create.base, &create.name).await?,
+    };
     made.warning = warning;
     Ok((status, Json(made)).into_response())
 }
@@ -142,7 +154,69 @@ async fn create_here(
     base: &str,
     name: &str,
 ) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
-    match api.workspaces.create(project, base, name).await {
+    made(api.workspaces.create(project, base, name).await)
+}
+
+async fn create_on_pull_request(
+    api: &Api,
+    project: ProjectId,
+    pr: u64,
+    name: &str,
+) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
+    let settings = on_store(&api.store, |store| store.settings()).await?;
+    let repo = settings
+        .projects
+        .iter()
+        .find(|p| p.id == project)
+        .map(|p| p.repo.clone())
+        .ok_or(WorkspaceError::UnknownProject(project))?;
+    let Some(github) = crate::factory::github_repo(&repo) else {
+        return Err(unprocessable(format!(
+            "pull request #{pr} cannot be opened: this project's repository is not on GitHub"
+        )));
+    };
+    let branch = match api.workspaces.pull_request_head(&github, pr).await {
+        PrHead::Branch(branch) => branch,
+        PrHead::Missing => {
+            return Err(unprocessable(format!(
+                "pull request #{pr} was not found in {github}"
+            )));
+        }
+        PrHead::Fork => {
+            return Err(unprocessable(format!(
+                "pull request #{pr} comes from a fork, and a workspace opens only on a branch \
+                 of {github}"
+            )));
+        }
+        PrHead::Ended(state) => {
+            let ended = if state == PrState::Merged {
+                "merged"
+            } else {
+                "closed"
+            };
+            return Err(unprocessable(format!(
+                "pull request #{pr} is {ended}, so there is no open branch to open"
+            )));
+        }
+        PrHead::Unread => {
+            return Err(ApiError::Rejected(
+                StatusCode::BAD_GATEWAY,
+                format!("pull request #{pr} could not be read from GitHub"),
+            ));
+        }
+    };
+    let checkout = Checkout::Branch { name: branch };
+    made(
+        api.workspaces
+            .create_with(project, name, checkout, Setup::Own, None)
+            .await,
+    )
+}
+
+fn made(
+    created: Result<WorkspaceId, WorkspaceError>,
+) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
+    match created {
         Ok(id) => Ok((
             StatusCode::CREATED,
             id,
