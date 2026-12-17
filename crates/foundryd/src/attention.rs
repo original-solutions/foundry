@@ -993,8 +993,7 @@ fn run_stuck_todo(reason: &str) -> &'static str {
     }
 }
 
-/// The "factory idle" item of `project`, when it stands: for the two switches of its fleet and
-/// its host both being on, else for a reason the believed status gives, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
+/// The "factory idle" item of `project`, when it stands: for a reason the believed status gives, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
 /// its holder (`quiet`).
 fn idle(
     fleet: &Fleet,
@@ -1009,15 +1008,6 @@ fn idle(
         item.project = Some(project);
         Some(item)
     };
-    // A project the factory builds on neither host nor fleet is idle at once, whatever its
-    // status says: the reason is in the settings, not in a status that may not be written.
-    if let Some(reason) = crate::factory::both_on_reason(&fleet.settings, project) {
-        return item(
-            acting,
-            format!("The factory of {name} is idle: {}", redact(&reason)),
-            "Turn one of the two switches off".to_owned(),
-        );
-    }
     if let Some((writer, status)) = believed {
         if let Some(reason) = status
             .idle
@@ -3881,7 +3871,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_with_both_switches_on_raises_factory_idle_at_once_naming_the_reason() {
+    fn a_project_with_both_switches_on_raises_no_factory_idle_of_its_own() {
         let mut world = World::new();
         let project = world.factory_project(true);
         world.settings.project_host.insert(
@@ -3895,16 +3885,6 @@ mod tests {
                 ),
             },
         );
-        // No status yet, and the one the factory writes for it does not hold the lease.
-        let items = world.of(Kind::FactoryIdle);
-        assert_eq!(items.len(), 1, "{items:?}");
-        assert_eq!(items[0].id, format!("factory_idle:{project}"));
-        assert_eq!(items[0].machine, world.me);
-        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
-            assert!(items[0].what.contains(words), "{words}: {}", items[0].what);
-        }
-        // Turning the host off clears it.
-        world.settings.project_host.get_mut(&project).unwrap().on = false;
         assert!(world.of(Kind::FactoryIdle).is_empty());
     }
 
