@@ -1,7 +1,6 @@
 //! Fleet tests of the coordinator role moving between machines, and of shared settings edits:
 //! numbered by the acting machine, forwarded to it, and merged when a split heals.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,8 +14,8 @@ use foundry_proto::ids::{
     LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId, WorkspaceId,
 };
 use foundry_proto::messages::{
-    ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, LOGINS_SINCE,
-    PROTOCOL, PeerMessage, REFUSED_FIELDS_SINCE, RELAY_TURNS_SINCE,
+    HOST_SESSIONS_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage, REFUSED_FIELDS_SINCE,
+    RELAY_TURNS_SINCE,
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
@@ -25,7 +24,7 @@ use foundry_proto::settings::{
 };
 use foundry_proto::state::TerminalState;
 use foundry_proto::units::{Bytes, EpochMs};
-use foundryd::coordinator::{Coordinator, CoordinatorError, merge};
+use foundryd::coordinator::{Coordinator, CoordinatorError};
 use foundryd::sync::{Conn, OFFLINE_AFTER, RETRY_REFUSED};
 use foundryd::terminals::Terminals;
 use futures::StreamExt as _;
@@ -407,125 +406,6 @@ async fn an_edit_that_cannot_be_written_is_an_error_not_sent() {
     };
     let error = fleet.daemons[1].coordinator().edit(edit).await.unwrap_err();
     assert!(error.to_string().contains("not sent"), "{error}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_acting_machine_on_the_older_protocol_is_sent_no_edit_and_no_settings() {
-    let older = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[older]);
-    let daemon = &fleet.daemons[0];
-    // The older machine is first in the order. It sends no settings, so this copy says so.
-    let mut held = daemon.settings();
-    held.seq += 1;
-    held.priority = vec![older, daemon.id];
-    lock(&daemon.store).apply_settings(held).unwrap();
-    let (conn, said) = recorded(raw_link_speaking(daemon, older, EDITS_SINCE - 1).await);
-    let _beating = beating(conn);
-    acting_becomes(&daemon.coordinator(), older, WAIT).await;
-
-    let error = daemon
-        .coordinator()
-        .edit(set_project(7, "p"))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains(&older.to_string()), "{error}");
-    assert!(error.to_string().contains("protocol"), "{error}");
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let said = lock(&said);
-    assert!(!said.is_empty(), "the link sent nothing");
-    for message in said.iter() {
-        assert_eq!(message["type"], "records", "{message}");
-        assert_eq!(message["protocol"], EDITS_SINCE - 1, "{message}");
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_acting_machine_numbers_at_once_with_a_peer_on_the_older_protocol_online() {
-    let older = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[older]);
-    let daemon = &fleet.daemons[0];
-    let conn = drained(raw_link_speaking(daemon, older, EDITS_SINCE - 1).await);
-    let _beating = beating(conn);
-    until(WAIT, "the older peer is online", || {
-        daemon.peers.online().contains(&older)
-    })
-    .await;
-    assert_eq!(daemon.coordinator().acting().await.unwrap(), daemon.id);
-
-    // The older peer never sends settings, so there is no copy of its to wait for.
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        daemon.coordinator().edit(set_project(7, "p")),
-    )
-    .await
-    .expect("the edit waited for settings the older peer cannot send")
-    .unwrap();
-    assert_eq!(project_named(&daemon.settings(), 7).as_deref(), Some("p"));
-}
-
-/// A daemon that takes `older`, linked only in the older protocol, to act, and a peer on this
-/// build that has sent its settings, both kept online by heartbeats. Returns the fleet, the
-/// older machine's heartbeat, the end the test speaks on as the other peer, and what the daemon
-/// sends to that peer.
-async fn behind_an_older_acting_machine() -> (
-    Fleet,
-    tokio::task::JoinHandle<()>,
-    mpsc::Sender<String>,
-    Arc<Mutex<Vec<serde_json::Value>>>,
-) {
-    let (older, peer) = (MachineId::random(), MachineId::random());
-    let fleet = Fleet::start_coordinated_with(1, &[older, peer]);
-    let daemon = &fleet.daemons[0];
-    let mut held = daemon.settings();
-    held.seq += 1;
-    held.priority = vec![older, daemon.id, peer];
-    lock(&daemon.store).apply_settings(held).unwrap();
-    let older_beat = beating(drained(
-        raw_link_speaking(daemon, older, EDITS_SINCE - 1).await,
-    ));
-    let (conn, said) = recorded(raw_link(daemon, peer).await);
-    say(&conn, &settings_message(daemon.settings())).await;
-    beating(conn.clone());
-    acting_becomes(&daemon.coordinator(), older, WAIT).await;
-    (fleet, older_beat, conn, said)
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_forwarded_edit_the_older_acting_machine_cannot_take_waits_for_the_role_to_move() {
-    let (fleet, older_beat, peer, _said) = behind_an_older_acting_machine().await;
-    let daemon = &fleet.daemons[0];
-    say(&peer, &edit_message(set_project(7, "kept"))).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    // The older machine goes quiet, so the role moves here before the edit is given up.
-    older_beat.abort();
-    holds_project(daemon, 7, OFFLINE_AFTER + Duration::from_secs(5)).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_forwarded_edit_still_unsendable_after_the_keep_limit_is_dropped_and_the_next_goes_on() {
-    let (fleet, older_beat, peer, said) = behind_an_older_acting_machine().await;
-    let daemon = &fleet.daemons[0];
-    let start = Instant::now();
-    let dropped = EditId::random();
-    say(&peer, &edit_with(dropped, set_project(7, "dropped"))).await;
-    tokio::time::sleep(Duration::from_secs(20)).await;
-    say(&peer, &edit_message(set_project(8, "next"))).await;
-    // The older machine is heard until now, so it acts past the first edit's keep limit
-    // (twice OFFLINE_AFTER from its arrival), and the role moves only after that.
-    older_beat.abort();
-    let settings = holds_project(daemon, 8, OFFLINE_AFTER * 2).await;
-    assert!(
-        start.elapsed() > OFFLINE_AFTER * 2,
-        "numbered before the older machine lost the role"
-    );
-    assert_eq!(project_named(&settings, 7), None, "kept past its limit");
-    // The sender is told it was dropped, so it does not wait for a number that never comes.
-    let answers = answers_sent(&said);
-    let told = answers.iter().find(|(id, _)| *id == dropped);
-    assert!(
-        matches!(told, Some((_, Outcome::Refused { .. }))),
-        "{answers:?}"
-    );
 }
 
 // --- splits ---
@@ -2250,113 +2130,7 @@ async fn a_machine_that_passes_a_forwarded_edit_on_passes_its_answer_back() {
     assert_eq!(answers_sent(&said_s), [(id, refused)]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_acting_machine_on_the_protocol_before_answers_is_sent_no_edit() {
-    let older = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[older]);
-    let daemon = &fleet.daemons[0];
-    let (conn, said) = recorded(raw_link_speaking(daemon, older, ANSWERS_SINCE - 1).await);
-    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
-    say(&conn, &settings_message(theirs)).await;
-    let _beating = beating(conn.clone());
-    acting_becomes(&daemon.coordinator(), older, WAIT).await;
-
-    let error = daemon
-        .coordinator()
-        .edit(set_project(7, "p"))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains(&older.to_string()), "{error}");
-    assert!(error.to_string().contains("protocol"), "{error}");
-    // The reason is that it answers no edit, not anything of the factory.
-    assert!(
-        error.to_string().contains("does not answer edits"),
-        "{error}"
-    );
-    assert!(!error.to_string().contains("factory"), "{error}");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(edits_sent(&said).is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_edit_forwarded_on_a_link_before_answers_is_numbered_and_never_answered() {
-    let older = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[older]);
-    let daemon = &fleet.daemons[0];
-    let (conn, said) = recorded(raw_link_speaking(daemon, older, ANSWERS_SINCE - 1).await);
-    say(&conn, &settings_message(daemon.settings())).await;
-    let _beating = beating(conn.clone());
-    until(WAIT, "the peer is online", || {
-        daemon.peers.online().contains(&older)
-    })
-    .await;
-    say(
-        &conn,
-        &PeerMessage::Edit {
-            protocol: ANSWERS_SINCE - 1,
-            id: None,
-            edit: set_project(7, "from an older machine"),
-        },
-    )
-    .await;
-    holds_project(daemon, 7, Duration::from_secs(2)).await;
-    // An edit that carries an id on such a link is numbered and not answered either: the link
-    // is too old to carry an answer.
-    say(
-        &conn,
-        &PeerMessage::Edit {
-            protocol: ANSWERS_SINCE - 1,
-            id: Some(EditId::random()),
-            edit: set_project(8, "from an older machine, with an id"),
-        },
-    )
-    .await;
-    holds_project(daemon, 8, Duration::from_secs(2)).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(answers_sent(&said).is_empty());
-}
-
 // --- forwarded edits: refusals, copies, ids and read errors ---
-
-#[tokio::test(start_paused = true)]
-async fn a_peer_that_cannot_carry_numbered_ids_does_not_keep_raising_the_number() {
-    let peer = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[peer]);
-    let daemon = &fleet.daemons[0];
-    let Conn { send, mut recv } = raw_link_speaking(daemon, peer, ANSWERS_SINCE - 1).await;
-    // A machine before answers sends back every copy it is sent, without what it cannot hold.
-    tokio::spawn({
-        let send = send.clone();
-        async move {
-            while let Some(text) = recv.recv().await {
-                let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if json["type"] == "settings" {
-                    json["settings"].as_object_mut().unwrap().remove("numbered");
-                    if send.send(json.to_string()).await.is_err() {
-                        return;
-                    }
-                }
-            }
-        }
-    });
-    say(&send, &settings_message(daemon.settings())).await;
-    let _beating = beating(send.clone());
-    until(WAIT, "the peer is online", || {
-        daemon.peers.online().contains(&peer)
-    })
-    .await;
-    assert_eq!(daemon.coordinator().acting().await.unwrap(), daemon.id);
-
-    daemon
-        .coordinator()
-        .edit(set_project(7, "numbered"))
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let seq = daemon.settings().seq;
-    tokio::time::sleep(Duration::from_secs(10)).await;
-    assert_eq!(daemon.settings().seq, seq, "the number keeps rising");
-}
 
 #[tokio::test(start_paused = true)]
 async fn a_forwarded_edit_sent_twice_while_it_waits_to_catch_up_is_answered_once() {
@@ -2424,60 +2198,6 @@ async fn a_read_error_after_the_edit_was_sent_does_not_end_the_wait() {
         .unwrap()
         .expect("a read error is not a refusal");
     assert_eq!(returned, stamp);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_edit_without_an_id_goes_on_to_an_acting_machine_before_answers() {
-    let (acting, forwarder) = (MachineId::random(), MachineId::random());
-    let fleet = Fleet::start_coordinated_with(1, &[acting, forwarder]);
-    let daemon = &fleet.daemons[0];
-    let theirs = ordered_by(
-        &daemon.settings(),
-        acting,
-        vec![acting, daemon.id, forwarder],
-    );
-    let (ca, said_a) = recorded(raw_link_speaking(daemon, acting, ANSWERS_SINCE - 1).await);
-    let cf = drained(raw_link_speaking(daemon, forwarder, ANSWERS_SINCE - 1).await);
-    say(&ca, &settings_message(theirs.clone())).await;
-    say(&cf, &settings_message(theirs)).await;
-    let _beat_a = beating(ca.clone());
-    let _beat_f = beating(cf.clone());
-    acting_becomes(&daemon.coordinator(), acting, WAIT).await;
-
-    say(
-        &cf,
-        &PeerMessage::Edit {
-            protocol: ANSWERS_SINCE - 1,
-            id: None,
-            edit: set_project(7, "no id"),
-        },
-    )
-    .await;
-    until(Duration::from_secs(2), "the edit is passed on", || {
-        lock(&said_a).iter().any(|m| m["type"] == "edit")
-    })
-    .await;
-    let sent = lock(&said_a)
-        .iter()
-        .find(|m| m["type"] == "edit")
-        .cloned()
-        .unwrap();
-    assert!(sent.get("id").is_none(), "{sent}");
-    assert_eq!(sent["protocol"], ANSWERS_SINCE - 1);
-
-    // It is passed on once: the acting machine's link closes and a new one opens, and nothing
-    // is sent again, as nobody would answer it.
-    _beat_a.abort();
-    drop(ca);
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let (ca, said_again) = recorded(raw_link_speaking(daemon, acting, ANSWERS_SINCE - 1).await);
-    say(&ca, &settings_message(daemon.settings())).await;
-    let _beat_again = beating(ca.clone());
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let count = |said: &Mutex<Vec<serde_json::Value>>| {
-        lock(said).iter().filter(|m| m["type"] == "edit").count()
-    };
-    assert_eq!(count(&said_a) + count(&said_again), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2994,26 +2714,6 @@ async fn an_edit_relayed_and_answered_is_answered_with_its_stamp_again_once_the_
 // daemon reads its store.
 #[tokio::test]
 async fn a_forwarded_edit_goes_only_on_the_link_the_one_before_it_went_on() {
-    goes_after_the_edit_before_it(false, false).await;
-}
-
-#[tokio::test]
-async fn an_edit_without_an_id_goes_only_on_the_link_the_one_before_it_went_on() {
-    goes_after_the_edit_before_it(false, true).await;
-}
-
-#[tokio::test]
-async fn an_edit_goes_only_on_the_link_an_edit_without_an_id_before_it_went_on() {
-    goes_after_the_edit_before_it(true, true).await;
-}
-
-/// A sender forwards edit "a" and then "b" to project 7. "a" goes on the first of two links to
-/// the acting machine, which then stops taking what the daemon sends. "b" must not overtake it
-/// on the second link. An edit `without_id` comes with no id, on a link the sender also opened
-/// in the protocol before answers. "a" with an id is sent again on the second link, before "b";
-/// "a" with none is never sent again, so "b" goes on the second link only once the first is
-/// closed.
-async fn goes_after_the_edit_before_it(first_without_id: bool, second_without_id: bool) {
     let (acting, sender) = (MachineId::random(), MachineId::random());
     let fleet = Fleet::start_coordinated_with(1, &[acting, sender]);
     let daemon = &fleet.daemons[0];
@@ -3024,7 +2724,6 @@ async fn goes_after_the_edit_before_it(first_without_id: bool, second_without_id
     } = raw_link(daemon, acting).await;
     let (second, said_second) = recorded(raw_link(daemon, acting).await);
     let cs = drained(raw_link(daemon, sender).await);
-    let older = drained(raw_link_speaking(daemon, sender, ANSWERS_SINCE - 1).await);
     say(&first, &settings_message(theirs.clone())).await;
     say(&cs, &settings_message(theirs)).await;
     let _beat_first = beating(first.clone());
@@ -3032,16 +2731,7 @@ async fn goes_after_the_edit_before_it(first_without_id: bool, second_without_id
     let _beat_s = beating(cs.clone());
     acting_becomes(&daemon.coordinator(), acting, WAIT).await;
 
-    let older_edit = |name: &str| PeerMessage::Edit {
-        protocol: ANSWERS_SINCE - 1,
-        id: None,
-        edit: set_project(7, name),
-    };
-    if first_without_id {
-        say(&older, &older_edit("a")).await;
-    } else {
-        say(&cs, &edit_message(set_project(7, "a"))).await;
-    }
+    say(&cs, &edit_message(set_project(7, "a"))).await;
     tokio::time::timeout(WAIT, async {
         while let Some(text) = first_said.recv().await {
             if text.contains("\"type\":\"edit\"") {
@@ -3051,27 +2741,12 @@ async fn goes_after_the_edit_before_it(first_without_id: bool, second_without_id
     })
     .await
     .expect("the first edit goes on the first link");
-    // The first link stops taking what the daemon sends, with the first edit unread, and the
-    // next edit arrives.
     drop(first_said);
-    if second_without_id {
-        say(&older, &older_edit("b")).await;
-    } else {
-        say(&cs, &edit_message(set_project(7, "b"))).await;
-    }
-    let want = if first_without_id { 1 } else { 2 };
-    let mut first_closed = false;
+    say(&cs, &edit_message(set_project(7, "b"))).await;
     until(WAIT, "the edits go on the second link", || {
-        first_closed = first.is_closed();
-        edits_sent(&said_second).len() == want
+        edits_sent(&said_second).len() == 2
     })
     .await;
-    if first_without_id {
-        assert!(
-            first_closed,
-            "\"b\" went on the second link while the first was open"
-        );
-    }
     let names: Vec<_> = edits_sent(&said_second)
         .into_iter()
         .map(|(_, edit)| match edit {
@@ -3079,18 +2754,10 @@ async fn goes_after_the_edit_before_it(first_without_id: bool, second_without_id
             other => panic!("{other:?}"),
         })
         .collect();
-    let want: &[&str] = if first_without_id {
-        &["b"]
-    } else {
-        &["a", "b"]
-    };
-    assert_eq!(names, want, "in the order they arrived");
+    assert_eq!(names, ["a", "b"], "in the order they arrived");
 }
 
 // --- factory settings ---
-
-/// The protocol before factory settings.
-const BEFORE_FACTORY: u16 = FACTORY_SINCE - 1;
 
 fn set_factory(max_runs: u32) -> Edit {
     Edit::SetFactory {
@@ -3124,36 +2791,12 @@ fn login_of(settings: &SharedSettings, n: u128) -> Option<String> {
         .map(|f| f.first_login().to_owned())
 }
 
-/// `settings` as a machine on the protocol before factory settings sends them.
-fn older_settings(settings: &SharedSettings) -> PeerMessage {
-    settings_speaking(settings, BEFORE_FACTORY)
-}
-
 /// `settings` as a machine on `protocol` sends them.
 fn settings_speaking(settings: &SharedSettings, protocol: u16) -> PeerMessage {
     PeerMessage::Settings {
         protocol,
         settings: Box::new(settings.for_protocol(protocol)),
     }
-}
-
-/// Whether `json`, a settings message, names anything of the factory: a key, a stamp or a
-/// "setting overwritten" item.
-fn names_the_factory(json: &serde_json::Value) -> bool {
-    let settings = json["settings"].as_object().expect("settings");
-    let keys_of = |field: &str| {
-        settings
-            .get(field)
-            .and_then(|v| v.as_object())
-            .map(|o| o.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default()
-    };
-    settings.contains_key("factory")
-        || settings.contains_key("project_factory")
-        || keys_of("stamps")
-            .iter()
-            .chain(keys_of("overwritten").iter())
-            .any(|key| key.contains("factory"))
 }
 
 #[tokio::test(start_paused = true)]
@@ -3192,106 +2835,6 @@ async fn a_factory_setting_edited_on_one_machine_reaches_the_others() {
     assert_eq!(fleet_stamp.by, first);
     assert_eq!(project_stamp.by, first);
     assert!(fleet_stamp.seq < project_stamp.seq);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_peer_on_protocol_4_is_sent_no_factory_setting_and_its_copy_leaves_them_as_they_are() {
-    a_peer_before_factory_settings_is_sent_none_and_its_copy_leaves_them(BEFORE_FACTORY).await;
-}
-
-/// A copy from before [`ANSWERS_SINCE`] has its numbered edits taken from the held copy too,
-/// and must keep the factory settings all the same.
-#[tokio::test(start_paused = true)]
-async fn a_peer_on_protocol_3_is_sent_no_factory_setting_and_its_copy_leaves_them_as_they_are() {
-    a_peer_before_factory_settings_is_sent_none_and_its_copy_leaves_them(ANSWERS_SINCE - 1).await;
-}
-
-/// A peer on `protocol`, before [`FACTORY_SINCE`], is sent copies with no factory setting, and
-/// the copies it sends back neither remove the ones held nor raise the number.
-async fn a_peer_before_factory_settings_is_sent_none_and_its_copy_leaves_them(protocol: u16) {
-    let older = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[older]);
-    let daemon = &fleet.daemons[0];
-    let Conn { send, mut recv } = raw_link_speaking(daemon, older, protocol).await;
-    // A machine on protocol 4 keeps every copy it is sent, and sends back what it can hold.
-    let sent = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-    tokio::spawn({
-        let (send, sent) = (send.clone(), sent.clone());
-        async move {
-            while let Some(text) = recv.recv().await {
-                let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if json["type"] != "settings" {
-                    continue;
-                }
-                lock(&sent).push(json.clone());
-                let theirs: SharedSettings =
-                    serde_json::from_value(json["settings"].clone()).unwrap();
-                let back = serde_json::to_string(&settings_speaking(&theirs, protocol)).unwrap();
-                if send.send(back).await.is_err() {
-                    return;
-                }
-            }
-        }
-    });
-    say(&send, &settings_speaking(&daemon.settings(), protocol)).await;
-    let _beating = beating(send.clone());
-    until(WAIT, "the peer is online", || {
-        daemon.peers.online().contains(&older)
-    })
-    .await;
-    assert_eq!(daemon.coordinator().acting().await.unwrap(), daemon.id);
-
-    let coordinator = daemon.coordinator();
-    let fleet_stamp = coordinator.edit(set_factory(5)).await.unwrap();
-    let project_stamp = coordinator
-        .edit(set_project_factory(7, "rawphp"))
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let seq = daemon.settings().seq;
-    tokio::time::sleep(Duration::from_secs(10)).await;
-    let held = daemon.settings();
-    assert_eq!(held.seq, seq, "the number keeps rising");
-    assert_eq!(max_runs(&held), Some(5));
-    assert_eq!(login_of(&held, 7).as_deref(), Some("rawphp"));
-    assert_eq!(
-        held.stamps[&StampKey::Setting(SettingKey::Factory)],
-        fleet_stamp
-    );
-    assert_eq!(
-        held.stamps[&StampKey::Setting(SettingKey::ProjectFactory(project(7, "").id))],
-        project_stamp
-    );
-
-    // The older machine numbers an edit of its own; its copy, which holds no factory setting,
-    // brings the edit and leaves the factory settings as they are.
-    let mut theirs = held.for_protocol(protocol);
-    theirs.seq += 1;
-    theirs.projects.push(project(9, "from the older machine"));
-    theirs.stamps.insert(
-        project_key(9),
-        Stamp {
-            seq: theirs.seq,
-            by: older,
-        },
-    );
-    theirs.seen.insert(older, theirs.seq);
-    say(&send, &settings_speaking(&theirs, protocol)).await;
-    let after = holds_project(daemon, 9, Duration::from_secs(2)).await;
-    assert_eq!(max_runs(&after), Some(5));
-    assert_eq!(login_of(&after, 7).as_deref(), Some("rawphp"));
-    assert_eq!(
-        after.stamps[&StampKey::Setting(SettingKey::Factory)],
-        fleet_stamp
-    );
-    assert!(after.overwritten.is_empty(), "{:?}", after.overwritten);
-
-    let sent = lock(&sent);
-    assert!(!sent.is_empty(), "no settings were sent");
-    for message in sent.iter() {
-        assert_eq!(message["protocol"], protocol, "{message}");
-        assert!(!names_the_factory(message), "{message}");
-    }
 }
 
 // --- host settings and host_run records ---
@@ -3674,6 +3217,60 @@ async fn a_host_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_
     factory.abort();
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_host_edit_goes_to_an_acting_machine_once_its_copy_on_a_newer_link_is_taken() {
+    let older = MachineId::random();
+    let fleet = Fleet::start_coordinated_with(1, &[older]);
+    let daemon = &fleet.daemons[0];
+    let (conn, said) = recorded(raw_link_speaking(daemon, older, BEFORE_HOSTS).await);
+    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
+    say(&conn, &settings_speaking(&theirs, BEFORE_HOSTS)).await;
+    let beat = beating(conn.clone());
+    acting_becomes(&daemon.coordinator(), older, WAIT).await;
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        daemon.coordinator().edit(set_host(4)),
+    )
+    .await
+    .expect("the edit waited for an answer the older machine cannot give")
+    .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains(&format!("protocol {BEFORE_HOSTS}")), "{text}");
+    assert!(edits_sent(&said).is_empty(), "{:?}", edits_sent(&said));
+
+    beat.abort();
+    drop(conn);
+    let (conn, said) = recorded(raw_link(daemon, older).await);
+    let mut updated = daemon.settings();
+    updated.seq += 1;
+    updated
+        .projects
+        .push(project(9, "from the updated machine"));
+    updated.stamps.insert(
+        project_key(9),
+        Stamp {
+            seq: updated.seq,
+            by: older,
+        },
+    );
+    updated.seen.insert(older, updated.seq);
+    say(&conn, &settings_message(updated)).await;
+    let _beating = beating(conn.clone());
+    holds_project(daemon, 9, Duration::from_secs(2)).await;
+    let host = tokio::spawn({
+        let coordinator = daemon.coordinator();
+        async move { coordinator.edit(set_host(4)).await }
+    });
+    until(Duration::from_secs(2), "the host edit is sent", || {
+        edits_sent(&said)
+            .iter()
+            .any(|(_, edit)| matches!(edit, Edit::SetHost { .. }))
+    })
+    .await;
+    assert!(!host.is_finished(), "{:?}", host.await);
+    host.abort();
+}
+
 /// A host edit a protocol 8 peer forwards is refused with the reason while the acting machine
 /// speaks protocol 7, and never sent to it.
 #[tokio::test(start_paused = true)]
@@ -3924,119 +3521,6 @@ mod pool_setting {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_factory_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_protocol_4() {
-    let older = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[older]);
-    let daemon = &fleet.daemons[0];
-    let (conn, said) = recorded(raw_link_speaking(daemon, older, BEFORE_FACTORY).await);
-    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
-    say(&conn, &older_settings(&theirs)).await;
-    let beat = beating(conn.clone());
-    acting_becomes(&daemon.coordinator(), older, WAIT).await;
-
-    // A dismissal of a factory item is an edit of a factory setting too.
-    for edit in [
-        set_factory(5),
-        set_project_factory(7, "rawphp"),
-        Edit::Dismiss {
-            setting: SettingKey::Factory,
-        },
-        Edit::Dismiss {
-            setting: SettingKey::ProjectFactory(project(7, "").id),
-        },
-    ] {
-        let error = tokio::time::timeout(Duration::from_secs(2), daemon.coordinator().edit(edit))
-            .await
-            .expect("the edit waited for an answer the older machine cannot give")
-            .unwrap_err();
-        let text = error.to_string();
-        assert!(text.contains(&older.to_string()), "{text}");
-        assert!(text.contains("protocol 4"), "{text}");
-        assert!(text.contains("factory"), "{text}");
-    }
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(edits_sent(&said).is_empty(), "{:?}", edits_sent(&said));
-    assert_eq!(daemon.settings().factory, None);
-
-    // Any other setting still goes to it.
-    let other = tokio::spawn({
-        let coordinator = daemon.coordinator();
-        async move { coordinator.edit(set_project(7, "p")).await }
-    });
-    until(Duration::from_secs(2), "the edit is sent", || {
-        edits_sent(&said).len() == 1
-    })
-    .await;
-    other.abort();
-
-    // The older machine is updated: its protocol 4 link closes and it links again on 5,
-    // still acting, and its first copy there holds an edit it numbered. Once that copy is
-    // taken, a factory edit goes to it. Until then the daemon still reads protocol 4 for it
-    // and refuses the edit (`Coordinator::uncarried`), so the test waits for the copy.
-    // `take_settings` records the protocol before it stores the copy, so holding project 9
-    // means the daemon reads protocol 5 for it.
-    beat.abort();
-    drop(conn);
-    let (conn, said) = recorded(raw_link(daemon, older).await);
-    let mut updated = daemon.settings();
-    updated.seq += 1;
-    updated
-        .projects
-        .push(project(9, "from the updated machine"));
-    updated.stamps.insert(
-        project_key(9),
-        Stamp {
-            seq: updated.seq,
-            by: older,
-        },
-    );
-    updated.seen.insert(older, updated.seq);
-    say(&conn, &settings_message(updated)).await;
-    let _beating = beating(conn.clone());
-    holds_project(daemon, 9, Duration::from_secs(2)).await;
-    let factory = tokio::spawn({
-        let coordinator = daemon.coordinator();
-        async move { coordinator.edit(set_factory(5)).await }
-    });
-    until(Duration::from_secs(2), "the factory edit is sent", || {
-        edits_sent(&said)
-            .iter()
-            .any(|(_, edit)| matches!(edit, Edit::SetFactory { .. }))
-    })
-    .await;
-    assert!(!factory.is_finished(), "{:?}", factory.await);
-    factory.abort();
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_forwarded_factory_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_protocol_4()
- {
-    let (older, peer) = (MachineId::random(), MachineId::random());
-    let fleet = Fleet::start_coordinated_with(1, &[older, peer]);
-    let daemon = &fleet.daemons[0];
-    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id, peer]);
-    let (older_conn, older_said) = recorded(raw_link_speaking(daemon, older, BEFORE_FACTORY).await);
-    say(&older_conn, &older_settings(&theirs)).await;
-    let _older_beat = beating(older_conn);
-    let (conn, said) = recorded(raw_link(daemon, peer).await);
-    say(&conn, &settings_message(theirs)).await;
-    let _beat = beating(conn.clone());
-    acting_becomes(&daemon.coordinator(), older, WAIT).await;
-
-    let id = EditId::random();
-    say(&conn, &edit_with(id, set_factory(5))).await;
-    let (answered, outcome) = the_answer(&said).await;
-    assert_eq!(answered, id);
-    let Outcome::Refused { reason, .. } = outcome else {
-        panic!("{outcome:?}");
-    };
-    assert!(reason.contains(&older.to_string()), "{reason}");
-    assert!(reason.contains("protocol 4"), "{reason}");
-    assert!(reason.contains("factory"), "{reason}");
-    assert!(edits_sent(&older_said).is_empty());
-}
-
-#[tokio::test(start_paused = true)]
 async fn after_a_split_with_a_factory_setting_edited_on_each_side_an_item_shows_both() {
     let fleet = Fleet::start_coordinated(3);
     settled(&fleet, fleet.daemons[0].id).await;
@@ -4078,272 +3562,6 @@ async fn after_a_split_with_a_factory_setting_edited_on_each_side_an_item_shows_
         )]
         .into()
     );
-}
-
-// --- a protocol 4 machine between two split protocol 5 machines ---
-
-/// Machine B on protocol 4, played by the test. It holds a copy of the settings, merges each
-/// copy a daemon sends it as a protocol 4 build does, and sends its copy to every daemon it is
-/// linked to after the hello and whenever the copy changes. So it passes `seen` on, and never
-/// a factory setting or the factory `seen`, which its copies cannot hold.
-struct Relay {
-    id: MachineId,
-    held: Arc<Mutex<SharedSettings>>,
-    links: Arc<Mutex<BTreeMap<MachineId, mpsc::Sender<String>>>>,
-    tasks: Mutex<BTreeMap<MachineId, Vec<tokio::task::JoinHandle<()>>>>,
-    /// Every settings message a daemon sent it.
-    got: Arc<Mutex<Vec<serde_json::Value>>>,
-}
-
-impl Relay {
-    fn new(id: MachineId, held: &SharedSettings) -> Self {
-        Self {
-            id,
-            held: Arc::new(Mutex::new(held.for_protocol(BEFORE_FACTORY))),
-            links: Arc::default(),
-            tasks: Mutex::default(),
-            got: Arc::default(),
-        }
-    }
-
-    /// Links to `daemon` on protocol 4 and sends it B's copy.
-    async fn link(&self, daemon: &Daemon) {
-        let Conn { send, mut recv } = raw_link_speaking(daemon, self.id, BEFORE_FACTORY).await;
-        lock(&self.links).insert(daemon.id, send.clone());
-        let reader = tokio::spawn({
-            let (held, links, got) = (self.held.clone(), self.links.clone(), self.got.clone());
-            async move {
-                while let Some(text) = recv.recv().await {
-                    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-                    if json["type"] != "settings" {
-                        continue;
-                    }
-                    lock(&got).push(json.clone());
-                    let theirs: SharedSettings =
-                        serde_json::from_value(json["settings"].clone()).unwrap();
-                    let changed = {
-                        let mut held = lock(&held);
-                        let merged = merge(&held, &theirs).for_protocol(BEFORE_FACTORY);
-                        (merged != *held).then(|| {
-                            held.clone_from(&merged);
-                            merged
-                        })
-                    };
-                    let Some(copy) = changed else {
-                        continue;
-                    };
-                    let text = serde_json::to_string(&older_settings(&copy)).unwrap();
-                    let to: Vec<_> = lock(&links).values().cloned().collect();
-                    for link in to {
-                        let _ = link.send(text.clone()).await;
-                    }
-                }
-            }
-        });
-        let copy = self.held();
-        say(&send, &older_settings(&copy)).await;
-        let beat = beating(send);
-        lock(&self.tasks).insert(daemon.id, vec![reader, beat]);
-    }
-
-    /// Closes B's link to `daemon`.
-    fn unlink(&self, daemon: MachineId) {
-        lock(&self.links).remove(&daemon);
-        for task in lock(&self.tasks).remove(&daemon).unwrap_or_default() {
-            task.abort();
-        }
-    }
-
-    fn held(&self) -> SharedSettings {
-        lock(&self.held).clone()
-    }
-
-    /// Checks that no daemon sent B anything of the factory.
-    fn was_sent_nothing_of_the_factory(&self) {
-        let got = lock(&self.got);
-        assert!(!got.is_empty(), "B was sent no settings");
-        for message in got.iter() {
-            assert_eq!(message["protocol"], BEFORE_FACTORY, "{message}");
-            assert!(!names_the_factory(message), "{message}");
-            assert!(
-                message["settings"].get("factory_seen").is_none(),
-                "{message}"
-            );
-        }
-    }
-}
-
-/// Whether a copy that has seen `seen` includes the edit stamped `stamp`.
-fn covers(seen: &BTreeMap<MachineId, u64>, stamp: Stamp) -> bool {
-    seen.get(&stamp.by).is_some_and(|seq| *seq >= stamp.seq)
-}
-
-/// The value of the fleet's factory settings `set_factory(max_runs)` sets.
-fn factory_value(max_runs: u32) -> SettingValue {
-    SettingValue::Factory(FactorySettings {
-        max_runs,
-        ..FactorySettings::default()
-    })
-}
-
-/// In which order the two sides of the split edit, and B passes their copies on.
-#[derive(Clone, Copy, Debug)]
-enum Split {
-    /// A and C each edit while B reaches both, and B passes each side's copy to the other.
-    BothEdit,
-    /// C edits and goes offline, A edits later, B passes C's copy to A, and C returns to B,
-    /// which passes it A's copy, before C and A meet.
-    CReturns,
-}
-
-/// Machines A and C on protocol 5 are split from each other, and B on protocol 4 reaches both.
-/// A and C each edit the fleet's factory settings, and B passes `seen` on both ways, so each
-/// side's `seen` covers the other side's edit, which it does not hold. When A and C link, both
-/// hold the higher edit and a "setting overwritten" item shows both values.
-async fn a_factory_edit_split_across_a_protocol_4_relay_is_overwritten_not_lost(split: Split) {
-    let b = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(2, &[b]);
-    let (a, c) = (&fleet.daemons[0], &fleet.daemons[1]);
-    let relay = Relay::new(b, &a.settings());
-    relay.link(a).await;
-    relay.link(c).await;
-    until(WAIT, "every machine online on A and C", || {
-        [a, c].iter().all(|d| d.peers.online().len() == 3)
-    })
-    .await;
-    acting_becomes(&c.coordinator(), a.id, WAIT).await;
-
-    // A and C are split from each other. B still reaches both, and C acts on its side.
-    fleet.cut(0);
-    acting_becomes(&c.coordinator(), c.id, OFFLINE_AFTER * 2).await;
-    assert_eq!(a.coordinator().acting().await.unwrap(), a.id);
-
-    let (a_edit, c_edit) = match split {
-        Split::BothEdit => {
-            let a_edit = a.coordinator().edit(set_factory(4)).await.unwrap();
-            let c_edit = c.coordinator().edit(set_factory(6)).await.unwrap();
-            (a_edit, c_edit)
-        }
-        Split::CReturns => {
-            let c_edit = c.coordinator().edit(set_factory(6)).await.unwrap();
-            until(WAIT, "B holds C's copy", || {
-                covers(&relay.held().seen, c_edit)
-            })
-            .await;
-            relay.unlink(c.id);
-            let a_edit = a.coordinator().edit(set_factory(4)).await.unwrap();
-            (a_edit, c_edit)
-        }
-    };
-    assert_eq!((a_edit.by, c_edit.by), (a.id, c.id));
-    until(WAIT, "B passes C's copy on to A", || {
-        covers(&a.settings().seen, c_edit)
-    })
-    .await;
-    until(WAIT, "B holds A's copy", || {
-        covers(&relay.held().seen, a_edit)
-    })
-    .await;
-    if let Split::CReturns = split {
-        relay.link(c).await;
-    }
-    until(WAIT, "B passes A's copy on to C", || {
-        covers(&c.settings().seen, a_edit)
-    })
-    .await;
-    // Each side's `seen` covers the other's edit, yet neither holds it.
-    assert_eq!(max_runs(&a.settings()), Some(4));
-    assert_eq!(max_runs(&c.settings()), Some(6));
-
-    fleet.heal(0);
-    let settings = agreed(&fleet, &[0, 1], "A and C meet and agree").await;
-    let (kept, lost) = if a_edit > c_edit {
-        ((4, a_edit), (6, c_edit))
-    } else {
-        ((6, c_edit), (4, a_edit))
-    };
-    assert_eq!(max_runs(&settings), Some(kept.0), "{split:?}");
-    assert_eq!(
-        settings.stamps[&StampKey::Setting(SettingKey::Factory)],
-        kept.1
-    );
-    assert_eq!(
-        settings.overwritten,
-        [(
-            SettingKey::Factory,
-            Overwritten {
-                kept: Some(factory_value(kept.0)),
-                lost: Some(factory_value(lost.0)),
-                lost_stamp: lost.1,
-            }
-        )]
-        .into(),
-        "{split:?}"
-    );
-    relay.was_sent_nothing_of_the_factory();
-}
-
-#[tokio::test(start_paused = true)]
-async fn two_split_sides_that_edit_a_factory_setting_across_a_protocol_4_relay_raise_an_item() {
-    a_factory_edit_split_across_a_protocol_4_relay_is_overwritten_not_lost(Split::BothEdit).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_factory_edit_made_before_going_offline_and_relayed_by_protocol_4_raises_an_item() {
-    a_factory_edit_split_across_a_protocol_4_relay_is_overwritten_not_lost(Split::CReturns).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn copies_exchanged_20_times_with_a_protocol_4_machine_stop_changing_the_number() {
-    let older = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[older]);
-    let daemon = &fleet.daemons[0];
-    let (conn, said) = recorded(raw_link_speaking(daemon, older, BEFORE_FACTORY).await);
-    say(&conn, &older_settings(&daemon.settings())).await;
-    let _beating = beating(conn.clone());
-    until(WAIT, "the peer is online", || {
-        daemon.peers.online().contains(&older)
-    })
-    .await;
-    let coordinator = daemon.coordinator();
-    coordinator.edit(set_factory(5)).await.unwrap();
-    coordinator.edit(set_project(7, "p")).await.unwrap();
-    assert!(!daemon.settings().factory_seen.is_empty());
-
-    // Each exchange: the older machine merges the newest copy it was sent into its own, and
-    // sends its own back.
-    let newest = || {
-        let said = lock(&said);
-        let json = said
-            .iter()
-            .rev()
-            .find(|m| m["type"] == "settings")
-            .expect("a copy was sent")
-            .clone();
-        serde_json::from_value::<SharedSettings>(json["settings"].clone()).unwrap()
-    };
-    let mut theirs = daemon.settings().for_protocol(BEFORE_FACTORY);
-    let mut seqs = Vec::new();
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        theirs = merge(&theirs, &newest()).for_protocol(BEFORE_FACTORY);
-        say(&conn, &older_settings(&theirs)).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        seqs.push(daemon.settings().seq);
-    }
-    let last = *seqs.last().unwrap();
-    assert!(
-        seqs[seqs.len() - 5..].iter().all(|seq| *seq == last),
-        "the number keeps changing: {seqs:?}"
-    );
-    assert_eq!(newest().seq, last, "{seqs:?}");
-    assert_eq!(theirs.seq, last, "{seqs:?}");
-    for message in lock(&said).iter().filter(|m| m["type"] == "settings") {
-        assert!(
-            message["settings"].get("factory_seen").is_none(),
-            "{message}"
-        );
-    }
 }
 
 fn project_factory_in(message: &serde_json::Value, n: u128) -> Option<serde_json::Value> {

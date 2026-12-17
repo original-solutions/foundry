@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{PROTOCOL, PeerMessage};
+use foundry_proto::messages::{MIN_PROTOCOL, PROTOCOL, PeerMessage};
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::Project;
 use foundry_proto::state::SessionState;
@@ -799,7 +799,7 @@ impl foundryd::sync::Dialer for Counted {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_to_a_peer_on_an_older_link_or_on_no_link_is_refused_before_any_link() {
+async fn a_call_a_peer_at_the_floor_cannot_take_or_on_no_link_is_refused_before_any_link() {
     let (me, old) = (MachineId::random(), MachineId::random());
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
@@ -815,13 +815,13 @@ async fn a_call_to_a_peer_on_an_older_link_or_on_no_link_is_refused_before_any_l
     tokio::spawn(async move { accepting.accept(far).await });
     for message in [
         PeerMessage::Hello {
-            protocol: 2,
+            protocol: MIN_PROTOCOL,
             machine: old,
             versions: Default::default(),
             factory_versions: Default::default(),
         },
         PeerMessage::Records {
-            protocol: 2,
+            protocol: MIN_PROTOCOL,
             records: Vec::new(),
         },
     ] {
@@ -834,12 +834,12 @@ async fn a_call_to_a_peer_on_an_older_link_or_on_no_link_is_refused_before_any_l
         peers.online().contains(&old)
     })
     .await;
-    match peers.call(old, "/api/workspaces", None, b"{}").await {
+    let default = format!("/api/machines/{old}/github/default");
+    match peers.call(old, &default, None, b"{}").await {
         Err(CallError::Older(name)) => assert_eq!(name, "machine-1"),
         other => panic!("not refused as older: {other:?}"),
     }
 
-    // The link speaks protocol 2, so `older()` never lists it: wait on the link itself.
     assert!(peers.linked().contains(&old), "the old peer's link is open");
     drop(near);
     until(WAIT, "the old peer's link closes", || {
