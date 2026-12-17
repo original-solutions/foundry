@@ -38,6 +38,8 @@ export interface Context extends Actions {
 
 export const ARCHIVED_FOR = 6000;
 
+export const shellKey = ["shell"] as const;
+
 type OpenMenu = { x: number; y: number; by: string } & ({ kind: "terminal"; id: string; place?: Place } | { kind: "workspace"; workspace: string });
 
 interface Opening {
@@ -94,6 +96,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     },
   });
   const shell = useMutation({
+    mutationKey: shellKey,
     mutationFn: startShell,
     onSuccess: actions.onOpen,
     onError: (error) => setFailed(couldNot("start a shell", error)),

@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Changes, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
+import { type Changes, type HeldUp, type LiveRun, type Project, type SessionState, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import type { MachineView, ShellView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
@@ -1221,6 +1222,66 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
       const row = within(drawer).getByText("Pull request", { selector: "dt" }).parentElement!;
       expect(within(row).getByRole("link", { name: "PR #1441" }).getAttribute("href")).toBe(url);
       expect(within(row).getByRole("button", { name: "Copy link to PR #1441" }).textContent).toBe("Copy link");
+    });
+  });
+
+  describe("a disabled New shell dims, and its guard finds the shell start by its mutation key", () => {
+    const classes = (el: Element) => el.className.split(" ");
+    const shellPosts = () => daemon.reads.filter((r) => r.method === "POST" && r.url === "/api/workspaces/w1/shells");
+
+    function UnkeyedShell() {
+      const start = useMutation({ mutationFn: startShell });
+      return (
+        <button type="button" onClick={() => start.mutate("w1")}>
+          Start an unkeyed shell
+        </button>
+      );
+    }
+
+    it("dims New shell to 60% while a start is in flight, and keeps its outline still on hover while disabled", async () => {
+      let release: (reply: Response) => void = () => {};
+      daemon.answer("POST /api/workspaces/:id/shells", () => new Promise<Response>((resolve) => (release = resolve)));
+      const machine = fleet(fleetView());
+      await peekOn(on(machine), [machine]);
+      const button = within(workspaceRow()).getByRole("button", { name: "New shell" });
+      fireEvent.click(button);
+      await waitFor(() => expect(button).toHaveProperty("disabled", true));
+      expect(classes(button)).toContain("disabled:opacity-60");
+      expect(classes(button)).toContain("disabled:hover:outline-(--flow-border)");
+      await act(async () => release(json(201, { id: "t5" })));
+      await waitFor(() => expect(button).toHaveProperty("disabled", false));
+    });
+
+    it("gives every peek action button the dim and a hover outline that stays at flow-border while disabled", async () => {
+      const machine = fleet(fleetView());
+      await peekOn(on(machine), [machine]);
+      expand(0);
+      const buttons = [...within(workspaceRow()).getAllByRole("button"), ...within(controls()).getAllByRole("button")];
+      expect(buttons.length).toBeGreaterThan(0);
+      for (const button of buttons) {
+        expect(classes(button)).toContain("disabled:opacity-60");
+        expect(classes(button)).toContain("disabled:hover:outline-(--flow-border)");
+      }
+    });
+
+    it("keeps New shell enabled while a shell starts with startShell but without the shell key, as the jump palette starts one", async () => {
+      daemon.answer("POST /api/workspaces/:id/shells", () => new Promise<Response>(() => {}));
+      const machine = fleet(fleetView());
+      await renderApp(
+        withFleet(
+          <Shell.Provider value={noShell}>
+            <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+              <UnkeyedShell />
+              <FlowPeek card={on(machine)} projects={projects} here={ME} onClose={() => {}} />
+            </TerminalActions>
+          </Shell.Provider>,
+          { connected: true, machines: [machine] },
+        ),
+        "/",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Start an unkeyed shell" }));
+      await waitFor(() => expect(shellPosts()).toHaveLength(1));
+      expect(within(workspaceRow()).getByRole("button", { name: "New shell" })).toHaveProperty("disabled", false);
     });
   });
 });

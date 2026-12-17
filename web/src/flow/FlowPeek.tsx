@@ -1,7 +1,7 @@
 import { type MutationFilters, useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ComponentType, useRef, useState } from "react";
-import { type LiveRun, type Project, startShell } from "../api";
+import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
@@ -11,7 +11,7 @@ import { plural } from "../labels";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { useNow } from "../StepsPanel";
-import { type Act, actsFor, useTerminalActions } from "../TerminalMenu";
+import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
 import { TerminalPane } from "../TerminalPane";
 import { usePeekEscape } from "../usePeekEscape";
 import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
@@ -46,7 +46,7 @@ const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap ro
 
 const OUTLINE = `${BUTTON} outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`;
 
-const OUTLINED = `${OUTLINE} max-md:h-10`;
+const OUTLINED = `${OUTLINE} disabled:opacity-60 disabled:hover:outline-(--flow-border) max-md:h-10`;
 
 const ACT_ICONS: Record<string, { name: string; Icon: ComponentType<{ className?: string }> }> = {
   changes: { name: "file-diff", Icon: LucideFileDiff },
@@ -77,7 +77,8 @@ function ActButton({ act, className, label, disabled }: { act: Act; className?: 
 }
 
 const startingShellIn = (workspace: string | undefined): MutationFilters => ({
-  predicate: (mutation) => mutation.options.mutationFn === startShell && mutation.state.variables === workspace,
+  mutationKey: shellKey,
+  predicate: (mutation) => mutation.state.variables === workspace,
 });
 
 function WorkspaceActions({ card }: { card: Placed }) {
