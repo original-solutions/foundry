@@ -5393,6 +5393,59 @@ mod tests {
             assert!(generations.read(&store, "rawphp/softfac").is_err());
             assert_eq!(Store::run_rows_read() - before, 1);
         }
+
+        fn repaired_with_generation(
+            db: &std::path::Path,
+            writer: MachineId,
+            from: u64,
+            version: u64,
+            generation: u64,
+        ) {
+            let conn = rusqlite::Connection::open(db).unwrap();
+            let json: String = conn
+                .query_row(
+                    "SELECT record FROM factory_records WHERE owner = ?1 AND version = ?2",
+                    rusqlite::params![writer.to_string(), i64::try_from(from).unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut record: FactoryRecord = serde_json::from_str(&json).unwrap();
+            record.version = version;
+            let FactoryBody::RunEvent(event) = &mut record.body else {
+                panic!("not a run event: {json}");
+            };
+            event.generation = generation;
+            conn.execute(
+                "UPDATE factory_records SET record = ?1 WHERE owner = ?2 AND version = ?3",
+                rusqlite::params![
+                    serde_json::to_string(&record).unwrap(),
+                    writer.to_string(),
+                    i64::try_from(version).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn a_writer_with_two_run_events_that_cannot_be_read_is_marked_just_below_the_lower_one() {
+            let (dir, store) = open_store();
+            let db = dir.path().join("foundry.db");
+            a_run_event_by(&store, other(), 1, 4, 8);
+            an_unreadable_run_event_by(&db, other(), 5, 2);
+            a_run_event_by(&store, other(), 3, 6, 9);
+            an_unreadable_run_event_by(&db, other(), 7, 4);
+            let mut generations = EventGenerations::default();
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(generations.highest, 9);
+            assert_eq!(generations.marks.get(&other()), Some(&(2 - 1)));
+            repaired_with_generation(&db, other(), 1, 2, 20);
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(generations.highest, 20);
+            assert_eq!(generations.marks.get(&other()), Some(&(4 - 1)));
+            without_unreadable_rows(&db);
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 20);
+            assert_eq!(generations.marks.get(&other()), Some(&3));
+        }
     }
 
     mod login_underscore {
