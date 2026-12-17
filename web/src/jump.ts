@@ -25,7 +25,7 @@ export type Destination =
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
-  | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string }
+  | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
   | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string };
 
@@ -141,8 +141,9 @@ export function search(all: Destination[], query: string, { found = [], project,
   const of = (kind: Destination["kind"]) => local.filter((d) => d.kind === kind);
   if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...github, ...of("command"), ...local.filter((d) => d.kind !== "card" && d.kind !== "command")];
   const named = (d: Destination) => words.every((word) => d.title.toLowerCase().includes(word));
-  const settings = of("setting");
-  return [...of("command"), ...settings.filter(named), ...local.filter((d) => d.kind !== "command" && d.kind !== "setting"), ...settings.filter((d) => !named(d)), ...github];
+  const settings = local.flatMap((d) => (d.kind === "setting" ? [d] : []));
+  const loose = settings.filter((d) => !named(d)).map((d) => ({ ...d, loose: true }));
+  return [...of("command"), ...settings.filter(named), ...local.filter((d) => d.kind !== "command" && d.kind !== "setting"), ...loose, ...github];
 }
 
 export function newWorkspace(query: string): Destination[] {

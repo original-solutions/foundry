@@ -59,7 +59,7 @@ Ways in:
 
 - A gear button beside the theme button, in the sidebar and in the rail.
 - A "Settings" entry in the jump palette, and one entry per category.
-- One jump palette entry per setting, listed only once something is typed: the Factory fields, each listed machine's three limits, the Vims fields, the three notification choices and the theme. An entry shows its label, its page (`Factory`, `Machines › studio`) and its value now, and is found by its label, page, help text or value. One whose label holds every typed word comes right after the views and actions; one found only some other way comes after the terminals. Picking one opens its page at `#<field>`, and the page scrolls that row into view, focuses its control and lights the row once, as a machine page does for its links. Picking the same one again lands again. The theme entry opens Appearance.
+- One jump palette entry per setting, listed only once something is typed: the Factory fields, each listed machine's three limits, the Vims fields, the three notification choices and the theme. An entry shows its label, its page (`Factory`, `Machines › studio`) and its value now, and is found by its label, page, help text or value. One whose label holds every typed word comes right after the views and actions; one found only some other way comes after the terminals, under a "More settings" heading. Picking one opens its page at `#<field>`, and the page scrolls that row into view, focuses its control and lights the row once, as a machine page does for its links. Picking the same one again lands again. The theme entry opens Appearance.
 - `⌘,` (Ctrl+, off macOS), with the same guard as `?`: not while the focus is in a text field or a terminal.
 
 The nav:

@@ -141,6 +141,13 @@ describe("settings in the palette", () => {
     expect(runs[0]).toBe("Runs at once");
     expect(runs.indexOf("Pause claims")).toBeGreaterThan(0);
   });
+
+  it("marks a setting found only by its page or its help as loose, and one found by its label not", () => {
+    const loose = (query: string) => search(all, query).flatMap((d) => (d.kind === "setting" ? [[d.title, d.loose === true]] : []));
+    expect(loose("runs")).toContainEqual(["Runs at once", false]);
+    expect(loose("runs")).toContainEqual(["Pause claims", true]);
+    expect(loose("poll")).toEqual([["Poll interval", false]]);
+  });
 });
 
 describe("issue and pull request numbers", () => {

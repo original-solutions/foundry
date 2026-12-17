@@ -551,7 +551,7 @@ function section(d: Destination | undefined): string | undefined {
   if (d.kind === "shell") return "New shell";
   if (d.kind === "card") return "Issues and pull requests";
   if (d.kind === "found") return "On GitHub";
-  if (d.kind === "setting") return "Settings";
+  if (d.kind === "setting") return d.loose ? "More settings" : "Settings";
   return undefined;
 }
 

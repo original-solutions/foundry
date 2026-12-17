@@ -726,6 +726,19 @@ describe("settings in the palette", () => {
     expect(within(dialog).getByText("Settings", { selector: "[role=presentation]" })).toBeDefined();
   });
 
+  it("heads the settings found only by their page or help More settings, so Settings heads one block", async () => {
+    daemon();
+    const { dialog, input } = await showSettings();
+    fireEvent.change(input, { target: { value: "runs" } });
+    const heads = Array.from(dialog.querySelectorAll("[role=presentation]")).map((h) => h.textContent);
+    expect(heads.filter((h) => h === "Settings")).toHaveLength(1);
+    expect(heads.filter((h) => h === "More settings")).toHaveLength(1);
+    const rows = Array.from(dialog.querySelectorAll("#jump-list > *"));
+    const under = (head: string) => rows[rows.findIndex((r) => r.textContent === head) + 1].textContent;
+    expect(under("Settings")).toContain("Runs at once");
+    expect(under("More settings")).toContain("Pause claims");
+  });
+
   it("opens the setting's page at its field on Enter, and closes", async () => {
     daemon();
     const { dialog, input, router } = await showSettings();
