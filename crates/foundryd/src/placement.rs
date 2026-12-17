@@ -1738,3 +1738,76 @@ mod vims_waits {
         assert!(queue.list().is_empty());
     }
 }
+
+#[cfg(test)]
+mod typed_answers {
+    use super::*;
+
+    struct Refuses {
+        store: Arc<Mutex<Store>>,
+        text: &'static str,
+        code: &'static str,
+    }
+
+    impl Makes for Refuses {
+        fn store(&self) -> &Arc<Mutex<Store>> {
+            &self.store
+        }
+
+        fn online(&self) -> BTreeSet<MachineId> {
+            BTreeSet::new()
+        }
+
+        fn create_on<'a>(
+            &'a self,
+            _: MachineId,
+            _: ProjectId,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Created, CallError>> {
+            Box::pin(async { panic!("start never sends a create") })
+        }
+
+        fn start_on<'a>(
+            &'a self,
+            _: MachineId,
+            _: WorkspaceId,
+            _: &'a str,
+            _: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Started, CallError>> {
+            let refusal = Refusal {
+                error: Some(self.text.to_owned()),
+                reason: Some(self.code.to_owned()),
+                field: None,
+            };
+            Box::pin(async move { Ok(Err(refusal)) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_start_fails_with_the_routes_sentence_and_not_its_reason_code() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path().join("foundry.db")).unwrap();
+        let api = Refuses {
+            store: Arc::new(Mutex::new(store)),
+            text: "the account is signed out",
+            code: "account_signed_out",
+        };
+        let want = Want {
+            project: ProjectId::random(),
+            base: "main".into(),
+            name: "fix".into(),
+            model: "opus".into(),
+            prompt: None,
+        };
+        let made = Ok(Created::Made(WorkspaceId::random()));
+        let outcome = start(&api, &want, MachineId::random(), "vps", made).await;
+        let Outcome::Failed(said) = outcome else {
+            panic!("a refused start was not a failure: {outcome:?}");
+        };
+        assert_eq!(
+            said,
+            "fix was made on vps, but its session did not start: the account is signed out"
+        );
+    }
+}

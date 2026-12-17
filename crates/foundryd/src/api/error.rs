@@ -256,3 +256,91 @@ mod account_refusal {
         assert_eq!(body, serde_json::json!({ "error": "no" }));
     }
 }
+
+#[cfg(test)]
+mod typed_refusal {
+    use super::*;
+    use crate::placement::Refusal;
+    use crate::workspaces::Dirty;
+
+    async fn written(error: ApiError) -> (Refusal, Refusal) {
+        let refusal = error.refusal();
+        let response = error.into_response();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        (super::super::actions::read_refusal(&body), refusal)
+    }
+
+    fn said(error: &str, reason: Option<&str>, field: Option<&str>) -> Refusal {
+        Refusal {
+            error: Some(error.to_owned()),
+            reason: reason.map(str::to_owned),
+            field: field.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_what_the_route_writes_for_the_error() {
+        let cases = [
+            (
+                ApiError::Workspace(WorkspaceError::Git {
+                    command: "fetch",
+                    stderr: "denied".into(),
+                }),
+                said("git fetch failed: denied", Some("git_fetch"), None),
+            ),
+            (
+                ApiError::Session(SessionError::Account {
+                    reason: "account_at_limit",
+                    said: "the account is at its limit".into(),
+                }),
+                said(
+                    "the account is at its limit",
+                    Some("account_at_limit"),
+                    None,
+                ),
+            ),
+            (
+                ApiError::MayHaveRun(StatusCode::BAD_GATEWAY, "it may have run".into()),
+                said("it may have run", Some("may_have_run"), None),
+            ),
+            (
+                ApiError::Refused {
+                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                    message: "a model is needed".into(),
+                    field: Some("model".into()),
+                    runs: Vec::new(),
+                },
+                said("a model is needed", None, Some("model")),
+            ),
+            (
+                ApiError::Rejected(StatusCode::BAD_REQUEST, "no".into()),
+                said("no", None, None),
+            ),
+            (
+                ApiError::Workspace(WorkspaceError::Dirty(Dirty {
+                    uncommitted: vec!["a.txt".into()],
+                    ..Dirty::default()
+                })),
+                said(
+                    &redact(
+                        &Dirty {
+                            uncommitted: vec!["a.txt".into()],
+                            ..Dirty::default()
+                        }
+                        .to_string(),
+                    ),
+                    None,
+                    None,
+                ),
+            ),
+        ];
+        for (error, want) in cases {
+            let (read, refusal) = written(error).await;
+            assert_eq!(refusal, want);
+            assert_eq!(read, refusal);
+        }
+    }
+}

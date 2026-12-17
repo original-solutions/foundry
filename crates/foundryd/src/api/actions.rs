@@ -1003,3 +1003,93 @@ mod session_ending {
         assert!(!served.manual(plan.workspace).removal_asked);
     }
 }
+
+#[cfg(test)]
+mod typed_answers {
+    use serde_json::json;
+
+    use super::*;
+    use crate::placement::{Created, Refusal};
+
+    #[test]
+    fn a_peers_201_with_a_workspace_id_is_made_with_that_id() {
+        let id = WorkspaceId::random();
+        let made = read_created(StatusCode::CREATED, &json!({ "id": id.to_string() }));
+        assert!(matches!(made, Created::Made(made) if made == id));
+        let made = read_created(
+            StatusCode::CREATED,
+            &json!({ "id": id.to_string(), "error": "setup did not start" }),
+        );
+        assert!(matches!(made, Created::Made(made) if made == id));
+    }
+
+    #[test]
+    fn a_peers_201_whose_id_cannot_be_read_is_unread() {
+        for body in [
+            json!({ "id": "not-an-id" }),
+            json!({ "id": 7 }),
+            json!({}),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                matches!(read_created(StatusCode::CREATED, &body), Created::Unread),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_peers_other_status_is_refused_with_each_string_field_it_wrote() {
+        let refused = read_created(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({ "error": "no", "reason": "account_failed", "field": "model", "later": 1 }),
+        );
+        let Created::Refused(refusal) = refused else {
+            panic!("a 503 was not a refusal");
+        };
+        assert_eq!(
+            refusal,
+            Refusal {
+                error: Some("no".into()),
+                reason: Some("account_failed".into()),
+                field: Some("model".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_field_of_another_type_is_dropped_and_keeps_the_sentence() {
+        assert_eq!(
+            read_refusal(&json!({ "error": "no", "reason": 3, "field": ["model"] })),
+            Refusal {
+                error: Some("no".into()),
+                ..Refusal::default()
+            }
+        );
+        assert_eq!(read_refusal(&json!("no")), Refusal::default());
+        assert_eq!(read_refusal(&serde_json::Value::Null), Refusal::default());
+    }
+
+    #[test]
+    fn a_peers_201_start_is_started_whatever_its_body_and_another_status_is_refused() {
+        assert_eq!(
+            read_started(StatusCode::CREATED, &json!({ "id": 1 })),
+            Ok(())
+        );
+        assert_eq!(
+            read_started(StatusCode::CREATED, &serde_json::Value::Null),
+            Ok(())
+        );
+        assert_eq!(
+            read_started(
+                StatusCode::CONFLICT,
+                &json!({ "error": "busy", "reason": "may_have_run" })
+            ),
+            Err(Refusal {
+                error: Some("busy".into()),
+                reason: Some("may_have_run".into()),
+                field: None,
+            })
+        );
+    }
+}
