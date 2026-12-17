@@ -1,62 +1,24 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type FC } from "react";
+import { useId, useRef, useState, type FC } from "react";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
+import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
-import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { ClaimSwitch, Stepper } from "./FactoryDial";
+import { factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
 import { couldNot } from "./labels";
+import { useLanding } from "./landing";
 import { field } from "./Modal";
-import { diff, type Field, type Refusal } from "./reviewDiff";
+import { diff, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { Page, Row, type PageProps } from "./SettingsRow";
+import { spotOn } from "./settingSpots";
 
-function texts(s: FactorySettings) {
-  return {
-    paused: s.paused,
-    pool: (s.pool ?? "ignore") as PoolMode,
-    model: s.model,
-    effort: s.effort,
-    max_runs: String(s.max_runs),
-    max_gates: String(s.max_gates),
-    poll_seconds: String(s.poll_seconds),
-    feedback_seconds: String(s.feedback_seconds),
-  };
-}
-type Texts = ReturnType<typeof texts>;
-
-const POOL_OPTIONS: { value: PoolMode; text: string }[] = [
-  { value: "ignore", text: "Claim as usual" },
-  { value: "defer_bulk", text: "Hold back issues without priority:high" },
-];
-
-const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
-
-interface Def extends Field<Texts> {
-  name?: string;
-  help: string;
-  kind?: "switch" | "word" | "select";
-}
-const defs: Def[] = [
-  { key: "paused", label: "Pause claims", help: "Stop every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "on" : "off") },
-  {
-    key: "pool",
-    label: "When the model pool is spent",
-    help: "Hold back issues without priority:high leaves them unclaimed while the gateway reads every account cooling down, or none enabled. A gateway that cannot be read holds nothing back.",
-    kind: "select",
-    show: (v) => POOL_OPTIONS.find((o) => o.value === v)?.text ?? String(v),
-  },
-  { key: "model", label: "Model", help: "The model a run's session starts with.", kind: "word" },
-  { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "word" },
-  { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true },
-  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true },
-  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true },
-  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true },
-];
 
 export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   return (
-    <Page title="Factory">
+    <Page title="Factory" intro="How the factory claims issues and builds them, for every project at once.">
       {error && !overview && (
         <p role="alert" className="text-sm text-red-400">
           {couldNot("read the factory settings", error)}
@@ -72,18 +34,20 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
 function Form({ saved }: { saved: FactorySettings }) {
   const client = useQueryClient();
   const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  useLanding(root, "factory", spotOn("factory"));
   const [refusals, setRefusals] = useState<Refusal[]>([]);
 
-  const now = texts(saved);
-  const draft = useReviewDraft(now, (a, b) => diff(a, b, defs), (key, value) => diff(now, { ...now, [key]: value }, defs).length === 0);
+  const now = factoryTexts(saved);
+  const draft = useReviewDraft(now, (a, b) => diff(a, b, factoryFields), (key, value) => diff(now, { ...now, [key]: value }, factoryFields).length === 0);
   const { values } = draft;
-  const changes = diff(now, values, defs);
+  const changes = diff(now, values, factoryFields);
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
 
-  const set = <K extends keyof Texts>(key: K, value: Texts[K]) => {
+  const set = <K extends keyof FactoryTexts>(key: K, value: FactoryTexts[K]) => {
     setRefusals((r) => r.filter((x) => x.key !== key));
-    draft.set({ [key]: value } as Partial<Texts>);
+    draft.set({ [key]: value } as Partial<FactoryTexts>);
   };
 
   const discard = () => {
@@ -97,35 +61,35 @@ function Form({ saved }: { saved: FactorySettings }) {
       pool: values.pool,
       model: values.model.trim(),
       effort: values.effort.trim(),
-      max_runs: num(values.max_runs),
-      max_gates: num(values.max_gates),
-      poll_seconds: num(values.poll_seconds),
-      feedback_seconds: num(values.feedback_seconds),
+      max_runs: numberIn(values.max_runs),
+      max_gates: numberIn(values.max_gates),
+      poll_seconds: numberIn(values.poll_seconds),
+      feedback_seconds: numberIn(values.feedback_seconds),
     };
     const refuse = (found: Refusal[]) => {
       setRefusals(found);
       return found;
     };
-    const sent = Object.keys(draft.edits) as (keyof Texts)[];
+    const sent = Object.keys(draft.edits) as (keyof FactoryTexts)[];
     const settle = draft.send(sent);
     try {
       const answer = await saveFactorySettings(next);
       client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings: answer });
-      const answered = texts(answer);
-      settle(Object.fromEntries(sent.map((key) => [key, answered[key]])) as Partial<Texts>);
+      const answered = factoryTexts(answer);
+      settle(Object.fromEntries(sent.map((key) => [key, answered[key]])) as Partial<FactoryTexts>);
       void client.invalidateQueries({ queryKey: factoryKey });
       return refuse([]);
     } catch (e) {
       settle({});
-      const named = refusedField(e, defs.map((d) => d.key));
+      const named = refusedField(e, factoryFields.map((d) => d.key));
       return refuse([{ key: named, message: e instanceof Error ? e.message : "The settings were not saved." }]);
     }
   };
 
   return (
     <>
-      <div>
-        {defs.map((def) => {
+      <div ref={root}>
+        {factoryFields.map((def) => {
           const key = def.key;
           const control = `${id}-${key}`;
           const name = def.name !== undefined && def.name !== def.label ? { "aria-label": def.name } : {};
@@ -135,6 +99,7 @@ function Form({ saved }: { saved: FactorySettings }) {
           return (
             <Row
               key={key}
+              land={key}
               label={def.label}
               help={def.help}
               htmlFor={control}
@@ -149,7 +114,7 @@ function Form({ saved }: { saved: FactorySettings }) {
               }
             >
               {def.kind === "switch" ? (
-                <input id={control} type="checkbox" checked={values.paused} onChange={(e) => set("paused", e.target.checked)} {...name} />
+                <ClaimSwitch id={control} paused={values.paused} onChange={(paused) => set("paused", paused)} />
               ) : def.kind === "select" ? (
                 <select id={control} value={values.pool} onChange={(e) => set("pool", e.target.value as PoolMode)} className={field} {...name}>
                   {POOL_OPTIONS.map((o) => (
@@ -159,7 +124,7 @@ function Form({ saved }: { saved: FactorySettings }) {
                   ))}
                 </select>
               ) : def.numeric ? (
-                <input id={control} type="number" inputMode="numeric" value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={field} {...name} />
+                <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
               ) : (
                 <input id={control} autoComplete="off" spellCheck={false} value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} {...name} />
               )}

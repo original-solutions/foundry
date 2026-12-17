@@ -13,6 +13,7 @@ Source: web/src/SettingsSkills.tsx, web/src/skillPicker.ts, web/src/skillApi.ts,
 - **Review**: list `Review` has one row per skill folder with its name, size and state `new`, `replaces` or `refused` (with reason and its five largest files), and `Name checked on import` when the name could not be read.
 - **Import**: button `Import` sends the non-refused rows one at a time as `1 of 2`, each row ends `imported as <name>`; button `Cancel` or `Done` closes the review.
 - **Library**: list `Library` has a row per skill with its name, first description line, size and command `/foundry:<name>`.
+- **Find a skill**: searchbox `Find a skill` above `Library` keeps the rows whose name or description holds every typed word (any case), marks the words, shows each kept row's whole description, and status `Skills shown` reads `2 of 21 skills` (`21 skills` while empty); none kept reads `No skill matches "<words>".`; Esc or button `Clear the find` empties it.
 - **Copy command**: button `Copy /foundry:<name>` copies the command, or selects it and says `Selected: press Ctrl+C or ⌘C to copy it.`
 - **Remove**: button `Remove <name>` asks first; `Remove skill` confirms, `Cancel` backs out.
 - **Duplicate name**: a skill is marked `Duplicate name` when a newer one has the same name.
@@ -39,6 +40,7 @@ Preconditions:
 - **Nav summary.** Open `/settings/skills`. The settings list entry `Skills` reads `None`.
 - **Empty library.** (Before seeding.) Heading `Skills` shows, button `Add skills` is enabled in Chromium, and `No skills yet. Choose Add skills to add one.` shows.
 - **Library.** (Needs a skill.) Seed `fm-settings-skills-library` with the command in Gotchas (HTTP 201). Reload. Row `fm-settings-skills-library` in list `Library` shows its description, a size (the seed's file size, e.g. `323 B`), and `/foundry:fm-settings-skills-library`. The nav entry reads `1 skill`.
+- **Find a skill.** (Needs a skill.) Status `Skills shown` reads `1 skill`. Type `library` into searchbox `Find a skill`: the row stays, `library` is marked in its name, and the status reads `1 of 1 skill`. Type `nothing-here`: list `Library` is empty and `No skill matches "nothing-here".` shows. Press Esc: the field empties and the row is back.
 - **Copy command.** Click button `Copy /foundry:fm-settings-skills-library`. The button reads `Copied` (accessible name `Copied /foundry:fm-settings-skills-library`). It was still `Copied` several seconds later, so do not wait for it to revert.
 - **Remove cancel.** Click button `Remove fm-settings-skills-library`, then `Cancel`. The row remains and the `Remove` button is back.
 - **Remove.** Click button `Remove fm-settings-skills-library`, then `Remove skill`. The row leaves list `Library` and `No skills yet...` shows. The nav entry reads `None`.

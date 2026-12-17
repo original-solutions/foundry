@@ -6,18 +6,29 @@ import type { MachineView } from "./fleet";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
 import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
-import { Page, type PageProps } from "./SettingsRow";
+import { ScheduleWeek } from "./ScheduleWeek";
+import { Page, pageAction, type PageProps } from "./SettingsRow";
 
 const schedulesKey = ["schedules"];
 
-export function SettingsSchedules({ state, machines }: PageProps) {
+export function SettingsSchedules({ state, machines, onSchedule }: PageProps) {
   const seq = state.settings.seq;
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
   const projects = state.settings.projects;
+  const [lit, setLit] = useState<string[]>([]);
 
   return (
-    <Page title="Schedules">
-      <p className="text-sm text-neutral-400">Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still be waiting for room.</p>
+    <Page
+      title="Schedules"
+      intro="Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still be waiting for room."
+      action={
+        onSchedule && (
+          <button type="button" onClick={() => onSchedule({ every: "day", hour: 9, minute: 0 })} className={pageAction}>
+            Add a schedule
+          </button>
+        )
+      }
+    >
       {list.isError && (
         <p role="alert" className="mt-3 text-sm text-red-400">
           Could not read the schedules: {list.error.message}
@@ -25,11 +36,14 @@ export function SettingsSchedules({ state, machines }: PageProps) {
       )}
       {list.data && list.data.length === 0 && <p className="mt-4 text-sm text-neutral-400">No schedules. Choose Repeat in New task to add one.</p>}
       {list.data && list.data.length > 0 && (
-        <ul className="mt-3">
-          {list.data.map((s) => (
-            <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} />
-          ))}
-        </ul>
+        <>
+          <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} onAdd={onSchedule} />
+          <ul className="mt-3">
+            {list.data.map((s) => (
+              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} />
+            ))}
+          </ul>
+        </>
       )}
     </Page>
   );
@@ -53,10 +67,14 @@ function Row({
   schedule: s,
   project,
   fleet,
+  lit,
+  onLight,
 }: {
   schedule: ListedSchedule;
   project: string | undefined;
   fleet: MachineView[];
+  lit: boolean;
+  onLight: (ids: string[]) => void;
 }) {
   const client = useQueryClient();
   const reread = () => client.invalidateQueries({ queryKey: schedulesKey });
@@ -80,12 +98,17 @@ function Row({
   return (
     <li
       aria-label={name}
+      data-lit={lit || undefined}
+      onMouseEnter={() => onLight([s.id])}
+      onMouseLeave={() => onLight([])}
+      onFocus={() => onLight([s.id])}
+      onBlur={() => onLight([])}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || busy || choice === "closed") return;
         event.stopPropagation();
         setChoice("closed");
       }}
-      className="border-b border-neutral-800 py-3.5"
+      className={`border-b border-neutral-800 py-3.5 transition-[background-color,box-shadow] duration-200 ${lit ? "bg-(--set-accent-wash) shadow-[-8px_0_0_var(--set-accent-wash),8px_0_0_var(--set-accent-wash)]" : ""}`}
     >
       <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 space-y-0.5">

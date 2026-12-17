@@ -12,7 +12,7 @@ Source: web/src/SettingsIntegrations.tsx, web/src/integrations.ts, web/src/setti
 - **Review bar**: edits wait in region `Unsaved changes` as `Vims vCPU limit 8 → 12` style old → new entries (an empty value reads `empty`), with buttons `Discard` and `Save <n> change(s)`. A value put back to what was saved leaves the bar.
 - **Save**: `Save <n> change(s)` sends login, vCPU limit and relay together. Login is trimmed.
 - **vCPU check**: a vCPU limit that is empty, not a whole number or below 1 is refused beside the row with `The vCPU limit must be a whole number, 1 or more`, and one over 4,294,967,295 with `The vCPU limit must be a whole number, 1 or more, and at most 4,294,967,295`; nothing is sent.
-- **Token**: row `Token` lists each machine in the fleet (list `Vims token on each machine`) as a link to its page, reading `Set`, `Not set` or `unknown`; the token itself is set on that page under `Kept on this machine`.
+- **Token**: row `Token` lists each machine in the fleet (list `Vims token on each machine`) as a link to its page at `#vims`, reading `Set`, `Not set` or `unknown`; the link lands on that page's `New Vims token` field under `Kept on this machine`, or on the lock's banner while that section is locked.
 - **Refusal**: a refusal from the daemon shows beside the row it names, or at the top of the form as an alert when it names none.
 - **Changed elsewhere**: an edited row whose saved value changes meanwhile reads `This changed elsewhere, to <value>, since you edited it.`, and the save button reads `Look again` once.
 - **Leave guard**: leaving with unsaved edits asks `You have unsaved changes. Leave and lose them?`
@@ -22,8 +22,9 @@ Source: web/src/SettingsIntegrations.tsx, web/src/integrations.ts, web/src/setti
 ## How to get to it (user POV)
 
 - URL `/settings/integrations` for the list, `/settings/integrations/vims` for Vims.
-- Link `Settings` in the top bar (role `banner`), then `Integrations` in the settings list (fleet group), then link `Vims` in list `Integrations` or under `Integrations` in the settings list. On a narrow screen the categories are a row above the page, with no entries under `Integrations`; use list `Integrations` on the page.
+- Link `Settings` in the top bar (role `banner`), then `Integrations` in the settings list (fleet group), then link `Vims` in list `Integrations` or under `Integrations` in the settings list. On a narrow screen the categories are a row above the page, with no entries under `Integrations`; use list `Integrations` on the page, or button `All settings` at the row's end, then link `Vims` in dialog `All settings` (it reads the Vims summary and closes on the pick).
 - Button `Jump to`, then the settings row for Integrations if listed.
+- Button `Jump to`, then type `vcpu`: option `vCPU limit` under section `Settings`, reading `Integrations › Vims` and the limit, opens `/settings/integrations/vims#vcpu_limit` with that field focused. `Login` and `Relay` open `#login` and `#relay` the same way.
 
 ## Driving it
 
@@ -40,6 +41,7 @@ Preconditions:
 - **Save.** Fill `Login` with `fm-integrations-bot`, `vCPU limit` with `12`, check `Relay`, click `Save 3 changes`. The bar goes and the fields keep `fm-integrations-bot`, `12`, checked.
 - **Summary elsewhere.** Click link `Integrations` in navigation `Settings` (or open `/settings/integrations`). Link `Vims` reads `fm-integrations-bot · 12 vCPU · relay`.
 - **Unknown integration.** Open `/settings/integrations/fm-integrations-nope`. Region and heading `fm-integrations-nope`, text `No integration fm-integrations-nope`, and link `Settings → Integrations`; click it and the URL is `/settings/integrations`.
+- **Token link.** In list `Vims token on each machine`, click link `fm-machine`. The URL is `/settings/machines/<id>#vims` and the field labelled `New Vims token` under `Kept on this machine` has focus. Go back.
 - **Persistence.** Reload `/settings/integrations/vims`. The fields still read the saved values and the list summary is unchanged.
 - **Cleanup.** Fill `vCPU limit` with `8`, uncheck `Relay`, click `Save 2 changes`. The list reads `fm-integrations-bot · 8 vCPU`. Reload `/settings/integrations/vims`: `vCPU limit` `8`, `Relay` unchecked. The login `fm-integrations-bot` stays until `stop.sh`.
 

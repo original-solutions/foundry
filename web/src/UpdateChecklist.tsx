@@ -1,7 +1,8 @@
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { installUpdate, refused } from "./api";
 import { waitingReleases, type MachineView } from "./fleet";
 import { button, primaryButton } from "./Modal";
+import { Section } from "./SettingsRow";
 
 type Call = { kind: "queued" } | { kind: "out" } | { kind: "answered"; status: number; json: Record<string, unknown> } | { kind: "dropped" };
 
@@ -122,7 +123,6 @@ export function useInstalls(machines: MachineView[], here: string | undefined) {
 
 export function UpdateChecklist({ machines, here }: { machines: MachineView[]; here: string | undefined }) {
   const [unticked, setUnticked] = useState<Set<string>>(new Set());
-  const heading = useId();
   const { calls, batch, held } = useInstalls(machines, here);
   const rows = batch?.map((id) => calls[id]);
 
@@ -142,11 +142,7 @@ export function UpdateChecklist({ machines, here }: { machines: MachineView[]; h
     );
 
   return (
-    <section aria-labelledby={heading}>
-      <h3 id={heading} className="text-sm font-semibold text-neutral-100">
-        Install the waiting release
-      </h3>
-      <p className="mt-0.5 text-xs text-neutral-500">Each machine picked installs the release shown for it and restarts. Its terminals keep running.</p>
+    <Section title="Install the waiting release" sub="Each machine picked installs the release shown for it and restarts. Its terminals keep running.">
       {rows ? (
         <ul aria-label="Installs" className="mt-3 flex flex-col gap-1">
           {rows.map((row) => {
@@ -199,6 +195,6 @@ export function UpdateChecklist({ machines, here }: { machines: MachineView[]; h
           )
         )}
       </div>
-    </section>
+    </Section>
   );
 }

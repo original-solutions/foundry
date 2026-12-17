@@ -1,0 +1,19 @@
+# 116. Every Settings page shares one frame
+
+Status: accepted, 2026-12-16
+
+## Context
+
+The AI accounts page was built to a design under a pixel test: a left-aligned page at the shell's inset, a 22px heading with one sentence under it, the add button at the top right, and sections under small headings with a rule beneath, all in the `--set-*` palette and the Inter face. Every other page sat in a narrower centred column with an older heading, its own intro paragraph style, its add button wherever it was put, and neutral greys. Moving between categories, the heading jumped sideways and each page looked built at a different time.
+
+## Decision
+
+- `Page` draws the accounts page's head for every other page: the name, an `intro` sentence that also describes the page's region, and an `action` slot at the top right. A page's add button goes in that slot with the `pageAction` look, and the accounts page's own Add Claude account button takes its classes from `pageAction` too, so the look is written once. `accentButton` in `AddAccount.tsx` stays the dialogs' button, which has no icon.
+- `Section` draws a page part's head the same way as the accounts page's section heads: the title, an optional line under it that describes the region, an optional action, and a rule. A page part with a heading uses it rather than its own `h3`. Two parts keep their own: the Model gateway section on a machine's page, which is drawn to its pixel design, and The week on Schedules, which is a card.
+- `Row` draws its label, help and rule in the `--set-*` palette at the accounts page's sizes.
+- `SettingsPage` sets each page but AI accounts in a left-aligned column at the accounts page's inset, in the Inter face, no wider than the settings main area at the pixel test's size. AI accounts keeps its own frame, so the pixel test is untouched.
+
+## Code
+
+- `web/src/SettingsRow.tsx`: `Page`, `Section`, `pageAction`, `Row`
+- `web/src/SettingsPage.tsx`: `SettingsPage`

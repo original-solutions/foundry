@@ -9,6 +9,7 @@ Settings holds what you can change in Foundry, in one place. Some settings belon
 - Click **Settings** in the top bar, on every page, or in the bottom bar on a phone.
 - Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
+- In the jump palette, type what you want to change, such as `poll`, `max sessions` or `desktop`. A setting whose name matches is listed under **Settings** with its page and its value now. One found only by its page, its help text or its value is listed under **More settings**, after the terminals. Pick one and its page opens at that field, scrolled into view, with the field focused and its row lit for a moment. The Theme entry opens Appearance.
 
 Some links open one category or page directly. While a release waits, **Settings** in the top bar carries a dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Flow board, **Open Settings** on a **Factory idle** or **Foreign claim** card opens **Factory**.
 
@@ -25,7 +26,9 @@ Under each category, a line shows its current values, so you can check a setting
 
 Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
 
-On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**.
+Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add skills**, **Add machine**, **Add Claude account**). A page's parts sit under small headings with a rule beneath, such as **Side by side** and **Coordinator order** on **Machines**.
+
+On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, each category with its line of values, every machine with its mark and Vims with its login, and one tap opens any of them.
 
 ## Save your changes
 
@@ -40,6 +43,8 @@ This browser's settings save the moment you change them. So do the coordinator o
 ## Factory
 
 The settings every project's factory runs with: **Pause claims**, **When the model pool is spent**, **Model**, **Effort**, **Runs at once**, **Gates at once**, **Poll interval** and **Feedback interval**. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does.
+
+**Pause claims** is a switch that reads **Claiming** or **Paused**. Each number has **−** and **+** after it, so on a phone you can step it without typing. **Runs at once** and **Gates at once** draw a bar per slot: while you edit, slots you add show a paler green and slots you drop show hollow. The two intervals also read as time, such as `every 15 min` for 900 seconds.
 
 **When the model pool is spent** is a choice of **Claim as usual**, the default, or **Hold back issues without priority:high**. With the second, the factory claims no issue without the `priority:high` label while the gateway reads every account cooling down, or none enabled, and claims those issues once that reading clears. A gateway it cannot read holds nothing back. It saves through the bar with the other factory settings. While the acting coordinator runs an older Foundry that cannot carry it, a change to it is refused, and the reason shows beside **Save**.
 
@@ -79,13 +84,17 @@ These wait in the bar too. [Machines](machines.md#vims-pool) shows the pool once
 
 ## Schedules
 
-**Settings → Schedules** lists every scheduled task in the fleet. You make one in the New task dialog. Its repeat menu reads **Don't repeat** until you pick **Every day**, **Weekdays** or **Every week**. Each row shows:
+**Settings → Schedules** lists every scheduled task in the fleet. You make one in the New task dialog. Its repeat menu reads **Don't repeat** until you pick **Every day**, **Weekdays** or **Every week**. **Add a schedule**, at the top of the page, opens New task already set to **Every day** at 09:00. Each row shows:
 
 - the first line of the task;
 - its project, or `project removed`;
 - when it runs, in its zone, such as `Weekdays at 09:00 · Australia/Brisbane` or `Every week on Mon at 09:00 · Europe/London`;
 - `Next run Tue 1 Dec, 09:00`, `Paused`, or `—` when it will not run;
 - `Last fired Mon 30 Nov, 09:00`, or `Never fired`. A run that fired may still be waiting for a machine with room.
+
+Above the rows, **The week** shows when every schedule runs, Monday to Sunday, from 00 to 24: a dot on each day it runs, hollow while it is paused, with a count when several start in the same minute. Hover a dot to see which schedules it holds. It counts the runs a week, rings the next run, and names the busiest minute, such as `Busiest Mon 02:30 · 3 start together`, so you can spot runs that all start together. Hover a row, or tab into it, to light its dots; hover a dot to light its rows. On a wide screen The week stays in view as you scroll the list.
+
+The week is also a way to add one. Point at a day's line and a hollow dot shows the day and the time under the pointer, to the quarter hour, such as `+ Wed 14:15`; click there, or tap on a phone, and New task opens set to **Every week** on that day at that time, in your browser's zone. Tab to a day's line and press Enter for that day at 09:00. Clicking a dot adds nothing; it is there to light its rows. You still write the task and pick the project, then **Schedule**.
 
 **Pause** stops a schedule from starting runs. **Resume** starts it again from its next time, and skips the times that passed while it was paused. A schedule whose project was removed runs no more, and has no **Pause**.
 
@@ -115,7 +124,7 @@ Before anything is sent, a row per skill shows its folder, its name when that di
 
 **Import** sends the rows that are not refused, one at a time, as `2 of 5`. A skill the machine refuses shows why, and the rest go on. This browser remembers which folder each imported skill came from.
 
-Each skill in the library shows its name, the first line of its description, its size, and its command with **Copy**. When the browser does not allow copying, **Copy** selects the command for you to copy. **Remove** asks first. `Duplicate name` marks a skill when a newer one has the same name.
+Each skill in the library shows its name, the first line of its description, its size, and its command with **Copy**. **Find a skill**, above the library, stays in view while you scroll: type words from a skill's name or from what it does, and only the skills holding every word stay, with the words marked, the whole description shown, and a count such as `2 of 21 skills`. Esc or the clear button brings every skill back. When the browser does not allow copying, **Copy** selects the command for you to copy. **Remove** asks first. `Duplicate name` marks a skill when a newer one has the same name.
 
 ### Lessons
 
@@ -130,9 +139,22 @@ A session can note what it learned about a skill. Foundry gives it a lessons fil
 
 ## Machines
 
-**Settings → Machines** holds what spans the fleet: the coordinator order, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
+**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
 
 ![Settings → Machines with one machine in the coordinator order, the Add machine button and Install the waiting release](images/settings-machines.png)
+
+### Compare the machines
+
+**Side by side** is a table with one column per machine, in coordinator order. Each machine's name opens its page, and is marked `coordinator`, `offline` or `paused` when one applies. Read across a row to see where the machines differ:
+
+- **Version**, with a waiting release, such as `0.64.0 · 0.65.0 waiting`.
+- **Max sessions**, **Max load per core** and **Min free disk (GB)**, or `none` for a machine with no limits. A paused machine reads `0 · paused`.
+- One row for each GitHub login any machine holds: `default`, `held`, `not held`, or `default, no token`.
+- **Gateway key**, **Gateway management key** and each integration token, such as **Vims token**: `Set` or `Not set`.
+
+The login, key and token rows count the machines that hold them, such as `2/3`, in amber while only some do. A machine that has not reported reads `unknown`, and an offline machine's column, dimmed, shows what it last reported.
+
+To change a value, click its cell. The machine's page opens at the control that changes it, with the field focused and the row lit for a moment: a limit at its field, a waiting release at **Install**, a key or integration token at its field, and a GitHub login at **Add token** with the login already typed, so only the token is left to paste. While that machine's **Kept on this machine** section is locked, a login, key or token cell lands on the banner that says why.
 
 ### Change the coordinator order
 
@@ -235,7 +257,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 - **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
 - **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
 
-These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. See [What a machine keeps](#what-a-machine-keeps).
+These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Token** lists each machine with `Set`, `Not set` or `unknown`; click a machine to land on its **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
 
 ## Notifications
 
@@ -243,7 +265,7 @@ How you hear about a session that finishes its turn or needs you while you are n
 
 ## Appearance
 
-Under **Theme**, pick **Dark** or **Light**. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other.
+Under **Theme**, pick **Dark** or **Light**. Each is a small picture of Foundry in that theme's colours, and the theme you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other.
 
 ## Keyboard
 

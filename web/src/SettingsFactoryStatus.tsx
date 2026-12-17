@@ -1,8 +1,9 @@
-import { useId, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type PoolLine, type PoolMode, type PoolState, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { projectLine } from "./factory";
 import { liveMachines, machineName, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
+import { Section } from "./SettingsRow";
 
 export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 }) {
   const Heading = `h${level}` as const;
@@ -125,16 +126,12 @@ function Project({ entry, status, settings, mode, name }: { entry: FactoryOvervi
 
 export function SettingsFactoryStatus({ state, machines, overview }: { state: FleetState; machines: MachineView[]; overview: FactoryOverview | undefined }) {
   const telemetry = useTelemetry();
-  const heading = useId();
   const name = machineName(machines, state.settings);
   const projects = overview?.projects ?? [];
   const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);
   const mode = overview?.settings.pool ?? "ignore";
   return (
-    <section aria-labelledby={heading} className="mt-8 pb-8">
-      <h3 id={heading} className="text-sm font-semibold text-neutral-100">
-        Status
-      </h3>
+    <Section title="Status" className="mt-8 pb-8">
       {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
       {projects.map((entry) => (
         <Project key={entry.id} entry={entry} status={state.factory?.[entry.id] ?? entry.status ?? undefined} settings={state.settings} mode={mode} name={name} />
@@ -148,6 +145,6 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
           </List>
         </div>
       )}
-    </section>
+    </Section>
   );
 }

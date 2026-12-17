@@ -15,7 +15,7 @@ import { integrationOf, onGithub } from "./integrations";
 import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
-import { changeMark, Page, Row, type PageProps } from "./SettingsRow";
+import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 
 type Values = Record<string, boolean | string>;
 
@@ -185,13 +185,14 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
   return (
     <Page
       title="Projects"
+      intro="A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it."
       action={
         <Modal
           open={adding}
           onOpenChange={setAdding}
           wide
           trigger={
-            <button type="button" className={primaryButton}>
+            <button type="button" className={pageAction}>
               Add project
             </button>
           }
@@ -212,8 +213,7 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
         </Modal>
       }
     >
-      <p className="text-sm text-neutral-400">A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it.</p>
-      {projects.length === 0 && <p className="mt-4 text-neutral-500">No projects yet.</p>}
+      {projects.length === 0 && <p className="text-neutral-500">No projects yet.</p>}
       <Blocks projects={projects} context={context} state={state} machines={machines} />
     </Page>
   );

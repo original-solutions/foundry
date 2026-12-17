@@ -7,6 +7,7 @@ import { factoryKey } from "./factory";
 import { emptyState, fleet } from "./fleet";
 import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { SettingsFactory } from "./SettingsFactory";
+import { pickSetting } from "./settingSpots";
 import { ME, sample, settings, workspace } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
@@ -48,6 +49,27 @@ async function showHeld() {
 }
 
 describe("SettingsFactory", () => {
+  it("lands on the field a link names, once the settings arrive", async () => {
+    mockFetch(json(200, overview()));
+    await renderApp(<SettingsFactory {...pageProps()} />, "/settings/factory#poll_seconds");
+    await waitFor(() => expect(document.activeElement).toBe(control("Poll seconds")));
+  });
+
+  it("lands again when the same field is picked again later", async () => {
+    mockFetch(json(200, overview()));
+    const { router } = await renderApp(<SettingsFactory {...pageProps()} />, "/settings/factory#poll_seconds");
+    await waitFor(() => expect(document.activeElement).toBe(control("Poll seconds")));
+    control("Model").focus();
+    await act(() => router.navigate(pickSetting("/settings/factory#poll_seconds")));
+    await waitFor(() => expect(document.activeElement).toBe(control("Poll seconds")));
+  });
+
+  it("lands on the model pool's select", async () => {
+    mockFetch(json(200, overview()));
+    await renderApp(<SettingsFactory {...pageProps()} />, "/settings/factory#pool");
+    await waitFor(() => expect(document.activeElement?.tagName).toBe("SELECT"));
+  });
+
   it("shows today's fields from the overview, and no review bar until the first edit", async () => {
     await show();
     expect(control("Runs at once").value).toBe("3");
@@ -115,9 +137,84 @@ describe("SettingsFactory", () => {
     expect(row("Poll seconds").textContent).toContain("seconds");
   });
 
+  it("shows Pause claims as a switch reading Claiming or Paused, and a click waits in the bar", async () => {
+    await show();
+    const pause = screen.getByRole("switch", { name: "Pause claims" });
+    expect(pause.getAttribute("aria-checked") ?? String((pause as HTMLInputElement).checked)).toBe("false");
+    expect(row("Pause claims").textContent).toContain("Claiming");
+    fireEvent.click(pause);
+    expect((pause as HTMLInputElement).checked).toBe(true);
+    expect(row("Pause claims").textContent).toContain("Paused");
+    expect(row("Pause claims").textContent).not.toContain("Claiming");
+    expect(bar()?.textContent).toContain("Pause claims off → on");
+  });
+
+  it("steps each number with its Lower and Raise buttons, and the step waits in the bar", async () => {
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Raise Runs at once" }));
+    expect(control("Runs at once").value).toBe("4");
+    fireEvent.click(screen.getByRole("button", { name: "Lower Max gates" }));
+    expect(control("Max gates").value).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: "Lower Poll seconds" }));
+    expect(control("Poll seconds").value).toBe("25");
+    fireEvent.click(screen.getByRole("button", { name: "Raise Feedback seconds" }));
+    expect(control("Feedback seconds").value).toBe("360");
+    expect(bar()?.textContent).toContain("4 changes");
+    expect(bar()?.textContent).toContain("Runs at once 3 → 4");
+    expect(bar()?.textContent).toContain("Feedback interval 300 → 360");
+    fireEvent.click(screen.getByRole("button", { name: "Lower Runs at once" }));
+    expect(bar()?.textContent).not.toContain("Runs at once");
+  });
+
+  it("draws a bar per slot for Runs at once and Gates at once, and marks the slots an edit adds or drops", async () => {
+    await show();
+    const slots = (label: string, kind?: string) => row(label).querySelectorAll(kind ? `[data-slot="${kind}"]` : "[data-slot]").length;
+    expect(slots("Runs at once")).toBe(3);
+    expect(slots("Max gates")).toBe(2);
+    expect(slots("Poll seconds")).toBe(0);
+    type("Runs at once", "5");
+    expect(slots("Runs at once", "kept")).toBe(3);
+    expect(slots("Runs at once", "added")).toBe(2);
+    type("Max gates", "1");
+    expect(slots("Max gates", "kept")).toBe(1);
+    expect(slots("Max gates", "dropped")).toBe(1);
+    type("Max gates", "");
+    expect(slots("Max gates")).toBe(0);
+  });
+
+  it("reads each interval in hours, minutes and seconds as it is typed", async () => {
+    await show();
+    expect(row("Poll seconds").textContent).toContain("every 30 s");
+    expect(row("Feedback seconds").textContent).toContain("every 5 min");
+    type("Feedback seconds", "90");
+    expect(row("Feedback seconds").textContent).toContain("every 1 min 30 s");
+    type("Feedback seconds", "");
+    expect(row("Feedback seconds").textContent).not.toContain("every");
+  });
+
+  it("lands on a number's field, not on its Lower button", async () => {
+    mockFetch(json(200, overview()));
+    await renderApp(<SettingsFactory {...pageProps()} />, "/settings/factory#max_runs");
+    await waitFor(() => expect(document.activeElement).toBe(control("Runs at once")));
+  });
+
   it("names the runs control Runs at once, as its row does", async () => {
     await show();
     expect(screen.getByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
+  });
+
+  it("counts each number's steps from 0, so the field's arrow keys land on the same multiples of the step as its Lower and Raise buttons", async () => {
+    await show();
+    const steps = ["Runs at once", "Max gates", "Poll seconds", "Feedback seconds"].map((name) => {
+      const field = screen.getByRole("spinbutton", { name }) as HTMLInputElement;
+      return [name, field.min, field.step];
+    });
+    expect(steps).toEqual([
+      ["Runs at once", "0", "1"],
+      ["Max gates", "0", "1"],
+      ["Poll seconds", "0", "5"],
+      ["Feedback seconds", "0", "60"],
+    ]);
   });
 
   it("sends one whole object, built from the overview plus the edits, and the bar leaves", async () => {

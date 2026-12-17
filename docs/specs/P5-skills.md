@@ -371,6 +371,7 @@ Settings gains a Skills category after Schedules. Its nav summary reads `12 skil
   - `/foundry:<name>`, with a copy button;
   - Remove, after a confirm;
   - "Duplicate name" on each skill whose stamp is lower than another skill's of the same name, by `Stamp`'s order.
+- **Find a skill**, a field above the library that stays in view while the library scrolls, keeps the rows whose name or description holds every word typed, in any case, in the library's order. It marks those words, shows each kept row's whole description, and counts `3 of 60 skills` (`60 skills` while empty). With no row kept it says `No skill matches "<words>".` Esc, or the clear button, empties it. It filters the page only and sends nothing.
 
 ## Risks
 

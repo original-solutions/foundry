@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
-import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings } from "./api";
+import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
 import { sendKey } from "./FirstPrompt";
@@ -56,6 +56,7 @@ export function Composer({
   schedulable = false,
   attachable = false,
   initialFiles,
+  initialRepeat,
   settings,
   held,
   backRef,
@@ -73,6 +74,7 @@ export function Composer({
   schedulable?: boolean;
   attachable?: boolean;
   initialFiles?: File[];
+  initialRepeat?: When;
   settings?: SharedSettings;
   held?: MachineHeld;
   backRef?: MutableRefObject<() => boolean>;
@@ -341,6 +343,7 @@ export function Composer({
             {schedulable && (
               <ScheduleFields
                 ref={scheduler}
+                initial={initialRepeat}
                 project={project}
                 base={base}
                 name={chosen}

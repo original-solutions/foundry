@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Schedule } from "./api";
 import { safeBranch } from "./branch";
-import { createSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, scheduleStem, slotText, whenOf, whenText } from "./scheduleApi";
+import { clockOf, createSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, scheduleStem, slotText, whenOf, whenText } from "./scheduleApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -70,6 +70,12 @@ describe("schedule calls", () => {
 });
 
 describe("schedule words", () => {
+  it("writes an hour and a minute as a 24-hour clock, two digits each", () => {
+    expect(clockOf(9, 0)).toBe("09:00");
+    expect(clockOf(14, 15)).toBe("14:15");
+    expect(clockOf(0, 5)).toBe("00:05");
+  });
+
   it("says each preset in words, with its time on a 24-hour clock", () => {
     expect(whenText({ every: "day", hour: 9, minute: 0 })).toBe("Every day at 09:00");
     expect(whenText({ every: "weekday", hour: 17, minute: 5 })).toBe("Weekdays at 17:05");

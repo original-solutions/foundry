@@ -15,6 +15,14 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 
 Both are 1440 × 1420. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
+One more desktop frame is the next peek. It is a look only until #1535 builds it: the pixel test compares the app with `peek-v1` until then, and #1535 moves that comparison to `peek-v2`.
+
+| View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
+|------|-------------------|----------------------------|---------------|
+| Card peek, next | `Flow · Card peek v2 (dark)` | `flow-board/peek-v2.png` | `flow-board/peek-v2.html` |
+
+It is 1440 × 1420 and draws the same fixture as `peek-v1`, with the same board left of the drawer. Its drawer adds a row of workspace actions under the `Workspace` head (`Changes`, `New session`, `New shell`, then `Archive` at the right), the buttons `Steps`, `Rename` and `End` beside `Attach` with `read-only while the gate runs` on its own line under them, and the rows `Issue` and `Pull request` above `Changes`, each a link with a `Copy link` button at the right. The fixture's workspace has no ended session, so the frame draws no `Clear ended` button.
+
 Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |

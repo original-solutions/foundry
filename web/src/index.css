@@ -206,6 +206,7 @@ body {
   animation-play-state: paused !important;
 }
 
+[data-look="dark"],
 :root {
   --set-bg: var(--flow-bg);
   --set-card: var(--flow-card);
@@ -225,6 +226,7 @@ body {
   --set-shadow: var(--flow-shadow);
 }
 
+[data-look="light"],
 :root[data-theme="light"] {
   --set-bg: #F5F6F7;
   --set-card: #FFFFFF;

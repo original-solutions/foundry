@@ -4,6 +4,7 @@ import { branchOf, rows, settledUntil, type MachineView, type WorkspaceView } fr
 import type { Column, FlowCard } from "./flow/place";
 import type { Glyph } from "./labels";
 import type { FoundIssue, FoundState, Project } from "./api";
+import type { Setting } from "./settingSpots";
 import { agoText } from "./trail";
 
 export interface Command {
@@ -24,6 +25,7 @@ export type Destination =
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
+  | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
   | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string };
 
@@ -98,6 +100,10 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
   return [...open, ...settled, ...done, ...shells, ...(flow ? cardsOf(flow) : [])];
 }
 
+export function settingRows(settings: Setting[]): Destination[] {
+  return settings.map((setting) => ({ kind: "setting", key: `setting:${setting.href}`, setting, title: setting.label, machine: "", words: setting.words }));
+}
+
 function matches(d: Destination, word: string): boolean {
   const digits = NUMBER.exec(word)?.[1];
   if (d.kind === "card" && digits !== undefined) return d.numbers.includes(digits);
@@ -128,13 +134,18 @@ function kept(d: Destination, project?: string, state?: FoundState): boolean {
 
 export function search(all: Destination[], query: string, { found = [], project, state }: Narrow = {}): Destination[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return all.filter((d) => d.kind !== "card");
+  if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting");
   const local = all.filter((d) => kept(d, project, state) && words.every((word) => matches(d, word)));
   const shown = local.flatMap((d) => (d.kind === "card" ? d.numbers.map((n) => `${d.card.project}#${n}`) : []));
   const github = found.filter((d) => d.kind !== "found" || !shown.includes(`${d.item.project}#${d.item.number}`));
   const of = (kind: Destination["kind"]) => local.filter((d) => d.kind === kind);
-  if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...github, ...of("command"), ...local.filter((d) => d.kind !== "card" && d.kind !== "command")];
-  return [...of("command"), ...local.filter((d) => d.kind !== "command"), ...github];
+  const named = (d: Destination) => words.every((word) => d.title.toLowerCase().includes(word));
+  const settings = local.flatMap((d) => (d.kind === "setting" ? [d] : []));
+  const loose = settings.filter((d) => !named(d)).map((d) => ({ ...d, loose: true }));
+  const ranked = (rest: Destination[]) => [...of("command"), ...settings.filter(named), ...rest, ...loose];
+  const rest = local.filter((d) => d.kind !== "command" && d.kind !== "setting");
+  if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...github, ...ranked(rest.filter((d) => d.kind !== "card"))];
+  return [...ranked(rest), ...github];
 }
 
 export function newWorkspace(query: string): Destination[] {

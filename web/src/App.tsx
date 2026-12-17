@@ -21,6 +21,7 @@ import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
 import { locate, needsYouIn, terminalRunning, type MachineView } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
+import { useSettingsToFind } from "./settingSpots";
 import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
 import { Away } from "./Away";
@@ -89,7 +90,7 @@ function Layout() {
   };
   const openJump = useCallback(() => setJump("jump"), [setJump]);
   const openChanges = useCallback((workspace: string, file?: string) => setChangesOf({ workspace, file }), [setChangesOf]);
-  const { openCreate, dialog: newTask } = useNewTask({
+  const { openCreate, openSchedule, dialog: newTask } = useNewTask({
     projects: state.settings.projects,
     workspaces: machines.flatMap((m) => m.workspaces),
     settings: state.settings,
@@ -104,8 +105,8 @@ function Layout() {
     [setStepsOpen, show],
   );
   const shellValue = useMemo(
-    () => ({ openJump, openCreate, openChanges, openSteps, started, notify }),
-    [openJump, openCreate, openChanges, openSteps, started, notify],
+    () => ({ openJump, openCreate, openSchedule, openChanges, openSteps, started, notify }),
+    [openJump, openCreate, openSchedule, openChanges, openSteps, started, notify],
   );
   useShortcut("k", () => setJump((open) => (open ? undefined : "jump")));
   useSettingsKey(() => void navigate({ to: "/settings" }));
@@ -130,6 +131,7 @@ function Layout() {
     onKeys: () => setKeysOpen(true),
     changes: terminalId && located ? { workspace: located.workspace.name, open: () => openChanges(located.workspace.id) } : undefined,
   });
+  const settingsFound = useSettingsToFind({ machines, host: state.settings.host, notify: notifyPrefs, desktop: notifyDesktop });
 
   if (!state.synced && link.lostAt !== undefined) return <Unreachable link={link} />;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
@@ -247,6 +249,7 @@ function Layout() {
                 besideOnly={jump === "beside"}
                 onBeside={openBeside}
                 commands={commands}
+                settings={settingsFound}
                 board={board}
                 headings={COLUMN_NAMES}
                 projects={state.settings.projects}
@@ -329,5 +332,11 @@ export const router = createRouter({ routeTree });
 declare module "@tanstack/react-router" {
   interface Register {
     router: typeof router;
+  }
+}
+
+declare module "@tanstack/history" {
+  interface HistoryState {
+    pick?: number;
   }
 }
