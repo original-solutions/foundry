@@ -23,6 +23,6 @@ The factory claimed a ready issue whenever a run slot was free, and a claim into
 - `crates/foundryd/src/factory/pressure.rs`: `hold`
 - `crates/foundryd/src/gateway.rs`: `Reader::pool`
 - `crates/foundryd/src/factory/pass.rs`: `Pass::claims`
-- `crates/foundryd/src/coordinator.rs`: `changes_pool`
+- `crates/foundryd/src/coordinator/edit_rules.rs`: `changes_pool`
 - `crates/foundryd/src/coordinator/merge.rs`: `merge`
 - `crates/foundry-proto/src/settings.rs`: `SharedSettings`
