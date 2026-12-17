@@ -290,7 +290,7 @@ const EVENTS_OF_WRITER: &str = "SELECT version, record FROM factory_records \
 /// The run events in [`?1`, `?2`) that `?3` stored above version `?4`, lowest version first.
 /// Read by the writer's index, so only the records `?3` stored above `?4`, of any run or kind,
 /// are visited, never the rows of the run below it.
-const EVENTS_OF_WRITER_ABOVE: &str = "SELECT version, record FROM factory_records \
+const EVENTS_OF_WRITER_ABOVE: &str = "SELECT id, version, record FROM factory_records \
      INDEXED BY factory_records_by_owner \
      WHERE owner = ?3 AND version > ?4 AND kind = 'run_event' AND id >= ?1 AND id < ?2 \
      ORDER BY version";
@@ -335,10 +335,31 @@ const HIGHEST_VERSION: &str = "SELECT MAX(version) FROM factory_records WHERE ow
 fn run_event(json: &str) -> Result<RunEvent, StoreError> {
     let record: FactoryRecord = serde_json::from_str(json)?;
     counted::add(1);
+    run_event_of(record)
+}
+
+fn run_event_of(record: FactoryRecord) -> Result<RunEvent, StoreError> {
     match record.body {
         FactoryBody::RunEvent(event) => Ok(event),
         other => Err(wrong_kind("run_event", &other)),
     }
+}
+
+fn run_part(id: &str) -> &str {
+    match id.find('/') {
+        Some(slash) => &id[..slash],
+        None => "",
+    }
+}
+
+fn run_of_key(id: &str) -> Result<RunId, StoreError> {
+    run_part(id).parse().map_err(|e: String| {
+        StoreError::from(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            Type::Text,
+            e.into(),
+        ))
+    })
 }
 
 /// Where this machine stands with one peer in asking it for its factory records from zero
@@ -708,13 +729,48 @@ impl Store {
                 let version = i64::try_from(version).unwrap_or(i64::MAX);
                 self.db
                     .read(EVENTS_OF_WRITER_ABOVE)?
-                    .query_map(params![from, to, writer.to_string(), version], row)?
+                    .query_map(params![from, to, writer.to_string(), version], |row| {
+                        Ok((row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
+                    })?
                     .collect::<Result<_, _>>()?
             }
         };
         rows.into_iter()
             .map(|(version, json)| Ok((from_sql(version), run_event(&json)?)))
             .collect()
+    }
+
+    pub fn run_event_generations_by(
+        &self,
+        repo: &str,
+        writer: MachineId,
+        above: u64,
+    ) -> Result<Vec<Result<u64, StoreError>>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(Vec::new());
+        };
+        let above = i64::try_from(above).unwrap_or(i64::MAX);
+        let rows: Vec<(String, String)> = self
+            .db
+            .read(EVENTS_OF_WRITER_ABOVE)?
+            .query_map(params![from, to, writer.to_string(), above], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut generations = Vec::new();
+        for (id, json) in rows {
+            let generation = match run_of_key(&id) {
+                Ok(run) if run.repo() != repo => continue,
+                Ok(_) => serde_json::from_str::<FactoryRecord>(&json)
+                    .map_err(StoreError::from)
+                    .and_then(run_event_of)
+                    .map(|event| event.generation),
+                Err(error) => Err(error),
+            };
+            counted::add(1);
+            generations.push(generation);
+        }
+        Ok(generations)
     }
 
     /// Whether any writer has stored an event of `run` named `event`, whatever its data. The
@@ -783,17 +839,11 @@ impl Store {
             query.query_row(params![from, to], |row| row.get::<_, Option<String>>(0))?
         {
             counted::add(1);
-            let text = match id.find('/') {
-                Some(slash) => &id[..slash],
-                None => "",
-            };
-            let run: RunId = text.parse().map_err(|e: String| {
-                rusqlite::Error::FromSqlConversionFailure(0, Type::Text, e.into())
-            })?;
+            let run = run_of_key(&id)?;
             if run.repo() == repo {
                 runs.insert(run);
             }
-            from = format!("{text}0");
+            from = format!("{}0", run_part(&id));
         }
         Ok(runs.into_iter().collect())
     }
@@ -1927,6 +1977,153 @@ mod run_read_tests {
         let before = read();
         store.run_has_event(&eight, "finished").unwrap();
         assert_eq!(read() - before, 0);
+    }
+
+    mod run_event_generations {
+        use foundry_proto::ids::MachineId;
+        use serde_json::json;
+
+        use super::{open, put, put_raw_by, run};
+        use crate::store::Store;
+
+        fn generations(store: &Store, repo: &str, writer: MachineId, above: u64) -> Vec<u64> {
+            store
+                .run_event_generations_by(repo, writer, above)
+                .unwrap()
+                .into_iter()
+                .map(Result::unwrap)
+                .collect()
+        }
+
+        #[test]
+        fn a_writers_run_events_of_the_repo_above_a_version_give_their_generations_lowest_version_first()
+         {
+            let (_dir, mut store) = open();
+            let (a, b) = (MachineId::random(), MachineId::random());
+            let eight = run("rawphp/softfac", 8, 1);
+            let nine = run("rawphp/softfac", 9, 1);
+            put(&mut store, a, 1, &eight, 4, "gate_command", json!({}));
+            put(&mut store, a, 2, &nine, 6, "gate_command", json!({}));
+            put(&mut store, a, 3, &eight, 5, "finished", json!({}));
+            put(&mut store, b, 1, &nine, 9, "finished", json!({}));
+            put(
+                &mut store,
+                a,
+                4,
+                &run("rawphp/other", 8, 1),
+                8,
+                "finished",
+                json!({}),
+            );
+            assert_eq!(generations(&store, "rawphp/softfac", a, 0), vec![4, 6, 5]);
+            assert_eq!(generations(&store, "RawPHP/SoftFac", a, 1), vec![6, 5]);
+            assert_eq!(
+                generations(&store, "rawphp/softfac", a, 3),
+                Vec::<u64>::new()
+            );
+            assert_eq!(generations(&store, "rawphp/softfac", b, 0), vec![9]);
+            assert_eq!(
+                generations(&store, "rawphp/softfac", a, u64::MAX),
+                Vec::<u64>::new()
+            );
+        }
+
+        #[test]
+        fn a_row_of_another_repo_inside_the_key_range_is_left_out_before_its_record_is_parsed() {
+            let (dir, mut store) = open();
+            let a = MachineId::random();
+            put(
+                &mut store,
+                a,
+                1,
+                &run("rawphp/softfac", 8, 1),
+                4,
+                "finished",
+                json!({}),
+            );
+            put(
+                &mut store,
+                a,
+                2,
+                &run("rawphp/softfac__x", 8, 1),
+                20,
+                "finished",
+                json!({}),
+            );
+            put_raw_by(&dir, &run("rawphp/softfac__x", 9, 1), a, "not json");
+            let read = Store::run_rows_read();
+            assert_eq!(generations(&store, "rawphp/softfac", a, 0), vec![4]);
+            assert_eq!(Store::run_rows_read() - read, 1);
+            let own = store
+                .run_event_generations_by("rawphp/softfac__x", a, 0)
+                .unwrap();
+            assert_eq!(own.len(), 2);
+            assert_eq!(own.iter().filter(|row| row.is_err()).count(), 1);
+        }
+
+        #[test]
+        fn a_row_that_cannot_be_read_is_an_error_for_that_row_and_the_others_are_still_given() {
+            let (dir, mut store) = open();
+            let a = MachineId::random();
+            put(
+                &mut store,
+                a,
+                2,
+                &run("rawphp/softfac", 8, 1),
+                4,
+                "finished",
+                json!({}),
+            );
+            put_raw_by(
+                &dir,
+                &run("rawphp/softfac", 9, 1),
+                a,
+                r#"{"kind":"run_event","later":true}"#,
+            );
+            rusqlite::Connection::open(dir.path().join("foundry.db"))
+                .unwrap()
+                .execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record) \
+                     VALUES ('run_event', ?1, ?2, 3, ?3)",
+                    rusqlite::params![
+                        format!("rawphp__softfac__x/{a}/3"),
+                        a.to_string(),
+                        r#"{"kind":"run_event"}"#
+                    ],
+                )
+                .unwrap();
+            let read = Store::run_rows_read();
+            let rows = store
+                .run_event_generations_by("rawphp/softfac", a, 0)
+                .unwrap();
+            assert_eq!(Store::run_rows_read() - read, 3);
+            assert_eq!(rows.len(), 3);
+            assert!(rows[0].is_err());
+            assert_eq!(rows[1].as_ref().unwrap(), &4);
+            assert!(rows[2].is_err());
+        }
+
+        #[test]
+        fn a_repo_that_is_not_legal_gives_no_rows() {
+            let (_dir, mut store) = open();
+            let a = MachineId::random();
+            put(
+                &mut store,
+                a,
+                1,
+                &run("rawphp/softfac", 8, 1),
+                4,
+                "finished",
+                json!({}),
+            );
+            assert!(
+                store
+                    .run_event_generations_by("not a repo", a, 0)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(store.run_event_generations_by("", a, 0).unwrap().is_empty());
+        }
     }
 
     mod each_run_on_its_own_host {
