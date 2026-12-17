@@ -1421,6 +1421,48 @@ describe("SettingsProjects: Vims", () => {
   });
 });
 
+describe("the shared draft", () => {
+  const vims: VimsHost = { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 };
+  const hostOn: ProjectHost = { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl" };
+  const fleetOn: ProjectFactory = { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" };
+  const landed = (login: string) => json(200, { factory: { on: true, logins: [login], login, paused: false } });
+  const refused = () => json(409, { error: "the edit breaks a project rule: no such template", field: "template" });
+  const templateRow = () => within(block("foundry")).getByLabelText("Vims template for foundry").closest("[data-row]") as HTMLElement;
+
+  it("leaves only the refused template in the bar after the factory edit lands, and keeps a login typed while the save is on its way", async () => {
+    let answer: (r: Response) => void = () => {};
+    const later = new Promise<Response>((resolve) => (answer = resolve));
+    const calls = mockFetch(landed("robot"), refused(), later as unknown as Response, refused());
+    await show({ factory: { p1: off, p2: fleetOn }, vims, projectHost: { p2: hostOn } });
+    openRuns("foundry");
+
+    type("GitHub logins for foundry", "robot");
+    type("Vims template for foundry", "tpl2");
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    await waitFor(() => expect(within(templateRow()).getByText(/no such template/)).toBeDefined());
+    expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/factory", "/api/projects/p2/host"]);
+    expect(bar()?.textContent).toContain("1 change");
+    expect(bar()?.textContent).toContain("foundry vims template");
+    expect(bar()?.textContent).not.toContain("foundry logins");
+    expect(input("GitHub logins for foundry").value).toBe("robot");
+    expect(input("Vims template for foundry").value).toBe("tpl2");
+
+    type("GitHub logins for foundry", "robot2");
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    await waitFor(() => expect(posts(calls)).toHaveLength(3));
+    type("GitHub logins for foundry", "robot3");
+    await act(async () => answer(landed("robot2")));
+
+    await waitFor(() => expect(within(templateRow()).getByText(/no such template/)).toBeDefined());
+    expect(posts(calls)).toHaveLength(4);
+    expect(bar()?.textContent).toContain("2 changes");
+    expect(bar()?.textContent).toContain("robot2 → robot3");
+    expect(bar()?.textContent).toContain("foundry vims template");
+    expect(input("GitHub logins for foundry").value).toBe("robot3");
+    expect(input("Vims template for foundry").value).toBe("tpl2");
+  });
+});
+
 describe("SettingsProjects: runs that have not ended", () => {
   const vims: VimsHost = { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 };
   const vimsOff: ProjectHost = { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" };
