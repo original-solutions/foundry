@@ -7,10 +7,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::factory::vims::relay::ending;
-use crate::placement::Want;
+use crate::placement::{Created, Refusal, Started, Want};
 use crate::secrets::redact;
 use crate::sessions::{StartChoice, Unsettled};
 use crate::sync::call::CallError;
@@ -108,7 +109,8 @@ pub(super) async fn create_workspace(
     } else {
         api.placements.warning(&api, me).await?
     };
-    let (status, mut made) = create_here(&api, create.project, &create.base, &create.name).await?;
+    let (status, _, mut made) =
+        create_here(&api, create.project, &create.base, &create.name).await?;
     made.warning = warning;
     Ok((status, Json(made)).into_response())
 }
@@ -139,10 +141,11 @@ async fn create_here(
     project: ProjectId,
     base: &str,
     name: &str,
-) -> Result<(StatusCode, Made), ApiError> {
+) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
     match api.workspaces.create(project, base, name).await {
         Ok(id) => Ok((
             StatusCode::CREATED,
+            id,
             Made {
                 id: id.to_string(),
                 error: None,
@@ -157,6 +160,7 @@ async fn create_here(
             tracing::warn!("api: {message}");
             Ok((
                 StatusCode::CREATED,
+                workspace,
                 Made {
                     id: workspace.to_string(),
                     error: Some(message),
@@ -259,7 +263,9 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     }
     let placements = Arc::clone(&api.placements);
     match placements
-        .create(api, create.project, &create.base, &create.name)
+        .create(api, |machine| {
+            create_on(api, machine, create.project, &create.base, &create.name).boxed()
+        })
         .await?
     {
         Ok(sent) => {
@@ -297,7 +303,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     }
 }
 
-pub(crate) async fn create_on(
+async fn create_on(
     api: &Api,
     machine: MachineId,
     project: ProjectId,
@@ -306,7 +312,7 @@ pub(crate) async fn create_on(
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
     if machine == api.peers.me() {
         return Ok(match create_here(api, project, base, name).await {
-            Ok((status, made)) => (status, serde_json::json!(made)),
+            Ok((status, _, made)) => (status, serde_json::json!(made)),
             Err(e) => read(e.into_response()).await,
         });
     }
@@ -315,13 +321,32 @@ pub(crate) async fn create_on(
     call_on(api, machine, "/api/workspaces", &body).await
 }
 
+pub(crate) async fn make_on(
+    api: &Api,
+    machine: MachineId,
+    project: ProjectId,
+    base: &str,
+    name: &str,
+) -> Result<Created, CallError> {
+    if machine == api.peers.me() {
+        return Ok(match create_here(api, project, base, name).await {
+            Ok((_, workspace, _)) => Created::Made(workspace),
+            Err(e) => Created::Refused(e.refusal()),
+        });
+    }
+    let body =
+        serde_json::json!({"project": project, "base": base, "name": name, "machine": machine});
+    let (status, answer) = call_on(api, machine, "/api/workspaces", &body).await?;
+    Ok(read_created(status, &answer))
+}
+
 pub(crate) async fn start_on(
     api: &Api,
     machine: MachineId,
     workspace: WorkspaceId,
     model: &str,
     prompt: Option<&str>,
-) -> Result<(StatusCode, serde_json::Value), CallError> {
+) -> Result<Started, CallError> {
     if machine == api.peers.me() {
         let started = start_here(
             api,
@@ -330,20 +355,46 @@ pub(crate) async fn start_on(
             prompt.map(str::to_owned),
             StartChoice::default(),
         );
-        return Ok(match started.await {
-            Ok(session) => (
-                StatusCode::CREATED,
-                serde_json::json!({ "id": session.to_string() }),
-            ),
-            Err(e) => read(e.into_response()).await,
-        });
+        return Ok(started.await.map(|_| ()).map_err(|e| e.refusal()));
     }
     let path = format!("/api/workspaces/{workspace}/sessions");
     let body = match prompt {
         Some(prompt) => serde_json::json!({"model": model, "prompt": prompt}),
         None => serde_json::json!({"model": model}),
     };
-    call_on(api, machine, &path, &body).await
+    let (status, answer) = call_on(api, machine, &path, &body).await?;
+    Ok(read_started(status, &answer))
+}
+
+fn read_created(status: StatusCode, body: &serde_json::Value) -> Created {
+    if status != StatusCode::CREATED {
+        return Created::Refused(read_refusal(body));
+    }
+    body.get("id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| id.parse().ok())
+        .map_or(Created::Unread, |id| Created::Made(WorkspaceId(id)))
+}
+
+fn read_started(status: StatusCode, body: &serde_json::Value) -> Started {
+    if status == StatusCode::CREATED {
+        Ok(())
+    } else {
+        Err(read_refusal(body))
+    }
+}
+
+pub(super) fn read_refusal(body: &serde_json::Value) -> Refusal {
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    Refusal {
+        error: text("error"),
+        reason: text("reason"),
+        field: text("field"),
+    }
 }
 
 async fn call_on(

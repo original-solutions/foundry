@@ -34,7 +34,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::http::StatusCode;
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -58,7 +57,20 @@ pub const RETRY_EVERY: Duration = Duration::from_secs(1);
 /// How long a request waits before it raises a "placement waiting" item.
 pub const WAITING_ALERT_AFTER: Duration = Duration::from_secs(5 * 60);
 
-pub(crate) type Answer = Result<(StatusCode, serde_json::Value), CallError>;
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Refusal {
+    pub error: Option<String>,
+    pub reason: Option<String>,
+    pub field: Option<String>,
+}
+
+pub(crate) enum Created {
+    Made(WorkspaceId),
+    Unread,
+    Refused(Refusal),
+}
+
+pub(crate) type Started = Result<(), Refusal>;
 
 pub(crate) trait Makes: Send + Sync {
     fn store(&self) -> &Arc<Mutex<Store>>;
@@ -69,14 +81,14 @@ pub(crate) trait Makes: Send + Sync {
         project: ProjectId,
         base: &'a str,
         name: &'a str,
-    ) -> BoxFuture<'a, Answer>;
+    ) -> BoxFuture<'a, Result<Created, CallError>>;
     fn start_on<'a>(
         &'a self,
         machine: MachineId,
         workspace: WorkspaceId,
         model: &'a str,
         prompt: Option<&'a str>,
-    ) -> BoxFuture<'a, Answer>;
+    ) -> BoxFuture<'a, Result<Started, CallError>>;
 }
 
 /// Why one machine was not picked.
@@ -433,11 +445,11 @@ pub(crate) struct Picked {
 }
 
 /// A create sent to the machine picked for it, and what that machine answered.
-pub(crate) struct Sent {
+pub(crate) struct Sent<A> {
     pub machine: MachineId,
     /// The machine's name, for messages.
     pub name: String,
-    pub answer: Answer,
+    pub answer: Result<A, CallError>,
     /// The session it brings, counted against the machine until
     /// [`settle`](Queue::settle) says whether it was made.
     pub pending: Reservation,
@@ -476,19 +488,13 @@ impl Queue {
         }
     }
 
-    /// Sends a create of `name` from `base` in `project` to the roomiest machine that takes the
-    /// call, or gives the reasons no machine qualifies, as the UI shows them. A machine that
-    /// refuses the call before it is sent is benched and the next is tried. The create sent
-    /// counts as a session on its machine until the caller settles it.
-    pub(crate) async fn create(
+    pub(crate) async fn create<'a, A: Send>(
         &self,
         api: &dyn Makes,
-        project: ProjectId,
-        base: &str,
-        name: &str,
-    ) -> Result<Result<Sent, Vec<String>>, StoreError> {
+        call: impl Fn(MachineId) -> BoxFuture<'a, Result<A, CallError>> + Send,
+    ) -> Result<Result<Sent<A>, Vec<String>>, StoreError> {
         match self.choose(api, &BTreeSet::new()).await? {
-            Ok(picked) => self.send(api, picked, project, base, name).await,
+            Ok(picked) => self.send(api, picked, call).await,
             Err(reasons) => Ok(Err(reasons)),
         }
     }
@@ -514,17 +520,12 @@ impl Queue {
         })
     }
 
-    /// Sends a create of `name` from `base` in `project` to the machine `picked`. When that
-    /// machine refuses the call before it is sent, it is benched and the next roomiest is
-    /// picked and tried, until one takes the call or none qualifies.
-    async fn send(
+    async fn send<'a, A: Send>(
         &self,
         api: &dyn Makes,
         mut picked: Picked,
-        project: ProjectId,
-        base: &str,
-        name: &str,
-    ) -> Result<Result<Sent, Vec<String>>, StoreError> {
+        call: impl Fn(MachineId) -> BoxFuture<'a, Result<A, CallError>> + Send,
+    ) -> Result<Result<Sent<A>, Vec<String>>, StoreError> {
         // Each machine is tried once per create, even when a new sample takes it off the bench.
         let mut tried = BTreeSet::new();
         loop {
@@ -535,7 +536,7 @@ impl Queue {
                 pending,
             } = picked;
             tried.insert(machine);
-            let answer = api.create_on(machine, project, base, name).await;
+            let answer = call(machine).await;
             let Some(why) = answer.as_ref().err().and_then(unreachable) else {
                 return Ok(Ok(Sent {
                     machine,
@@ -891,7 +892,9 @@ impl Queue {
     /// the create, then its session.
     async fn place_picked(&self, api: &dyn Makes, id: Uuid, want: Want, picked: Picked) {
         let sent = self
-            .send(api, picked, want.project, &want.base, &want.name)
+            .send(api, picked, |machine| {
+                api.create_on(machine, want.project, &want.base, &want.name)
+            })
             .await;
         let outcome = match sent {
             Err(error) => {
@@ -947,11 +950,17 @@ async fn start(
     want: &Want,
     machine: MachineId,
     name: &str,
-    answer: Answer,
+    answer: Result<Created, CallError>,
 ) -> Outcome {
-    let made = match answer {
-        Ok((StatusCode::CREATED, made)) => made,
-        Ok((_, refused)) => {
+    let workspace = match answer {
+        Ok(Created::Made(workspace)) => workspace,
+        Ok(Created::Unread) => {
+            return Outcome::Failed(format!(
+                "{} was made on {name}, but its id could not be read",
+                want.name
+            ));
+        }
+        Ok(Created::Refused(refused)) => {
             return Outcome::Failed(format!(
                 "{} could not be made on {name}: {}",
                 want.name,
@@ -965,22 +974,12 @@ async fn start(
             ));
         }
     };
-    let Some(workspace) = made["id"]
-        .as_str()
-        .and_then(|id| id.parse().ok())
-        .map(WorkspaceId)
-    else {
-        return Outcome::Failed(format!(
-            "{} was made on {name}, but its id could not be read",
-            want.name
-        ));
-    };
     let why = match api
         .start_on(machine, workspace, &want.model, want.prompt.as_deref())
         .await
     {
-        Ok((StatusCode::CREATED, _)) => return Outcome::Placed,
-        Ok((_, refused)) => said(&refused),
+        Ok(Ok(())) => return Outcome::Placed,
+        Ok(Err(refused)) => said(&refused),
         Err(refused) => refused.to_string(),
     };
     Outcome::Failed(format!(
@@ -989,11 +988,11 @@ async fn start(
     ))
 }
 
-fn said(answer: &serde_json::Value) -> String {
-    answer["error"]
-        .as_str()
-        .unwrap_or("no reason was given")
-        .to_owned()
+fn said(refused: &Refusal) -> String {
+    refused
+        .error
+        .clone()
+        .unwrap_or_else(|| "no reason was given".to_owned())
 }
 
 impl Source for Queue {

@@ -8,6 +8,7 @@ use foundry_proto::ids::SessionId;
 use serde::Serialize;
 
 use crate::coordinator::CoordinatorError;
+use crate::placement::Refusal;
 use crate::secrets::redact;
 use crate::sessions::SessionError;
 use crate::store::StoreError;
@@ -100,19 +101,15 @@ pub(crate) struct Blockers {
     pub(super) factory_sessions: Vec<SessionId>,
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, message) = match &self {
+impl ApiError {
+    pub(crate) fn refusal(&self) -> Refusal {
+        self.answer().1
+    }
+
+    fn answer(&self) -> (StatusCode, Refusal) {
+        let (status, message) = match self {
             Self::Workspace(WorkspaceError::Dirty(dirty)) => {
-                let body = Blockers {
-                    error: redact(&dirty.to_string()),
-                    uncommitted: redacted(&dirty.uncommitted),
-                    unpushed: redacted(&dirty.unpushed),
-                    submodules: redacted(&dirty.submodules),
-                    detached: dirty.detached,
-                    factory_sessions: dirty.factory_sessions.clone(),
-                };
-                return (StatusCode::CONFLICT, Json(body)).into_response();
+                (StatusCode::CONFLICT, dirty.to_string())
             }
             Self::Workspace(e) => (
                 match e {
@@ -161,36 +158,61 @@ impl IntoResponse for ApiError {
         if status.is_server_error() {
             tracing::warn!("api: {message}");
         }
-        match &self {
+        let (reason, field) = match self {
             Self::Workspace(WorkspaceError::Git {
                 command: "fetch", ..
-            }) => (
-                status,
-                Json(serde_json::json!({ "error": message, "reason": "git_fetch" })),
-            )
-                .into_response(),
-            Self::Session(SessionError::Account { reason, .. }) => (
+            }) => (Some("git_fetch".to_owned()), None),
+            Self::Session(SessionError::Account { reason, .. }) => {
+                (Some((*reason).to_owned()), None)
+            }
+            Self::MayHaveRun(..) => (Some("may_have_run".to_owned()), None),
+            Self::Refused {
+                field: Some(field), ..
+            } => (None, Some(field.clone())),
+            _ => (None, None),
+        };
+        (
+            status,
+            Refusal {
+                error: Some(message),
+                reason,
+                field,
+            },
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        if let Self::Workspace(WorkspaceError::Dirty(dirty)) = &self {
+            let body = Blockers {
+                error: redact(&dirty.to_string()),
+                uncommitted: redacted(&dirty.uncommitted),
+                unpushed: redacted(&dirty.unpushed),
+                submodules: redacted(&dirty.submodules),
+                detached: dirty.detached,
+                factory_sessions: dirty.factory_sessions.clone(),
+            };
+            return (StatusCode::CONFLICT, Json(body)).into_response();
+        }
+        let (status, refusal) = self.answer();
+        let message = refusal.error.unwrap_or_default();
+        match (refusal.reason, refusal.field) {
+            (Some(reason), _) => (
                 status,
                 Json(serde_json::json!({ "error": message, "reason": reason })),
             )
                 .into_response(),
-            Self::MayHaveRun(..) => (
-                status,
-                Json(serde_json::json!({ "error": message, "reason": "may_have_run" })),
-            )
-                .into_response(),
-            Self::Refused {
-                field: Some(field),
-                runs,
-                ..
-            } => {
+            (None, Some(field)) => {
                 let mut body = serde_json::json!({ "error": message, "field": field });
-                if !runs.is_empty() {
+                if let Self::Refused { runs, .. } = &self
+                    && !runs.is_empty()
+                {
                     body["runs"] = serde_json::json!(runs);
                 }
                 (status, Json(body)).into_response()
             }
-            _ => error(status, message),
+            (None, None) => error(status, message),
         }
     }
 }

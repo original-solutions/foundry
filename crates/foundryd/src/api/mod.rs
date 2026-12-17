@@ -200,7 +200,7 @@ use actions::{
     resume_session, start_session, start_shell, stop_session, unprocessable, unprocessable_field,
     unsettle_session,
 };
-pub(crate) use actions::{create_on, start_on};
+pub(crate) use actions::{make_on, start_on};
 use error::{ApiError, Body, error};
 pub(crate) use error::{Blockers, edit_status};
 #[cfg(test)]
