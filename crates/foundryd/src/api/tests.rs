@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::*;
 use crate::secrets::{GATEWAY, Kept, MemorySecrets, Secrets};
-use crate::sessions::{self, Sessions};
+use crate::sessions::Sessions;
 use crate::store::Store;
 use crate::sync::{Conn, Dialer, OFFLINE_AFTER, Peers};
 use crate::terminals::Terminals;
@@ -220,103 +220,71 @@ impl Daemon {
             .unwrap();
         let script_path = data.path().join("script.yaml");
         std::fs::write(&script_path, script).unwrap();
-        let me = MachineId::random();
-        let store = Arc::new(Mutex::new(
-            Store::open(data.path().join("foundry.db")).unwrap(),
-        ));
-        let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder));
-        let mut workspaces = Workspaces::new(me, store.clone(), data.path(), terminals.clone());
-        if let Some(gh) = gh {
-            workspaces = workspaces.with_gh(gh);
-        }
-        let workspaces = Arc::new(workspaces);
-        let hooks = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let home = tempfile::tempdir().unwrap();
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
-        let config = sessions::Config {
-            claude: vec![
-                built("foundry-fake-agent").to_string_lossy().into_owned(),
-                "--script".into(),
-                script_path.to_string_lossy().into_owned(),
-            ],
-            claude_json: home.path().join(".claude.json"),
-            hook_port: hooks.local_addr().unwrap().port(),
-            gateway_url: gateway_url.map(str::to_owned),
-        };
         let flaky = Flaky::default();
         let failing = flaky.fail.clone();
         let secrets = Arc::new(Kept::new(flaky));
         if !keyless {
             secrets.set(GATEWAY, &key).unwrap();
         }
-        let reader = Arc::new(crate::gateway::Reader::new(
-            gateway_url.map(str::to_owned),
-            secrets.clone(),
-        ));
-        let sessions = Arc::new(
-            Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
-                .with_secrets(secrets.clone())
-                // A factory start checks this folder's git setup, not the real one.
-                .with_git_home(home.path().to_path_buf()),
-        );
-        let hook_router = sessions.router();
         let dials = Arc::new(Dials::default());
-        let peers = Peers::new(me, store.clone(), dials.clone());
-        let mut api = Api::new(
-            store.clone(),
-            peers.clone(),
-            terminals.clone(),
-            workspaces.clone(),
-            sessions.clone(),
-            names.iter().map(|n| (*n).to_owned()).collect(),
-        );
-        api.secrets = Some(secrets.clone());
-        // The UI routes, as the daemon mounts them in app: carry inside, same-site once outside.
-        let ui = ui_router(
-            me,
-            api.clone(),
-            store.clone(),
-            peers.clone(),
-            secrets.clone(),
-            reader.clone(),
-            data.path().to_path_buf(),
-        )
-        .await;
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let placing = api.clone();
-        let served = ui.clone();
+        let node = crate::daemon::build(crate::daemon::NodeConfig {
+            home: data.path().to_path_buf(),
+            port: addr.port(),
+            secrets: secrets.clone(),
+            exe: std::env::current_exe().unwrap_or_default(),
+            holder,
+            claude_json: home.path().join(".claude.json"),
+            gateway_url: gateway_url.map(str::to_owned),
+            clock: crate::clock::system(),
+            seams: crate::daemon::Seams {
+                claude: Some(vec![
+                    built("foundry-fake-agent").to_string_lossy().into_owned(),
+                    "--script".into(),
+                    script_path.to_string_lossy().into_owned(),
+                ]),
+                sign_in: Some(vec!["false".into()]),
+                dialer: Some(dials.clone()),
+                host_names: Some(names.iter().map(|n| (*n).to_owned()).collect()),
+                user_home: Some(home.path().to_path_buf()),
+                stop: Some(crate::sync::call::Stop::new(|| {})),
+                gh: gh.map(Path::to_path_buf),
+            },
+        })
+        .await
+        .unwrap();
+        let served = node.app.clone();
         let servers = vec![
             tokio::spawn(async move {
                 axum::serve(
-                    hooks,
-                    hook_router.into_make_service_with_connect_info::<SocketAddr>(),
+                    listener,
+                    served.into_make_service_with_connect_info::<SocketAddr>(),
                 )
                 .await
                 .unwrap();
             }),
-            tokio::spawn(async move {
-                axum::serve(listener, served).await.unwrap();
-            }),
-            tokio::spawn(placing.place_waiting()),
+            tokio::spawn(node.api.clone().place_waiting()),
         ];
         Daemon {
             data,
             remotes: tempfile::tempdir().unwrap(),
             _home: home,
-            me,
+            me: node.me,
             key,
-            store,
-            terminals,
-            workspaces,
-            sessions,
-            peers,
+            store: node.store,
+            terminals: node.api.terminals.clone(),
+            workspaces: node.api.workspaces.clone(),
+            sessions: node.sessions,
+            peers: node.peers,
             dials,
             secrets,
             failing,
-            reader,
+            reader: node.gateway,
             addr,
-            ui,
+            ui: node.ui,
             servers,
         }
     }
@@ -1108,7 +1076,7 @@ fn spoil_held_of(daemon: &Daemon, machine: MachineId) {
     let record = format!(
         r#"{{"owner":"{machine}","version":1,"kind":"machine_held","body":{{"logins":5,"skill":true}}}}"#
     );
-    let changed = rusqlite::Connection::open(daemon.data.path().join("foundry.db"))
+    let changed = rusqlite::Connection::open(daemon.data.path().join("store.sqlite"))
         .unwrap()
         .execute(
             "UPDATE factory_records SET record = ?1 WHERE kind = 'machine_held' AND id = ?2",
@@ -2820,7 +2788,7 @@ async fn a_workspace_whose_setup_terminal_was_not_recorded_is_still_answered_wit
         daemon.project_with(&[(".dw/config.yml", "factory:\n  provision:\n    - sleep 30\n")]);
     // The store takes a workspace's first write and refuses any later one, the write that
     // names the setup terminal among them.
-    rusqlite::Connection::open(daemon.data.path().join("foundry.db"))
+    rusqlite::Connection::open(daemon.data.path().join("store.sqlite"))
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER refuse_workspace_update BEFORE UPDATE ON records
@@ -3264,77 +3232,67 @@ fn fill_params(path: &str) -> String {
     out
 }
 
-async fn ui_router(
-    me: MachineId,
-    api: Api,
-    store: Arc<Mutex<Store>>,
-    peers: Peers,
-    secrets: Arc<dyn Secrets>,
-    reader: Arc<crate::gateway::Reader>,
-    data: PathBuf,
-) -> Router {
-    let coordinator = Arc::new(crate::coordinator::Coordinator::new(
-        me,
-        store.clone(),
-        peers.clone(),
-    ));
-    let attention = Arc::new(crate::attention::Attention::new(
-        me,
-        store.clone(),
-        peers.clone(),
-        coordinator.clone(),
-    ));
-    let keys = tokio::task::spawn_blocking({
-        let secrets = secrets.clone();
-        move || crate::join::Keys::open(secrets)
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    let lister = crate::lister::Lister::new(coordinator.clone(), store.clone());
-    let stop = crate::sync::call::Stop::new(|| {});
-    app(
-        api.clone(),
-        AppParts {
-            sign_ins: accounts::sign_in_bare(crate::accounts::SignIns::new(
-                me,
-                &data,
-                vec!["false".into()],
-                store.clone(),
-                api.terminals.clone(),
-                coordinator.clone(),
-            )),
-            attention: super::attention::router(attention, peers.clone()),
-            projects: projects::router(coordinator.clone(), store.clone()),
-            schedules: schedules::router(coordinator.clone(), store.clone()),
-            skills: skills::router(data.clone(), coordinator.clone(), store.clone()),
-            lessons: lessons::router(coordinator.clone(), store.clone()),
-            machine_names: machine_names::router(coordinator.clone(), store.clone()),
-            join: crate::join::router(keys.clone(), lister),
-            machine_add: machine_add::router(keys, store.clone()),
-            machine_limits: machine_limits::router(coordinator.clone(), store.clone()),
-            machine_remove: machine_remove::router(me, coordinator.clone(), store.clone()),
-            machine_update: machine_update::bare(
-                api.clone(),
-                data,
-                stop,
-                std::env::current_exe().unwrap_or_default(),
-            ),
-            machine_settings: machine_settings::bare(&api, reader),
-            machine_priority: machine_priority::router(coordinator.clone(), store.clone()),
-            accounts: accounts::router(coordinator.clone()),
-            factory: factory::view_router(factory::View {
-                store: store.clone(),
-                peers,
-                coordinator,
-                secrets,
-                leases: Arc::new(crate::factory::Leases::default()),
-                relay: None,
-                github: None,
-            }),
-            shares: shares::router(api.shares()),
-        },
-    )
+mod built_rig {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_rig_answers_a_route_from_every_part_the_app_merges() {
+        let daemon = Daemon::new(TURN).await;
+        let me = daemon.me;
+        let routes = [
+            ("GET", "/api/attention".to_owned()),
+            ("POST", "/api/projects".to_owned()),
+            ("GET", "/api/schedules".to_owned()),
+            ("POST", "/api/skills".to_owned()),
+            ("GET", "/api/lessons".to_owned()),
+            ("POST", format!("/api/machines/{me}/rename")),
+            ("POST", "/api/join".to_owned()),
+            ("POST", "/api/machines/add".to_owned()),
+            ("POST", format!("/api/machines/{me}/limits")),
+            ("POST", format!("/api/machines/{me}/remove")),
+            ("POST", format!("/api/machines/{me}/update")),
+            ("POST", format!("/api/machines/{me}/secrets")),
+            ("POST", "/api/machines/priority".to_owned()),
+            ("POST", "/api/accounts/order".to_owned()),
+            ("GET", "/api/factory".to_owned()),
+            ("POST", format!("/api/machines/{me}/accounts/sign-in")),
+            ("POST", "/share".to_owned()),
+        ];
+        for (method, path) in &routes {
+            let reply = daemon.call(method, path, None).await;
+            assert!(
+                reply.status != 404 && reply.status != 405,
+                "{method} {path} answered {}: {}",
+                reply.status,
+                reply.body
+            );
+        }
+
+        let search = daemon
+            .call(
+                "POST",
+                "/api/issues/search",
+                Some(serde_json::json!({"q": ""})),
+            )
+            .await;
+        assert_eq!(search.status, 422, "{}", search.body);
+        assert!(
+            search.body.contains("say what to search for"),
+            "{}",
+            search.body
+        );
+
+        let host = daemon.host();
+        let foreign = daemon
+            .raw(
+                "GET",
+                "/api/state",
+                &[("Host", host.as_str()), ("Origin", "http://evil.example")],
+                None,
+            )
+            .await;
+        assert_eq!(foreign.status, 403, "{}", foreign.body);
+    }
 }
 
 // --- briefs ---
@@ -3636,7 +3594,7 @@ async fn events_follow_a_peer_that_comes_online_writes_and_goes_offline() {
 /// Puts a row this build cannot read into the daemon's store, as a newer build on `owner`
 /// would have left it before a rollback.
 fn insert_unreadable(daemon: &Daemon, owner: MachineId, version: u64) {
-    let conn = rusqlite::Connection::open(daemon.data.path().join("foundry.db")).unwrap();
+    let conn = rusqlite::Connection::open(daemon.data.path().join("store.sqlite")).unwrap();
     conn.execute(
         "INSERT INTO records (kind, id, owner, version, record) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params![
