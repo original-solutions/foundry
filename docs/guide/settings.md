@@ -67,6 +67,8 @@ A project whose repo is on GitHub also has a **Vims** block, shown in its open r
 - **Vims template** and **Vims gate template**. The Vims templates a run's workspace and its gate are made from. **Overflow to Vims** needs a template.
 - **Vims login**. The login Vims runs act as. You do not edit it here. Foundry writes it from the Vims integration's login when **Overflow to Vims** is turned on.
 
+A Vims host that is on and paused reads **Off**. When a logins change or turning **Factory** on would have Foundry refuse the factory change while that host is on, the bar lists the host as `<name> overflow to vims paused → off`, and Save turns it off first. A project whose only login is the Vims integration's login needs no such turn-off.
+
 These wait in the bar too. [Machines](machines.md#vims-pool) shows the pool once a project is on.
 
 **Remove** is in the `…` menu at the end of a project's row. Press Escape or click elsewhere to close the menu. **Remove** asks first. Click **Remove from every machine** to confirm, or **Cancel**. Foundry refuses while a live workspace made from the project exists, and says why beside the project.
