@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{Api, ApiError, files};
-use crate::coordinator::WallClock;
+use crate::wall::WallClock;
 
 pub const KEPT_FOR: u64 = 24 * 60 * 60 * 1000;
 
@@ -452,7 +452,7 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
-    use crate::coordinator::WallClock;
+    use crate::wall::WallClock;
 
     const HOUR: u64 = 60 * 60 * 1000;
 

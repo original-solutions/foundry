@@ -71,10 +71,11 @@ use jiff::tz::{TimeZone, TimeZoneDatabase};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::clock::Clock;
-use crate::coordinator::{Coordinator, CoordinatorError, WallClock};
+use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::placement::{Queue, Want};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
+use crate::wall::WallClock;
 
 /// The bundled zone database, built once.
 static ZONES: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
@@ -708,10 +709,11 @@ mod firing {
     use super::*;
     use crate::api::Api;
     use crate::clock::Clock;
-    use crate::coordinator::{Coordinator, CoordinatorError, WallClock};
+    use crate::coordinator::{Coordinator, CoordinatorError};
     use crate::placement::Want;
     use crate::store::{Store, StoreError};
     use crate::test_log::Logged;
+    use crate::wall::WallClock;
 
     /// Milliseconds since the epoch of an RFC 3339 instant.
     fn ms(text: &str) -> u64 {

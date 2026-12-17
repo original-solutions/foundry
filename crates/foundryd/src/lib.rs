@@ -42,6 +42,7 @@ mod test_holder;
 mod test_log;
 pub mod update;
 pub mod usage;
+pub mod wall;
 #[cfg(test)]
 mod web_limits;
 #[cfg(test)]

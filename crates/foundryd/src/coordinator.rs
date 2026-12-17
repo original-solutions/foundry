@@ -90,6 +90,7 @@ use crate::factory::{ActingCoordinator, Answering};
 use crate::lock::lock;
 use crate::store::{Store, StoreError};
 use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
+use crate::wall::WallClock;
 pub(crate) use crate::workspaces::fold;
 use futures::future::BoxFuture;
 
@@ -220,15 +221,6 @@ fn listed(items: &[String], last: &str) -> String {
         }
         _ => items.join(", "),
     }
-}
-
-/// The wall clock a coordinator reads when it judges a schedule edit. It feeds only the due rule
-/// (`armed` and `fired`); nothing is ordered by it. It is a trait, not the ledger's `WallClock`
-/// alias, because the firing loop of a later issue shares this one seam with the coordinator:
-/// #586 takes it as `wall: Arc<dyn WallClock>`.
-pub trait WallClock: Send + Sync {
-    /// Milliseconds since the Unix epoch.
-    fn now(&self) -> u64;
 }
 
 /// The system's wall clock, which [`Coordinator::new`] reads.

@@ -26,7 +26,7 @@ use foundry_proto::ids::{TerminalId, WorkspaceId};
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, parse_id, shares};
-use crate::coordinator::WallClock;
+use crate::wall::WallClock;
 
 /// The largest file a terminal is sent: a full-screen screenshot is a few MB.
 pub const MAX_FILE: usize = 25 * 1024 * 1024;
@@ -387,7 +387,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use super::*;
-    use crate::coordinator::WallClock;
+    use crate::wall::WallClock;
 
     struct Wall(AtomicU64);
 

@@ -37,9 +37,10 @@ use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
-use crate::coordinator::{Coordinator, SystemWall, WallClock as _, fold};
+use crate::coordinator::{Coordinator, SystemWall, fold};
 use crate::schedule;
 use crate::store::Store;
+use crate::wall::WallClock as _;
 use crate::workspaces::{branch_refused, safe_branch};
 
 /// The most bytes a schedule's stored name holds. A run's name adds `-YYMMDD-HHMM`, 12 bytes,

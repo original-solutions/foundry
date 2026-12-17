@@ -71,6 +71,8 @@ const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "update"];
 
 const RAISE_REACHES: &[&str] = &[];
 
+const WALL_REACHES: &[&str] = &[];
+
 const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
     (
         "git_auth.rs",
@@ -214,6 +216,11 @@ const UNREACHED: &[(&str, &str, &str)] = &[
         "placement raises its item through raise's Source port, so it never names what decides the list",
     ),
     (
+        "sessions",
+        "coordinator",
+        "a session reads the wall clock from wall, the seam it shares with the coordinator, so sessions never name the coordinator",
+    ),
+    (
         "skills",
         "attention",
         "skills raise their items through raise's Source port, so they never name what decides the list",
@@ -283,6 +290,15 @@ fn the_raise_port_reaches_no_other_module() {
     assert!(graph.contains_key("raise"), "raise is not a module");
     let found = graph.get("raise").cloned().unwrap_or_default();
     let listed: BTreeSet<String> = RAISE_REACHES.iter().map(|m| m.to_string()).collect();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn the_wall_clock_reaches_no_other_module() {
+    let graph = production_graph();
+    assert!(graph.contains_key("wall"), "wall is not a module");
+    let found = graph.get("wall").cloned().unwrap_or_default();
+    let listed: BTreeSet<String> = WALL_REACHES.iter().map(|m| m.to_string()).collect();
     assert_eq!(found, listed);
 }
 
