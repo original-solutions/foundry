@@ -19300,9 +19300,7 @@ mod why_a_ready_issue_waits_on_both_hosts {
     #[test]
     fn vims_paused_and_unasked_raises_no_factory_idle_while_machines_take_claims() {
         let mut rig = both_on();
-        if let Some(host) = rig.shared.project_host.get_mut(&project_id()) {
-            host.paused = true;
-        }
+        pause_vims(&mut rig, true);
         rig.worker.inner.on_host_state(Some(HostState {
             unasked: Some("its Vims claims are paused".into()),
             ..HostState::default()
@@ -19318,6 +19316,35 @@ mod why_a_ready_issue_waits_on_both_hosts {
             .insert(project_id(), vims_switch(OTHER));
         rig.host_online = Some(false);
         no_idle_while_machines_claim(rig);
+    }
+
+    fn pause_vims(rig: &mut Rig, paused: bool) {
+        if let Some(host) = rig.shared.project_host.get_mut(&project_id()) {
+            host.paused = paused;
+        }
+    }
+
+    #[test]
+    fn a_vims_pause_between_silent_passes_starts_the_count_of_silent_passes_again() {
+        let mut rig = both_on();
+        rig.host_online = Some(false);
+        rig.hub.ready(5);
+        rig.pass();
+        rig.pass();
+        assert_eq!(rig.status().idle, None);
+        pause_vims(&mut rig, true);
+        rig.pass();
+        assert_eq!(rig.status().idle, None);
+        pause_vims(&mut rig, false);
+        rig.pass();
+        assert_eq!(rig.status().idle, None);
+        rig.pass();
+        assert_eq!(rig.status().idle, None);
+        rig.pass();
+        assert_eq!(
+            rig.status().idle.as_deref(),
+            Some("Vims has not answered for 3 passes")
+        );
     }
 
     #[test]
