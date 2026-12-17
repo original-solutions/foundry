@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Outlet, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { CatchBoundary, createRootRoute, createRoute, createRouter, Outlet, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
@@ -32,6 +32,7 @@ import { upNext } from "./needing";
 import { SplitEnded } from "./SplitTasks";
 import type { ProjectFactory } from "./api";
 import { MachinesRoute, SettingsRoute, Shell } from "./pages";
+import { PageError } from "./PageError";
 
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
@@ -287,9 +288,19 @@ function NewSessionIn({ id, name, machines, onClose, onStarted }: { id: string; 
   return <NewSession key={id} workspace={id} name={name} project={workspace.project} branch={workspace.branch} machine={{ id: machine.id, name: machine.name }} onClose={onClose} onStarted={onStarted} />;
 }
 
+function UnmatchedFlow() {
+  const href = useRouterState({ select: (s) => s.location.href });
+  return (
+    <CatchBoundary getResetKey={() => href} errorComponent={PageError}>
+      <FlowRoute />
+    </CatchBoundary>
+  );
+}
+
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
-  notFoundComponent: FlowRoute,
+  notFoundComponent: UnmatchedFlow,
+  errorComponent: PageError,
   component: () => (
     <FleetViewProvider>
       <ComposerDraftsProvider>
@@ -298,10 +309,10 @@ const rootRoute = createRootRoute({
     </FleetViewProvider>
   ),
 });
-const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: FlowRoute });
+const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: FlowRoute, errorComponent: PageError });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
-const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines", component: MachinesRoute });
-const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute });
+const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines", component: MachinesRoute, errorComponent: PageError });
+const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute, errorComponent: PageError });
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/" });
 const settingsCategoryRoute = createRoute({ getParentRoute: () => settingsRoute, path: "$category" });
 const settingsMachineRoute = createRoute({ getParentRoute: () => settingsRoute, path: "machines/$machine" });
