@@ -7733,4 +7733,75 @@ mod create_on_a_pull_request {
         assert_eq!(reply.status, 502, "{}", reply.body);
         assert_eq!(before, after);
     }
+
+    fn clone_of(daemon: &Daemon, project: ProjectId) -> PathBuf {
+        daemon
+            .workspaces
+            .data_dir()
+            .join("clones")
+            .join(format!("{project}.git"))
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_branch_holding_commits_no_remote_has_is_409_naming_them() {
+        let gh = Gh::new();
+        gh.answers(&open("feature"));
+        let daemon = daemon(&gh.path()).await;
+        let (project, tip) = on_github(&daemon).await;
+        let clone = clone_of(&daemon, project);
+        git(&clone, &["fetch", "-q", "origin"]);
+        let tree = rev(&clone, &format!("{tip}^{{tree}}"));
+        let only = Command::new("git")
+            .args([
+                "commit-tree",
+                &tree,
+                "-p",
+                &tip,
+                "-m",
+                "only on this machine",
+            ])
+            .current_dir(&clone)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            only.status.success(),
+            "{}",
+            String::from_utf8_lossy(&only.stderr)
+        );
+        let only = String::from_utf8_lossy(&only.stdout).trim().to_owned();
+        git(&clone, &["branch", "feature", &only]);
+        let before = workspaces(&daemon);
+
+        let reply = daemon
+            .call("POST", "/api/workspaces", Some(body(project, "kept")))
+            .await;
+
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert!(reply.body.contains("#7"), "{}", reply.body);
+        assert!(reply.body.contains("feature"), "{}", reply.body);
+        assert!(reply.body.contains(&only[..7]), "{}", reply.body);
+        assert_eq!(workspaces(&daemon), before);
+        assert_eq!(rev(&clone, "refs/heads/feature"), only);
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_branch_already_here_with_every_commit_on_a_remote_opens() {
+        let gh = Gh::new();
+        gh.answers(&open("feature"));
+        let daemon = daemon(&gh.path()).await;
+        let (project, tip) = on_github(&daemon).await;
+        let clone = clone_of(&daemon, project);
+        git(&clone, &["fetch", "-q", "origin"]);
+        git(&clone, &["branch", "feature", &tip]);
+
+        let reply = daemon
+            .call("POST", "/api/workspaces", Some(body(project, "again")))
+            .await;
+
+        assert_eq!(reply.status, 201, "{}", reply.body);
+    }
 }
