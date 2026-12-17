@@ -9574,6 +9574,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
+                code: None,
                 run: run.clone(),
                 kind: HeldUpKind::Stuck,
                 reason: "the gate failed 3 times".into(),
@@ -9598,6 +9599,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
+                code: None,
                 run: run.clone(),
                 kind: HeldUpKind::NeedsInfo,
                 reason: "Which login?".into(),
@@ -9625,6 +9627,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
+                code: None,
                 run,
                 kind: HeldUpKind::Stuck,
                 reason: "the gate failed 3 times".into(),
@@ -10331,6 +10334,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
+                code: None,
                 run: run.clone(),
                 kind: HeldUpKind::Stuck,
                 reason: "the gate failed 3 times".into(),

@@ -2415,6 +2415,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                     self.results.held_up.push(HeldUp {
                         kind,
                         reason: k.seen.stuck.clone().unwrap_or_default(),
+                        code: (kind == HeldUpKind::Stuck)
+                            .then(|| super::runs::recorded_code(&k.seen))
+                            .flatten(),
                         workspaces: workspaces_of(&k.seen),
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         session: session_of(&k.seen),
@@ -2588,6 +2591,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         run: done.run.run.clone(),
                         kind,
                         reason: done.reason.clone().unwrap_or_default(),
+                        code: progress
+                            .as_ref()
+                            .filter(|_| kind == HeldUpKind::Stuck)
+                            .and_then(super::runs::recorded_code),
                         workspaces: progress.as_ref().map(workspaces_of).unwrap_or_default(),
                         pr_url: progress
                             .as_ref()

@@ -77,7 +77,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
-    ManualWorkspace, NotHolding, RunId, SessionTask, Target,
+    ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -851,7 +851,7 @@ fn factory_items(
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },
-                    run_stuck_todo(&held.reason),
+                    run_stuck_todo(held.code.as_ref(), &held.reason),
                 ),
                 HeldUpKind::NeedsInfo => (
                     Kind::RunNeedsInfo,
@@ -972,24 +972,39 @@ fn issue(run: &RunId) -> String {
     format!("{}#{}", run.repo(), run.issue())
 }
 
-/// What to do about a run that stopped for `reason`, read before [`redact`]: a time limit leaves
-/// a branch the next attempt continues from while the issue text is unedited, and a session that
-/// waited for a person is answered on the issue, since the stuck path has ended it and the
-/// factory's comment may carry no question. Issues #398 and #417 give each text word for word.
-fn run_stuck_todo(reason: &str) -> &'static str {
-    if reason.starts_with(TIME_LIMIT) {
-        "Check how far the run's branch got. To continue from it, move the issue to \
-         factory:ready without editing the issue text"
-    } else if reason.starts_with(MODEL_REQUEST_FAILED) {
-        "Read the API error in the factory's last comment on the issue. Once its cause has \
-         cleared, move the issue to factory:ready without editing the issue text to continue \
-         from the run's branch"
-    } else if reason.starts_with(SESSION_WAITING) {
-        "Read the factory's last comment on the issue, answer it there or fix the cause, then \
-         move the issue out of factory:stuck"
-    } else {
-        "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
-         factory:stuck"
+/// What to do about a run that stopped with `code`, or for `reason` read before [`redact`] when a
+/// status from an older build carries no code: a time limit leaves a branch the next attempt
+/// continues from while the issue text is unedited, and a session that waited for a person is
+/// answered on the issue. Issues #398 and #417 give each text word for word.
+fn run_stuck_todo(code: Option<&StuckCode>, reason: &str) -> &'static str {
+    let code = code.cloned().or_else(|| {
+        [
+            (TIME_LIMIT, StuckCode::TimeLimit),
+            (MODEL_REQUEST_FAILED, StuckCode::SessionApiError),
+            (SESSION_WAITING, StuckCode::SessionWaiting),
+        ]
+        .into_iter()
+        .find(|(opening, _)| reason.starts_with(opening))
+        .map(|(_, code)| code)
+    });
+    match code {
+        Some(StuckCode::TimeLimit) => {
+            "Check how far the run's branch got. To continue from it, move the issue to \
+             factory:ready without editing the issue text"
+        }
+        Some(StuckCode::SessionApiError) => {
+            "Read the API error in the factory's last comment on the issue. Once its cause has \
+             cleared, move the issue to factory:ready without editing the issue text to continue \
+             from the run's branch"
+        }
+        Some(StuckCode::SessionWaiting) => {
+            "Read the factory's last comment on the issue, answer it there or fix the cause, then \
+             move the issue out of factory:stuck"
+        }
+        _ => {
+            "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
+             factory:stuck"
+        }
     }
 }
 
@@ -3404,6 +3419,7 @@ mod tests {
     /// A held-up run of `issue` the factory says can be retried.
     fn held_up(issue: u64, kind: HeldUpKind, reason: &str) -> HeldUp {
         HeldUp {
+            code: None,
             run: run(issue),
             kind,
             reason: reason.into(),
