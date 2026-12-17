@@ -496,3 +496,17 @@ describe("ProjectFactoryControls and a Vims host stored on and paused", () => {
     expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/host"]);
   });
 });
+
+describe("ProjectFactoryControls, a Vims host stored on and paused, and the Vims login alone", () => {
+  const project = { id: "p2", name: "foundry", repo: "https://github.com/acme/foundry.git" };
+  const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+  const fleetOff: ProjectFactory = { on: false, logins: ["ops"], login: "ops", paused: false, priority: "normal" };
+
+  it("turns the factory on with the fleet's Vims login alone and leaves the host as stored", async () => {
+    const calls = mockFetch(json(200, { factory: { ...fleetOff, on: true } }));
+    await renderApp(<ProjectFactoryControls project={project} factory={fleetOff} host={host} vimsLogin="ops" />);
+    fireEvent.click(screen.getByRole("switch", { name: "Factory for foundry" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ url: "/api/projects/p2/factory", method: "POST", body: { on: true, paused: false, logins: ["ops"] } });
+  });
+});

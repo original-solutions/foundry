@@ -1252,6 +1252,35 @@ describe("SettingsProjects: Vims", () => {
       expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/host"]);
       expect(bar()!.textContent).toContain("2 changes");
     });
+
+    it("lists nothing when Overflow to Vims is switched on and back off", async () => {
+      mockFetch();
+      await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
+      flipVims();
+      expect(within(bar()!).getByLabelText("foundry overflow to vims").textContent).toContain("paused → on");
+      flipVims();
+      expect(bar()).toBeNull();
+    });
+
+    it("is still listed when Overflow to Vims is switched on and back off while the logins change", async () => {
+      mockFetch();
+      await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
+      type("GitHub logins for foundry", "ops, bot");
+      flipVims();
+      flipVims();
+      expect(within(bar()!).getByLabelText("foundry overflow to vims").textContent).toContain("paused → off");
+      expect(bar()!.textContent).toContain("2 changes");
+    });
+
+    it("is left as stored by a save that turns the factory on with the fleet's Vims login alone, as the daemon allows", async () => {
+      const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false } }));
+      await showVims({ factory: { p1: off, p2: { ...fleetOn(), on: false } }, projectHost: { p2: hostOn({ paused: true }) }, vims: { kind: "vims", login: "ops", vcpu_limit: 8 } });
+      fireEvent.click(screen.getByRole("switch", { name: "Factory for foundry" }));
+      expect(within(bar()!).queryByLabelText("foundry overflow to vims")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0]).toEqual({ url: "/api/projects/p2/factory", method: "POST", body: { on: true, paused: false, logins: ["ops"] } });
+    });
   });
 
   it("keeps a pending edit when the other switch changes by an incoming change", async () => {

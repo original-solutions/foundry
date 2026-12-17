@@ -269,3 +269,27 @@ describe("a Vims host stored on and paused", () => {
     expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
   });
 });
+
+describe("a Vims host stored on and paused, and the factory's logins the Vims login alone", () => {
+  const paused = { on: true, paused: true };
+  const off = { on: false, logins: ["ops"] };
+
+  it("does not block a factory edit whose one login is the fleet's Vims login, compared trimmed and in any case, as the daemon's exemption does", () => {
+    expect(pausedHostBlocks(paused, off, { on: true, logins: [" OPS "] }, "ops")).toBe(false);
+    expect(pausedHostBlocks(paused, { on: true, logins: ["bot"] }, { on: true, logins: ["ops"] }, " Ops ")).toBe(false);
+  });
+
+  it("still blocks when the logins are more than the Vims login, another login, or the fleet has no Vims login", () => {
+    expect(pausedHostBlocks(paused, off, { on: true, logins: ["ops", "bot"] }, "ops")).toBe(true);
+    expect(pausedHostBlocks(paused, off, { on: true, logins: ["bot"] }, "ops")).toBe(true);
+    expect(pausedHostBlocks(paused, off, { on: true, logins: ["ops"] }, "")).toBe(true);
+    expect(pausedHostBlocks(paused, off, { on: true, logins: ["ops"] }, undefined)).toBe(true);
+  });
+
+  it("sends only the factory edit when it turns the factory on with the Vims login alone", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }));
+    await saveFactoryPastHost("p2", host, off, { on: true, paused: false, logins: ["ops"] }, undefined, undefined, "ops");
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
+  });
+});

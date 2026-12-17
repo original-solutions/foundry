@@ -331,6 +331,19 @@ describe("Projects", () => {
     expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
   });
 
+  it("passes the fleet's Vims login to each row, so turning a project on with that login alone leaves its paused host as stored", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }));
+    await renderApp(
+      <FactoryContext.Provider value={{ p2: { on: false, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }}>
+        <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} hosts={{ p2: host }} vimsLogin="ops" />
+      </FactoryContext.Provider>,
+    );
+    fireEvent.click(within(row("foundry")).getByRole("switch", { name: "Factory for foundry" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
+  });
+
   it("offers no factory controls before the settings arrive, so nothing is sent from a guess, and fetches nothing on open", async () => {
     const calls = mockFetch();
     await show();
