@@ -798,7 +798,7 @@ mod tests {
 
     use super::fixture::{NoPeer, bundle, hold, settings, skill_of};
     use super::{Delivery, WAIT, deliver, deliver_now, end, folder};
-    use crate::attention::{Fleet, Kind, Source as _};
+    use crate::raise::{Fleet, Kind, Source as _};
     use crate::skills::bundle as stored;
     use crate::skills::fetch::Fetcher;
     use crate::store::Store;

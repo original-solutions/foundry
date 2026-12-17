@@ -43,9 +43,9 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
-use crate::attention::{Fleet, Item, Kind, Source};
 use crate::lock::lock;
 use crate::machine::{self, Over, over_limits};
+use crate::raise::{Fleet, Item, Kind, Source};
 use crate::store::{Store, StoreError};
 use crate::sync::call::CallError;
 use crate::sync::on_store;
@@ -1058,7 +1058,7 @@ mod tests {
 
     use super::*;
     use crate::api::Api;
-    use crate::attention::{Fleet, Kind};
+    use crate::raise::{Fleet, Kind};
     use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 

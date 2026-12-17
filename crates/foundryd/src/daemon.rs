@@ -1154,8 +1154,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_attention_list_holds_the_requests_waiting_for_a_machine() {
-        use crate::attention::Kind;
         use crate::placement::{Queue, WAITING_ALERT_AFTER, Want};
+        use crate::raise::Kind;
 
         let data = tempfile::tempdir().unwrap();
         let me = foundry_proto::ids::MachineId::random();
@@ -1218,7 +1218,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_attention_list_holds_a_skill_a_launch_gave_up_on() {
-        use crate::attention::Kind;
+        use crate::raise::Kind;
         use crate::skills::fetch::Fetcher;
         use foundry_proto::settings::{SharedSettings, Skill};
 

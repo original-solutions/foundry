@@ -22,6 +22,7 @@ pub mod lock;
 pub mod machine;
 pub mod placement;
 pub mod process;
+pub mod raise;
 pub mod redraw;
 pub mod schedule;
 pub mod secrets;

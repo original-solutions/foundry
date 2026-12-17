@@ -10,8 +10,8 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::attention::{Fleet, Item, Kind, Source};
 use crate::lock::lock;
+use crate::raise::{Fleet, Item, Kind, Source};
 use crate::skills::bundle;
 use crate::store::Store;
 use crate::sync::{Peers, on_store};
@@ -529,8 +529,8 @@ mod tests {
     use tokio::time::{Instant, sleep};
 
     use super::{BACKGROUND, CALL_LIMIT, CHUNK, Chunk, Chunks, Fetcher, TICK};
-    use crate::attention::{Fleet, Item, Kind, Source as _};
     use crate::lock::lock;
+    use crate::raise::{Fleet, Item, Kind, Source as _};
     use crate::skills::bundle;
     use crate::store::Store;
     use crate::test_log::Logged;

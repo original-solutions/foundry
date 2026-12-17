@@ -1,0 +1,99 @@
+use std::collections::BTreeSet;
+use std::fmt;
+
+use foundry_proto::ids::{MachineId, ProjectId, TerminalId};
+use foundry_proto::record::AnyRecord;
+use foundry_proto::settings::SharedSettings;
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionKind"))]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    MachineOffline,
+    SessionStuck,
+    SessionWaiting,
+    SessionFailed,
+    SetupFailed,
+    GatewayUnhealthy,
+    DiskLow,
+    PlacementWaiting,
+    SettingOverwritten,
+    UpdateRefused,
+    RunStuck,
+    RunNeedsInfo,
+    FactoryIdle,
+    ForeignClaim,
+    GateInfra,
+    SkillMissing,
+    ClaudeLoggedOut,
+    KeyboardHeld,
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(name)) => f.write_str(&name),
+            _ => Err(fmt::Error),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionItem"))]
+pub struct Item {
+    pub id: String,
+    pub kind: Kind,
+    pub project: Option<ProjectId>,
+    pub machine: MachineId,
+    pub machine_name: String,
+    pub what: String,
+    pub todo: String,
+    pub terminal: Option<TerminalId>,
+    pub issue_url: Option<String>,
+    pub pr_url: Option<String>,
+    pub retryable: bool,
+    #[serde(skip)]
+    pub approved_at: Option<String>,
+}
+
+pub struct Fleet {
+    pub me: MachineId,
+    pub records: Vec<AnyRecord>,
+    pub settings: SharedSettings,
+    pub online: BTreeSet<MachineId>,
+}
+
+impl Fleet {
+    pub fn name(&self, machine: MachineId) -> String {
+        self.settings.machine_name(machine)
+    }
+
+    pub fn item(
+        &self,
+        kind: Kind,
+        about: impl fmt::Display,
+        machine: MachineId,
+        what: String,
+        todo: String,
+    ) -> Item {
+        Item {
+            id: format!("{kind}:{about}"),
+            kind,
+            project: None,
+            machine,
+            machine_name: self.name(machine),
+            what,
+            todo,
+            terminal: None,
+            issue_url: None,
+            pr_url: None,
+            retryable: false,
+            approved_at: None,
+        }
+    }
+}
+
+pub trait Source: Send + Sync {
+    fn items(&self, fleet: &Fleet) -> Vec<Item>;
+}

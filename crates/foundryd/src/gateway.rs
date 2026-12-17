@@ -25,8 +25,8 @@ use foundry_proto::factory::GatewayUrlSource;
 use serde::Deserialize;
 use tokio::time::MissedTickBehavior;
 
-use crate::attention::{Fleet, Item, Kind, Source};
 use crate::clock::Clock;
+use crate::raise::{Fleet, Item, Kind, Source};
 use crate::secrets::{GATEWAY_MANAGEMENT, GATEWAY_URL, Secrets, SecretsError, redact};
 
 /// How often the gateway is read.

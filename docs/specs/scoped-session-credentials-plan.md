@@ -83,7 +83,7 @@ Dependencies are in brackets.
 #### 5. Refusals, the opt-in and their items [4]
 
 - **Spec:** SC6, "When the issuer refuses" (the items and the opt-in).
-- **Files:** `crates/foundryd/src/sessions/mod.rs` (the `issued-or-static` path), `crates/foundryd/src/gateway.rs` (the "Gateway refuses session keys" and "Sessions use the static gateway key" items through its `Source`), `crates/foundryd/src/attention.rs` (the two `Kind` variants and their `Display` arms; its `//!` table is left as it is, since ADR 0001 allows no new comments), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`.
+- **Files:** `crates/foundryd/src/sessions/mod.rs` (the `issued-or-static` path), `crates/foundryd/src/gateway.rs` (the "Gateway refuses session keys" and "Sessions use the static gateway key" items through its `Source`), `crates/foundryd/src/raise.rs` (the two `Kind` variants), `crates/foundryd/src/attention.rs` (its `//!` table is left as it is, since ADR 0001 allows no new comments), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`.
 - **Produces:** the opt-in, the two items.
 - **Tests:** the opt-in and items bullet of the spec's "Testing".
 

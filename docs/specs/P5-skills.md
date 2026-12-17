@@ -223,7 +223,7 @@ A peer reaches the route through `Peers::call`, so each answer stays well inside
 - **Concurrency.** Each digest's fetch runs in its own task, one task per digest at a time. Background fetches, for digests no launch waits on, run at most four at once. A digest a launch waits on starts at once, outside that limit, even while background fetches stall. The loop takes launch wakes while fetches are in flight.
 - **The seam.** The fetcher reaches peers through a trait, `skills::fetch::Chunks`, with one method, `chunk(peer, digest, from, len)`. `Peers` implements it with `Peers::call`. Unit tests give a fake that can stall, fail or answer `404`.
 - **Waiting.** `Fetcher::wait(digests, deadline)` wakes the loop and returns when every digest is held or that waiter's deadline passes, whatever the peers are doing.
-- **Missing skills.** `Fetcher` keeps the digests a launch's wait gave up on, and it is an `attention::Source`. It raises `skill_missing:<skill id>` for each skill that:
+- **Missing skills.** `Fetcher` keeps the digests a launch's wait gave up on, and it is a `raise::Source`. It raises `skill_missing:<skill id>` for each skill that:
   - is live;
   - has a digest a launch gave up on;
   - this machine still does not hold.

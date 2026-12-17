@@ -41,9 +41,7 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
             "attention",
             "coordinator",
             "factory",
-            "gateway",
             "lessons",
-            "placement",
             "schedule",
             "sessions",
             "skills",
@@ -70,6 +68,8 @@ const API_IMPORTERS: &[(&str, &str)] = &[
 ];
 
 const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "update"];
+
+const RAISE_REACHES: &[&str] = &[];
 
 const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
     (
@@ -197,11 +197,28 @@ fn each_cut_cycle_keeps_only_its_one_direction() {
     }
 }
 
-const UNREACHED: &[(&str, &str, &str)] = &[(
-    "coordinator",
-    "join",
-    "a removed machine is read from the shared settings themselves, so the coordinator never names the join route",
-)];
+const UNREACHED: &[(&str, &str, &str)] = &[
+    (
+        "coordinator",
+        "join",
+        "a removed machine is read from the shared settings themselves, so the coordinator never names the join route",
+    ),
+    (
+        "gateway",
+        "attention",
+        "the gateway raises its item through raise's Source port, so it never names what decides the list",
+    ),
+    (
+        "placement",
+        "attention",
+        "placement raises its item through raise's Source port, so it never names what decides the list",
+    ),
+    (
+        "skills",
+        "attention",
+        "skills raise their items through raise's Source port, so they never name what decides the list",
+    ),
+];
 
 #[test]
 fn each_listed_module_never_names_the_module_it_must_not_reach() {
@@ -257,6 +274,15 @@ fn secrets_reaches_only_its_listed_modules() {
     let graph = production_graph();
     let found = graph.get("secrets").cloned().unwrap_or_default();
     let listed: BTreeSet<String> = SECRETS_REACHES.iter().map(|m| m.to_string()).collect();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn the_raise_port_reaches_no_other_module() {
+    let graph = production_graph();
+    assert!(graph.contains_key("raise"), "raise is not a module");
+    let found = graph.get("raise").cloned().unwrap_or_default();
+    let listed: BTreeSet<String> = RAISE_REACHES.iter().map(|m| m.to_string()).collect();
     assert_eq!(found, listed);
 }
 
