@@ -191,3 +191,11 @@ export function LucideCopy({ className }: IconProps) {
     </svg>
   );
 }
+
+export function LucideChevronDown({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 14 14" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" className={className} aria-hidden="true">
+      <path d="M3.346 4.689q-.253 .086-.379 .308-.041 .086-.041 .253 0 .167 .048 .26 .051 .089 1.862 1.904 1.815 1.811 1.904 1.862 .093 .048 .26 .048 .168 0 .256-.048 .093-.051 1.904-1.862 1.815-1.815 1.863-1.904 .051-.093 .051-.26 0-.167-.041-.253-.099-.167-.28-.267-.058-.027-.099-.041-.041-.013-.154-.013-.113 0-.154 .013-.041 .014-.113 .041-.099 .059-1.664 1.627l-1.569 1.566-2.827-2.813q-.311-.294-.42-.38-.086-.054-.198-.054h-.028q-.14 0-.181 .013z" fill="#5d626b" />
+    </svg>
+  );
+}

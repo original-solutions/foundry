@@ -195,10 +195,11 @@ describe("flow page", () => {
     expect(screen.getByRole("region", { name: "Up next" }).className).not.toContain("bg-(--flow-accent-wash)");
   });
 
-  it("has no New task box, and puts the columns straight under the slots strip", async () => {
+  it("has no New task box, and puts the Filter row under the slots strip and the columns straight under it", async () => {
     await showFlow(fleet({ factory: busy }));
     expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
-    const columns = strip().nextElementSibling!;
+    expect(strip().nextElementSibling).toBe(screen.getByRole("region", { name: "Filter" }));
+    const columns = strip().nextElementSibling!.nextElementSibling!;
     expect(columns.contains(screen.getByRole("region", { name: "Need you" }))).toBe(true);
     expect(columns.className.split(/\s+/)).toContain("pt-4.5");
   });
