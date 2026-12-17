@@ -1809,4 +1809,27 @@ mod typed_answers {
             "fix was made on vps, but its session did not start: the account is signed out"
         );
     }
+
+    #[tokio::test]
+    async fn a_create_whose_id_cannot_be_read_fails_without_a_start() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path().join("foundry.db")).unwrap();
+        let api = Refuses {
+            store: Arc::new(Mutex::new(store)),
+            text: "unused",
+            code: "unused",
+        };
+        let want = Want {
+            project: ProjectId::random(),
+            base: "main".into(),
+            name: "fix".into(),
+            model: "opus".into(),
+            prompt: None,
+        };
+        let outcome = start(&api, &want, MachineId::random(), "vps", Ok(Created::Unread)).await;
+        let Outcome::Failed(said) = outcome else {
+            panic!("an unread create was not a failure: {outcome:?}");
+        };
+        assert_eq!(said, "fix was made on vps, but its id could not be read");
+    }
 }

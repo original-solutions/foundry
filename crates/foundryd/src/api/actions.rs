@@ -1143,4 +1143,14 @@ mod typed_answers {
             })
         );
     }
+
+    #[test]
+    fn a_create_sent_to_a_peer_carries_the_project_base_name_and_machine() {
+        let project = ProjectId::random();
+        let machine = MachineId::random();
+        assert_eq!(
+            create_body(project, "main", "fix", machine),
+            json!({ "project": project, "base": "main", "name": "fix", "machine": machine })
+        );
+    }
 }
