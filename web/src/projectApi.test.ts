@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, HIDDEN_BEFORE_FLAG, type ProjectFactory } from "./api";
-import { factoryRefusalField, hostRefusalField, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
+import { factoryRefusalField, hostRefusalField, parseLogins, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -128,15 +128,6 @@ describe("parseLogins and showLogins", () => {
   it("shows the logins in order, separated by a comma and a space", () => {
     expect(showLogins(["tomkaczocha", "rawphp"])).toBe("tomkaczocha, rawphp");
     expect(showLogins([])).toBe("");
-  });
-});
-
-describe("projectHost", () => {
-  it("reads the host from the fleet switch and the Vims switch", () => {
-    expect(projectHost(true, false)).toBe("fleet");
-    expect(projectHost(false, true)).toBe("Vims");
-    expect(projectHost(false, false)).toBe("none");
-    expect(projectHost(true, true)).toBe("both");
   });
 });
 

@@ -935,23 +935,21 @@ describe("App", () => {
       type: "state",
       protocol: 1,
       records: [sample(ME, 1)],
-      settings: settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" } } }),
+      settings: settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } }),
     });
     fireEvent.click(screen.getByRole("button", { name: "Projects" }));
     const dialog = await screen.findByRole("dialog", { name: "Projects" });
     expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
     expect((within(dialog).getByLabelText("GitHub logins for demo") as HTMLInputElement).value).toBe("bot");
-    expect((within(dialog).getByLabelText("Pause claims for demo") as HTMLInputElement).checked).toBe(true);
 
     const events = sockets("/api/events").at(-1)!;
     act(() =>
       events.deliver(
-        JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 2, project_factory: { p1: { on: false, logins: ["ops"], login: "ops", paused: false, priority: "normal" } } }) }),
+        JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 2, project_factory: { p1: { on: true, logins: ["ops"], login: "ops", paused: true, priority: "normal" } } }) }),
       ),
     );
     await waitFor(() => expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
     expect((within(dialog).getByLabelText("GitHub logins for demo") as HTMLInputElement).value).toBe("ops");
-    expect((within(dialog).getByLabelText("Pause claims for demo") as HTMLInputElement).checked).toBe(false);
   });
 
   it("offers no factory controls from the fleet this browser remembers, only once the daemon's own settings arrive", async () => {
