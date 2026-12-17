@@ -15,7 +15,7 @@ use crate::placement::{Created, Refusal, Started, Want};
 use crate::secrets::redact;
 use crate::sessions::{StartChoice, Unsettled};
 use crate::sync::call::CallError;
-use crate::workspaces::{Restored, WorkspaceError};
+use crate::workspaces::{Checkout, PrHead, Restored, Setup, WorkspaceError};
 
 use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
 
@@ -49,7 +49,8 @@ impl<'de> Deserialize<'de> for Pick {
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
     project: ProjectId,
-    base: String,
+    #[serde(default)]
+    base: Option<String>,
     name: String,
     #[serde(default)]
     machine: Option<Pick>,
@@ -57,6 +58,8 @@ pub(super) struct Create {
     model: Option<String>,
     #[serde(default)]
     prompt: Option<String>,
+    #[serde(default)]
+    pr: Option<u64>,
 }
 
 pub(super) fn unprocessable(message: String) -> ApiError {
@@ -79,6 +82,29 @@ pub(super) async fn create_workspace(
 ) -> Result<Response, ApiError> {
     let carried = headers.contains_key(crate::sync::call::CARRIED);
     let takes_session = matches!(create.machine, Some(Pick::Choose | Pick::Vims));
+    if takes_session && create.pr.is_some() {
+        return Err(unprocessable_field(
+            "a create that names a pull request picks this machine or a named one, not \
+             \"choose\" or \"vims\""
+                .to_owned(),
+            "machine",
+        ));
+    }
+    if let (Some(pr), Some(_)) = (create.pr, &create.base) {
+        return Err(unprocessable_field(
+            format!(
+                "a create that names pull request #{pr} opens on its branch, so it names no base"
+            ),
+            "base",
+        ));
+    }
+    if create.pr.is_none() && create.base.is_none() {
+        return Err(unprocessable_field(
+            "a create names the base its new branch starts from, unless it names a pull request"
+                .to_owned(),
+            "base",
+        ));
+    }
     if !takes_session && (create.model.is_some() || create.prompt.is_some()) {
         return Err(unprocessable(
             "only a create with \"machine\": \"choose\" or \"vims\" takes a model and a \
@@ -109,8 +135,13 @@ pub(super) async fn create_workspace(
     } else {
         api.placements.warning(&api, me).await?
     };
-    let (status, _, mut made) =
-        create_here(&api, create.project, &create.base, &create.name).await?;
+    let (status, _, mut made) = match create.pr {
+        Some(pr) => create_on_pull_request(&api, create.project, pr, &create.name).await?,
+        None => {
+            let base = create.base.as_deref().unwrap_or_default();
+            create_here(&api, create.project, base, &create.name).await?
+        }
+    };
     made.warning = warning;
     Ok((status, Json(made)).into_response())
 }
@@ -142,7 +173,83 @@ async fn create_here(
     base: &str,
     name: &str,
 ) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
-    match api.workspaces.create(project, base, name).await {
+    made(api.workspaces.create(project, base, name).await)
+}
+
+async fn create_on_pull_request(
+    api: &Api,
+    project: ProjectId,
+    pr: u64,
+    name: &str,
+) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
+    let settings = on_store(&api.store, |store| store.settings()).await?;
+    let repo = settings
+        .projects
+        .iter()
+        .find(|p| p.id == project)
+        .map(|p| p.repo.clone())
+        .ok_or(WorkspaceError::UnknownProject(project))?;
+    let Some(github) = crate::factory::github_repo(&repo) else {
+        return Err(unprocessable(format!(
+            "pull request #{pr} cannot be opened: this project's repository is not on GitHub"
+        )));
+    };
+    let branch = match api.workspaces.pull_request_head(&github, pr).await {
+        PrHead::Branch(branch) => branch,
+        PrHead::Missing => {
+            return Err(unprocessable(format!(
+                "pull request #{pr} was not found in {github}"
+            )));
+        }
+        PrHead::Fork => {
+            return Err(unprocessable(format!(
+                "pull request #{pr} comes from a fork, and a workspace opens only on a branch \
+                 of {github}"
+            )));
+        }
+        PrHead::Merged => return Err(ended(pr, "merged")),
+        PrHead::Closed => return Err(ended(pr, "closed")),
+        PrHead::Unread => {
+            return Err(ApiError::Rejected(
+                StatusCode::BAD_GATEWAY,
+                format!("pull request #{pr} could not be read from GitHub"),
+            ));
+        }
+    };
+    let only_here = api.workspaces.commits_only_here(project, &branch).await?;
+    if !only_here.commits.is_empty() {
+        let more = match only_here.more {
+            0 => String::new(),
+            more => format!(", and {more} more"),
+        };
+        return Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            format!(
+                "pull request #{pr} opens on branch {branch}, and this machine's branch {branch} \
+                 holds commits no remote has: {}{more}. Push them or delete the branch, then \
+                 open the pull request again",
+                only_here.commits.join("; ")
+            ),
+        ));
+    }
+    let checkout = Checkout::Branch { name: branch };
+    made(
+        api.workspaces
+            .create_with(project, name, checkout, Setup::Own, None)
+            .await,
+    )
+}
+
+fn ended(pr: u64, how: &str) -> ApiError {
+    unprocessable(format!(
+        "pull request #{pr} is {how}, so there is no open branch to open"
+    ))
+}
+
+fn made(
+    created: Result<WorkspaceId, WorkspaceError>,
+) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
+    match created {
         Ok(id) => Ok((
             StatusCode::CREATED,
             id,
@@ -197,7 +304,7 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
     let queue = Arc::clone(&api.placements);
     let start = crate::factory::vims::relay::manual::Start {
         project: create.project,
-        base: create.base,
+        base: create.base.unwrap_or_default(),
         name: create.name,
         model,
         prompt: create.prompt,
@@ -264,7 +371,8 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     let placements = Arc::clone(&api.placements);
     match placements
         .create(api, |machine| {
-            create_on(api, machine, create.project, &create.base, &create.name).boxed()
+            let base = create.base.as_deref().unwrap_or_default();
+            create_on(api, machine, create.project, base, &create.name).boxed()
         })
         .await?
     {
@@ -292,7 +400,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
         Err(reasons) => {
             let want = Want {
                 project: create.project,
-                base: create.base,
+                base: create.base.unwrap_or_default(),
                 name: create.name,
                 model,
                 prompt: create.prompt,

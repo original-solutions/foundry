@@ -134,7 +134,7 @@ mod tests;
 pub mod tidy;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
-pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
+pub use pr::{Checks, OnlyHere, PrHead, PrState, PullRequest, Review, Shipping};
 pub use restore::{Refusal, Restored};
 
 pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";

@@ -20,7 +20,7 @@ use std::ffi::OsString;
 use std::process::Stdio;
 use std::time::Duration;
 
-use foundry_proto::ids::WorkspaceId;
+use foundry_proto::ids::{ProjectId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 use super::{WorkspaceError, Workspaces};
@@ -101,6 +101,24 @@ pub enum Review {
     ChangesRequested,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrHead {
+    Branch(String),
+    Missing,
+    Fork,
+    Merged,
+    Closed,
+    Unread,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnlyHere {
+    pub commits: Vec<String>,
+    pub more: usize,
+}
+
+const ONLY_HERE_LISTED: usize = 10;
+
 impl Workspaces {
     /// Where live workspace `id`'s branch stands: on `origin` or not, what is only here, and its
     /// pull request.
@@ -108,6 +126,18 @@ impl Workspaces {
     /// [`WorkspaceError::Unknown`], never a half-read of a half-removed worktree.
     pub async fn shipping(&self, id: WorkspaceId) -> Result<Shipping, WorkspaceError> {
         Ok(self.read_shipping(id, false).await?.0)
+    }
+
+    pub async fn pull_request_head(&self, repo: &str, number: u64) -> PrHead {
+        self.inner.gh_pull_request_head(repo, number).await
+    }
+
+    pub async fn commits_only_here(
+        &self,
+        project: ProjectId,
+        branch: &str,
+    ) -> Result<OnlyHere, WorkspaceError> {
+        self.inner.commits_only_here(project, branch).await
     }
 
     pub(super) async fn read_shipping(
@@ -272,8 +302,7 @@ impl super::Inner {
         worktree: &std::path::Path,
         branch: &str,
     ) -> Option<Vec<PullRequest>> {
-        let mut run = tokio::process::Command::new(&self.gh);
-        run.args([
+        let args = [
             "pr",
             "list",
             "--state",
@@ -282,15 +311,10 @@ impl super::Inner {
             PRS_AT_MOST,
             "--json",
             FIELDS,
-        ])
-        .arg("--head")
-        .arg(branch)
-        .current_dir(worktree)
-        .env("NO_COLOR", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null());
-        crate::git_auth::gh_without_prompts(run.as_std_mut());
-        let out = match process::output_within(&mut run, self.gh_within).await {
+            "--head",
+            branch,
+        ];
+        let out = match self.run_gh(&args, worktree).await {
             Some(Ok(out)) if out.status.success() => out,
             Some(Ok(out)) => {
                 tracing::debug!(code = ?out.status.code(), "gh pr list failed");
@@ -304,6 +328,163 @@ impl super::Inner {
         };
         pull_requests_from(&String::from_utf8_lossy(&out.stdout))
     }
+}
+
+impl super::Inner {
+    async fn commits_only_here(
+        &self,
+        project: ProjectId,
+        branch: &str,
+    ) -> Result<OnlyHere, WorkspaceError> {
+        if super::branch_refused(branch) {
+            return Err(WorkspaceError::BranchRefused(branch.to_owned()));
+        }
+        if !tokio::fs::try_exists(self.clone_path(project)).await? {
+            return Ok(OnlyHere::default());
+        }
+        let (repo, logins) = self
+            .with_store(move |store| {
+                let settings = store.settings_shared()?;
+                let logins = super::carried_logins(&settings, project, None);
+                Ok(settings
+                    .projects
+                    .iter()
+                    .find(|p| p.id == project)
+                    .map(|p| (p.repo.clone(), logins)))
+            })
+            .await?
+            .ok_or(WorkspaceError::UnknownProject(project))?;
+        let logins = logins?;
+        let lock = self.lock(project);
+        let _held = lock.lock().await;
+        let auth = match logins {
+            Some(logins) => Some(self.auth(logins).await?),
+            None => None,
+        };
+        let clone = self.clone_for(project, &repo).await?;
+        let started = self.clock.now();
+        let landed = self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        self.record_fetch(project, &repo, started, None, landed);
+        let list = self
+            .git(&clone, "worktree", ["list", "--porcelain"])
+            .await?;
+        let held = super::worktrees_in(&list)
+            .iter()
+            .filter_map(|listed| listed.branch.as_deref())
+            .any(|b| super::fold(b) == super::fold(branch))
+            || self
+                .live_branches(project)
+                .await?
+                .iter()
+                .any(|b| super::fold(b) == super::fold(branch));
+        if held {
+            return Err(WorkspaceError::BranchCheckedOut(branch.to_owned()));
+        }
+        let Some(tip) = self.rev(&clone, &format!("refs/heads/{branch}")).await? else {
+            return Ok(OnlyHere::default());
+        };
+        let counted = self
+            .git(
+                &clone,
+                "rev-list",
+                ["--count", &tip, "--not", "--remotes", "--"],
+            )
+            .await?;
+        let count = counted.trim().parse::<usize>().unwrap_or_default();
+        if count == 0 {
+            return Ok(OnlyHere::default());
+        }
+        let at_most = ONLY_HERE_LISTED.to_string();
+        let listed = self
+            .git(
+                &clone,
+                "log",
+                [
+                    "-n",
+                    &at_most,
+                    "--format=%h %s",
+                    &tip,
+                    "--not",
+                    "--remotes",
+                    "--",
+                ],
+            )
+            .await?;
+        let commits: Vec<String> = listed
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        let more = count.saturating_sub(commits.len());
+        Ok(OnlyHere { commits, more })
+    }
+
+    async fn run_gh(
+        &self,
+        args: &[&str],
+        cwd: &std::path::Path,
+    ) -> Option<std::io::Result<std::process::Output>> {
+        let mut run = tokio::process::Command::new(&self.gh);
+        run.args(args)
+            .current_dir(cwd)
+            .env("NO_COLOR", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null());
+        crate::git_auth::gh_without_prompts(run.as_std_mut());
+        process::output_within(&mut run, self.gh_within).await
+    }
+
+    async fn gh_pull_request_head(&self, repo: &str, number: u64) -> PrHead {
+        let number = number.to_string();
+        let args = ["pr", "view", &number, "--repo", repo, "--json", HEAD_FIELDS];
+        match self.run_gh(&args, &self.data).await {
+            Some(Ok(out)) if out.status.success() => {
+                head_from(&String::from_utf8_lossy(&out.stdout))
+            }
+            Some(Ok(out)) if missing(&String::from_utf8_lossy(&out.stderr)) => PrHead::Missing,
+            Some(Ok(out)) => {
+                tracing::debug!(code = ?out.status.code(), "gh pr view failed");
+                PrHead::Unread
+            }
+            Some(Err(e)) => {
+                tracing::debug!(error = %e, "gh could not be run");
+                PrHead::Unread
+            }
+            None => PrHead::Unread,
+        }
+    }
+}
+
+const HEAD_FIELDS: &str = "headRefName,isCrossRepository,state";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Viewed {
+    head_ref_name: String,
+    is_cross_repository: bool,
+    state: String,
+}
+
+fn head_from(out: &str) -> PrHead {
+    let Ok(viewed) = serde_json::from_str::<Viewed>(out) else {
+        return PrHead::Unread;
+    };
+    if viewed.head_ref_name.is_empty() {
+        return PrHead::Unread;
+    }
+    if viewed.is_cross_repository {
+        return PrHead::Fork;
+    }
+    match viewed.state.as_str() {
+        "OPEN" => PrHead::Branch(viewed.head_ref_name),
+        "MERGED" => PrHead::Merged,
+        "CLOSED" => PrHead::Closed,
+        _ => PrHead::Unread,
+    }
+}
+
+fn missing(stderr: &str) -> bool {
+    stderr.contains("Could not resolve to a PullRequest")
 }
 
 /// The program [`super::Inner`] runs to ask GitHub.
@@ -504,5 +685,139 @@ mod tests {
         assert_eq!(with("CHANGES_REQUESTED"), Review::ChangesRequested);
         assert_eq!(with("APPROVED"), Review::Approved);
         assert_eq!(with(""), Review::None);
+    }
+
+    mod create_on_a_pull_request {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        use foundry_proto::ids::MachineId;
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        use super::*;
+        use crate::store::Store;
+        use crate::terminals::Terminals;
+
+        fn workspaces(data: &std::path::Path) -> Workspaces {
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(Store::open(data.join("foundry.db")).unwrap()));
+            let terminals = Arc::new(Terminals::new(
+                me,
+                store.clone(),
+                data,
+                data.join("no-holder"),
+            ));
+            Workspaces::new(me, store, data, terminals)
+        }
+
+        #[tokio::test]
+        async fn a_gh_that_does_not_answer_in_time_leaves_the_pull_request_unread() {
+            let data = tempfile::Builder::new()
+                .prefix("fw")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let gpid = data.path().join("gpid");
+            let script = data.path().join("gh");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\nsleep 61.4186 &\necho $! > '{}'\nwait\n",
+                    gpid.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let within = Duration::from_secs(2);
+            let workspaces = workspaces(data.path())
+                .with_gh(&script)
+                .with_gh_within(within);
+            let started = Instant::now();
+
+            let head = workspaces.pull_request_head("o/r", 7).await;
+
+            assert_eq!(head, PrHead::Unread);
+            assert!(started.elapsed() < within * 4, "{:?}", started.elapsed());
+            if let Some(pid) = std::fs::read_to_string(&gpid)
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok())
+            {
+                let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_project_with_no_clone_yet_has_no_commits_only_here() {
+            let data = tempfile::Builder::new()
+                .prefix("fw")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let workspaces = workspaces(data.path());
+
+            let only = workspaces
+                .commits_only_here(ProjectId::random(), "feature")
+                .await
+                .unwrap();
+
+            assert!(only.commits.is_empty(), "{only:?}");
+            assert_eq!(only.more, 0);
+        }
+
+        #[test]
+        fn an_open_pull_request_from_this_repository_is_its_head_branch() {
+            assert_eq!(
+                head_from(r#"{"headRefName":"feature","isCrossRepository":false,"state":"OPEN"}"#),
+                PrHead::Branch("feature".into())
+            );
+        }
+
+        #[test]
+        fn a_fork_merged_or_closed_pull_request_is_said_so() {
+            assert_eq!(
+                head_from(r#"{"headRefName":"feature","isCrossRepository":true,"state":"OPEN"}"#),
+                PrHead::Fork
+            );
+            assert_eq!(
+                head_from(
+                    r#"{"headRefName":"feature","isCrossRepository":false,"state":"MERGED"}"#
+                ),
+                PrHead::Merged
+            );
+            assert_eq!(
+                head_from(
+                    r#"{"headRefName":"feature","isCrossRepository":false,"state":"CLOSED"}"#
+                ),
+                PrHead::Closed
+            );
+        }
+
+        #[test]
+        fn output_that_is_not_a_pull_request_is_unread() {
+            assert_eq!(head_from(""), PrHead::Unread);
+            assert_eq!(head_from("not json"), PrHead::Unread);
+            assert_eq!(head_from(r#"{"state":"OPEN"}"#), PrHead::Unread);
+            assert_eq!(
+                head_from(r#"{"headRefName":"","isCrossRepository":false,"state":"OPEN"}"#),
+                PrHead::Unread
+            );
+            assert_eq!(
+                head_from(r#"{"headRefName":"x","isCrossRepository":false,"state":"DRAFTED"}"#),
+                PrHead::Unread
+            );
+        }
+
+        #[test]
+        fn only_gh_saying_it_found_no_such_pull_request_is_missing() {
+            assert!(missing(
+                "GraphQL: Could not resolve to a PullRequest with the number of 7. (repository.pullRequest)"
+            ));
+            assert!(!missing(
+                "To get started with GitHub CLI, please run:  gh auth login"
+            ));
+            assert!(!missing(
+                "GraphQL: Could not resolve to a Repository with the name 'o/r'."
+            ));
+        }
     }
 }
