@@ -200,8 +200,8 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp,
-    HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode,
-    Waiting,
+    HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, StuckCode,
+    TurnMode, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -2476,6 +2476,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     self.results.held_up.push(HeldUp {
                         kind,
                         reason: k.seen.stuck.clone().unwrap_or_default(),
+                        code: held_code(kind, &k.seen),
                         workspaces: workspaces_of(&k.seen),
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         session: session_of(&k.seen),
@@ -2649,6 +2650,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         run: done.run.run.clone(),
                         kind,
                         reason: done.reason.clone().unwrap_or_default(),
+                        code: progress.as_ref().and_then(|seen| held_code(kind, seen)),
                         workspaces: progress.as_ref().map(workspaces_of).unwrap_or_default(),
                         pr_url: progress
                             .as_ref()
@@ -3505,6 +3507,13 @@ fn held_since(kind: HeldUpKind, seen: &Seen) -> Option<u64> {
     match kind {
         HeldUpKind::Stuck => seen.stuck_ms,
         HeldUpKind::NeedsInfo => seen.questions_ms,
+    }
+}
+
+fn held_code(kind: HeldUpKind, seen: &Seen) -> Option<StuckCode> {
+    match kind {
+        HeldUpKind::Stuck => super::runs::recorded_code(seen),
+        HeldUpKind::NeedsInfo => None,
     }
 }
 
