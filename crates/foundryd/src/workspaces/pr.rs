@@ -20,7 +20,7 @@ use std::ffi::OsString;
 use std::process::Stdio;
 use std::time::Duration;
 
-use foundry_proto::ids::{ProjectId, WorkspaceId};
+use foundry_proto::ids::WorkspaceId;
 use serde::{Deserialize, Serialize};
 
 use super::{WorkspaceError, Workspaces};
@@ -111,14 +111,6 @@ pub enum PrHead {
     Unread,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OnlyHere {
-    pub commits: Vec<String>,
-    pub more: usize,
-}
-
-const ONLY_HERE_LISTED: usize = 10;
-
 impl Workspaces {
     /// Where live workspace `id`'s branch stands: on `origin` or not, what is only here, and its
     /// pull request.
@@ -130,14 +122,6 @@ impl Workspaces {
 
     pub async fn pull_request_head(&self, repo: &str, number: u64) -> PrHead {
         self.inner.gh_pull_request_head(repo, number).await
-    }
-
-    pub async fn commits_only_here(
-        &self,
-        project: ProjectId,
-        branch: &str,
-    ) -> Result<OnlyHere, WorkspaceError> {
-        self.inner.commits_only_here(project, branch).await
     }
 
     pub(super) async fn read_shipping(
@@ -331,94 +315,6 @@ impl super::Inner {
 }
 
 impl super::Inner {
-    async fn commits_only_here(
-        &self,
-        project: ProjectId,
-        branch: &str,
-    ) -> Result<OnlyHere, WorkspaceError> {
-        if super::branch_refused(branch) {
-            return Err(WorkspaceError::BranchRefused(branch.to_owned()));
-        }
-        if !tokio::fs::try_exists(self.clone_path(project)).await? {
-            return Ok(OnlyHere::default());
-        }
-        let (repo, logins) = self
-            .with_store(move |store| {
-                let settings = store.settings_shared()?;
-                let logins = super::carried_logins(&settings, project, None);
-                Ok(settings
-                    .projects
-                    .iter()
-                    .find(|p| p.id == project)
-                    .map(|p| (p.repo.clone(), logins)))
-            })
-            .await?
-            .ok_or(WorkspaceError::UnknownProject(project))?;
-        let logins = logins?;
-        let lock = self.lock(project);
-        let _held = lock.lock().await;
-        let auth = match logins {
-            Some(logins) => Some(self.auth(logins).await?),
-            None => None,
-        };
-        let clone = self.clone_for(project, &repo).await?;
-        let started = self.clock.now();
-        let landed = self.fetch(project, &repo, &clone, auth.as_ref()).await?;
-        self.record_fetch(project, &repo, started, None, landed);
-        let list = self
-            .git(&clone, "worktree", ["list", "--porcelain"])
-            .await?;
-        let held = super::worktrees_in(&list)
-            .iter()
-            .filter_map(|listed| listed.branch.as_deref())
-            .any(|b| super::fold(b) == super::fold(branch))
-            || self
-                .live_branches(project)
-                .await?
-                .iter()
-                .any(|b| super::fold(b) == super::fold(branch));
-        if held {
-            return Err(WorkspaceError::BranchCheckedOut(branch.to_owned()));
-        }
-        let Some(tip) = self.rev(&clone, &format!("refs/heads/{branch}")).await? else {
-            return Ok(OnlyHere::default());
-        };
-        let counted = self
-            .git(
-                &clone,
-                "rev-list",
-                ["--count", &tip, "--not", "--remotes", "--"],
-            )
-            .await?;
-        let count = counted.trim().parse::<usize>().unwrap_or_default();
-        if count == 0 {
-            return Ok(OnlyHere::default());
-        }
-        let at_most = ONLY_HERE_LISTED.to_string();
-        let listed = self
-            .git(
-                &clone,
-                "log",
-                [
-                    "-n",
-                    &at_most,
-                    "--format=%h %s",
-                    &tip,
-                    "--not",
-                    "--remotes",
-                    "--",
-                ],
-            )
-            .await?;
-        let commits: Vec<String> = listed
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(str::to_owned)
-            .collect();
-        let more = count.saturating_sub(commits.len());
-        Ok(OnlyHere { commits, more })
-    }
-
     async fn run_gh(
         &self,
         args: &[&str],
@@ -745,23 +641,6 @@ mod tests {
             {
                 let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
             }
-        }
-
-        #[tokio::test]
-        async fn a_project_with_no_clone_yet_has_no_commits_only_here() {
-            let data = tempfile::Builder::new()
-                .prefix("fw")
-                .tempdir_in("/tmp")
-                .unwrap();
-            let workspaces = workspaces(data.path());
-
-            let only = workspaces
-                .commits_only_here(ProjectId::random(), "feature")
-                .await
-                .unwrap();
-
-            assert!(only.commits.is_empty(), "{only:?}");
-            assert_eq!(only.more, 0);
         }
 
         #[test]

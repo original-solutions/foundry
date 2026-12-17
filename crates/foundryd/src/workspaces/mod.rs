@@ -134,7 +134,7 @@ mod tests;
 pub mod tidy;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
-pub use pr::{Checks, OnlyHere, PrHead, PrState, PullRequest, Review, Shipping};
+pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
 pub use restore::{Refusal, Restored};
 
 pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
@@ -379,6 +379,16 @@ pub enum WorkspaceError {
     UnknownCommitId(String),
     #[error("branch {0} is checked out in another workspace of this project")]
     BranchCheckedOut(String),
+    #[error(
+        "this machine's branch {branch} holds commits no remote has: {}{}",
+        commits.join("; "),
+        and_more(*more)
+    )]
+    CommitsOnlyHere {
+        branch: String,
+        commits: Vec<String>,
+        more: usize,
+    },
     #[error(transparent)]
     NoToken(#[from] NoToken),
     #[error("workspace {0} is not a live workspace of this machine")]
@@ -1001,7 +1011,39 @@ impl Workspaces {
         let name = name.to_owned();
         tokio::spawn(async move {
             inner
-                .create(project, &name, checkout, setup, factory.as_ref(), login)
+                .create(
+                    project,
+                    &name,
+                    checkout,
+                    setup,
+                    factory.as_ref(),
+                    login,
+                    LocalCommits::Logged,
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub async fn create_on_pull_request(
+        &self,
+        project: ProjectId,
+        name: &str,
+        branch: String,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        let inner = self.inner.clone();
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            inner
+                .create(
+                    project,
+                    &name,
+                    Checkout::Branch { name: branch },
+                    Setup::Own,
+                    None,
+                    None,
+                    LocalCommits::Refused,
+                )
                 .await
         })
         .await?
@@ -1188,6 +1230,19 @@ enum Plan {
     },
     /// No branch, at the commit `sha`.
     Detached { sha: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LocalCommits {
+    Logged,
+    Refused,
+}
+
+fn and_more(more: usize) -> String {
+    match more {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    }
 }
 
 /// A branch a create made or moved: what undo needs to take it back.

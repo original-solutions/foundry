@@ -6,12 +6,15 @@ use foundry_proto::ids::{ProjectId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
 use super::{
-    Branched, Checkout, FactoryTag, Inner, Marker, ONE_WORKER_PER_CORE, Plan, ReviewSetup,
-    SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused, carried_logins, fold,
-    is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh, worktrees_in,
+    Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,
+    ReviewSetup, SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused, carried_logins,
+    fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh, worktrees_in,
 };
 
+const ONLY_HERE_LISTED: usize = 10;
+
 impl Inner {
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn create(
         &self,
         project: ProjectId,
@@ -20,6 +23,7 @@ impl Inner {
         provision: Setup,
         factory: Option<&FactoryTag>,
         login: Option<String>,
+        local: LocalCommits,
     ) -> Result<WorkspaceId, WorkspaceError> {
         match &checkout {
             Checkout::NewBranch {
@@ -118,6 +122,7 @@ impl Inner {
                 name,
                 &checkout,
                 landed_refs.as_ref(),
+                local,
             )
             .await?;
         let mut branched = None;
@@ -374,6 +379,7 @@ impl Inner {
         Ok(id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn plan(
         &self,
         project: ProjectId,
@@ -382,6 +388,7 @@ impl Inner {
         name: &str,
         checkout: &Checkout,
         landed: Option<&std::collections::BTreeMap<String, String>>,
+        local: LocalCommits,
     ) -> Result<Plan, WorkspaceError> {
         match checkout {
             Checkout::NewBranch { base, branch } => {
@@ -435,7 +442,29 @@ impl Inner {
                     return Err(WorkspaceError::BranchCheckedOut(name.clone()));
                 }
                 let was = self.rev(clone, &format!("refs/heads/{name}")).await?;
-                if let Some(was) = &was {
+                if let (Some(was), LocalCommits::Refused) = (&was, local) {
+                    let listed = self
+                        .git(
+                            clone,
+                            "log",
+                            ["--format=%h %s", was, "--not", "--remotes", "--"],
+                        )
+                        .await?;
+                    let mut commits: Vec<String> = listed
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    if !commits.is_empty() {
+                        let more = commits.len().saturating_sub(ONLY_HERE_LISTED);
+                        commits.truncate(ONLY_HERE_LISTED);
+                        return Err(WorkspaceError::CommitsOnlyHere {
+                            branch: name.clone(),
+                            commits,
+                            more,
+                        });
+                    }
+                } else if let Some(was) = &was {
                     let only_here = match self
                         .git(
                             clone,
