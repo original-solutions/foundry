@@ -20,6 +20,7 @@ import { StepsIcon } from "./StepsPanel";
 import { TabStrip } from "./TabStrip";
 import { TerminalMenuButton } from "./TerminalMenu";
 import { ProjectFace } from "./ProjectFace";
+import { ShipChip } from "./ShipLine";
 
 export const splitKey = jumpKey === "⌘K" ? "⌘\\" : "Ctrl \\";
 
@@ -69,6 +70,8 @@ export function TerminalHeader({
   const task = held?.task;
   const run = task?.kind === "factory" ? Object.values(factory ?? {}).flatMap((s) => s.runs).find((r) => r.run === task.run) : undefined;
   const building = buildingNow(run);
+  const issue = located?.workspace.factory?.issue;
+  const issueUrl = located?.workspace.factory?.url;
   return (
     <header
       ref={bar}
@@ -78,8 +81,14 @@ export function TerminalHeader({
       {onClosePane && !beside && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-sky-400/70" />}
       {located ? (
         <>
-          <div className={`flex h-11 min-w-0 flex-1 items-center gap-2 ${apart ? "" : "md:max-w-64 md:grow-0 md:basis-auto"}`}>
+          <div className={`flex h-11 min-w-0 flex-1 items-center gap-2 ${apart ? "" : "md:max-w-96 md:grow-0 md:basis-auto"}`}>
             <ProjectFace project={located.workspace.project} className="size-4 text-[8px] max-md:hidden" />
+            <span className="max-w-[16ch] shrink-0 truncate text-neutral-300" title={located.workspace.project}>
+              {located.workspace.project}
+            </span>
+            <span aria-hidden="true" className="text-neutral-600">
+              /
+            </span>
             <span className="truncate font-medium text-neutral-100" title={`${branchOf(located.workspace)} · ${located.workspace.project}`}>
               {located.workspace.name}
             </span>
@@ -89,6 +98,12 @@ export function TerminalHeader({
               </span>
             )}
           </div>
+          {issue !== undefined && issueUrl && (
+            <a href={issueUrl} target="_blank" rel="noreferrer" aria-label={`Issue #${issue}`} className="shrink-0 text-xs text-sky-300 hover:underline">
+              #{issue}
+            </a>
+          )}
+          <ShipChip located={located} />
           {id && !located.relay ? <TabStrip workspace={located.workspace} machine={located.machine} active={id} changed={changed} apart={apart} /> : <span className="flex-1" />}
           {id && !located.relay && !onClosePane && fit === "wide" && offersNext(located, here) && (
             <div className="hidden pointer-fine:contents">

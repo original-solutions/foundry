@@ -151,6 +151,75 @@ describe("TerminalHeader", () => {
   });
 });
 
+describe("place", () => {
+  const run = { run: "o__r__162__1", issue: 162, url: "https://github.com/o/r/issues/162" };
+
+  async function placed(width: number, factory?: typeof run, split = false) {
+    layOut(width);
+    const at = located();
+    const where = factory ? { ...at, workspace: { ...at.workspace, factory } } : at;
+    await renderApp(<TerminalHeader id="t1" located={where} onJump={() => {}} onChanges={() => {}} onClosePane={split ? () => {} : undefined} />);
+    return await screen.findByRole("banner", { name: "Open terminal" });
+  }
+
+  it("names the project, then a slash, then the workspace, at every fit", async () => {
+    for (const width of [1400, 900, 608]) {
+      const bar = await placed(width);
+      const project = within(bar).getByText("demo");
+      expect(project.getAttribute("title")).toBe("demo");
+      expect(project.className.split(" ")).toEqual(expect.arrayContaining(["shrink-0", "max-w-[16ch]", "truncate"]));
+      expect(project.className).not.toMatch(/hidden/);
+      const slash = project.nextElementSibling as HTMLElement;
+      expect(slash.textContent).toBe("/");
+      expect(slash.getAttribute("aria-hidden")).toBe("true");
+      expect(slash.className.split(" ")).toContain("text-neutral-600");
+      const name = slash.nextElementSibling as HTMLElement;
+      expect(name.textContent).toBe("rate limit failed logins");
+      expect(name.className.split(" ")).toContain("truncate");
+      expect(project.parentElement?.className.split(" ")).not.toContain("md:max-w-64");
+      cleanup();
+    }
+  });
+
+  it("caps the identity block wider when the header has one row", async () => {
+    const bar = await placed(1400);
+    expect(within(bar).getByText("demo").parentElement?.className.split(" ")).toContain("md:max-w-96");
+  });
+
+  it("names the project in a split pane too", async () => {
+    const bar = await placed(1400, undefined, true);
+    expect(within(bar).getByText("demo")).toBeTruthy();
+  });
+
+  it("links the factory issue after the identity block, at every fit", async () => {
+    for (const width of [1400, 900, 608]) {
+      const bar = await placed(width, run);
+      const link = within(bar).getByRole("link", { name: "Issue #162" });
+      expect(link.textContent).toBe("#162");
+      expect(link.getAttribute("href")).toBe("https://github.com/o/r/issues/162");
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noreferrer");
+      expect(link.className.split(" ")).toEqual(expect.arrayContaining(["text-sky-300", "hover:underline", "shrink-0", "text-xs"]));
+      expect(link.previousElementSibling?.contains(within(bar).getByText("demo"))).toBe(true);
+      cleanup();
+    }
+  });
+
+  it("draws no issue link for a workspace with no factory issue", async () => {
+    const bar = await placed(1400);
+    expect(within(bar).queryByRole("link", { name: /^Issue/ })).toBeNull();
+    expect(within(bar).queryByText(/^#/)).toBeNull();
+  });
+
+  it("shows the pull request chip after the issue link", async () => {
+    const bar = await placed(1400, run);
+    const chip = await within(bar).findByText("No PR");
+    const issue = within(bar).getByRole("link", { name: "Issue #162" });
+    expect(issue.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chip.compareDocumentPosition(within(bar).getByRole("tablist")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
 describe("TerminalHeader closing a pane", () => {
   it("gives the keyboard back to the open terminal once Close pane has gone with its side", async () => {
     layOut(1400);

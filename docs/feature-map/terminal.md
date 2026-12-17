@@ -6,6 +6,7 @@ Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.t
 
 ## Sub-features
 
+- **Place**: the header reads the project, `/`, the workspace and, when wide, the machine; then link `Issue #<n>` for a factory run's issue, and the pull request's state, as a link to it, or `No PR`.
 - **Type**: a session takes prompts and a shell takes commands.
 - **Tabs**: tablist `Terminals in <workspace>` holds the workspace's sessions, then its shells. The open tab is the strip's one Tab stop; `ArrowLeft`, `ArrowRight`, `Home` and `End` move along the tabs and `Enter` opens the focused one.
 - **New shell**: button `New in <workspace>`, then menuitem `New shell`.
@@ -38,6 +39,7 @@ Preconditions:
 - The app from the README's `Run the app`, with no `fm-terminal-*` workspace.
 - One session started from dialog `New task` with task `fm-terminal-start` and project `demo` (see [new-task](new-task.md)). The browser lands on its terminal, which shows `fake agent ready` and `PROMPT="fm-terminal-start"`.
 
+- **Place.** The terminal's header (`Open terminal`) reads `demo`, `/`, `fm-terminal-start`, `fm-machine`, then `No PR`, and has no link `Issue #<n>`. `demo` has title `demo`, the `/` is `aria-hidden`, and `No PR` has title `Branch fm-terminal-start · not pushed`.
 - **New shell.** Click button `New in fm-terminal-start`, then menuitem `New shell`. The URL changes to a new `/terminals/<id>` and tablist `Terminals in fm-terminal-start` gains tab `shell` (named `shell Open` while selected).
 - **Type.** Click in the shell's terminal, type `echo fm-terminal-$((6*7))` and press `Enter`. The terminal shows `fm-terminal-42`.
 - **Changes.** In the shell, run `echo hi > fm-terminal-file.txt`. Click button `Changes`. Dialog `Changes in fm-terminal-start` reads `1 uncommitted` and lists `fm-terminal-file.txt`, marked `New` and `Uncommitted`, `+1 −0`, with checkbox `Viewed`. Click button `Close changes`.
@@ -70,5 +72,6 @@ Preconditions:
 - The Archive dialog reads `N commits not pushed.` under `Kept on <branch>` (in place of `Every change is committed.`) and offers a red `Archive` when the branch has commits it has not pushed. When that read fails it reads `Could not check what is not pushed: <reason>.` and `Archive` is red too.
 - Archive from a card with uncommitted files and no running terminal shows only `Archive anyway`; the two-step `Archive` then `Archive anyway` was not seen from `More`.
 - The key bar shows only on a touch screen, so it is not driven here.
+- The header's issue link needs a factory run and its pull request link needs GitHub, so neither is driven here; only `No PR` is.
 - Steps, Changes and files for another machine need a second machine. `Push`, `Open a PR` and review next steps need GitHub.
 - A Vims relay session's terminal (`located.relay`) shows no tab strip, `Changes`, `Steps` or next steps, and gains a keyboard button for a held session. It needs Vims, so it is not driven here.
