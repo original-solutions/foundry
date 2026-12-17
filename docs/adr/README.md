@@ -113,3 +113,4 @@
 - [111. The issue search runs on the coordinator over REST with its own limits](0111-the-issue-search-runs-on-the-coordinator-over-rest-with-its-own-limits.md)
 - [112. Foundry never holds a model credential](0112-foundry-never-holds-a-model-credential.md)
 - [113. One ref in the project's repo says which coordinator runs its factory](0113-the-factory-lease.md)
+- [114. A link below the protocol floor is refused at the hello](0114-a-link-below-the-protocol-floor-is-refused.md)
