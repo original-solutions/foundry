@@ -955,28 +955,28 @@ impl EventGenerations {
         let mut failed = None;
         for (writer, version) in reached {
             let above = self.marks.get(&writer).copied().unwrap_or(0);
-            let rows = lock(store).run_event_generations_by(repo, writer, above);
-            let mut every_row_read = true;
-            match rows {
-                Ok(rows) => {
-                    for row in rows {
-                        match row {
-                            Ok(generation) => self.highest = self.highest.max(generation),
-                            Err(error) => {
-                                failed.get_or_insert(error);
-                                every_row_read = false;
-                            }
-                        }
-                    }
-                }
+            let rows = match lock(store).run_event_generations_by(repo, writer, above) {
+                Ok(rows) => rows,
                 Err(error) => {
                     failed.get_or_insert(error);
-                    every_row_read = false;
+                    continue;
+                }
+            };
+            let mut lowest_unread = None;
+            for (row_version, row) in rows {
+                match row {
+                    Ok(generation) => self.highest = self.highest.max(generation),
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        lowest_unread.get_or_insert(row_version);
+                    }
                 }
             }
-            if every_row_read {
-                self.marks.insert(writer, version);
-            }
+            let mark = match lowest_unread {
+                Some(unread) => unread.saturating_sub(1).max(above),
+                None => version,
+            };
+            self.marks.insert(writer, mark);
         }
         match failed {
             Some(error) => Err(error),
