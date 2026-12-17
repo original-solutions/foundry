@@ -102,6 +102,34 @@ describe("SettingsNotifications", () => {
   });
 });
 
+describe("SettingsNotifications, one shared switch", () => {
+  const drawn = (name: RegExp) => toggle(name).querySelectorAll<HTMLElement>("[data-switch-track]");
+
+  it("draws each choice's track with the shared switch inside the one row button, label and help beside it", () => {
+    render(<Harness state="working" onOpen={() => {}} />);
+    expect(drawn(/^Cards/)).toHaveLength(1);
+    expect(drawn(/^Cards/)[0].hasAttribute("data-checked")).toBe(true);
+    expect(drawn(/^Desktop/)[0].hasAttribute("data-checked")).toBe(false);
+    expect(toggle(/^Cards/).tagName).toBe("BUTTON");
+    expect(toggle(/^Cards/).textContent).toContain("Cards in the page");
+    expect(screen.getAllByRole("switch")).toHaveLength(3);
+  });
+
+  it("dims the shared track of a blocked Desktop alerts choice, which still reads disabled", () => {
+    FakeNotification.permission = "denied";
+    render(<Harness state="working" onOpen={() => {}} />);
+    expect(toggle(/^Desktop/).hasAttribute("disabled")).toBe(true);
+    expect(drawn(/^Desktop/)[0].className).toContain("opacity-40");
+    expect(drawn(/^Cards/)[0].className).not.toContain("opacity-40");
+  });
+
+  it("rings a focused choice in the --set-* accent, as the shared switch does", () => {
+    render(<Harness state="working" onOpen={() => {}} />);
+    expect(toggle(/^Cards/).className).toContain("focus-visible:outline-(--set-accent)");
+    expect(toggle(/^Cards/).className).not.toContain("sky-400");
+  });
+});
+
 describe("useAlerts", () => {
   it("tells you of each event once: a card while you are at the page, no desktop alert", () => {
     FakeNotification.permission = "granted";

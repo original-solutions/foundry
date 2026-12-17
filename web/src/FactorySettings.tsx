@@ -4,6 +4,7 @@ import type { Project, ProjectFactory, ProjectHost } from "./api";
 import { factoryKey, keepAnswer, stillKept, type KeptAnswer } from "./factory";
 import { button, inlineField } from "./Modal";
 import { factoryReads, factorySwitch, parseLogins, sameLogins, saveFactoryPastHost, showLogins, type FactoryEdit } from "./projectApi";
+import { Switch } from "./Switch";
 
 export function ProjectFactoryControls({ project, factory, host, vimsLogin }: { project: Project; factory: ProjectFactory; host?: ProjectHost; vimsLogin?: string }) {
   const client = useQueryClient();
@@ -27,17 +28,10 @@ export function ProjectFactoryControls({ project, factory, host, vimsLogin }: { 
 
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-neutral-300">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={reads}
-        aria-label={`Factory for ${project.name}`}
-        disabled={send.isPending}
-        onClick={() => change(factorySwitch(held, !reads))}
-        className={`${button} ${reads ? "border-emerald-400/50 text-emerald-200" : ""}`}
-      >
-        {reads ? "Factory on" : "Factory off"}
-      </button>
+      <span className="flex items-center gap-2">
+        <Switch label={`Factory for ${project.name}`} checked={reads} disabled={send.isPending} onChange={(next) => change(factorySwitch(held, next))} />
+        <span>{reads ? "Factory on" : "Factory off"}</span>
+      </span>
       <label className="flex items-center gap-1.5">
         GitHub logins
         <input

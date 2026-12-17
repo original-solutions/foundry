@@ -1005,7 +1005,7 @@ describe("App", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Projects" }));
     const dialog = await screen.findByRole("dialog", { name: "Projects" });
-    expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
+    expect((within(dialog).getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(true);
     expect((within(dialog).getByLabelText("GitHub logins for demo") as HTMLInputElement).value).toBe("bot");
 
     const events = sockets("/api/events").at(-1)!;
@@ -1014,7 +1014,7 @@ describe("App", () => {
         JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 2, project_factory: { p1: { on: true, logins: ["ops"], login: "ops", paused: true, priority: "normal" } } }) }),
       ),
     );
-    await waitFor(() => expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect((within(dialog).getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(false));
     expect((within(dialog).getByLabelText("GitHub logins for demo") as HTMLInputElement).value).toBe("ops");
   });
 
@@ -1031,7 +1031,7 @@ describe("App", () => {
 
     act(() => events.open());
     act(() => events.deliver(JSON.stringify({ ...live, settings: settings({ seq: 2, project_factory: { p1: { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } }) })));
-    await waitFor(() => expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect((within(dialog).getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(false));
   });
 
   it("starts a new shell from the palette and opens it", async () => {

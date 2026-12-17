@@ -14,7 +14,7 @@ describe("ProjectFactoryControls", () => {
     const calls = mockFetch(json(200, { factory: { on: true, logins: [], login: "", paused: false } }));
     await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, logins: [], login: "", paused: false, priority: "normal" }} />);
     const toggle = screen.getByRole("switch", { name: "Factory for demo" });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect((toggle as HTMLInputElement).checked).toBe(false);
     fireEvent.click(toggle);
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toEqual({ url: "/api/projects/p1/factory", method: "POST", body: { on: true, paused: false } });
@@ -60,7 +60,7 @@ describe("ProjectFactoryControls", () => {
     const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false } }), json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
     await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, logins: [], login: "", paused: false, priority: "normal" }} />);
     fireEvent.click(screen.getByRole("switch", { name: "Factory for demo" }));
-    await waitFor(() => expect(screen.getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect((screen.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(true));
     await waitFor(() => expect((screen.getByRole("switch", { name: "Factory for demo" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("switch", { name: "Factory for demo" }));
     await waitFor(() => expect(calls).toHaveLength(2));
@@ -95,7 +95,7 @@ describe("ProjectFactoryControls", () => {
     await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }} />);
     fireEvent.change(screen.getByLabelText("GitHub logins for demo"), { target: { value: "other" } });
     fireEvent.click(screen.getByRole("switch", { name: "Factory for demo" }));
-    await waitFor(() => expect(screen.getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect((screen.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(false));
     await waitFor(() => expect((screen.getByRole("switch", { name: "Factory for demo" }) as HTMLButtonElement).disabled).toBe(false));
     expect((screen.getByLabelText("GitHub logins for demo") as HTMLInputElement).value).toBe("other");
     expect(screen.getByRole("button", { name: "Save logins" })).toBeDefined();
@@ -112,12 +112,12 @@ describe("ProjectFactoryControls", () => {
     await renderApp(<Harness />);
     const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });
     fireEvent.click(toggle());
-    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect((toggle() as HTMLInputElement).checked).toBe(true));
     act(() => set({ on: false, logins: [], login: "", paused: false, priority: "normal" }));
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect((toggle() as HTMLInputElement).checked).toBe(true);
     act(() => set({ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }));
     act(() => set({ on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" }));
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
     await waitFor(() => expect((toggle() as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(toggle());
     await waitFor(() => expect(calls).toHaveLength(2));
@@ -170,16 +170,16 @@ describe("ProjectFactoryControls", () => {
     await renderApp(<Harness />);
     const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });
     fireEvent.click(toggle());
-    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect((toggle() as HTMLInputElement).checked).toBe(true));
     await waitFor(() => expect((toggle() as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(toggle());
-    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect((toggle() as HTMLInputElement).checked).toBe(false));
     act(() => set(a1));
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
     act(() => set(a2));
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
     act(() => set({ on: true, logins: ["x"], login: "x", paused: false, priority: "normal" }));
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect((toggle() as HTMLInputElement).checked).toBe(true);
   });
 
   type Setting = ProjectFactory;
@@ -194,7 +194,7 @@ describe("ProjectFactoryControls", () => {
       Harness,
       set: (f: Setting) => act(() => hold.set(f)),
       toggle: () => screen.getByRole("switch", { name: "Factory for demo" }),
-      reads: () => screen.getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked"),
+      reads: () => String((screen.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked),
       box: () => screen.getByLabelText("GitHub logins for demo") as HTMLInputElement,
       ready: () => waitFor(() => expect((screen.getByRole("switch", { name: "Factory for demo" }) as HTMLButtonElement).disabled).toBe(false)),
     };
@@ -205,7 +205,7 @@ describe("ProjectFactoryControls", () => {
     mockFetch(json(200, { factory: { logins: ["bot"], login: "bot", on: true, paused: false } }), json(200, { factory: { logins: ["bot"], login: "bot", on: true, paused: true } }));
     await renderApp(<c.Harness />);
     fireEvent.click(c.toggle());
-    await waitFor(() => expect(c.toggle().getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect((c.toggle() as HTMLInputElement).checked).toBe(true));
     await c.ready();
     fireEvent.click(c.toggle());
     await waitFor(() => expect(c.reads()).toBe("false"));
@@ -224,7 +224,7 @@ describe("ProjectFactoryControls", () => {
     const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false } }), later as unknown as Response, json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false } }));
     await renderApp(<c.Harness />);
     fireEvent.click(c.toggle());
-    await waitFor(() => expect(c.toggle().getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect((c.toggle() as HTMLInputElement).checked).toBe(true));
     await c.ready();
     fireEvent.click(c.toggle());
     c.set({ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" });
@@ -286,7 +286,7 @@ describe("ProjectFactoryControls", () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     await c.ready();
     expect(c.box().value).toBe("bot");
-    expect(c.toggle().getAttribute("aria-checked")).toBe("true");
+    expect((c.toggle() as HTMLInputElement).checked).toBe(true);
     fireEvent.click(c.toggle());
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
@@ -301,7 +301,7 @@ describe("ProjectFactoryControls", () => {
     const calls = mockFetch(unreadable(a1), unreadable(a2));
     await renderApp(<c.Harness />);
     fireEvent.click(c.toggle());
-    await waitFor(() => expect(c.toggle().getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect((c.toggle() as HTMLInputElement).checked).toBe(true));
     await c.ready();
     fireEvent.click(c.toggle());
     await waitFor(() => expect(c.reads()).toBe("false"));
@@ -385,14 +385,14 @@ describe("ProjectFactoryControls and the arbiter login", () => {
     const calls = mockFetch(unreadable(a1), unreadable(a2));
     await renderApp(<Harness />);
     fireEvent.click(toggle());
-    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect((toggle() as HTMLInputElement).checked).toBe(true));
     await waitFor(() => expect((toggle() as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(toggle());
-    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect((toggle() as HTMLInputElement).checked).toBe(false));
     act(() => hold.set(a1));
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
     act(() => hold.set(a2));
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
     expect(calls).toHaveLength(2);
     expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"] });
     expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
@@ -407,16 +407,16 @@ describe("ProjectFactoryControls, one Factory switch with no pause", () => {
   it("reads on only while the project is on and not paused", async () => {
     mockFetch();
     const { unmount } = await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }} />);
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
-    expect(toggle().textContent).toBe("Factory on");
+    expect((toggle() as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/^Factory o(n|ff)$/).textContent).toBe("Factory on");
     unmount();
     const off = await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, logins: [], login: "", paused: false, priority: "normal" }} />);
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(toggle().textContent).toBe("Factory off");
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/^Factory o(n|ff)$/).textContent).toBe("Factory off");
     off.unmount();
     await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" }} />);
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(toggle().textContent).toBe("Factory off");
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/^Factory o(n|ff)$/).textContent).toBe("Factory off");
   });
 
   it("turns on a project that is on and paused by sending on true and paused false", async () => {
@@ -433,7 +433,7 @@ describe("ProjectFactoryControls, one Factory switch with no pause", () => {
     fireEvent.click(toggle());
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0].body).toEqual({ on: true, paused: true, logins: ["bot"] });
-    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect((toggle() as HTMLInputElement).checked).toBe(false));
   });
 
   it("has no Pause claims checkbox", async () => {
@@ -522,5 +522,18 @@ describe("ProjectFactoryControls and one login comparison", () => {
     expect(screen.queryByRole("button", { name: "Save logins" })).toBeNull();
     fireEvent.change(screen.getByLabelText("GitHub logins for foundry"), { target: { value: "ops, bot" } });
     expect(screen.getByRole("button", { name: "Save logins" })).toBeDefined();
+  });
+});
+
+describe("ProjectFactoryControls, on the shared switch", () => {
+  const project = { id: "p1", name: "demo", repo: "https://github.com/acme/demo.git" };
+
+  it("draws Factory for the project with the shared switch, Factory on or off beside it", async () => {
+    mockFetch();
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }} />);
+    const toggle = screen.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement;
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.parentElement!.querySelector("[data-switch-track]")!.hasAttribute("data-checked")).toBe(true);
+    expect(screen.getByText("Factory on")).toBeDefined();
   });
 });

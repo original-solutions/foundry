@@ -288,9 +288,9 @@ describe("Projects", () => {
       </FactoryContext.Provider>,
     );
     const first = row("demo");
-    expect(within(first).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
+    expect((within(first).getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(true);
     expect((within(first).getByLabelText("GitHub logins for demo") as HTMLInputElement).value).toBe("bot");
-    expect(within(row("foundry")).getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
+    expect((within(row("foundry")).getByRole("switch", { name: "Factory for foundry" }) as HTMLInputElement).checked).toBe(false);
 
     fireEvent.click(within(first).getByRole("switch", { name: "Factory for demo" }));
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -306,8 +306,8 @@ describe("Projects", () => {
     );
     const first = row("demo");
     const toggle = within(first).getByRole("switch", { name: "Factory for demo" });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(toggle.textContent).toBe("Factory off");
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(within(first).getByText(/^Factory o(n|ff)$/).textContent).toBe("Factory off");
     expect(within(dialog()).queryByLabelText("Pause claims for demo")).toBeNull();
     expect(within(dialog()).queryByRole("checkbox")).toBeNull();
     expect(within(dialog()).queryByRole("switch", { name: /Overflow to Vims/ })).toBeNull();
@@ -360,6 +360,6 @@ describe("Projects", () => {
         <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} />
       </FactoryContext.Provider>,
     );
-    expect(within(row("demo")).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false");
+    expect((within(row("demo")).getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(false);
   });
 });
