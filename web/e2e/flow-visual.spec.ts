@@ -53,7 +53,7 @@ function appUrl(): string {
   return url;
 }
 
-const VERSIONS: Record<Frame, string> = { pipeline: "v1", peek: "v2" };
+const VERSIONS: Record<Frame, string> = { pipeline: "v2", peek: "v3" };
 
 function referenceHtml(frame: Frame): string {
   const html = readFileSync(path.join(references, `${frame}-${VERSIONS[frame]}.html`), "utf8");
@@ -253,7 +253,7 @@ test("a test whose page makes a request the fixture does not answer fails when i
 });
 
 test("the fixture's terminal bytes draw the reference's live tail, line for line and colour for colour", () => {
-  const html = readFileSync(path.join(references, "peek-v2.html"), "utf8");
+  const html = readFileSync(path.join(references, "peek-v3.html"), "utf8");
   const tail = [...html.matchAll(/data-pencil-name="Tail Line"\s+style='[^']*?color: (#[0-9A-Fa-f]{6});[^']*'\s*>\s*([^<]*?)\s*</g)].map(([, color, text]) => ({ color: color.toLowerCase(), text }));
   const css = readFileSync(path.resolve(import.meta.dirname, "../src/flow/flow.css"), "utf8");
   const plain = /--flow-term-text: (#[0-9A-Fa-f]{6});/.exec(css)?.[1].toLowerCase();
@@ -384,6 +384,11 @@ for (const frame of ["pipeline", "peek"] as const) {
 test("the text check reads an empty field as its placeholder, at its place", async ({ page }) => {
   await page.setContent(`<body><div>before</div><input placeholder="Search the board…"><textarea placeholder="  a   note "></textarea><input placeholder="typed" value="kept"><div>after</div></body>`);
   expect(await textLines(page)).toEqual(["before", "Search the board…", "a note", "after"]);
+});
+
+test("the text check reads a select as its chosen option, at its place", async ({ page }) => {
+  await page.setContent(`<body><div>before</div><select><option value="">All projects</option><option value="p1">demo</option></select><select><option>one</option><option selected>  two   words </option></select><div>after</div></body>`);
+  expect(await textLines(page)).toEqual(["before", "All projects", "two words", "after"]);
 });
 
 const CONTROLS: [string, (page: Page) => Promise<void>][] = [
