@@ -972,10 +972,6 @@ fn issue(run: &RunId) -> String {
     format!("{}#{}", run.repo(), run.issue())
 }
 
-/// What to do about a run that stopped with `code`, or for `reason` read before [`redact`] when a
-/// status from an older build carries no code: a time limit leaves a branch the next attempt
-/// continues from while the issue text is unedited, and a session that waited for a person is
-/// answered on the issue. Issues #398 and #417 give each text word for word.
 fn run_stuck_todo(code: Option<&StuckCode>, reason: &str) -> &'static str {
     let code = code.cloned().or_else(|| {
         [
