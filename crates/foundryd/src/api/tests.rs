@@ -7742,6 +7742,25 @@ mod create_on_a_pull_request {
             .join(format!("{project}.git"))
     }
 
+    fn commit_on(clone: &Path, parent: &str, message: &str) -> String {
+        let tree = rev(clone, &format!("{parent}^{{tree}}"));
+        let made = Command::new("git")
+            .args(["commit-tree", &tree, "-p", parent, "-m", message])
+            .current_dir(clone)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        String::from_utf8_lossy(&made.stdout).trim().to_owned()
+    }
+
     #[tokio::test]
     async fn a_pull_request_branch_holding_commits_no_remote_has_is_409_naming_them() {
         let gh = Gh::new();
@@ -7750,29 +7769,7 @@ mod create_on_a_pull_request {
         let (project, tip) = on_github(&daemon).await;
         let clone = clone_of(&daemon, project);
         git(&clone, &["fetch", "-q", "origin"]);
-        let tree = rev(&clone, &format!("{tip}^{{tree}}"));
-        let only = Command::new("git")
-            .args([
-                "commit-tree",
-                &tree,
-                "-p",
-                &tip,
-                "-m",
-                "only on this machine",
-            ])
-            .current_dir(&clone)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
-            .unwrap();
-        assert!(
-            only.status.success(),
-            "{}",
-            String::from_utf8_lossy(&only.stderr)
-        );
-        let only = String::from_utf8_lossy(&only.stdout).trim().to_owned();
+        let only = commit_on(&clone, &tip, "only on this machine");
         git(&clone, &["branch", "feature", &only]);
         let before = workspaces(&daemon);
 
@@ -7803,5 +7800,137 @@ mod create_on_a_pull_request {
             .await;
 
         assert_eq!(reply.status, 201, "{}", reply.body);
+    }
+
+    #[tokio::test]
+    async fn a_commit_a_force_push_left_only_here_is_409_though_origin_was_last_read_holding_it() {
+        let gh = Gh::new();
+        gh.answers(&open("feature"));
+        let daemon = daemon(&gh.path()).await;
+        let (project, tip) = on_github(&daemon).await;
+        let clone = clone_of(&daemon, project);
+        git(&clone, &["fetch", "-q", "origin"]);
+        let pushed = commit_on(&clone, &tip, "pushed, then force-pushed away");
+        git(
+            &clone,
+            &["update-ref", "refs/remotes/origin/feature", &pushed],
+        );
+        git(&clone, &["branch", "feature", &pushed]);
+        let before = workspaces(&daemon);
+
+        let reply = daemon
+            .call("POST", "/api/workspaces", Some(body(project, "rebased")))
+            .await;
+
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert!(reply.body.contains(&pushed[..7]), "{}", reply.body);
+        assert_eq!(workspaces(&daemon), before);
+        assert_eq!(rev(&clone, "refs/heads/feature"), pushed);
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_branch_held_by_a_workspace_with_new_commits_is_the_checked_out_409() {
+        let gh = Gh::new();
+        gh.answers(&open("feature"));
+        let daemon = daemon(&gh.path()).await;
+        let (project, _) = on_github(&daemon).await;
+        let first = daemon
+            .call("POST", "/api/workspaces", Some(body(project, "one")))
+            .await;
+        assert_eq!(first.status, 201, "{}", first.body);
+        let worktree = daemon.workspaces.worktree(first.id()).await.unwrap();
+        std::fs::write(worktree.join("more.txt"), "more\n").unwrap();
+        git(&worktree, &["add", "more.txt"]);
+        git(
+            &worktree,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                "not pushed yet",
+            ],
+        );
+        let made = workspaces(&daemon);
+
+        let second = daemon
+            .call("POST", "/api/workspaces", Some(body(project, "two")))
+            .await;
+
+        assert_eq!(second.status, 409, "{}", second.body);
+        assert!(
+            second
+                .body
+                .contains("branch feature is checked out in another workspace"),
+            "{}",
+            second.body
+        );
+        assert!(
+            !second.body.contains("holds commits no remote has"),
+            "{}",
+            second.body
+        );
+        assert_eq!(workspaces(&daemon), made);
+    }
+
+    #[tokio::test]
+    async fn a_branch_with_more_commits_only_here_than_ten_names_the_newest_ten_and_counts_the_rest()
+     {
+        let gh = Gh::new();
+        gh.answers(&open("feature"));
+        let daemon = daemon(&gh.path()).await;
+        let (project, tip) = on_github(&daemon).await;
+        let clone = clone_of(&daemon, project);
+        git(&clone, &["fetch", "-q", "origin"]);
+        let mut made = Vec::new();
+        let mut parent = tip;
+        for n in 0..12 {
+            parent = commit_on(&clone, &parent, &format!("local work {n}"));
+            made.push(parent.clone());
+        }
+        git(&clone, &["branch", "feature", &parent]);
+
+        let reply = daemon
+            .call("POST", "/api/workspaces", Some(body(project, "many")))
+            .await;
+
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        for listed in &made[2..] {
+            assert!(reply.body.contains(&listed[..7]), "{}", reply.body);
+        }
+        for unlisted in &made[..2] {
+            assert!(!reply.body.contains(&unlisted[..7]), "{}", reply.body);
+        }
+        assert!(reply.body.contains("and 2 more"), "{}", reply.body);
+    }
+
+    #[tokio::test]
+    async fn a_create_naming_a_pull_request_needs_no_base() {
+        let gh = Gh::new();
+        gh.answers(&open("feature"));
+        let daemon = daemon(&gh.path()).await;
+        let (project, _) = on_github(&daemon).await;
+        let sent = serde_json::json!({"project": project, "name": "baseless", "pr": 7});
+
+        let reply = daemon.call("POST", "/api/workspaces", Some(sent)).await;
+
+        assert_eq!(reply.status, 201, "{}", reply.body);
+    }
+
+    #[tokio::test]
+    async fn a_create_naming_neither_a_base_nor_a_pull_request_is_422_on_the_base_field() {
+        let gh = Gh::new();
+        let daemon = daemon(&gh.path()).await;
+        let project = daemon.project();
+        let sent = serde_json::json!({"project": project, "name": "nowhere"});
+
+        let reply = daemon.call("POST", "/api/workspaces", Some(sent)).await;
+
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        assert_eq!(reply.json()["field"], "base", "{}", reply.body);
+        assert_eq!(workspaces(&daemon), 0);
     }
 }

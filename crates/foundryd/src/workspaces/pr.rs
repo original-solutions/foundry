@@ -615,7 +615,81 @@ mod tests {
     }
 
     mod create_on_a_pull_request {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        use foundry_proto::ids::MachineId;
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
         use super::*;
+        use crate::store::Store;
+        use crate::terminals::Terminals;
+
+        fn workspaces(data: &std::path::Path) -> Workspaces {
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(Store::open(data.join("foundry.db")).unwrap()));
+            let terminals = Arc::new(Terminals::new(
+                me,
+                store.clone(),
+                data,
+                data.join("no-holder"),
+            ));
+            Workspaces::new(me, store, data, terminals)
+        }
+
+        #[tokio::test]
+        async fn a_gh_that_does_not_answer_in_time_leaves_the_pull_request_unread() {
+            let data = tempfile::Builder::new()
+                .prefix("fw")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let gpid = data.path().join("gpid");
+            let script = data.path().join("gh");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\nsleep 61.4186 &\necho $! > '{}'\nwait\n",
+                    gpid.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let within = Duration::from_secs(2);
+            let workspaces = workspaces(data.path())
+                .with_gh(&script)
+                .with_gh_within(within);
+            let started = Instant::now();
+
+            let head = workspaces.pull_request_head("o/r", 7).await;
+
+            assert_eq!(head, PrHead::Unread);
+            assert!(started.elapsed() < within * 4, "{:?}", started.elapsed());
+            if let Some(pid) = std::fs::read_to_string(&gpid)
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok())
+            {
+                let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_project_with_no_clone_yet_has_no_commits_only_here() {
+            let data = tempfile::Builder::new()
+                .prefix("fw")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let workspaces = workspaces(data.path());
+
+            let only = workspaces
+                .commits_only_here(ProjectId::random(), "feature")
+                .await
+                .unwrap();
+
+            assert!(only.commits.is_empty(), "{only:?}");
+            assert_eq!(only.more, 0);
+        }
 
         #[test]
         fn an_open_pull_request_from_this_repository_is_its_head_branch() {
