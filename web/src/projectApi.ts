@@ -36,7 +36,9 @@ export const overflowReads = (h: Switch): boolean => h.on && !h.paused;
 
 export const overflowSwitch = (turnOn: boolean): Switch => ({ on: turnOn, paused: false });
 
-export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => login === b[i]);
+const loginKey = (login: string) => login.trim().toLowerCase();
+
+export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => loginKey(login) === loginKey(b[i]));
 
 export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority, heldArbiter?: string): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
@@ -77,10 +79,8 @@ export async function saveProjectHost(id: string, edit: ProjectHostEdit): Promis
 
 type Claims = { on: boolean; logins: string[] };
 
-const loginKey = (login: string) => login.trim().toLowerCase();
-
 const vimsLoginAlone = (logins: string[], vimsLogin: string | undefined) =>
-  vimsLogin !== undefined && loginKey(vimsLogin) !== "" && logins.length === 1 && loginKey(logins[0]) === loginKey(vimsLogin);
+  vimsLogin !== undefined && loginKey(vimsLogin) !== "" && sameLogins(logins, [vimsLogin]);
 
 export const pausedHostBlocks = (host: Switch | undefined, stored: Claims, next: Claims, vimsLogin?: string): boolean =>
   host !== undefined &&
@@ -88,7 +88,7 @@ export const pausedHostBlocks = (host: Switch | undefined, stored: Claims, next:
   !overflowReads(host) &&
   next.on &&
   !vimsLoginAlone(next.logins, vimsLogin) &&
-  !(stored.on && stored.logins.length === next.logins.length && stored.logins.every((login, i) => loginKey(login) === loginKey(next.logins[i])));
+  !(stored.on && sameLogins(stored.logins, next.logins));
 
 export const pausedHostOff = (host: { template: string; gate_template: string }): ProjectHostEdit => ({ ...overflowSwitch(false), template: host.template, gate_template: host.gate_template });
 
