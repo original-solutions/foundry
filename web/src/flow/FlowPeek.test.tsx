@@ -1247,13 +1247,12 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
       fireEvent.click(button);
       await waitFor(() => expect(button).toHaveProperty("disabled", true));
       expect(classes(button)).toContain("disabled:opacity-60");
-      expect(classes(button)).toContain("enabled:hover:outline-(--flow-muted)");
-      expect(classes(button)).not.toContain("hover:outline-(--flow-muted)");
+      expect(classes(button)).toContain("disabled:hover:outline-(--flow-border)");
       await act(async () => release(json(201, { id: "t5" })));
       await waitFor(() => expect(button).toHaveProperty("disabled", false));
     });
 
-    it("gives every peek action button the dim and the enabled-only hover outline", async () => {
+    it("gives every peek action button the dim and a hover outline that stays at flow-border while disabled", async () => {
       const machine = fleet(fleetView());
       await peekOn(on(machine), [machine]);
       expand(0);
@@ -1261,8 +1260,7 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
       expect(buttons.length).toBeGreaterThan(0);
       for (const button of buttons) {
         expect(classes(button)).toContain("disabled:opacity-60");
-        expect(classes(button)).toContain("enabled:hover:outline-(--flow-muted)");
-        expect(classes(button)).not.toContain("hover:outline-(--flow-muted)");
+        expect(classes(button)).toContain("disabled:hover:outline-(--flow-border)");
       }
     });
 
