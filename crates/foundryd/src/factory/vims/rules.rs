@@ -12,6 +12,8 @@
 use std::sync::Arc;
 
 use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+use foundry_proto::ids::MachineId;
+use foundry_proto::messages::OVERFLOW_SINCE;
 use foundry_proto::settings::SharedSettings;
 
 use super::{Template, TemplateSource, Vims, VimsError};
@@ -75,6 +77,33 @@ pub const NO_FLEET_LOGIN: &str = "cannot turn vims on while host:vims.login is b
 /// The reason for a turn-on on a machine that holds no token for `host:vims.login`.
 pub const NO_TOKEN: &str =
     "cannot turn vims on: this machine holds no github:<login> token for host:vims.login";
+
+pub const LOGINS_NOT_ALONE: &str =
+    "cannot overflow to vims while factory:<project>.logins is not host:vims.login alone";
+
+pub const LOGINS_CHANGED: &str = "cannot change factory:<project>.logins from host:vims.login \
+                                  alone while overflow to vims is on";
+
+pub fn vims_login_alone(logins: &[String], held: &SharedSettings) -> bool {
+    let fleet = fleet_login(held);
+    let fleet = fleet.trim();
+    match logins {
+        [login] => !fleet.is_empty() && login.trim().eq_ignore_ascii_case(fleet),
+        _ => false,
+    }
+}
+
+pub fn overflow_behind(machine: MachineId, speaks: Option<u16>) -> String {
+    match speaks {
+        Some(speaks) => format!(
+            "cannot overflow to vims while machine {machine} speaks protocol {speaks}, below \
+             {OVERFLOW_SINCE}"
+        ),
+        None => {
+            format!("cannot overflow to vims while the protocol of machine {machine} is not known")
+        }
+    }
+}
 
 /// The reason for an ask on a coordinator that has no Vims client, for `ask`.
 pub fn no_client(ask: &VimsAsk) -> Refusal {

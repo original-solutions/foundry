@@ -3874,3 +3874,125 @@ mod relay_listing {
         assert!(lists_joiner(&settings));
     }
 }
+
+mod overflow {
+    use foundry_proto::factory::UnendedRun;
+    use foundry_proto::messages::OVERFLOW_SINCE;
+
+    use super::*;
+
+    async fn behind_an_older_coordinator() -> (
+        Fleet,
+        mpsc::Sender<String>,
+        Arc<Mutex<Vec<serde_json::Value>>>,
+    ) {
+        let older = MachineId::random();
+        let fleet = Fleet::start_coordinated_with(1, &[older]);
+        let daemon = &fleet.daemons[0];
+        let (conn, said) = recorded(raw_link_speaking(daemon, older, OVERFLOW_SINCE - 1).await);
+        let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
+        say(&conn, &settings_speaking(&theirs, OVERFLOW_SINCE - 1)).await;
+        beating(conn.clone());
+        acting_becomes(&daemon.coordinator(), older, WAIT).await;
+        (fleet, conn, said)
+    }
+
+    async fn refused_by_the_older(edit: Edit, refused: Outcome) -> CoordinatorError {
+        let (fleet, conn, said) = behind_an_older_coordinator().await;
+        let editing = tokio::spawn({
+            let coordinator = fleet.daemons[0].coordinator();
+            async move { coordinator.edit(edit).await }
+        });
+        until(Duration::from_secs(2), "the edit is sent", || {
+            !edits_sent(&said).is_empty()
+        })
+        .await;
+        let (id, _) = edits_sent(&said)[0].clone();
+        say(
+            &conn,
+            &PeerMessage::Answer {
+                protocol: OVERFLOW_SINCE - 1,
+                id: id.unwrap(),
+                outcome: refused,
+            },
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(2), editing)
+            .await
+            .expect("an outcome once answered")
+            .unwrap()
+            .unwrap_err()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_coordinators_p2c_refusals_reach_the_editor_unchanged() {
+        let factory_on = Edit::SetProjectFactory {
+            project: project(1, "").id,
+            factory: ProjectFactory {
+                on: true,
+                logins: vec!["fleet-bot".into()],
+                ..ProjectFactory::default()
+            },
+        };
+        let vims_on = Edit::SetProjectHost {
+            project: project(1, "").id,
+            host: ProjectHost {
+                on: true,
+                paused: false,
+                login: String::new(),
+                options: HostOptions::Vims(VimsOptions {
+                    template: "portal".into(),
+                    gate_template: String::new(),
+                }),
+            },
+        };
+        let runs = vec![UnendedRun {
+            run: RunId::new("Acme/widget", 5, 1).unwrap(),
+            step: "stuck".into(),
+        }];
+        for (edit, reason, field, runs) in [
+            (
+                factory_on,
+                "cannot turn the fleet switch (factory:<project>) on while the vims switch \
+                 (host:<project>) is on",
+                "on",
+                Vec::new(),
+            ),
+            (
+                vims_on.clone(),
+                "cannot turn vims on while the fleet switch (factory:<project>) is on",
+                "factory",
+                Vec::new(),
+            ),
+            (
+                vims_on,
+                "cannot turn vims on while the project has fleet runs that have not ended: #5 \
+                 (stuck)",
+                "on",
+                runs,
+            ),
+        ] {
+            let error = refused_by_the_older(
+                edit,
+                Outcome::Refused {
+                    reason: reason.to_owned(),
+                    conflict: true,
+                    field: Some(field.to_owned()),
+                    runs: runs.clone(),
+                },
+            )
+            .await;
+            let CoordinatorError::Conflict {
+                reason: given,
+                field: named,
+                runs: listed,
+            } = error
+            else {
+                panic!("{error:?}");
+            };
+            assert_eq!(given, reason);
+            assert_eq!(named.as_deref(), Some(field));
+            assert_eq!(listed, runs);
+        }
+    }
+}

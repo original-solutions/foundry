@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::progress::{Seen, UNREACHABLE_FOR, step_text, text_stop};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
-use super::{Progress, RunContext, RunError, Stop, StuckCode, StuckEnd, session_id};
+use super::{Progress, RunContext, RunError, Stop, StuckCode, StuckEnd, session_id, stuck};
 use crate::factory::ledger::events::{Cause, Event, ModelOption, OptionValue, ResumedFrom};
 use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
@@ -190,7 +190,7 @@ fn give_up_archived(
         .count();
     if tries >= WORKSPACE_TRIES {
         return Ok(RoundStep::Stuck {
-            code: StuckCode::launch_failed(kind),
+            code: stuck::launch_failed(kind),
             stop: Stop {
                 reason: LAUNCH_FAILED.into(),
                 detail: Some(format!(
@@ -331,7 +331,7 @@ pub(super) fn carry_on(
                     Err(error) => return Err(error),
                 };
                 return Ok(RoundStep::Stuck {
-                    code: StuckCode::setup_failed(kind),
+                    code: stuck::setup_failed(kind),
                     stop,
                 });
             }
@@ -410,7 +410,7 @@ pub(super) fn carry_on(
                 what
             };
             Ok(RoundStep::Stuck {
-                code: StuckCode::launch_failed(kind),
+                code: stuck::launch_failed(kind),
                 stop: Stop {
                     reason: LAUNCH_FAILED.into(),
                     detail: Some(detail),

@@ -295,6 +295,8 @@ const EVENTS_OF_WRITER_ABOVE: &str = "SELECT id, version, record FROM factory_re
      WHERE owner = ?3 AND version > ?4 AND kind = 'run_event' AND id >= ?1 AND id < ?2 \
      ORDER BY version";
 
+pub type VersionedGeneration = (u64, Result<u64, StoreError>);
+
 pub(super) const RELAY_VERSIONS: &str = "SELECT owner, MAX(version) FROM factory_records \
      INDEXED BY factory_records_relay_by_owner \
      WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner";
@@ -745,20 +747,24 @@ impl Store {
         repo: &str,
         writer: MachineId,
         above: u64,
-    ) -> Result<Vec<Result<u64, StoreError>>, StoreError> {
+    ) -> Result<Vec<VersionedGeneration>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
         let above = i64::try_from(above).unwrap_or(i64::MAX);
-        let rows: Vec<(String, String)> = self
+        let rows: Vec<(String, i64, String)> = self
             .db
             .read(EVENTS_OF_WRITER_ABOVE)?
             .query_map(params![from, to, writer.to_string(), above], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(2)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
         let mut generations = Vec::new();
-        for (id, json) in rows {
+        for (id, version, json) in rows {
             let generation = match run_of_key(&id) {
                 Ok(run) if run.repo() != repo => continue,
                 Ok(_) => serde_json::from_str::<FactoryRecord>(&json)
@@ -768,7 +774,7 @@ impl Store {
                 Err(error) => Err(error),
             };
             counted::add(1);
-            generations.push(generation);
+            generations.push((from_sql(version), generation));
         }
         Ok(generations)
     }
@@ -1986,12 +1992,17 @@ mod run_read_tests {
         use super::{open, put, put_raw_by, run};
         use crate::store::Store;
 
-        fn generations(store: &Store, repo: &str, writer: MachineId, above: u64) -> Vec<u64> {
+        fn generations(
+            store: &Store,
+            repo: &str,
+            writer: MachineId,
+            above: u64,
+        ) -> Vec<(u64, u64)> {
             store
                 .run_event_generations_by(repo, writer, above)
                 .unwrap()
                 .into_iter()
-                .map(Result::unwrap)
+                .map(|(version, generation)| (version, generation.unwrap()))
                 .collect()
         }
 
@@ -2015,16 +2026,22 @@ mod run_read_tests {
                 "finished",
                 json!({}),
             );
-            assert_eq!(generations(&store, "rawphp/softfac", a, 0), vec![4, 6, 5]);
-            assert_eq!(generations(&store, "RawPHP/SoftFac", a, 1), vec![6, 5]);
+            assert_eq!(
+                generations(&store, "rawphp/softfac", a, 0),
+                vec![(1, 4), (2, 6), (3, 5)]
+            );
+            assert_eq!(
+                generations(&store, "RawPHP/SoftFac", a, 1),
+                vec![(2, 6), (3, 5)]
+            );
             assert_eq!(
                 generations(&store, "rawphp/softfac", a, 3),
-                Vec::<u64>::new()
+                Vec::<(u64, u64)>::new()
             );
-            assert_eq!(generations(&store, "rawphp/softfac", b, 0), vec![9]);
+            assert_eq!(generations(&store, "rawphp/softfac", b, 0), vec![(1, 9)]);
             assert_eq!(
                 generations(&store, "rawphp/softfac", a, u64::MAX),
-                Vec::<u64>::new()
+                Vec::<(u64, u64)>::new()
             );
         }
 
@@ -2052,13 +2069,13 @@ mod run_read_tests {
             );
             put_raw_by(&dir, &run("rawphp/softfac__x", 9, 1), a, "not json");
             let read = Store::run_rows_read();
-            assert_eq!(generations(&store, "rawphp/softfac", a, 0), vec![4]);
+            assert_eq!(generations(&store, "rawphp/softfac", a, 0), vec![(1, 4)]);
             assert_eq!(Store::run_rows_read() - read, 1);
             let own = store
                 .run_event_generations_by("rawphp/softfac__x", a, 0)
                 .unwrap();
             assert_eq!(own.len(), 2);
-            assert_eq!(own.iter().filter(|row| row.is_err()).count(), 1);
+            assert_eq!(own.iter().filter(|(_, row)| row.is_err()).count(), 1);
         }
 
         #[test]
@@ -2098,9 +2115,13 @@ mod run_read_tests {
                 .unwrap();
             assert_eq!(Store::run_rows_read() - read, 3);
             assert_eq!(rows.len(), 3);
-            assert!(rows[0].is_err());
-            assert_eq!(rows[1].as_ref().unwrap(), &4);
-            assert!(rows[2].is_err());
+            assert_eq!(
+                rows.iter().map(|(version, _)| *version).collect::<Vec<_>>(),
+                vec![1, 2, 3]
+            );
+            assert!(rows[0].1.is_err());
+            assert_eq!(rows[1].1.as_ref().unwrap(), &4);
+            assert!(rows[2].1.is_err());
         }
 
         #[test]

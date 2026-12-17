@@ -62,7 +62,7 @@ To use a Vims host, store its access token the same way with `foundryd secret se
 
 This copies both binaries to `<home>/versions/<version>/`, points `<home>/current` at that folder, and writes the launchd agent to `~/Library/LaunchAgents/io.github.original-solutions.foundryd.plist`. It then loads the agent. The service runs `<home>/current/foundryd run`.
 
-The log is `~/Library/Logs/foundry/foundryd.log`.
+The log is `~/Library/Logs/foundry/foundryd.log`. When it is over 64 MiB as the daemon starts, the daemon moves it to `foundryd.log.1`, replacing the one before, and starts a new one.
 
 ## Open the UI
 

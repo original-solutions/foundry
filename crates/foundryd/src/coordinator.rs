@@ -39,21 +39,6 @@
 //! neither check holds across a split. An edit with no id is numbered unchecked: nobody answers
 //! it, so a refusal would drop it unseen.
 //!
-//! The host rules keep a project from being half on the fleet and half on a host. Its
-//! `factory:<project>` and `host:<project>` switches are never both turned on, in either order.
-//! A host setting is taken only for a project whose repo is on GitHub, and the project's login
-//! is never edited: turning the host on writes it from the fleet's setting. A host is turned on
-//! only when every machine in the machine list speaks [`HOST_GATES_SINCE`] or later, the
-//! template is not blank, the project has no run that has not ended (while the host was off,
-//! every run was a fleet run), this machine holds the login's token, and the host itself, asked
-//! with the store's lock released, names the login for the repo's owner and has the templates
-//! ([`crate::factory::vims::rules`] for Vims). It is turned off, or given other templates, only
-//! when the project has no run that has not ended (a run waiting on a pull request or stuck
-//! included) and no workspace is still to be removed from it. A project is removed, or has its
-//! repo changed, only while its host switch is off and no workspace is still to be removed from
-//! its host. The calls to the host for a turn-on end within [`ASK_LIMIT`], else the turn-on is
-//! refused. Each refusal is a fixed phrase that names the rule and no setting value.
-//!
 //! [`Coordinator`] runs this on a machine. Record links hand it every copy of the settings a
 //! peer sends and every edit forwarded to this machine ([`crate::sync::Peers::coordinate`]).
 //! A machine that comes to act numbers nothing until it has taken a copy from every other
@@ -79,13 +64,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostOptions, HostRun, HostSettings, IdentityKey, PoolMode, Power, ProjectHost,
-    Provider, UnendedRun,
+    HostKind, HostOptions, HostRun, HostSettings, IdentityKey, PoolMode, Power, ProjectFactory,
+    ProjectHost, Provider, UnendedRun,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
-    HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
-    SKILLS_SINCE,
+    HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
+    SCHEDULES_SINCE, SKILLS_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{HOSTS_SINCE, MIN_PROTOCOL};
@@ -98,8 +83,6 @@ use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
 use crate::factory::ledger::events::names::FINISHED;
-use crate::factory::ledger::list::{self, RunInfo};
-use crate::factory::lifecycle::State;
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
@@ -1534,11 +1517,6 @@ fn kept(store: &Mutex<Store>) -> BTreeMap<MachineId, u16> {
 /// project breaks it while a live workspace in `store`, from any machine, was made from it, while
 /// its host switch is on and while a workspace of it is still to be removed from a host. An entry
 /// for a machine `held` shows removed breaks the rule that a removal is one-way.
-///
-/// The host rules keep a project from being half on the fleet and half on a host
-/// ([`project_host`], [`host_refusal`]): the switches `factory:<project>` and `host:<project>`
-/// are never both turned on, a host is turned on only when it is safe to, and not turned off, or
-/// given other templates, while its runs have not ended or a workspace is left on it.
 fn breaks(
     store: &Store,
     held: &SharedSettings,
@@ -2005,31 +1983,13 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
     }
 }
 
-/// The rule `edit` breaks that is not a rule of one project's host setting ([`project_host`]). Of
-/// these only the fleet switch of a project's factory (`on`) names a field.
 fn host_refusal(
     store: &Store,
     held: &SharedSettings,
     edit: &Edit,
 ) -> Result<Option<Refusal>, StoreError> {
-    if let Edit::SetProjectFactory { project, factory } = edit
-        && factory.on
-        && !held.project_factory.get(project).is_some_and(|f| f.on)
-    {
-        return Ok(held
-            .project_host
-            .get(project)
-            .filter(|host| host.on)
-            .map(|host| {
-                Refusal::of(
-                    format!(
-                        "cannot turn the fleet switch (factory:<project>) on while the {} switch \
-                         (host:<project>) is on",
-                        host.kind()
-                    ),
-                    Some(field::ON),
-                )
-            }));
+    if let Edit::SetProjectFactory { project, factory } = edit {
+        return factory_refusal(store, held, *project, factory);
     }
     let why = match edit {
         Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
@@ -2055,6 +2015,11 @@ fn host_refusal(
                     "remove a project",
                     held.project_host.get(id),
                 ))
+            } else if project_host_run_not_ended(store, held, *id)? {
+                Some(format!(
+                    "cannot remove a project while it has a {} run that has not ended",
+                    HostKind::Vims
+                ))
             } else {
                 None
             }
@@ -2065,6 +2030,68 @@ fn host_refusal(
         _ => None,
     };
     Ok(why.map(|why| Refusal::of(why, None)))
+}
+
+fn factory_refusal(
+    store: &Store,
+    held: &SharedSettings,
+    project: ProjectId,
+    factory: &ProjectFactory,
+) -> Result<Option<Refusal>, StoreError> {
+    let stored = held.project_factory.get(&project);
+    let host = held.project_host.get(&project);
+    let host_on = host.is_some_and(|host| host.on);
+    if host_on && factory.on {
+        let same = stored.is_some_and(|stored| {
+            stored.on
+                && stored.logins.len() == factory.logins.len()
+                && stored
+                    .logins
+                    .iter()
+                    .zip(&factory.logins)
+                    .all(|(a, b)| a.trim().eq_ignore_ascii_case(b.trim()))
+        });
+        if !same && !rules::vims_login_alone(&factory.logins, held) {
+            return Ok(Some(Refusal::of(
+                rules::LOGINS_CHANGED,
+                Some(field::LOGINS),
+            )));
+        }
+    }
+    if stored.is_some_and(|stored| stored.on) && !factory.on && !host_on {
+        if project_host_run_not_ended(store, held, project)? {
+            return Ok(Some(Refusal::of(
+                format!(
+                    "cannot turn the factory off while the project has a {} run that has not ended",
+                    HostKind::Vims
+                ),
+                Some(field::ON),
+            )));
+        }
+        if left_on_host(store, held, project)? {
+            return Ok(Some(Refusal::of(
+                still_to_remove("turn the factory off", host),
+                Some(field::ON),
+            )));
+        }
+    }
+    Ok(None)
+}
+
+fn project_host_run_not_ended(
+    store: &Store,
+    held: &SharedSettings,
+    project: ProjectId,
+) -> Result<bool, StoreError> {
+    let repo = held
+        .projects
+        .iter()
+        .find(|p| p.id == project)
+        .and_then(|p| github_repo(&p.repo));
+    match repo {
+        Some(repo) => host_run_not_ended(store, &repo, HostKind::Vims),
+        None => Ok(false),
+    }
 }
 
 /// The reason a project may not `action` while a workspace of it is still to be removed from its
@@ -2116,37 +2143,17 @@ fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
     Ok(false)
 }
 
-fn unended_runs(store: &Store, url: &str) -> Result<Vec<UnendedRun>, StoreError> {
-    let Some(repo) = github_repo(url) else {
-        return Ok(Vec::new());
-    };
-    Ok(unended_of(list::runs_in(store, &repo)?))
-}
-
-fn unended_of(runs: Vec<RunInfo>) -> Vec<UnendedRun> {
-    let mut unended: Vec<UnendedRun> = runs
-        .into_iter()
-        .map(|run| UnendedRun {
-            step: if run.unreadable {
-                "unreadable"
-            } else {
-                run.state.map_or("claimed", State::name)
-            }
-            .to_owned(),
-            run: run.id,
-        })
-        .collect();
-    unended.sort_by_key(|run| run.run.issue());
-    unended
-}
-
-fn not_ended(kind: HostKind, runs: &[UnendedRun]) -> String {
-    let named = runs
-        .iter()
-        .map(|run| format!("#{} ({})", run.run.issue(), run.step))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("cannot turn {kind} on while the project has fleet runs that have not ended: {named}")
+fn host_run_not_ended(store: &Store, repo: &str, kind: HostKind) -> Result<bool, StoreError> {
+    let hosts = crate::factory::pass::run_hosts(store, repo)?;
+    if hosts.values().any(|host| *host == Some(kind)) {
+        return Ok(true);
+    }
+    let records = store.host_runs(repo)?;
+    Ok(hosts.keys().any(|run| {
+        records
+            .iter()
+            .any(|record| &record.run == run && record.body.kind() == kind)
+    }))
 }
 
 /// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
@@ -2235,33 +2242,23 @@ fn project_host(
             Some(field::TEMPLATE),
         );
     }
-    // The templates are changed when Vims was on and the edit leaves it on with other ones.
-    let changed = new.on
-        && prev.filter(|prev| prev.on).is_some_and(|prev| {
-            let HostOptions::Vims(before) = &prev.options;
-            options.template() != before.template()
-                || options.gate_template() != before.gate_template()
-        });
-    if let Some(prev) = prev.filter(|prev| prev.on)
-        && (!new.on || changed)
-    {
-        // The field the edit changes: the switch it turns off, else the gate template, else the
-        // template.
+    let factory_on = held.project_factory.get(&project).is_some_and(|f| f.on);
+    let templates_differ = prev.is_some_and(|prev| {
         let HostOptions::Vims(before) = &prev.options;
-        let changes = if !new.on {
-            field::ON
-        } else if options.gate_template() != before.gate_template() {
-            field::GATE_TEMPLATE
-        } else {
-            field::TEMPLATE
-        };
+        options.template() != before.template() || options.gate_template() != before.gate_template()
+    });
+    let changed = new.on && was_on && templates_differ;
+    if let Some(prev) = prev.filter(|prev| prev.on)
+        && !new.on
+        && !factory_on
+    {
         if run_not_ended(store, &entry.repo)? {
             return breaks(
                 format!(
                     "cannot turn {kind} off or change its templates while the project has a run \
                      that has not ended"
                 ),
-                Some(changes),
+                Some(field::ON),
             );
         }
         if left_on_host(store, held, project)? {
@@ -2270,24 +2267,40 @@ fn project_host(
                     &format!("turn {kind} off or change its templates"),
                     Some(prev),
                 ),
+                Some(field::ON),
+            );
+        }
+    }
+    if let Some(prev) = prev.filter(|_| templates_differ) {
+        let HostOptions::Vims(before) = &prev.options;
+        let changes = if options.gate_template() != before.gate_template() {
+            field::GATE_TEMPLATE
+        } else {
+            field::TEMPLATE
+        };
+        if host_run_not_ended(store, &repo, kind)? {
+            return breaks(
+                format!(
+                    "cannot change {kind}'s templates while the project has a {kind} run that \
+                     has not ended"
+                ),
+                Some(changes),
+            );
+        }
+        if left_on_host(store, held, project)? {
+            return breaks(
+                still_to_remove("change its templates", Some(prev)),
                 Some(changes),
             );
         }
     }
     let mut number = new.clone();
     number.login = written.clone();
-    // Only a turn-on, or other templates for a host that stays on, are asked of the host.
     if !turning_on && !changed {
         return Ok(Verdict::Holds(Edit::SetProjectHost {
             project,
             host: number,
         }));
-    }
-    if turning_on && held.project_factory.get(&project).is_some_and(|f| f.on) {
-        return breaks(
-            format!("cannot turn {kind} on while the fleet switch (factory:<project>) is on"),
-            Some(field::FACTORY),
-        );
     }
     let dashed = |name: Option<&str>| name.is_some_and(|name| name.starts_with('-'));
     if dashed(options.template()) || dashed(options.gate_template()) {
@@ -2299,6 +2312,13 @@ fn project_host(
     if turning_on {
         if fleet_login.is_empty() {
             return breaks(rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN));
+        }
+        let logins = held
+            .project_factory
+            .get(&project)
+            .map_or(&[][..], |factory| factory.logins.as_slice());
+        if !rules::vims_login_alone(logins, held) {
+            return breaks(rules::LOGINS_NOT_ALONE.to_owned(), Some(field::ON));
         }
         if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, HOST_GATES_SINCE) {
             return breaks(
@@ -2315,11 +2335,8 @@ fn project_host(
                 Some(field::ON),
             );
         }
-        let unended = unended_runs(store, &entry.repo)?;
-        if !unended.is_empty() {
-            let mut refusal = Refusal::of(not_ended(kind, &unended), Some(field::ON));
-            refusal.runs = unended;
-            return Ok(Verdict::Breaks(refusal));
+        if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, OVERFLOW_SINCE) {
+            return breaks(rules::overflow_behind(machine, speaks), Some(field::ON));
         }
         let holds_token = store.held(facts.me)?.is_some_and(|held| {
             held.logins
@@ -4986,6 +5003,13 @@ mod tests {
         };
         held.host
             .insert(HostKind::Vims, HostSettings::Vims(fleet_vims()));
+        held.project_factory.insert(
+            portal().id,
+            ProjectFactory {
+                logins: vec!["tomkaczocha".into()],
+                ..ProjectFactory::default()
+            },
+        );
         change(&mut held);
         lock(&coordinator.store).apply_settings(held).unwrap();
         held_for(&coordinator, &["tomkaczocha"]);
@@ -5170,7 +5194,7 @@ mod tests {
     #[tokio::test]
     async fn a_turn_on_that_passes_every_rule_is_numbered_with_the_fleet_login_written() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
+        lock(&h.coordinator.speaks).insert(id(5), OVERFLOW_SINCE);
         linked(&h.vims, "tomkaczocha");
         run_event(&h, 3, "finished");
         numbered_ok(&h, &turn_on("portal")).await;
@@ -5181,8 +5205,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_on_is_numbered_with_a_listed_machine_on_protocol_11_or_above() {
-        for speaks in [HOST_GATES_SINCE, HOST_GATES_SINCE + 1] {
+    async fn a_turn_on_is_numbered_with_a_listed_machine_on_overflow_since_or_above() {
+        for speaks in [OVERFLOW_SINCE, OVERFLOW_SINCE + 1] {
             let h = hosted(|held| held.machines = vec![machine(5)]);
             lock(&h.coordinator.speaks).insert(id(5), speaks);
             linked(&h.vims, "tomkaczocha");
@@ -5201,6 +5225,13 @@ mod tests {
                     login: "robot".into(),
                     ..fleet_vims()
                 }),
+            );
+            held.project_factory.insert(
+                portal().id,
+                ProjectFactory {
+                    logins: vec!["robot".into()],
+                    ..ProjectFactory::default()
+                },
             );
         });
         held_for(&h.coordinator, &["robot"]);
@@ -5291,11 +5322,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_listed_machines_open_link_in_protocol_11_lets_a_turn_on_go_on_over_an_older_copy() {
+    async fn a_listed_machines_open_link_in_overflow_since_lets_a_turn_on_go_on_over_an_older_copy()
+    {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 10, but its open link speaks 11.
         lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
-        let _link = link_from(&h, 5, HOST_GATES_SINCE).await;
+        let _link = link_from(&h, 5, OVERFLOW_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         numbered_ok(&h, &turn_on("portal")).await;
         assert!(stored_host(&h).await.unwrap().on);
@@ -5326,7 +5357,7 @@ mod tests {
             held.machines = vec![machine(5)];
             held.projects[0].repo = "https://github.com/Acme/widget".into();
         });
-        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
+        lock(&h.coordinator.speaks).insert(id(5), OVERFLOW_SINCE);
         h.vims.on(
             "github",
             Reply::ok(real::github(&[("Acme", "tomkaczocha")])),
@@ -5390,17 +5421,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_on_is_refused_while_the_project_has_a_fleet_run_that_has_not_ended() {
+    async fn turning_vims_on_is_numbered_while_the_project_has_a_fleet_run_that_has_not_ended() {
         let h = hosted(|_| {});
         run_event(&h, 3, "step_changed");
         run_event(&h, 4, "finished");
-        let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("on"));
-        assert!(
-            why.contains("fleet runs that have not ended: #3 ("),
-            "{why}"
-        );
-        assert!(h.vims.calls().is_empty());
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &turn_on("portal")).await;
+        assert!(stored_host(&h).await.unwrap().on);
     }
 
     #[tokio::test]
@@ -5592,6 +5619,13 @@ mod tests {
         held.project_host.clear();
         held.host
             .insert(HostKind::Vims, HostSettings::Vims(fleet_vims()));
+        held.project_factory.insert(
+            portal().id,
+            ProjectFactory {
+                logins: vec!["tomkaczocha".into()],
+                ..ProjectFactory::default()
+            },
+        );
         lock(&coordinator.store).apply_settings(held).unwrap();
         held_for(&coordinator, &["tomkaczocha"]);
         match coordinator
@@ -5653,22 +5687,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_off_or_changing_a_template_is_refused_while_a_run_has_not_ended() {
+    async fn turning_vims_off_is_refused_while_a_run_has_not_ended() {
         let h = hosted(on_already);
         run_event(&h, 3, "pr_opened");
-        let gate = Edit::SetProjectHost {
-            project: portal().id,
-            host: host(true, "portal", "gate", "tomkaczocha"),
-        };
-        for (edit, named) in [
-            (host_edit(false, "portal", ""), "on"),
-            (host_edit(true, "other", ""), "template"),
-            (gate, "gate_template"),
-        ] {
-            let (why, field) = refusal(&h, &edit).await;
-            assert_eq!(field, Some(named));
-            assert!(why.contains("a run that has not ended"), "{why}");
-        }
+        let (why, field) = refusal(&h, &host_edit(false, "portal", "")).await;
+        assert_eq!(field, Some("on"));
+        assert!(why.contains("a run that has not ended"), "{why}");
         assert!(h.vims.calls().is_empty());
     }
 
@@ -5747,21 +5771,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_fleet_switch_cannot_be_turned_on_while_the_vims_switch_is_on() {
+    async fn the_fleet_switch_is_turned_on_while_the_vims_switch_is_on_with_the_vims_login_alone() {
         let h = hosted(on_already);
-        let edit = Edit::SetProjectFactory {
+        let with = |logins: &[&str]| Edit::SetProjectFactory {
             project: portal().id,
             factory: ProjectFactory {
                 on: true,
-                logins: vec!["tomkaczocha".into()],
+                logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                 ..ProjectFactory::default()
             },
         };
-        let (why, field) = refusal(&h, &edit).await;
-        assert_eq!(field, Some("on"));
-        assert!(why.contains("factory:<project>"), "{why}");
-        assert!(why.contains("host:<project>"), "{why}");
-        // Turning it off, or leaving it off, is not refused.
+        let (why, field) = refusal(&h, &with(&["someone"])).await;
+        assert_eq!(field, Some("logins"));
+        assert!(why.contains("host:vims.login alone"), "{why}");
+        numbered_ok(&h, &with(&["tomkaczocha"])).await;
         let off = Edit::SetProjectFactory {
             project: portal().id,
             factory: ProjectFactory::default(),
@@ -5770,13 +5793,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_vims_switch_cannot_be_turned_on_while_the_fleet_switch_is_on() {
+    async fn the_vims_switch_is_turned_on_while_the_fleet_switch_is_on() {
         let h = hosted(fleet_on);
-        let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("factory"));
-        assert!(why.contains("factory:<project>"), "{why}");
-        assert!(why.contains("fleet switch"), "{why}");
-        assert!(h.vims.calls().is_empty());
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &turn_on("portal")).await;
+        assert!(stored_host(&h).await.unwrap().on);
     }
 
     #[tokio::test]
@@ -6055,7 +6076,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fleet_switch_turned_on_while_vims_is_asked_refuses_the_turn_on() {
+    async fn factory_logins_changed_while_vims_is_asked_refuse_the_turn_on() {
         use crate::factory::vims::rules::testing::Hooked;
         let h = hosted_over(
             |_| {},
@@ -6067,6 +6088,9 @@ mod tests {
                         let mut store = lock(&store);
                         let mut held = store.settings().unwrap();
                         fleet_on(&mut held);
+                        if let Some(factory) = held.project_factory.get_mut(&portal().id) {
+                            factory.logins = vec!["someone".into()];
+                        }
                         held.seq += 1;
                         store.apply_settings(held).unwrap();
                     }),
@@ -6074,8 +6098,8 @@ mod tests {
             },
         );
         let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("factory"));
-        assert!(why.contains("fleet switch (factory:<project>)"), "{why}");
+        assert_eq!(field, Some("on"));
+        assert_eq!(why, rules::LOGINS_NOT_ALONE);
         assert!(stored_host(&h).await.is_none());
     }
 
@@ -7693,19 +7717,25 @@ mod tests {
         }
     }
 
-    mod fleet_runs_named {
+    mod overflow {
+        use foundry_proto::messages::OVERFLOW_SINCE;
+
         use super::*;
 
-        fn stepped(h: &Hosted, issue: u64, to: &str) {
-            recorded(
-                h,
-                issue,
-                "state_changed",
-                serde_json::json!({"from": "ready", "to": to}),
-            );
-        }
+        const ALONE: &str =
+            "cannot overflow to vims while factory:<project>.logins is not host:vims.login alone";
+        const LOGINS_CHANGED: &str = "cannot change factory:<project>.logins from host:vims.login \
+                                      alone while overflow to vims is on";
+        const TEMPLATES_WHILE_RUN: &str =
+            "cannot change vims's templates while the project has a vims run that has not ended";
+        const FACTORY_OFF_WHILE_RUN: &str =
+            "cannot turn the factory off while the project has a vims run that has not ended";
+        const REMOVE_WHILE_RUN: &str =
+            "cannot remove a project while it has a vims run that has not ended";
+        const P2C_OFF: &str = "cannot turn vims off or change its templates while the project \
+                               has a run that has not ended";
 
-        fn recorded(h: &Hosted, issue: u64, event: &str, data: serde_json::Value) {
+        fn event(h: &Hosted, issue: u64, event: &str, data: serde_json::Value) {
             let me = h.coordinator.me;
             let mut store = lock(&h.coordinator.store);
             let version = store.own_next_factory_version().unwrap();
@@ -7729,94 +7759,649 @@ mod tests {
                 .unwrap();
         }
 
-        #[tokio::test]
-        async fn a_refused_turn_on_names_each_unended_run_by_issue_and_step_in_issue_order() {
-            let h = hosted(|_| {});
-            stepped(&h, 2340, "building");
-            stepped(&h, 915, "building");
-            stepped(&h, 915, "pr-open");
-            stepped(&h, 1200, "building");
-            run_event(&h, 1200, "finished");
-            let (why, field) = refusal(&h, &turn_on("portal")).await;
-            assert_eq!(
-                why,
-                "cannot turn vims on while the project has fleet runs that have not ended: #915 (pr-open), #2340 (building)"
+        fn rewrite(h: &Hosted, change: impl FnOnce(&mut SharedSettings)) {
+            let mut held = lock(&h.coordinator.store).settings().unwrap();
+            held.seq += 1;
+            change(&mut held);
+            lock(&h.coordinator.store).apply_settings(held).unwrap();
+        }
+
+        fn vims_run(h: &Hosted, issue: u64) {
+            event(h, issue, "claimed", serde_json::json!({"machine": "vims"}));
+        }
+
+        fn fleet_run(h: &Hosted, issue: u64) {
+            event(
+                h,
+                issue,
+                "claimed",
+                serde_json::json!({"machine": id(5).to_string()}),
             );
-            assert_eq!(field, Some("on"));
+        }
+
+        fn factory(on: bool, paused: bool, logins: &[&str]) -> ProjectFactory {
+            ProjectFactory {
+                on,
+                paused,
+                logins: logins.iter().map(|l| (*l).to_owned()).collect(),
+                ..ProjectFactory::default()
+            }
+        }
+
+        fn factory_edit(on: bool, paused: bool, logins: &[&str]) -> Edit {
+            Edit::SetProjectFactory {
+                project: portal().id,
+                factory: factory(on, paused, logins),
+            }
+        }
+
+        fn factory_held(held: &mut SharedSettings, on: bool, logins: &[&str]) {
+            held.project_factory
+                .insert(portal().id, factory(on, false, logins));
+        }
+
+        fn host_with(on: bool, template: &str, gate: &str) -> Edit {
+            Edit::SetProjectHost {
+                project: portal().id,
+                host: host(on, template, gate, ""),
+            }
+        }
+
+        fn off_already(held: &mut SharedSettings) {
+            held.project_host
+                .insert(portal().id, host(false, "portal", "", "tomkaczocha"));
+        }
+
+        fn speaks(h: &Hosted, protocol: Option<u16>) {
+            let mut speaks = lock(&h.coordinator.speaks);
+            match protocol {
+                Some(protocol) => speaks.insert(id(5), protocol),
+                None => speaks.remove(&id(5)),
+            };
+        }
+
+        const STEPS: usize = 10;
+
+        fn broken_from(first: usize, factory_on: bool) -> (Hosted, Edit) {
+            let broken = |step: usize| step >= first;
+            let h = hosted(|held| {
+                held.machines = vec![machine(5)];
+                if broken(1) {
+                    held.projects[0].repo = "/srv/git/p".into();
+                }
+                if broken(5) {
+                    held.host
+                        .insert(HostKind::Vims, HostSettings::Vims(VimsSettings::default()));
+                }
+                let logins: &[&str] = if broken(6) {
+                    &["someone"]
+                } else {
+                    &["tomkaczocha"]
+                };
+                factory_held(held, factory_on, logins);
+            });
+            speaks(
+                &h,
+                Some(if broken(7) {
+                    HOST_GATES_SINCE - 1
+                } else if broken(8) {
+                    OVERFLOW_SINCE - 1
+                } else {
+                    OVERFLOW_SINCE
+                }),
+            );
+            if broken(9) {
+                held_for(&h.coordinator, &["someone"]);
+            }
+            linked(&h.vims, if broken(10) { "someone" } else { "tomkaczocha" });
+            let template = if broken(3) { "" } else { "portal" };
+            let gate = if broken(4) { "-g" } else { "" };
+            let login = if broken(2) { "someone" } else { "" };
+            let edit = Edit::SetProjectHost {
+                project: portal().id,
+                host: host(true, template, gate, login),
+            };
+            (h, edit)
+        }
+
+        fn expected(step: usize) -> (String, Option<&'static str>) {
+            match step {
+                1 => (rules::NOT_ON_GITHUB.to_owned(), None),
+                2 => (rules::LOGIN_EDITED.to_owned(), Some(field::LOGIN)),
+                3 => (
+                    "cannot have vims on with a blank template".to_owned(),
+                    Some(field::TEMPLATE),
+                ),
+                4 => (
+                    "cannot turn vims on: a template name starts with `-`".to_owned(),
+                    Some(field::GATE_TEMPLATE),
+                ),
+                5 => (rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN)),
+                6 => (ALONE.to_owned(), Some(field::ON)),
+                7 => (
+                    format!(
+                        "cannot turn vims on while machine {} speaks protocol {}, below {}",
+                        id(5),
+                        HOST_GATES_SINCE - 1,
+                        HOST_GATES_SINCE
+                    ),
+                    Some(field::ON),
+                ),
+                8 => (
+                    format!(
+                        "cannot overflow to vims while machine {} speaks protocol {}, below {}",
+                        id(5),
+                        OVERFLOW_SINCE - 1,
+                        OVERFLOW_SINCE
+                    ),
+                    Some(field::ON),
+                ),
+                9 => (rules::NO_TOKEN.to_owned(), Some(field::LOGIN)),
+                _ => unreachable!(),
+            }
+        }
+
+        async fn each_step_refuses_in_order(factory_on: bool) {
+            for step in 1..STEPS {
+                let (h, edit) = broken_from(step, factory_on);
+                assert_eq!(
+                    refusal(&h, &edit).await,
+                    expected(step),
+                    "step {step}, factory on: {factory_on}"
+                );
+                assert!(h.vims.calls().is_empty(), "step {step}");
+                assert_eq!(stored_host(&h).await, None, "step {step}");
+            }
+            let (h, edit) = broken_from(STEPS, factory_on);
+            let (_, field) = refusal(&h, &edit).await;
+            assert_eq!(field, Some(field::LOGIN));
+            assert!(!h.vims.calls().is_empty());
+            let (h, edit) = broken_from(STEPS + 1, factory_on);
+            numbered_ok(&h, &edit).await;
+            let stored = stored_host(&h).await.unwrap();
+            assert!(stored.on);
+            assert_eq!(stored.login, "tomkaczocha");
+        }
+
+        #[tokio::test]
+        async fn each_turn_on_step_refuses_with_its_text_and_field_in_order_with_the_factory_on() {
+            each_step_refuses_in_order(true).await;
+        }
+
+        #[tokio::test]
+        async fn each_turn_on_step_refuses_with_its_text_and_field_in_order_with_the_factory_off() {
+            each_step_refuses_in_order(false).await;
+        }
+
+        #[tokio::test]
+        async fn a_turn_on_is_refused_at_the_host_gates_step_for_a_machine_whose_protocol_is_not_known()
+         {
+            let (h, edit) = broken_from(STEPS + 1, true);
+            speaks(&h, None);
+            assert_eq!(
+                refusal(&h, &edit).await,
+                (
+                    format!(
+                        "cannot turn vims on while the protocol of machine {} is not known",
+                        id(5)
+                    ),
+                    Some(field::ON)
+                )
+            );
+        }
+
+        #[test]
+        fn the_overflow_step_names_a_machine_below_it_and_one_whose_protocol_is_not_known() {
+            assert_eq!(
+                rules::overflow_behind(id(5), Some(OVERFLOW_SINCE - 1)),
+                format!(
+                    "cannot overflow to vims while machine {} speaks protocol {}, below {}",
+                    id(5),
+                    OVERFLOW_SINCE - 1,
+                    OVERFLOW_SINCE
+                )
+            );
+            assert_eq!(
+                rules::overflow_behind(id(5), None),
+                format!(
+                    "cannot overflow to vims while the protocol of machine {} is not known",
+                    id(5)
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn the_login_rule_compares_without_case_and_refuses_two_logins() {
+            let (h, edit) = broken_from(STEPS + 1, true);
+            rewrite(&h, |held| {
+                factory_held(held, true, &["tomkaczocha", "someone"])
+            });
+            assert_eq!(
+                refusal(&h, &edit).await,
+                (ALONE.to_owned(), Some(field::ON))
+            );
+
+            let (h, edit) = broken_from(STEPS + 1, true);
+            rewrite(&h, |held| factory_held(held, true, &["TomKaczocha"]));
+            numbered_ok(&h, &edit).await;
+        }
+
+        #[tokio::test]
+        async fn a_turn_on_is_refused_by_the_login_rule_when_the_project_has_no_factory_setting() {
+            let (h, edit) = broken_from(STEPS + 1, true);
+            rewrite(&h, |held| held.project_factory.clear());
+            assert_eq!(
+                refusal(&h, &edit).await,
+                (ALONE.to_owned(), Some(field::ON))
+            );
+        }
+
+        #[tokio::test]
+        async fn vims_turns_on_with_the_factory_on_and_a_fleet_run_not_ended() {
+            let (h, edit) = broken_from(STEPS + 1, true);
+            fleet_run(&h, 3);
+            event(
+                &h,
+                3,
+                "state_changed",
+                serde_json::json!({"from": "ready", "to": "building"}),
+            );
+            numbered_ok(&h, &edit).await;
+            let held = h.coordinator.held().await.unwrap();
+            assert!(held.project_host[&portal().id].on);
+            assert!(held.project_factory[&portal().id].on);
+        }
+
+        #[tokio::test]
+        async fn the_factory_turns_on_while_vims_is_on_with_its_logins_the_vims_login_alone() {
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, false, &["tomkaczocha"]);
+            });
+            numbered_ok(&h, &factory_edit(true, false, &["tomkaczocha"])).await;
+            let h = hosted(on_already);
+            numbered_ok(&h, &factory_edit(true, false, &["TomKaczocha"])).await;
+            assert!(h.coordinator.held().await.unwrap().project_factory[&portal().id].on);
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_on_with_another_login_while_vims_is_on_is_refused() {
+            for logins in [&["someone"][..], &["tomkaczocha", "someone"][..]] {
+                let h = hosted(on_already);
+                assert_eq!(
+                    refusal(&h, &factory_edit(true, false, logins)).await,
+                    (LOGINS_CHANGED.to_owned(), Some(field::LOGINS)),
+                    "{logins:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_logins_edit_that_breaks_the_rule_is_refused_while_vims_is_on() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            assert_eq!(
+                refusal(&h, &factory_edit(true, false, &["someone"])).await,
+                (LOGINS_CHANGED.to_owned(), Some(field::LOGINS))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_logins_edit_that_breaks_the_rule_is_allowed_while_vims_is_off() {
+            let h = hosted(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            numbered_ok(&h, &factory_edit(true, false, &["someone"])).await;
+            let h = hosted(fleet_on);
+            numbered_ok(&h, &factory_edit(true, false, &["someone"])).await;
+        }
+
+        #[tokio::test]
+        async fn an_edit_that_leaves_the_factory_off_is_not_judged_by_the_login_rule() {
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, false, &["tomkaczocha"]);
+            });
+            numbered_ok(&h, &factory_edit(false, false, &["someone"])).await;
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            numbered_ok(&h, &factory_edit(false, false, &["someone"])).await;
+        }
+
+        #[tokio::test]
+        async fn an_edit_of_the_pause_alone_is_allowed_while_vims_is_on() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            numbered_ok(&h, &factory_edit(true, true, &["tomkaczocha"])).await;
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, true, &["someone"]);
+            });
+            numbered_ok(&h, &factory_edit(true, true, &["someone"])).await;
+        }
+
+        #[tokio::test]
+        async fn an_edit_of_the_vims_login_is_not_refused_for_the_login_rule() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            let edit = Edit::SetHost {
+                settings: HostSettings::Vims(VimsSettings {
+                    login: "someone".into(),
+                    ..VimsSettings::default()
+                }),
+            };
+            numbered_ok(&h, &edit).await;
+        }
+
+        #[tokio::test]
+        async fn vims_turned_off_while_the_factory_is_on_is_allowed_with_a_vims_run_not_ended() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            vims_run(&h, 9);
+            store_to_remove(&h, true, 1);
+            numbered_ok(&h, &host_with(false, "portal", "")).await;
+            assert!(!stored_host(&h).await.unwrap().on);
+        }
+
+        #[tokio::test]
+        async fn vims_turned_off_while_the_factory_is_off_is_refused_with_p2cs_text() {
+            for factory_on in [None, Some(false)] {
+                for run in [vims_run, fleet_run] {
+                    let h = hosted(|held| {
+                        on_already(held);
+                        if let Some(on) = factory_on {
+                            factory_held(held, on, &["tomkaczocha"]);
+                        }
+                    });
+                    run(&h, 9);
+                    assert_eq!(
+                        refusal(&h, &host_with(false, "portal", "")).await,
+                        (P2C_OFF.to_owned(), Some(field::ON))
+                    );
+                }
+                let h = hosted(|held| {
+                    on_already(held);
+                    if let Some(on) = factory_on {
+                        factory_held(held, on, &["tomkaczocha"]);
+                    }
+                });
+                store_to_remove(&h, true, 1);
+                assert_eq!(
+                    refusal(&h, &host_with(false, "portal", "")).await,
+                    (
+                        "cannot turn vims off or change its templates while a workspace of \
+                         the project is still to be removed from vims"
+                            .to_owned(),
+                        Some(field::ON)
+                    )
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_template_change_is_refused_with_a_vims_run_not_ended_with_the_switch_on() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            vims_run(&h, 9);
+            assert_eq!(
+                refusal(&h, &host_with(true, "other", "")).await,
+                (TEMPLATES_WHILE_RUN.to_owned(), Some(field::TEMPLATE))
+            );
+            assert_eq!(
+                refusal(&h, &host_with(true, "portal", "gate")).await,
+                (TEMPLATES_WHILE_RUN.to_owned(), Some(field::GATE_TEMPLATE))
+            );
             assert!(h.vims.calls().is_empty());
         }
 
         #[tokio::test]
-        async fn an_event_that_is_not_a_state_change_does_not_move_the_named_step() {
-            let h = hosted(|_| {});
-            stepped(&h, 5, "building");
-            recorded(
-                &h,
-                5,
-                "step_changed",
-                serde_json::json!({"step": "gate", "to": "pr-open"}),
-            );
-            let (why, _) = refusal(&h, &turn_on("portal")).await;
-            assert_eq!(
-                why,
-                "cannot turn vims on while the project has fleet runs that have not ended: #5 (building)"
-            );
-        }
-
-        #[tokio::test]
-        async fn a_run_whose_last_state_this_build_does_not_know_is_named_as_the_factory_view_names_it()
-         {
-            let h = hosted(|_| {});
-            stepped(&h, 5, "building");
-            stepped(&h, 5, "parked");
-            let (why, _) = refusal(&h, &turn_on("portal")).await;
-            assert_eq!(
-                why,
-                "cannot turn vims on while the project has fleet runs that have not ended: #5 (claimed)"
-            );
-        }
-
-        fn listed(issue: u64, state: Option<State>, unreadable: bool) -> RunInfo {
-            RunInfo {
-                id: RunId::new("Trilogy-Care/portal", issue, 1).unwrap(),
-                state,
-                unreadable,
-                confirmed: false,
-                session: false,
-                pr_reported: false,
-                base: None,
+        async fn a_template_change_is_refused_with_a_vims_run_not_ended_with_the_switch_off() {
+            for factory_on in [true, false] {
+                let h = hosted(|held| {
+                    off_already(held);
+                    factory_held(held, factory_on, &["tomkaczocha"]);
+                });
+                vims_run(&h, 9);
+                event(
+                    &h,
+                    9,
+                    "state_changed",
+                    serde_json::json!({"from": "building", "to": "pr-open"}),
+                );
+                assert_eq!(
+                    refusal(&h, &host_with(false, "other", "")).await,
+                    (TEMPLATES_WHILE_RUN.to_owned(), Some(field::TEMPLATE))
+                );
+                assert_eq!(
+                    refusal(&h, &host_with(false, "portal", "gate")).await,
+                    (TEMPLATES_WHILE_RUN.to_owned(), Some(field::GATE_TEMPLATE))
+                );
             }
         }
 
-        #[test]
-        fn an_unreadable_run_is_named_unreadable_in_its_issue_order() {
-            let runs = unended_of(vec![
-                listed(915, Some(State::PrOpen), false),
-                listed(2340, None, false),
-                listed(3, None, true),
-            ]);
-            let steps: Vec<(u64, &str)> = runs
-                .iter()
-                .map(|run| (run.run.issue(), run.step.as_str()))
-                .collect();
+        #[tokio::test]
+        async fn a_template_change_is_refused_with_a_vims_workspace_still_to_be_removed() {
+            let h = hosted(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            store_to_remove(&h, true, 1);
             assert_eq!(
-                steps,
-                [(3, "unreadable"), (915, "pr-open"), (2340, "claimed")]
-            );
-            assert_eq!(
-                not_ended(HostKind::Vims, &runs),
-                "cannot turn vims on while the project has fleet runs that have not ended: #3 (unreadable), #915 (pr-open), #2340 (claimed)"
+                refusal(&h, &host_with(false, "other", "")).await,
+                (
+                    "cannot change its templates while a workspace of the project is still to \
+                     be removed from vims"
+                        .to_owned(),
+                    Some(field::TEMPLATE)
+                )
             );
         }
 
         #[tokio::test]
-        async fn a_run_with_no_step_yet_is_named_as_claimed() {
-            let h = hosted(|_| {});
-            run_event(&h, 3, "step_changed");
-            let (why, _) = refusal(&h, &turn_on("portal")).await;
+        async fn a_template_change_is_allowed_with_only_fleet_runs() {
+            let h = hosted(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            fleet_run(&h, 3);
+            numbered_ok(&h, &host_with(false, "other", "")).await;
+
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            fleet_run(&h, 3);
+            h.vims.on("templates show", good_template());
+            h.vims.on("templates show", good_template());
+            numbered_ok(&h, &host_with(true, "portal", "portal")).await;
+        }
+
+        #[tokio::test]
+        async fn a_vims_run_finished_does_not_refuse_a_template_change() {
+            let h = hosted(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            vims_run(&h, 9);
+            event(&h, 9, "finished", serde_json::json!({}));
+            numbered_ok(&h, &host_with(false, "other", "")).await;
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_off_while_vims_is_off_is_refused_with_a_vims_run_not_ended() {
+            for host in [None, Some(off_already as fn(&mut SharedSettings))] {
+                let h = hosted(|held| {
+                    fleet_on(held);
+                    if let Some(host) = host {
+                        host(held);
+                    }
+                });
+                vims_run(&h, 9);
+                assert_eq!(
+                    refusal(&h, &factory_edit(false, false, &["tomkaczocha"])).await,
+                    (FACTORY_OFF_WHILE_RUN.to_owned(), Some(field::ON))
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_off_while_vims_is_off_is_refused_with_a_vims_workspace_still_to_be_removed()
+         {
+            let h = hosted(|held| {
+                fleet_on(held);
+                off_already(held);
+            });
+            store_to_remove(&h, true, 1);
             assert_eq!(
-                why,
-                "cannot turn vims on while the project has fleet runs that have not ended: #3 (claimed)"
+                refusal(&h, &factory_edit(false, false, &["tomkaczocha"])).await,
+                (
+                    "cannot turn the factory off while a workspace of the project is still to \
+                     be removed from vims"
+                        .to_owned(),
+                    Some(field::ON)
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_off_while_vims_is_off_is_allowed_with_only_fleet_runs() {
+            let h = hosted(|held| {
+                fleet_on(held);
+                off_already(held);
+            });
+            fleet_run(&h, 3);
+            numbered_ok(&h, &factory_edit(false, false, &["tomkaczocha"])).await;
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_that_leaves_it_off_is_not_judged_as_turning_it_off() {
+            let h = hosted(|held| factory_held(held, false, &["tomkaczocha"]));
+            vims_run(&h, 9);
+            numbered_ok(&h, &factory_edit(false, false, &["tomkaczocha"])).await;
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_off_while_vims_is_on_is_allowed() {
+            let h = hosted(|held| {
+                fleet_on(held);
+                on_already(held);
+            });
+            vims_run(&h, 9);
+            numbered_ok(&h, &factory_edit(false, false, &["tomkaczocha"])).await;
+        }
+
+        #[tokio::test]
+        async fn removing_a_project_is_refused_while_its_vims_switch_is_on() {
+            let h = hosted(on_already);
+            assert_eq!(
+                refused(&h, &Edit::RemoveProject { id: portal().id }).await,
+                "cannot remove a project while its vims switch is on"
+            );
+        }
+
+        #[tokio::test]
+        async fn removing_a_project_is_refused_while_a_workspace_of_it_is_still_to_be_removed() {
+            let h = hosted(off_already);
+            store_to_remove(&h, true, 1);
+            assert_eq!(
+                refused(&h, &Edit::RemoveProject { id: portal().id }).await,
+                "cannot remove a project while a workspace of the project is still to be \
+                 removed from vims"
+            );
+        }
+
+        #[tokio::test]
+        async fn removing_a_project_with_both_switches_off_is_refused_with_a_vims_run_not_ended() {
+            for step in [None, Some("pr-open"), Some("stuck")] {
+                let h = hosted(|held| {
+                    off_already(held);
+                    factory_held(held, false, &["tomkaczocha"]);
+                });
+                vims_run(&h, 9);
+                if let Some(step) = step {
+                    event(
+                        &h,
+                        9,
+                        "state_changed",
+                        serde_json::json!({"from": "building", "to": step}),
+                    );
+                }
+                assert_eq!(
+                    refusal(&h, &Edit::RemoveProject { id: portal().id }).await,
+                    (REMOVE_WHILE_RUN.to_owned(), None),
+                    "{step:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn removing_a_project_with_only_the_factory_on_is_allowed_with_a_fleet_run_not_ended()
+        {
+            let h = hosted(|held| {
+                fleet_on(held);
+                off_already(held);
+            });
+            fleet_run(&h, 3);
+            numbered_ok(&h, &Edit::RemoveProject { id: portal().id }).await;
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_on_from_off_with_its_stored_logins_is_refused_while_vims_is_on()
+        {
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, false, &["someone"]);
+            });
+            assert_eq!(
+                refusal(&h, &factory_edit(true, false, &["someone"])).await,
+                (LOGINS_CHANGED.to_owned(), Some(field::LOGINS))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_vims_run_known_only_by_its_host_run_record_refuses_each_vims_run_check() {
+            let claimed_without_machine = |held: fn(&mut SharedSettings)| {
+                let h = hosted(held);
+                event(&h, 9, "claimed", serde_json::json!({}));
+                store_host_run(&h, 0);
+                h
+            };
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                factory_held(held, false, &["tomkaczocha"]);
+            });
+            assert_eq!(
+                refusal(&h, &Edit::RemoveProject { id: portal().id }).await,
+                (REMOVE_WHILE_RUN.to_owned(), None)
+            );
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            assert_eq!(
+                refusal(&h, &host_with(false, "other", "")).await,
+                (TEMPLATES_WHILE_RUN.to_owned(), Some(field::TEMPLATE))
+            );
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            assert_eq!(
+                refusal(&h, &factory_edit(false, false, &["tomkaczocha"])).await,
+                (FACTORY_OFF_WHILE_RUN.to_owned(), Some(field::ON))
             );
         }
     }

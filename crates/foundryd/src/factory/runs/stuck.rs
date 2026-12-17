@@ -1,130 +1,19 @@
-use std::fmt;
+pub use foundry_proto::factory::StuckCode;
 
 use crate::factory::ledger::steps::{RoundKind, SessionStuck};
 use crate::factory::{arbiter, gate_spend, review};
 
-macro_rules! stuck_codes {
-    ($($variant:ident => $text:literal,)+) => {
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        pub enum StuckCode {
-            $($variant,)+
-            Other(String),
-        }
-
-        impl StuckCode {
-            pub fn as_str(&self) -> &str {
-                match self {
-                    $(Self::$variant => $text,)+
-                    Self::Other(code) => code,
-                }
-            }
-        }
-
-        impl From<&str> for StuckCode {
-            fn from(code: &str) -> Self {
-                match code {
-                    $($text => Self::$variant,)+
-                    other => Self::Other(other.to_owned()),
-                }
-            }
-        }
-    };
-}
-
-stuck_codes! {
-    ReviewRoundsSpent => "review-rounds-spent",
-    ReviewNoProgress => "review-no-progress",
-    GateNoChange => "gate-no-change",
-    GateRetriesUsedUp => "gate-retries-used-up",
-    ChecksRetriesUsedUp => "checks-retries-used-up",
-    HeadKeptMoving => "head-kept-moving",
-    ReviewNoChange => "review-no-change",
-    ReviewFileChanged => "review-file-changed",
-    ReviewStateChanged => "review-state-changed",
-    ReviewHandedOff => "review-handed-off",
-    ReviewCouldNotRun => "review-could-not-run",
-    ArbiterRuledAgain => "arbiter-ruled-again",
-    ArbiterCouldNotRule => "arbiter-could-not-rule",
-    ArbiterUnsure => "arbiter-unsure",
-    GateSessionWrote => "gate-session-wrote",
-    GateSessionWaited => "gate-session-waited",
-    ThreadGone => "thread-gone",
-    SessionEndedBadly => "session-ended-badly",
-    MachineUnreachable => "machine-unreachable",
-    ResumeApprovalUnconfirmed => "resume-approval-unconfirmed",
-    TurnUnreadable => "turn-unreadable",
-    SessionFailedAtLaunch => "session-failed-at-launch",
-    GateFailureUnsent => "gate-failure-unsent",
-    ResumeSetupFailed => "resume-setup-failed",
-    ResumeLaunchFailed => "resume-launch-failed",
-    FeedbackSetupFailed => "feedback-setup-failed",
-    FeedbackLaunchFailed => "feedback-launch-failed",
-    LaunchFailed => "launch-failed",
-    SetupFailed => "setup-failed",
-    SessionWaiting => "session-waiting",
-    TurnRefused => "turn-refused",
-    SessionStuck => "session-stuck",
-    SessionWrongAccount => "session-wrong-account",
-    SessionGone => "session-gone",
-    SessionEnded => "session-ended",
-    SessionApiError => "session-api-error",
-    TimeLimit => "time-limit",
-    StopRequested => "stop-requested",
-    LabelRemoved => "label-removed",
-    AssigneeChanged => "assignee-changed",
-    StuckResumed => "stuck-resumed",
-    TextChangedBeforeStart => "text-changed-before-start",
-    TextChangedDuringBuild => "text-changed-during-build",
-    EditsUnverifiable => "edits-unverifiable",
-    ApprovalUnconfirmed => "approval-unconfirmed",
-    PrNotBound => "pr-not-bound",
-    GateCouldNotRun => "gate-could-not-run",
-    ChecksTimedOut => "checks-timed-out",
-    BuildArchiveFailed => "build-archive-failed",
-    GateArchiveFailed => "gate-archive-failed",
-    GateEndRefused => "gate-end-refused",
-}
-
-impl StuckCode {
-    pub const fn setup_failed(kind: RoundKind) -> Self {
-        match kind {
-            RoundKind::Resume => Self::ResumeSetupFailed,
-            RoundKind::Feedback => Self::FeedbackSetupFailed,
-        }
-    }
-
-    pub const fn launch_failed(kind: RoundKind) -> Self {
-        match kind {
-            RoundKind::Resume => Self::ResumeLaunchFailed,
-            RoundKind::Feedback => Self::FeedbackLaunchFailed,
-        }
+pub const fn setup_failed(kind: RoundKind) -> StuckCode {
+    match kind {
+        RoundKind::Resume => StuckCode::ResumeSetupFailed,
+        RoundKind::Feedback => StuckCode::FeedbackSetupFailed,
     }
 }
 
-impl fmt::Display for StuckCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl From<String> for StuckCode {
-    fn from(code: String) -> Self {
-        match Self::from(code.as_str()) {
-            Self::Other(_) => Self::Other(code),
-            known => known,
-        }
-    }
-}
-
-impl serde::Serialize for StuckCode {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for StuckCode {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(Self::from)
+pub const fn launch_failed(kind: RoundKind) -> StuckCode {
+    match kind {
+        RoundKind::Resume => StuckCode::ResumeLaunchFailed,
+        RoundKind::Feedback => StuckCode::FeedbackLaunchFailed,
     }
 }
 
@@ -176,7 +65,7 @@ impl From<SessionStuck> for StuckCode {
 
 #[cfg(test)]
 mod tests {
-    use super::StuckCode;
+    use super::{StuckCode, launch_failed, setup_failed};
     use crate::factory::ledger::steps::{RoundKind, SessionStuck};
     use crate::factory::runs::{Stop, StuckStop};
     use crate::factory::{arbiter, gate_spend, review};
@@ -326,19 +215,19 @@ mod tests {
     #[test]
     fn a_round_that_fails_names_its_kind() {
         assert_eq!(
-            StuckCode::setup_failed(RoundKind::Resume),
+            setup_failed(RoundKind::Resume),
             StuckCode::ResumeSetupFailed
         );
         assert_eq!(
-            StuckCode::setup_failed(RoundKind::Feedback),
+            setup_failed(RoundKind::Feedback),
             StuckCode::FeedbackSetupFailed
         );
         assert_eq!(
-            StuckCode::launch_failed(RoundKind::Resume),
+            launch_failed(RoundKind::Resume),
             StuckCode::ResumeLaunchFailed
         );
         assert_eq!(
-            StuckCode::launch_failed(RoundKind::Feedback),
+            launch_failed(RoundKind::Feedback),
             StuckCode::FeedbackLaunchFailed
         );
     }

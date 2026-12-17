@@ -38,7 +38,7 @@ export type GatewayKeys = { key: boolean, management: boolean, url?: GatewayUrlS
 
 export type GatewayUrlSource = "stored" | "install" | "none";
 
-export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, };
+export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, };
 
 export type HeldUpKind = "stuck" | "needs_info";
 
