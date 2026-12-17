@@ -39,7 +39,7 @@
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{EDITS_SINCE, PROTOCOL, PeerMessage, PeerMessageOf};
+use foundry_proto::messages::{EDITS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, PeerMessageOf};
 use foundry_proto::record::AnyRecord;
 use serde::Serialize;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -539,6 +539,12 @@ async fn hello(
         });
     }
     let speak = protocol.min(PROTOCOL);
+    if protocol < MIN_PROTOCOL {
+        tracing::warn!("sync: refused a link from {machine}: it speaks protocol {protocol}");
+        return Err(format!(
+            "it speaks protocol {protocol}, below {MIN_PROTOCOL}, the oldest this build links with: update that machine to this build"
+        ));
+    }
     if dialed.is_none() {
         (from_zero, _) = factory::from_zero(inner, machine, Some(speak)).await;
         let own = own_hello(inner, speak, speak, from_zero.then_some(machine))
