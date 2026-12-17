@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { json } from "./test-utils";
-import { FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
+import { FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, shellFrom, vimsOffered, whereOf, withPaths } from "./launch";
 import { settings } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -52,6 +52,63 @@ describe("makeWorkspace", () => {
       { project: "p1", base: "main", name: "b", machine: "m2" },
       { project: "p1", base: "main", name: "c", machine: "choose", model: "opus", prompt: "go" },
     ]);
+  });
+});
+
+describe("new work from a card's issue and pull request", () => {
+  function daemon(...creates: Response[]) {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        calls.push({ url, body: init.body === undefined ? undefined : JSON.parse(String(init.body)) });
+        if (url === "/api/workspaces") return creates.shift() ?? json(500, { error: "unexpected request" });
+        return json(201, { id: "s1" });
+      }),
+    );
+    return calls;
+  }
+
+  it("makes a workspace on a pull request under one name only, never the next", async () => {
+    const calls = daemon(json(409, { error: "taken" }));
+    await expect(makeWorkspace({ ...input, name: "pr-7", then: ["pr-7 2"], pr: 7 }, new QueryClient())).rejects.toMatchObject({ status: 409 });
+    expect(calls).toEqual([{ url: "/api/workspaces", body: { project: "p1", name: "pr-7", pr: 7 } }]);
+  });
+
+  it("starts a shell in a workspace made on this machine from the pull request", async () => {
+    const calls = daemon(json(201, { id: "w1" }));
+    expect(await shellFrom({ project: "p1", name: "pr-7", pr: 7 })).toBe("s1");
+    expect(calls).toEqual([
+      { url: "/api/workspaces", body: { project: "p1", name: "pr-7", pr: 7 } },
+      { url: "/api/workspaces/w1/shells", body: undefined },
+    ]);
+  });
+
+  it("tries issue-<n>-2 up to issue-<n>-5 when the issue's name is taken, then starts the shell", async () => {
+    const calls = daemon(json(409, { error: "taken" }), json(409, { error: "taken" }), json(201, { id: "w3" }));
+    expect(await shellFrom({ project: "p1", name: "issue-9" })).toBe("s1");
+    expect(calls.map((c) => c.body)).toEqual([
+      { project: "p1", base: "", name: "issue-9" },
+      { project: "p1", base: "", name: "issue-9-2" },
+      { project: "p1", base: "", name: "issue-9-3" },
+      undefined,
+    ]);
+    expect(calls[3].url).toBe("/api/workspaces/w3/shells");
+  });
+
+  it("gives up after issue-<n>-5 with the daemon's refusal", async () => {
+    const calls = daemon(...Array.from({ length: 6 }, () => json(409, { error: "taken" })));
+    await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toMatchObject({ status: 409 });
+    expect(calls.map((c) => (c.body as { name: string }).name)).toEqual(["issue-9", "issue-9-2", "issue-9-3", "issue-9-4", "issue-9-5"]);
+  });
+
+  it("tries no other name for a pull request, and passes on any other refusal at once", async () => {
+    let calls = daemon(json(409, { error: "taken" }));
+    await expect(shellFrom({ project: "p1", name: "pr-7", pr: 7 })).rejects.toMatchObject({ status: 409 });
+    expect(calls).toHaveLength(1);
+    calls = daemon(json(422, { error: "pull request #7 is merged" }));
+    await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toThrow("pull request #7 is merged");
+    expect(calls).toHaveLength(1);
   });
 });
 

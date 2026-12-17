@@ -1134,3 +1134,127 @@ describe("useNewTask", () => {
     await waitFor(() => expect(router.state.location.searchStr).toBe(""));
   });
 });
+
+describe("NewTask from a card's issue and pull request", () => {
+  const issueUrl = "https://github.com/o/r/issues/42";
+  const prUrl = "https://github.com/o/r/pull/77";
+  const machines = { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] };
+  function FromCard({ pr }: { pr?: number }) {
+    const { openTask, dialog } = useNewTask({ projects, workspaces: open, settings: settings({ projects }), held: undefined, onCreated: () => {} });
+    const task = pr === undefined ? `Issue #42: ${issueUrl}\n\n` : `Issue #42: ${issueUrl}\nPR #77: ${prUrl}\n\n`;
+    return (
+      <>
+        <button type="button" onClick={() => openTask({ project: "p2", task, name: pr === undefined ? "issue-42" : "pr-77", pr })}>
+          From the card
+        </button>
+        {dialog}
+      </>
+    );
+  }
+  const fromCard = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "From the card" }));
+    return screen.getByRole("dialog", { name: "New task" });
+  };
+
+  it("opens on the card's project, its task lines then an empty line with the caret at the end, and the pull request's name, and starts nothing", async () => {
+    const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) });
+    await renderApp(<FromCard pr={77} />);
+    const dialog = await fromCard();
+    const box = taskBox(dialog);
+    expect(box.value).toBe(`Issue #42: ${issueUrl}\nPR #77: ${prUrl}\n\n`);
+    await waitFor(() => expect(box.selectionStart).toBe(box.value.length));
+    expect(box.selectionEnd).toBe(box.value.length);
+    expect((within(dialog).getByRole("radio", { name: "other" }) as HTMLInputElement).checked).toBe(true);
+    expect((within(dialog).getByLabelText("Workspace name") as HTMLInputElement).value).toBe("pr-77");
+    expect(calls).toEqual([]);
+  });
+
+  it("opens on the issue's name and today's base for a card with no pull request", async () => {
+    fakeDaemon({ "/api/machines": () => json(200, machines) });
+    await renderApp(<FromCard />);
+    const dialog = await fromCard();
+    expect(taskBox(dialog).value).toBe(`Issue #42: ${issueUrl}\n\n`);
+    expect((within(dialog).getByLabelText("Workspace name") as HTMLInputElement).value).toBe("issue-42");
+    expect(within(dialog).getByLabelText("Base")).toBeDefined();
+    expect(within(dialog).queryByText(/On PR #/)).toBeNull();
+  });
+
+  it("names the pull request's branch in place of Base and the branch line, offers this machine and named machines only, and no split", async () => {
+    fakeDaemon({ "/api/machines": () => json(200, machines) });
+    await renderApp(<FromCard pr={77} />);
+    const dialog = await fromCard();
+    expect(within(dialog).getByText("On PR #77's branch")).toBeDefined();
+    expect(within(dialog).getByRole("button", { name: "Remove PR #77" })).toBeDefined();
+    expect(within(dialog).queryByLabelText("Base")).toBeNull();
+    expect(within(dialog).queryByLabelText("Branch")).toBeNull();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    expect(Array.from(machine.options).map((o) => o.textContent)).toEqual(["this machine", "laptop"]);
+    fireEvent.change(taskBox(dialog), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    expect(within(dialog).queryByRole("button", { name: /Split into/ })).toBeNull();
+  });
+
+  it("offers no Vims while a pull request is set", async () => {
+    const shop = { id: "p1", name: "shop", repo: "https://github.com/o/shop" };
+    const shared = settings({
+      projects: [shop],
+      host: { vims: { kind: "vims", login: "", vcpu_limit: 8 } },
+      project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" } },
+    });
+    const has = { logins: [], skill: false, default: null, gateway: null, vims: true };
+    mockFetch();
+    await renderApp(<Harness projects={[shop]} settings={shared} held={has} project="p1" name="pr-77" pr={77} />);
+    const dialog = await show();
+    expect(within(dialog).getByText("On PR #77's branch")).toBeDefined();
+    expect(within(dialog).queryByRole("option", { name: "Vims" })).toBeNull();
+    expect(within(dialog).getByText(/on this machine/)).toBeDefined();
+  });
+
+  it("sends the pull request and no base on Start", async () => {
+    const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) }, json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<FromCard pr={77} />);
+    const dialog = await fromCard();
+    fireEvent.change(taskBox(dialog), { target: { value: `${taskBox(dialog).value}Review it` } });
+    fireEvent.change(await within(dialog).findByLabelText("Machine"), { target: { value: "m2" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p2", name: "pr-77", pr: 77, machine: "m2" } });
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: `Issue #42: ${issueUrl}\nPR #77: ${prUrl}\n\nReview it` } });
+  });
+
+  it("sends the base and no pull request for a card with none", async () => {
+    const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) }, json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<FromCard />);
+    const dialog = await fromCard();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].body).toEqual({ project: "p2", base: "", name: "issue-42" });
+  });
+
+  it("is today's dialog with Base empty once Remove PR is pressed, and sends no pull request", async () => {
+    const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) }, json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<FromCard pr={77} />);
+    const dialog = await fromCard();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove PR #77" }));
+    expect(within(dialog).queryByText(/On PR #/)).toBeNull();
+    expect((within(dialog).getByLabelText("Base") as HTMLInputElement).value).toBe("");
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe("pr-77");
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    expect(Array.from(machine.options).map((o) => o.textContent)).toEqual(["this machine", "let Foundry choose", "laptop"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].body).toEqual({ project: "p2", base: "", name: "pr-77" });
+  });
+
+  it("stays open with its text and the daemon's words when the create on the pull request is refused", async () => {
+    const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) }, json(422, { error: "pull request #77 is merged" }));
+    await renderApp(<FromCard pr={77} />);
+    const dialog = await fromCard();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("pull request #77 is merged");
+    expect(calls).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "New task" })).toBe(dialog);
+    expect(taskBox(dialog).value).toBe(`Issue #42: ${issueUrl}\nPR #77: ${prUrl}\n\n`);
+    expect((within(dialog).getByLabelText("Workspace name") as HTMLInputElement).value).toBe("pr-77");
+    expect(within(dialog).getByText("On PR #77's branch")).toBeDefined();
+  });
+});

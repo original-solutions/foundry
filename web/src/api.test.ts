@@ -206,6 +206,27 @@ describe("createWorkspace", () => {
   });
 });
 
+describe("createWorkspace on a pull request", () => {
+  it("sends the pull request in place of the base, and the base when there is none", async () => {
+    const sent: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit = {}) => {
+        sent.push(JSON.parse(String(init.body)));
+        return json(201, { id: "w1" });
+      }),
+    );
+    await createWorkspace({ project: "p1", base: "", name: "pr-7", where: { on: "here" }, pr: 7 });
+    await createWorkspace({ project: "p1", base: "", name: "pr-8", where: { on: "machine", machine: "m2" }, pr: 8 });
+    await createWorkspace({ project: "p1", base: "", name: "issue-9", where: { on: "here" } });
+    expect(sent).toEqual([
+      { project: "p1", name: "pr-7", pr: 7 },
+      { project: "p1", name: "pr-8", pr: 8, machine: "m2" },
+      { project: "p1", base: "", name: "issue-9" },
+    ]);
+  });
+});
+
 describe("createWorkspace answers", () => {
   it("gives the machine a choice was made on, and none for a create that named where", async () => {
     answer(json(201, { id: "w1", machine: "m2" }));

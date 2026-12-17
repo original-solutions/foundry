@@ -749,14 +749,14 @@ describe("flow card menu", () => {
     expect(entries()).toEqual(["Open #42 on GitHub", "Copy link to #42", "Stop"]);
   });
 
-  it.each([
-    ["a ready card", placed({ key: "p0#7", kind: "ready", column: "next", issue: 7, issueUrl: "https://github.com/o/r/issues/7" })],
-    ["an alert card", placed({ key: "a1", kind: "alert", column: "need", issue: 7, issueUrl: "https://github.com/o/r/issues/7", prUrl: "https://github.com/o/r/pull/77" })],
-  ])("opens no menu on %s, even with a fleet workspace, an issue link and a pull request link", async (_, base) => {
-    const card = await (base.column === "need" ? showNeed : show)({ ...base, workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }, { machines: [onFleet], wrap: actions });
+  it.each([["an alert card", placed({ key: "a1", kind: "alert", column: "need", issue: 7, issueUrl: "https://github.com/o/r/issues/7", prUrl: "https://github.com/o/r/pull/77" })]])(
+    "opens no menu on %s, even with a fleet workspace, an issue link and a pull request link",
+    async (_, base) => {
+    const card = await showNeed({ ...base, workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }, { machines: [onFleet], wrap: actions });
     fireEvent.contextMenu(card);
     expect(screen.queryByRole("menu")).toBeNull();
-  });
+    },
+  );
 
   it("offers no Stop on a held run", async () => {
     const card = await showNeed(held(heldUp({ run: "o__r__42__1" }), { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
@@ -985,6 +985,170 @@ describe("flow card menu issue and pull request links", () => {
     expect(source).not.toContain("execCommand");
     expect(source).not.toContain("clipboard");
     expect(source).toMatch(/import \{[^}]*\bcopyText\b[^}]*\} from "\.\/CopyLink"/);
+  });
+});
+
+describe("flow card new work from its issue and pull request", () => {
+  const issueUrl = "https://github.com/o/r/issues/42";
+  const prUrl = "https://github.com/o/r/pull/77";
+  const fleetWorkspace = view({ id: "w1", name: "login-fix" });
+  const onFleet: MachineView = { ...studio, workspaces: [fleetWorkspace] };
+  const entries = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
+  const layout = () => [...screen.getByRole("menu").children].map((child) => (child.getAttribute("role") === "separator" ? "---" : child.textContent));
+  const hooks = { onNewTask: vi.fn(), onOpen: vi.fn() };
+  const actions = (ui: ReactNode) =>
+    withFleet(
+      <TerminalActions onOpen={hooks.onOpen} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}} onNewTask={hooks.onNewTask}>
+        {ui}
+      </TerminalActions>,
+      { machines: [studio] },
+    );
+  const pick = async (name: string) => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+    });
+  };
+
+  beforeEach(() => {
+    hooks.onNewTask = vi.fn();
+    hooks.onOpen = vi.fn();
+  });
+
+  it("offers a Claude session and a shell for the issue on a run with an issue and a pull request and no workspace on the fleet", () => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1", pr_url: prUrl }), "building", { prUrl }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(layout()).toEqual([
+      "New Claude session for #42",
+      "New shell for #42",
+      "---",
+      "Open #42 on GitHub",
+      "Copy link to #42",
+      "Open PR #77 on GitHub",
+      "Copy link to PR #77",
+      "---",
+      "Stop",
+    ]);
+  });
+
+  it("offers them for the issue on a run with an issue only", () => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1" }), "building"), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["New Claude session for #42", "New shell for #42", "Open #42 on GitHub", "Copy link to #42", "Stop"]);
+  });
+
+  it("offers them for the pull request on a manual workspace with a pull request and no issue", () => {
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["New Claude session for PR #77", "New shell for PR #77", "Open PR #77 on GitHub", "Copy link to PR #77"]);
+  });
+
+  it("gives a ready card a menu holding only these two, on right-click, long-press and its Card actions button", async () => {
+    const card = show(readyCard({ issue: 7, title: "Add search", reason: "ready", run: null }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(layout()).toEqual(["New Claude session for #7", "New shell for #7"]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.pointerDown(card, { pointerType: "touch", clientX: 10, clientY: 10 });
+    await waitFor(() => expect(entries()).toEqual(["New Claude session for #7", "New shell for #7"]), { timeout: 2000 });
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.keyDown(within(card).getByRole("button", { name: "Card actions" }), { key: "Enter" });
+    expect(entries()).toEqual(["New Claude session for #7", "New shell for #7"]);
+  });
+
+  it("offers neither on a card with no issue link and no pull request", () => {
+    const card = show(placed({ workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix"]);
+  });
+
+  it("opens no menu on a ready card whose issue has no link", () => {
+    const card = show(placed({ key: "p0#7", kind: "ready", column: "next", issue: 7 }), { wrap: actions });
+    expect(within(card).queryByRole("button", { name: "Card actions" })).toBeNull();
+    fireEvent.contextMenu(card);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("puts them in a group of their own between the workspace's new entries and the link entries", () => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1", pr_url: prUrl }), "building", { prUrl, workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(layout()).toEqual([
+      "Changes in login-fix",
+      "---",
+      "New session in login-fix",
+      "New shell in login-fix",
+      "---",
+      "New Claude session for #42",
+      "New shell for #42",
+      "---",
+      "Open #42 on GitHub",
+      "Copy link to #42",
+      "Open PR #77 on GitHub",
+      "Copy link to PR #77",
+      "---",
+      "Archive login-fix",
+      "Stop",
+    ]);
+  });
+
+  it("opens New task with the project, the issue and pull request lines, the pull request's name and the pull request, and starts nothing", async () => {
+    const daemon = fakeDaemon({});
+    const card = show(runCard(liveRun({ run: "o__r__42__1", pr_url: prUrl }), "building", { project: "p2", prUrl }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New Claude session for #42");
+    expect(hooks.onNewTask).toHaveBeenCalledWith({ project: "p2", task: `Issue #42: ${issueUrl}\nPR #77: ${prUrl}\n\n`, name: "pr-77", pr: 77 });
+    expect(daemon.calls).toEqual([]);
+  });
+
+  it("opens New task with only the issue line and the issue's name for a card with no pull request", async () => {
+    const card = show(readyCard({ issue: 7, title: "Add search", reason: "ready", run: null }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New Claude session for #7");
+    expect(hooks.onNewTask).toHaveBeenCalledWith({ project: "p0", task: "Issue #7: https://github.com/o/r/issues/7\n\n", name: "issue-7" });
+  });
+
+  it("opens New task with only the pull request line for a card with no issue", async () => {
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New Claude session for PR #77");
+    expect(hooks.onNewTask).toHaveBeenCalledWith({ project: "p0", task: `PR #77: ${prUrl}\n\n`, name: "pr-77", pr: 77 });
+  });
+
+  it("makes a workspace on this machine from the pull request, starts a shell in it and opens it", async () => {
+    const daemon = fakeDaemon({}, json(201, { id: "w9" }), json(201, { id: "t9" }));
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t9"));
+    expect(daemon.calls).toEqual([
+      { url: "/api/workspaces", method: "POST", body: { project: "p0", name: "pr-77", pr: 77 } },
+      { url: "/api/workspaces/w9/shells", method: "POST", body: undefined },
+    ]);
+  });
+
+  it("makes the workspace from the default branch for a card with no pull request, trying issue-<n>-2 up to issue-<n>-5 when the name is taken", async () => {
+    const taken = () => json(409, { error: "a workspace is already on issue-7" });
+    const daemon = fakeDaemon({}, taken(), taken(), json(201, { id: "w9" }), json(201, { id: "t9" }));
+    const card = show(readyCard({ issue: 7, title: "Add search", reason: "ready", run: null }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New shell for #7");
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t9"));
+    expect(daemon.calls.map((c) => c.body)).toEqual([
+      { project: "p0", base: "", name: "issue-7" },
+      { project: "p0", base: "", name: "issue-7-2" },
+      { project: "p0", base: "", name: "issue-7-3" },
+      undefined,
+    ]);
+  });
+
+  it("shows a refused create where a failed New shell shows, and opens nothing", async () => {
+    const daemon = fakeDaemon({}, json(422, { error: "pull request #77 is merged" }));
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not start a shell: pull request #77 is merged.");
+    expect(daemon.calls).toHaveLength(1);
+    expect(hooks.onOpen).not.toHaveBeenCalled();
   });
 });
 
