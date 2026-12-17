@@ -15,7 +15,7 @@ use crate::placement::{Created, Refusal, Started, Want};
 use crate::secrets::redact;
 use crate::sessions::{StartChoice, Unsettled};
 use crate::sync::call::CallError;
-use crate::workspaces::{Checkout, PrHead, PrState, Restored, Setup, WorkspaceError};
+use crate::workspaces::{Checkout, PrHead, Restored, Setup, WorkspaceError};
 
 use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
 
@@ -188,16 +188,8 @@ async fn create_on_pull_request(
                  of {github}"
             )));
         }
-        PrHead::Ended(state) => {
-            let ended = if state == PrState::Merged {
-                "merged"
-            } else {
-                "closed"
-            };
-            return Err(unprocessable(format!(
-                "pull request #{pr} is {ended}, so there is no open branch to open"
-            )));
-        }
+        PrHead::Merged => return Err(ended(pr, "merged")),
+        PrHead::Closed => return Err(ended(pr, "closed")),
         PrHead::Unread => {
             return Err(ApiError::Rejected(
                 StatusCode::BAD_GATEWAY,
@@ -205,12 +197,30 @@ async fn create_on_pull_request(
             ));
         }
     };
+    let only_here = api.workspaces.commits_only_here(project, &branch).await?;
+    if !only_here.is_empty() {
+        return Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            format!(
+                "pull request #{pr} opens on branch {branch}, and this machine's branch {branch} \
+                 holds commits no remote has: {}. Push them or delete the branch, then open \
+                 the pull request again",
+                only_here.join("; ")
+            ),
+        ));
+    }
     let checkout = Checkout::Branch { name: branch };
     made(
         api.workspaces
             .create_with(project, name, checkout, Setup::Own, None)
             .await,
     )
+}
+
+fn ended(pr: u64, how: &str) -> ApiError {
+    unprocessable(format!(
+        "pull request #{pr} is {how}, so there is no open branch to open"
+    ))
 }
 
 fn made(

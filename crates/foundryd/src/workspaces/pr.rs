@@ -20,7 +20,7 @@ use std::ffi::OsString;
 use std::process::Stdio;
 use std::time::Duration;
 
-use foundry_proto::ids::WorkspaceId;
+use foundry_proto::ids::{ProjectId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 use super::{WorkspaceError, Workspaces};
@@ -106,7 +106,8 @@ pub enum PrHead {
     Branch(String),
     Missing,
     Fork,
-    Ended(PrState),
+    Merged,
+    Closed,
     Unread,
 }
 
@@ -121,6 +122,37 @@ impl Workspaces {
 
     pub async fn pull_request_head(&self, repo: &str, number: u64) -> PrHead {
         self.inner.gh_pull_request_head(repo, number).await
+    }
+
+    pub async fn commits_only_here(
+        &self,
+        project: ProjectId,
+        branch: &str,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        let clone = self.inner.clone_path(project);
+        if !tokio::fs::try_exists(&clone).await? {
+            return Ok(Vec::new());
+        }
+        let Some(tip) = self
+            .inner
+            .rev(&clone, &format!("refs/heads/{branch}"))
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
+        let listed = self
+            .inner
+            .git(
+                &clone,
+                "log",
+                ["--format=%h %s", &tip, "--not", "--remotes", "--"],
+            )
+            .await?;
+        Ok(listed
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+            .collect())
     }
 
     pub(super) async fn read_shipping(
@@ -285,8 +317,7 @@ impl super::Inner {
         worktree: &std::path::Path,
         branch: &str,
     ) -> Option<Vec<PullRequest>> {
-        let mut run = tokio::process::Command::new(&self.gh);
-        run.args([
+        let args = [
             "pr",
             "list",
             "--state",
@@ -295,15 +326,10 @@ impl super::Inner {
             PRS_AT_MOST,
             "--json",
             FIELDS,
-        ])
-        .arg("--head")
-        .arg(branch)
-        .current_dir(worktree)
-        .env("NO_COLOR", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null());
-        crate::git_auth::gh_without_prompts(run.as_std_mut());
-        let out = match process::output_within(&mut run, self.gh_within).await {
+            "--head",
+            branch,
+        ];
+        let out = match self.run_gh(&args, worktree).await {
             Some(Ok(out)) if out.status.success() => out,
             Some(Ok(out)) => {
                 tracing::debug!(code = ?out.status.code(), "gh pr list failed");
@@ -320,17 +346,25 @@ impl super::Inner {
 }
 
 impl super::Inner {
-    async fn gh_pull_request_head(&self, repo: &str, number: u64) -> PrHead {
+    async fn run_gh(
+        &self,
+        args: &[&str],
+        cwd: &std::path::Path,
+    ) -> Option<std::io::Result<std::process::Output>> {
         let mut run = tokio::process::Command::new(&self.gh);
-        run.args(["pr", "view"])
-            .arg(number.to_string())
-            .args(["--repo", repo, "--json", HEAD_FIELDS])
-            .current_dir(&self.data)
+        run.args(args)
+            .current_dir(cwd)
             .env("NO_COLOR", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null());
         crate::git_auth::gh_without_prompts(run.as_std_mut());
-        match process::output_within(&mut run, self.gh_within).await {
+        process::output_within(&mut run, self.gh_within).await
+    }
+
+    async fn gh_pull_request_head(&self, repo: &str, number: u64) -> PrHead {
+        let number = number.to_string();
+        let args = ["pr", "view", &number, "--repo", repo, "--json", HEAD_FIELDS];
+        match self.run_gh(&args, &self.data).await {
             Some(Ok(out)) if out.status.success() => {
                 head_from(&String::from_utf8_lossy(&out.stdout))
             }
@@ -370,8 +404,8 @@ fn head_from(out: &str) -> PrHead {
     }
     match viewed.state.as_str() {
         "OPEN" => PrHead::Branch(viewed.head_ref_name),
-        "MERGED" => PrHead::Ended(PrState::Merged),
-        "CLOSED" => PrHead::Ended(PrState::Closed),
+        "MERGED" => PrHead::Merged,
+        "CLOSED" => PrHead::Closed,
         _ => PrHead::Unread,
     }
 }
@@ -601,13 +635,13 @@ mod tests {
                 head_from(
                     r#"{"headRefName":"feature","isCrossRepository":false,"state":"MERGED"}"#
                 ),
-                PrHead::Ended(PrState::Merged)
+                PrHead::Merged
             );
             assert_eq!(
                 head_from(
                     r#"{"headRefName":"feature","isCrossRepository":false,"state":"CLOSED"}"#
                 ),
-                PrHead::Ended(PrState::Closed)
+                PrHead::Closed
             );
         }
 
