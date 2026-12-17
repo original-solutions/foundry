@@ -317,6 +317,20 @@ describe("Projects", () => {
     expect(calls[0]).toEqual({ url: "/api/projects/p1/factory", method: "POST", body: { on: true, paused: true, logins: ["ops"] } });
   });
 
+  it("passes each project's Vims host to its row, so a host stored on and paused is turned off before changed logins are saved", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { host: { ...host, on: false, paused: false } }), json(200, { factory: { on: true, logins: ["ops", "bot"], login: "ops", paused: false, priority: "normal" } }));
+    await renderApp(
+      <FactoryContext.Provider value={{ p2: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }}>
+        <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} hosts={{ p2: host }} />
+      </FactoryContext.Provider>,
+    );
+    fireEvent.change(within(row("foundry")).getByLabelText("GitHub logins for foundry"), { target: { value: "ops, bot" } });
+    fireEvent.click(within(row("foundry")).getByRole("button", { name: "Save logins" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
+  });
+
   it("offers no factory controls before the settings arrive, so nothing is sent from a guess, and fetches nothing on open", async () => {
     const calls = mockFetch();
     await show();

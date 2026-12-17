@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, HIDDEN_BEFORE_FLAG, type ProjectFactory } from "./api";
-import { factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, parseLogins, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
+import { factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, parseLogins, pausedHostBlocks, pausedHostOff, saveFactoryPastHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -220,5 +220,52 @@ describe("the Factory and Overflow to Vims switches", () => {
   it("turns Overflow to Vims on as on and not paused, and off as neither", () => {
     expect(overflowSwitch(true)).toEqual({ on: true, paused: false });
     expect(overflowSwitch(false)).toEqual({ on: false, paused: false });
+  });
+});
+
+describe("a Vims host stored on and paused", () => {
+  const paused = { on: true, paused: true };
+  const stored = { on: true, logins: ["ops"] };
+
+  it("blocks a factory edit that is on and changes the logins, or turns the factory on, as the daemon's login rule does", () => {
+    expect(pausedHostBlocks(paused, stored, { on: true, logins: ["ops", "bot"] })).toBe(true);
+    expect(pausedHostBlocks(paused, { on: false, logins: ["ops"] }, { on: true, logins: ["ops"] })).toBe(true);
+  });
+
+  it("does not block an edit that keeps the logins, compared trimmed and in any case, or one that leaves the factory off", () => {
+    expect(pausedHostBlocks(paused, stored, { on: true, logins: [" OPS "] })).toBe(false);
+    expect(pausedHostBlocks(paused, stored, { on: false, logins: ["ops", "bot"] })).toBe(false);
+  });
+
+  it("blocks nothing while the host is off, or on and not paused, or not stored", () => {
+    const next = { on: true, logins: ["ops", "bot"] };
+    expect(pausedHostBlocks({ on: false, paused: true }, stored, next)).toBe(false);
+    expect(pausedHostBlocks({ on: false, paused: false }, stored, next)).toBe(false);
+    expect(pausedHostBlocks({ on: true, paused: false }, stored, next)).toBe(false);
+    expect(pausedHostBlocks(undefined, stored, next)).toBe(false);
+  });
+
+  it("is turned off as Overflow to Vims off, with its templates kept", () => {
+    expect(pausedHostOff({ template: "tpl", gate_template: "gate-tpl" })).toEqual({ on: false, paused: false, template: "tpl", gate_template: "gate-tpl" });
+  });
+
+  it("is turned off before a factory edit it would block, and the factory edit is not sent when that is refused", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { host: { ...host, on: false, paused: false } }), json(200, { factory: { on: true, logins: ["ops", "bot"], login: "ops", paused: false, priority: "normal" } }));
+    await saveFactoryPastHost("p2", host, stored, { on: true, paused: false, logins: ["ops", "bot"] });
+    expect(calls.map((c) => [c.url, c.body])).toEqual([
+      ["/api/projects/p2/host", { kind: "vims", on: false, paused: false, template: "tpl", gate_template: "gate-tpl" }],
+      ["/api/projects/p2/factory", { on: true, paused: false, logins: ["ops", "bot"] }],
+    ]);
+    const refused = mockFetch(json(409, { error: "the edit breaks a project rule: a reason", field: "on" }));
+    await expect(saveFactoryPastHost("p2", host, stored, { on: true, paused: false, logins: ["ops", "bot"] })).rejects.toThrow(/a reason/);
+    expect(refused.map((c) => c.url)).toEqual(["/api/projects/p2/host"]);
+  });
+
+  it("is left alone by a factory edit it does not block", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: true, priority: "normal" } }));
+    await saveFactoryPastHost("p2", host, stored, { on: true, paused: true, logins: ["ops"] });
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
   });
 });

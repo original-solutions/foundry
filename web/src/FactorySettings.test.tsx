@@ -453,3 +453,46 @@ describe("ProjectFactoryControls, one Factory switch with no pause", () => {
     expect(calls[0].body).toEqual({ on: true, paused: true, logins: ["other"] });
   });
 });
+
+describe("ProjectFactoryControls and a Vims host stored on and paused", () => {
+  const project = { id: "p2", name: "foundry", repo: "https://github.com/acme/foundry.git" };
+  const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+  const fleetOn: ProjectFactory = { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" };
+
+  it("turns the host off before saving changed logins, as the page does, so the login rule does not refuse them", async () => {
+    const calls = mockFetch(json(200, { host: { ...host, on: false, paused: false } }), json(200, { factory: { ...fleetOn, logins: ["ops", "bot"] } }));
+    await renderApp(<ProjectFactoryControls project={project} factory={fleetOn} host={host} />);
+    fireEvent.change(screen.getByLabelText("GitHub logins for foundry"), { target: { value: "ops, bot" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save logins" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls.map((c) => [c.url, c.body])).toEqual([
+      ["/api/projects/p2/host", { kind: "vims", on: false, paused: false, template: "tpl", gate_template: "gate-tpl" }],
+      ["/api/projects/p2/factory", { on: true, paused: false, logins: ["ops", "bot"] }],
+    ]);
+  });
+
+  it("turns the host off before turning the factory on", async () => {
+    const calls = mockFetch(json(200, { host: { ...host, on: false, paused: false } }), json(200, { factory: fleetOn }));
+    await renderApp(<ProjectFactoryControls project={project} factory={{ ...fleetOn, on: false }} host={host} />);
+    fireEvent.click(screen.getByRole("switch", { name: "Factory for foundry" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
+  });
+
+  it("leaves the host as stored when the factory is turned off", async () => {
+    const calls = mockFetch(json(200, { factory: { ...fleetOn, paused: true } }));
+    await renderApp(<ProjectFactoryControls project={project} factory={fleetOn} host={host} />);
+    fireEvent.click(screen.getByRole("switch", { name: "Factory for foundry" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ url: "/api/projects/p2/factory", method: "POST", body: { on: true, paused: true, logins: ["ops"] } });
+  });
+
+  it("sends no factory edit when turning the host off is refused, and shows the reason", async () => {
+    const calls = mockFetch(json(409, { error: "the edit breaks a project rule: a reason", field: "on" }));
+    await renderApp(<ProjectFactoryControls project={project} factory={fleetOn} host={host} />);
+    fireEvent.change(screen.getByLabelText("GitHub logins for foundry"), { target: { value: "ops, bot" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save logins" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/a reason/));
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/host"]);
+  });
+});

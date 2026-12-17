@@ -1180,26 +1180,58 @@ describe("SettingsProjects: Vims", () => {
   });
 
   describe("a Vims host stored on and paused, which reads Off", () => {
+    it("lists turning it off in the bar when the logins change, and drops that when they change back", async () => {
+      mockFetch();
+      await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
+      type("GitHub logins for foundry", "ops, bot");
+      expect(within(bar()!).getByLabelText("foundry overflow to vims").textContent).toContain("paused → off");
+      expect(bar()!.textContent).toContain("2 changes");
+      type("GitHub logins for foundry", "ops");
+      expect(bar()).toBeNull();
+    });
+
     it("is turned off before a save that changes the logins, so the login rule does not refuse it", async () => {
       const calls = mockFetch(json(200, { host: hostOn({ on: false, paused: false }) }), json(200, { factory: { on: true, logins: ["ops", "bot"], login: "ops", paused: false } }));
       await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
       expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
       type("GitHub logins for foundry", "ops, bot");
-      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
       expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
       expect(calls[0].body).toEqual({ kind: "vims", on: false, paused: false, template: "tpl", gate_template: "gate-tpl" });
       expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["ops", "bot"] });
+      await waitFor(() => expect(bar()).toBeNull());
     });
 
-    it("is turned off before a save that turns the factory on", async () => {
+    it("is turned off before a save that turns the factory on, and the bar lists both", async () => {
       const calls = mockFetch(json(200, { host: hostOn({ on: false, paused: false }) }), json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false } }));
       await showVims({ factory: { p1: off, p2: { ...fleetOn(), on: false } }, projectHost: { p2: hostOn({ paused: true }) } });
       fireEvent.click(screen.getByRole("switch", { name: "Factory for foundry" }));
-      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      expect(within(bar()!).getByLabelText("foundry overflow to vims").textContent).toContain("paused → off");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
       expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
       expect(calls[0].body).toEqual({ kind: "vims", on: false, paused: false, template: "tpl", gate_template: "gate-tpl" });
+    });
+
+    it("is left as stored by a save that turns the factory off, which the login rule does not refuse", async () => {
+      const calls = mockFetch(json(200, { factory: { ...fleetOn(), paused: true } }));
+      await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
+      fireEvent.click(screen.getByRole("switch", { name: "Factory for foundry" }));
+      expect(within(bar()!).queryByLabelText("foundry overflow to vims")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0]).toEqual({ url: "/api/projects/p2/factory", method: "POST", body: { on: true, paused: true, logins: ["ops"] } });
+    });
+
+    it("keeps its on and paused when only the Vims template changes", async () => {
+      const calls = mockFetch(json(200, { host: hostOn({ paused: true, template: "mine" }) }));
+      await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
+      type("Vims template for foundry", "mine");
+      expect(within(bar()!).queryByLabelText("foundry overflow to vims")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0]).toEqual({ url: "/api/projects/p2/host", method: "POST", body: { kind: "vims", on: true, paused: true, template: "mine", gate_template: "gate-tpl" } });
     });
 
     it("is left as stored by a save of the priority alone", async () => {
@@ -1215,9 +1247,10 @@ describe("SettingsProjects: Vims", () => {
       const calls = mockFetch(json(409, { error: "the edit breaks a project rule: a reason", field: "on" }));
       await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
       type("GitHub logins for foundry", "ops, bot");
-      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(within(rowOf("Overflow to Vims for foundry")).getByText(/a reason/)).toBeDefined());
       expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/host"]);
+      expect(bar()!.textContent).toContain("2 changes");
     });
   });
 
