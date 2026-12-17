@@ -1,8 +1,8 @@
 //! The factory: the `Factory` handle and its service, run by the acting coordinator for each
 //! project whose lease it holds.
 //!
-//! [`Factory::run`] is the daemon's service. While this machine acts as coordinator and speaks
-//! protocol 5 ([`FACTORY_SINCE`]), each project whose factory is on gets two tasks of its own:
+//! [`Factory::run`] is the daemon's service. While this machine acts as coordinator, each project
+//! whose factory is on gets two tasks of its own:
 //!
 //! - its lease task, which ticks the project's [`Lease`] every [`LEASE_TICK`] on a blocking
 //!   thread, given the highest generation of the project's statuses and run events (a tick
@@ -92,7 +92,6 @@ use foundry_proto::factory::{
     ActingAs, FactorySettings, HostKind, HostOptions, HostRun, HostRunBody, ProjectHost,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
 use foundry_proto::settings::SharedSettings;
 
 use crate::api::Api;
@@ -576,11 +575,7 @@ impl<H: Host> Factory<H> {
         let granting = Arc::new(AtomicBool::new(false));
         loop {
             let looked = self.clock.now();
-            let acting = if PROTOCOL >= FACTORY_SINCE {
-                self.host.acting().await
-            } else {
-                Some(false)
-            };
+            let acting = self.host.acting().await;
             match acting {
                 Some(true) if !granting.swap(true, Ordering::SeqCst) => {
                     let (host, now) = (self.host.clone(), self.clock.now());

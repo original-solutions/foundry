@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
-use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE, RE_ADDS_SINCE};
+use foundry_proto::messages::{POOL_SINCE, RE_ADDS_SINCE};
 use foundry_proto::settings::{
     Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned, Schedule, SettingKey,
     SettingValue, SharedSettings, Stamp, StampKey,
@@ -64,9 +64,6 @@ pub(super) fn with_copy(
     speak: u16,
     mut copy: SharedSettings,
 ) -> SharedSettings {
-    if speak < ANSWERS_SINCE {
-        copy.numbered = held.numbered.clone();
-    }
     for family in Family::ALL {
         if speak < family.since() {
             keep_family(held, &mut copy, family);

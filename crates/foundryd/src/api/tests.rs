@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{Capabilities, PROTOCOL, PeerMessage, UiMessage};
+use foundry_proto::messages::{Capabilities, MIN_PROTOCOL, PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, Record, Session};
 use foundry_proto::settings::{Machine, Project};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -1367,7 +1367,7 @@ async fn a_link_opening_sends_the_state_again_with_the_new_protocols() {
     let peers = daemon.peers.clone();
     tokio::spawn(async move { peers.accept(theirs).await });
     let hello = PeerMessage::Hello {
-        protocol: 5,
+        protocol: MIN_PROTOCOL,
         machine: peer,
         versions: Default::default(),
         factory_versions: BTreeMap::new(),
@@ -1391,7 +1391,7 @@ async fn a_link_opening_sends_the_state_again_with_the_new_protocols() {
     })
     .await
     .expect("the state comes again once the link is open");
-    assert_eq!(protocols.get(&peer), Some(&5), "{protocols:?}");
+    assert_eq!(protocols.get(&peer), Some(&MIN_PROTOCOL), "{protocols:?}");
     assert_eq!(protocols.get(&daemon.me), Some(&PROTOCOL), "{protocols:?}");
     assert_eq!(
         capabilities.get(&peer),
@@ -5035,23 +5035,22 @@ async fn a_create_from_another_site_naming_another_machine_is_refused_before_it_
 }
 
 #[tokio::test]
-async fn a_peer_on_an_older_link_shows_online_and_a_call_for_it_is_503_saying_it_runs_an_older_foundry()
+async fn a_peer_on_a_link_at_the_floor_shows_online_and_a_call_it_cannot_take_is_503_saying_it_runs_an_older_foundry()
  {
     let daemon = Daemon::new(TURN).await;
-    let project = daemon.project();
     let peer = daemon.add_machine();
     let (mine, theirs) = Conn::pair();
     let peers = daemon.peers.clone();
     tokio::spawn(async move { peers.accept(theirs).await });
     for message in [
         PeerMessage::Hello {
-            protocol: 2,
+            protocol: MIN_PROTOCOL,
             machine: peer,
             versions: Default::default(),
             factory_versions: BTreeMap::new(),
         },
         PeerMessage::Records {
-            protocol: 2,
+            protocol: MIN_PROTOCOL,
             records: Vec::new(),
         },
     ] {
@@ -5074,20 +5073,19 @@ async fn a_peer_on_an_older_link_shows_online_and_a_call_for_it_is_503_saying_it
         reply.body
     );
 
-    let body =
-        serde_json::json!({"project": project, "base": "main", "name": "far", "machine": peer});
-    let reply = daemon.call("POST", "/api/workspaces", Some(body)).await;
+    let reply = daemon
+        .settings(
+            &format!("/api/machines/{peer}/github/default"),
+            r#"{"login":"octocat"}"#,
+            false,
+        )
+        .await;
     assert_eq!(reply.status, 503, "{}", reply.body);
     assert_eq!(
         reply.json()["error"],
         "peer runs an older Foundry, which cannot take this call"
     );
-    assert!(
-        daemon
-            .records()
-            .iter()
-            .all(|r| !matches!(r, AnyRecord::Workspace(_)))
-    );
+    assert_eq!(daemon.held("github-default"), None);
     drop(mine);
 }
 
@@ -5578,83 +5576,6 @@ async fn two_chooses_at_once_never_both_take_the_last_session() {
         waited.json()["reasons"],
         serde_json::json!(["studio: sessions 1 at limit 1"])
     );
-}
-
-#[tokio::test]
-async fn a_machine_that_cannot_take_the_call_is_passed_over_for_one_that_can() {
-    let daemon = Daemon::new(TURN).await;
-    let project = daemon.project();
-    daemon.list_me("studio");
-    let peer = daemon.add_machine();
-    let (mine, theirs) = Conn::pair();
-    let peers = daemon.peers.clone();
-    tokio::spawn(async move { peers.accept(theirs).await });
-    for message in [
-        PeerMessage::Hello {
-            protocol: 2,
-            machine: peer,
-            versions: Default::default(),
-            factory_versions: BTreeMap::new(),
-        },
-        PeerMessage::Records {
-            protocol: 2,
-            records: Vec::new(),
-        },
-    ] {
-        mine.send
-            .send(serde_json::to_string(&message).unwrap())
-            .await
-            .unwrap();
-    }
-    let started = tokio::time::Instant::now();
-    while !daemon.peers.online().contains(&peer) {
-        assert!(started.elapsed() < WAIT, "the peer is never heard from");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    // The peer has the most headroom, but runs a Foundry too old to take a create.
-    daemon.limit(daemon.me, 4, 1.0);
-    daemon.sample(daemon.me, 1, 1.5);
-    daemon.sample(peer, 0, 0.1);
-    let reply = daemon
-        .call("POST", "/api/workspaces", Some(choose(project, "waits")))
-        .await;
-    assert_eq!(reply.status, 202, "{}", reply.body);
-    assert_eq!(
-        reply.json()["reasons"],
-        serde_json::json!([
-            "studio: load 1.5 over limit 1.0",
-            "peer: runs an older Foundry, which cannot take a create"
-        ])
-    );
-
-    // Sampled again, the peer is tried again and refuses again: its refusals take no session.
-    daemon.limit(peer, 1, 1.0);
-    daemon.sample(peer, 0, 0.1);
-    let reply = daemon
-        .call(
-            "POST",
-            "/api/workspaces",
-            Some(choose(project, "waits too")),
-        )
-        .await;
-    assert_eq!(reply.status, 202, "{}", reply.body);
-    assert_eq!(
-        reply.json()["reasons"][1],
-        "peer: runs an older Foundry, which cannot take a create"
-    );
-
-    daemon.sample(daemon.me, 1, 0.5);
-
-    let reply = daemon
-        .call(
-            "POST",
-            "/api/workspaces",
-            Some(choose(project, "reachable")),
-        )
-        .await;
-    assert_eq!(reply.status, 201, "{}", reply.body);
-    assert_eq!(reply.json()["machine"], serde_json::json!(daemon.me));
-    drop(mine);
 }
 
 #[tokio::test]

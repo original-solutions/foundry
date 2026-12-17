@@ -35,10 +35,9 @@
 //! the order of their versions: a writer takes [`Store::own_next_version`] and applies the
 //! record while holding the store's lock once.
 //!
-//! A link whose two ends speak protocol 5 also carries factory records, on a cursor of their
-//! own and under the same owner and version rules ([`factory`]). A link in an older protocol
-//! carries none. A factory record this machine refuses stops only the factory records on that
-//! link: the peer's P1 records are still taken, and it still shows online.
+//! A link also carries factory records, on a cursor of their own and under the same owner and
+//! version rules ([`factory`]). A factory record this machine refuses stops only the factory
+//! records on that link: the peer's P1 records are still taken, and it still shows online.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -48,7 +47,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{ANSWERS_SINCE, EDITS_SINCE, PeerMessage};
+use foundry_proto::messages::PeerMessage;
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{Edit, EditId, Machine, Outcome, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -133,8 +132,6 @@ pub trait Dialer: Send + Sync + 'static {
 pub enum Unsent {
     /// No link to the machine is open.
     NotLinked,
-    /// The open links to the machine speak this protocol, older than the edit needs: see
-    /// [`Peers::send_edit`].
     Older(u16),
     /// The edit cannot be written as JSON.
     Unwritable(serde_json::Error),
@@ -336,11 +333,8 @@ impl Peers {
     }
 
     /// Sends `edit` to `machine` on an open record link, in that link's protocol, and returns the
-    /// number of the link it went on. With an `id` it goes only on a link that speaks
-    /// [`ANSWERS_SINCE`] or later, which carries the id and its answer. With none, which is how an
-    /// edit that reached this machine from an older one is passed on, it goes on a link that
-    /// speaks [`EDITS_SINCE`] or later, and is never answered. With `on`, it goes only on the
-    /// link of that number. It says why when no link took it.
+    /// number of the link it went on. With `on`, it goes only on the link of that number. It says
+    /// why when no link took it.
     pub async fn send_edit(
         &self,
         machine: MachineId,
@@ -348,11 +342,6 @@ impl Peers {
         edit: &Edit,
         on: Option<u64>,
     ) -> Result<u64, Unsent> {
-        let since = if id.is_some() {
-            ANSWERS_SINCE
-        } else {
-            EDITS_SINCE
-        };
         let links: Vec<(u64, Link)> = lock(&self.inner.links)
             .get(&machine)
             .map(|open| {
@@ -362,12 +351,7 @@ impl Peers {
                     .collect()
             })
             .unwrap_or_default();
-        let mut unsent = Unsent::NotLinked;
         for (number, Link { speak, send }) in links {
-            if speak < since {
-                unsent = Unsent::Older(speak);
-                continue;
-            }
             let message = PeerMessage::Edit {
                 protocol: speak,
                 id,
@@ -378,7 +362,7 @@ impl Peers {
                 return Ok(number);
             }
         }
-        Err(unsent)
+        Err(Unsent::NotLinked)
     }
 
     /// A value that rises each time this machine stores a factory record: at once for one
@@ -396,9 +380,9 @@ impl Peers {
             .is_some_and(|open| open.contains_key(&link))
     }
 
-    /// Answers the edit `machine` sent under `id` on the first open record link to it that
-    /// speaks [`ANSWERS_SINCE`] or later. False when no link took it. Each link is sent the
-    /// outcome in the form its protocol reads ([`Outcome::for_protocol`]).
+    /// Answers the edit `machine` sent under `id` on the first open record link to it. False when
+    /// no link took it. Each link is sent the outcome in the form its protocol reads
+    /// ([`Outcome::for_protocol`]).
     pub(crate) async fn send_answer(
         &self,
         machine: MachineId,
@@ -410,9 +394,6 @@ impl Peers {
             .map(|open| open.values().cloned().collect())
             .unwrap_or_default();
         for Link { speak, send } in links {
-            if speak < ANSWERS_SINCE {
-                continue;
-            }
             let message = PeerMessage::Answer {
                 protocol: speak,
                 id,
@@ -428,16 +409,6 @@ impl Peers {
     /// The machines with an open record link, whatever protocol it speaks.
     pub fn linked(&self) -> BTreeSet<MachineId> {
         lock(&self.inner.links).keys().copied().collect()
-    }
-
-    /// The machines with an open record link whose every open link speaks a protocol older than
-    /// [`EDITS_SINCE`]: they send no shared settings and take no edits.
-    pub fn older(&self) -> BTreeSet<MachineId> {
-        lock(&self.inner.links)
-            .iter()
-            .filter(|(_, open)| open.values().all(|link| link.speak < EDITS_SINCE))
-            .map(|(id, _)| *id)
-            .collect()
     }
 
     /// The last trouble this machine had with `peer`, and how long ago, or `None` when it has
