@@ -316,9 +316,7 @@ async fn create_on(
             Err(e) => read(e.into_response()).await,
         });
     }
-    let body =
-        serde_json::json!({"project": project, "base": base, "name": name, "machine": machine});
-    call_on(api, machine, "/api/workspaces", &body).await
+    send_create(api, machine, project, base, name).await
 }
 
 pub(crate) async fn make_on(
@@ -334,10 +332,28 @@ pub(crate) async fn make_on(
             Err(e) => Created::Refused(e.refusal()),
         });
     }
-    let body =
-        serde_json::json!({"project": project, "base": base, "name": name, "machine": machine});
-    let (status, answer) = call_on(api, machine, "/api/workspaces", &body).await?;
+    let (status, answer) = send_create(api, machine, project, base, name).await?;
     Ok(read_created(status, &answer))
+}
+
+async fn send_create(
+    api: &Api,
+    machine: MachineId,
+    project: ProjectId,
+    base: &str,
+    name: &str,
+) -> Result<(StatusCode, serde_json::Value), CallError> {
+    let body = create_body(project, base, name, machine);
+    call_on(api, machine, "/api/workspaces", &body).await
+}
+
+fn create_body(
+    project: ProjectId,
+    base: &str,
+    name: &str,
+    machine: MachineId,
+) -> serde_json::Value {
+    serde_json::json!({"project": project, "base": base, "name": name, "machine": machine})
 }
 
 pub(crate) async fn start_on(

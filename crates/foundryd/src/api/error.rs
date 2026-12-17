@@ -184,18 +184,18 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let (status, refusal) = self.answer();
         if let Self::Workspace(WorkspaceError::Dirty(dirty)) = &self {
             let body = Blockers {
-                error: redact(&dirty.to_string()),
+                error: refusal.error.unwrap_or_default(),
                 uncommitted: redacted(&dirty.uncommitted),
                 unpushed: redacted(&dirty.unpushed),
                 submodules: redacted(&dirty.submodules),
                 detached: dirty.detached,
                 factory_sessions: dirty.factory_sessions.clone(),
             };
-            return (StatusCode::CONFLICT, Json(body)).into_response();
+            return (status, Json(body)).into_response();
         }
-        let (status, refusal) = self.answer();
         let message = refusal.error.unwrap_or_default();
         match (refusal.reason, refusal.field) {
             (Some(reason), _) => (
