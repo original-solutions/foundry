@@ -10,9 +10,10 @@ use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 
-use super::{Api, create_on, start_on};
-use crate::placement::{self, Answer, Makes, Refused};
+use super::{Api, make_on, start_on};
+use crate::placement::{self, Created, Makes, Refused, Started};
 use crate::store::Store;
+use crate::sync::call::CallError;
 
 impl Api {
     pub fn place_waiting(&self) -> impl Future<Output = ()> + Send + 'static {
@@ -35,8 +36,8 @@ impl Makes for Api {
         project: ProjectId,
         base: &'a str,
         name: &'a str,
-    ) -> BoxFuture<'a, Answer> {
-        create_on(self, machine, project, base, name).boxed()
+    ) -> BoxFuture<'a, Result<Created, CallError>> {
+        make_on(self, machine, project, base, name).boxed()
     }
 
     fn start_on<'a>(
@@ -45,7 +46,7 @@ impl Makes for Api {
         workspace: WorkspaceId,
         model: &'a str,
         prompt: Option<&'a str>,
-    ) -> BoxFuture<'a, Answer> {
+    ) -> BoxFuture<'a, Result<Started, CallError>> {
         start_on(self, machine, workspace, model, prompt).boxed()
     }
 }
