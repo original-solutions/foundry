@@ -2893,6 +2893,40 @@ mod the_launch {
         }
 
         #[test]
+        fn on_a_host_that_exited_with_a_code_keeps_the_plain_reason() {
+            let host = Target::Host(foundry_proto::factory::HostKind::Vims);
+            let rig = Rig::new();
+            let run = match claim(&rig.ctx(), ISSUE, host).unwrap() {
+                ClaimOutcome::Claimed { run } => run,
+                other => panic!("{other:?}"),
+            };
+            let view_owner = elsewhere();
+            let mut rig = rig;
+            rig.view = StoreView::builder()
+                .online(view_owner)
+                .workspace(
+                    workspace_record(view_owner, ws_id(), "fac/8-1")
+                        .with(|w| w.setup = Some(setup_terminal())),
+                )
+                .terminal(terminal_record(view_owner, TerminalState::Exited, Some(2)))
+                .build();
+            rig.worker
+                .on_tail(Ok("cargo fetch exited 2\nsetup failed".into()));
+            assert_eq!(
+                pass(&rig, &run),
+                StartStep::Stuck {
+                    reason: SETUP_FAILED.into()
+                }
+            );
+            let comment = stuck_comment(&rig);
+            let reason_line = comment
+                .lines()
+                .find(|line| line.starts_with("Reason: "))
+                .unwrap_or_else(|| panic!("no reason line: {comment}"));
+            assert_eq!(reason_line, format!("Reason: {SETUP_FAILED}"), "{comment}");
+        }
+
+        #[test]
         fn that_failed_makes_the_run_stuck_with_the_terminals_tail() {
             let (mut rig, run) = claimed_rig();
             pass(&rig, &run);

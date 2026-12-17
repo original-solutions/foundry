@@ -283,21 +283,7 @@ pub(super) fn carry_on(
                             branch: Some(name.clone()),
                         },
                     };
-                    ctx.create(
-                        target,
-                        CreateWorkspace {
-                            project: ctx.project.id,
-                            name: name.clone(),
-                            checkout,
-                            setup: Setup::Own,
-                            tag: FactoryTag {
-                                project: ctx.project.id,
-                                run: run.to_string(),
-                            },
-                            turn_mode: super::turn_mode(events),
-                            login: None,
-                        },
-                    )?
+                    create_workspace(ctx, run, events, target, &name, checkout)?
                 }
             };
             note_step(
@@ -316,29 +302,14 @@ pub(super) fn carry_on(
     };
     let workspace = record.body.id;
     at.worktree = Some(workspace.to_string());
-    if let Some(terminal) = record.body.setup {
-        match ctx.view.terminal(terminal) {
-            Some((TerminalState::Exited, Some(0))) => {}
-            Some((TerminalState::Exited, _)) => {
-                let stop = match ctx.tail(terminal) {
-                    Ok(tail) => Stop {
-                        reason: SETUP_FAILED.into(),
-                        session_text: Some(prepare_output_tail(&tail)),
-                        recorded_text: Some(text::sanitize(&tail, true)),
-                        ..Stop::default()
-                    },
-                    Err(RunError::Worker(WorkerError::Failed(_))) => Stop::new(SETUP_FAILED),
-                    Err(error) => return Err(error),
-                };
-                return Ok(RoundStep::Stuck {
-                    code: stuck::setup_failed(kind),
-                    stop,
-                });
-            }
-            _ => {
-                ctx.advance(workspace)?;
-                return Ok(RoundStep::AwaitingSetup);
-            }
+    match setup_end(ctx, &record)? {
+        SetupEnd::Passed => {}
+        SetupEnd::Running => return Ok(RoundStep::AwaitingSetup),
+        SetupEnd::Failed { stop, .. } => {
+            return Ok(RoundStep::Stuck {
+                code: stuck::setup_failed(kind),
+                stop,
+            });
         }
     }
     let launched = Launched {
@@ -351,10 +322,8 @@ pub(super) fn carry_on(
         title,
         with_launch,
     };
-    if let Some(found) = ctx.view.session_of(workspace)
-        && ctx.view.session_turn(found.body.id).is_some()
-    {
-        return launched.record(ctx, at, found.body.id);
+    if let Some(session) = factory_session(ctx, workspace) {
+        return launched.record(ctx, at, session);
     }
     if no_approval == NoApproval::Invalid && seen.approved_at.is_none() {
         return Err(RunError::Invalid(format!("run {run} records no approval")));
@@ -366,12 +335,6 @@ pub(super) fn carry_on(
         });
     }
     let first = first()?;
-    let start = FactoryStart {
-        project: ctx.project.id,
-        login: ctx.acting_login(seen).to_owned(),
-        model: model_of(ctx, seen),
-        effort: ctx.settings.fleet.effort.clone(),
-    };
     ctx.held()?;
     if sending {
         let noted = events
@@ -398,27 +361,13 @@ pub(super) fn carry_on(
             kind.sending().trim_end(),
         )?;
     }
-    match ctx.start_session(workspace, start, first) {
+    let may_exist = sending.then(|| format!("foundry:{run}:{}-{k}", label(kind)));
+    match start_first(ctx, seen, workspace, first, may_exist.as_deref())? {
         Ok(session) => launched.record(ctx, at, session),
-        Err(RunError::Worker(WorkerError::Failed(what))) => {
-            let detail = if sending {
-                messages::session_may_exist_note(
-                    &what,
-                    &format!("foundry:{run}:{}-{k}", label(kind)),
-                )
-            } else {
-                what
-            };
-            Ok(RoundStep::Stuck {
-                code: stuck::launch_failed(kind),
-                stop: Stop {
-                    reason: LAUNCH_FAILED.into(),
-                    detail: Some(detail),
-                    ..Stop::default()
-                },
-            })
-        }
-        Err(error) => Err(error),
+        Err(stop) => Ok(RoundStep::Stuck {
+            code: stuck::launch_failed(kind),
+            stop,
+        }),
     }
 }
 
@@ -500,12 +449,7 @@ pub(super) fn resend(
     first: impl FnOnce() -> Result<Message, RunError>,
 ) -> Result<RoundStep, RunError> {
     let session = session_id(thread)?;
-    let idle = ctx.view.session_state(session) == Some(SessionState::Idle);
-    let untouched = ctx
-        .view
-        .session_turn(session)
-        .is_none_or(|turn| turn.turn == 0 && turn.prompts == FIRST_PROMPT_COUNT);
-    if !(idle && untouched) {
+    if !untouched(ctx, session) {
         return Ok(RoundStep::Taken);
     }
     let message = first()?;
@@ -520,11 +464,143 @@ pub(super) fn resend(
         },
         &format!("{}-resend", label(kind)),
     )?;
-    match ctx.send(session, message, Some(FIRST_PROMPT_COUNT)) {
-        Ok(_) => Ok(RoundStep::Resent { session }),
-        Err(RunError::Send(SendRefused::CountRose { .. } | SendRefused::NotIdle)) => {
-            Ok(RoundStep::Taken)
+    match send_first(ctx, session, message)? {
+        FirstSend::Sent => Ok(RoundStep::Resent { session }),
+        FirstSend::CountRose { .. } | FirstSend::NotIdle => Ok(RoundStep::Taken),
+    }
+}
+
+pub(super) fn create_workspace(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    target: Target,
+    name: &str,
+    checkout: Checkout,
+) -> Result<WorkspaceId, RunError> {
+    ctx.create(
+        target,
+        CreateWorkspace {
+            project: ctx.project.id,
+            name: name.to_owned(),
+            checkout,
+            setup: Setup::Own,
+            tag: FactoryTag {
+                project: ctx.project.id,
+                run: run.to_string(),
+            },
+            turn_mode: super::turn_mode(events),
+            login: None,
+        },
+    )
+}
+
+#[derive(Debug)]
+pub(super) enum SetupEnd {
+    Passed,
+    Running,
+    Failed {
+        stop: Stop,
+        tail: Option<String>,
+        code: Option<i32>,
+    },
+}
+
+pub(super) fn setup_end(
+    ctx: &RunContext<'_>,
+    record: &Record<Workspace>,
+) -> Result<SetupEnd, RunError> {
+    let Some(terminal) = record.body.setup else {
+        return Ok(SetupEnd::Passed);
+    };
+    match ctx.view.terminal(terminal) {
+        Some((TerminalState::Exited, Some(0))) => Ok(SetupEnd::Passed),
+        Some((TerminalState::Exited, code)) => match ctx.tail(terminal) {
+            Ok(tail) => Ok(SetupEnd::Failed {
+                stop: Stop {
+                    reason: SETUP_FAILED.into(),
+                    session_text: Some(prepare_output_tail(&tail)),
+                    recorded_text: Some(text::sanitize(&tail, true)),
+                    ..Stop::default()
+                },
+                tail: Some(tail),
+                code,
+            }),
+            Err(RunError::Worker(WorkerError::Failed(_))) => Ok(SetupEnd::Failed {
+                stop: Stop::new(SETUP_FAILED),
+                tail: None,
+                code,
+            }),
+            Err(error) => Err(error),
+        },
+        _ => {
+            ctx.advance(record.body.id)?;
+            Ok(SetupEnd::Running)
         }
+    }
+}
+
+pub(super) fn factory_session(ctx: &RunContext<'_>, workspace: WorkspaceId) -> Option<SessionId> {
+    ctx.view
+        .session_of(workspace)
+        .map(|session| session.body.id)
+        .filter(|id| ctx.view.session_turn(*id).is_some())
+}
+
+pub(super) fn start_first(
+    ctx: &RunContext<'_>,
+    seen: &Seen,
+    workspace: WorkspaceId,
+    message: Message,
+    may_exist: Option<&str>,
+) -> Result<Result<SessionId, Stop>, RunError> {
+    let start = FactoryStart {
+        project: ctx.project.id,
+        login: ctx.acting_login(seen).to_owned(),
+        model: model_of(ctx, seen),
+        effort: ctx.settings.fleet.effort.clone(),
+    };
+    match ctx.start_session(workspace, start, message) {
+        Ok(session) => Ok(Ok(session)),
+        Err(RunError::Worker(WorkerError::Failed(what))) => {
+            let note = match may_exist {
+                Some(id) => messages::session_may_exist_note(&what, id),
+                None => what,
+            };
+            Ok(Err(Stop {
+                reason: LAUNCH_FAILED.into(),
+                detail: Some(note),
+                ..Stop::default()
+            }))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn untouched(ctx: &RunContext<'_>, session: SessionId) -> bool {
+    ctx.view.session_state(session) == Some(SessionState::Idle)
+        && ctx
+            .view
+            .session_turn(session)
+            .is_none_or(|turn| turn.turn == 0 && turn.prompts == FIRST_PROMPT_COUNT)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FirstSend {
+    Sent,
+    CountRose { now: u64 },
+    NotIdle,
+}
+
+pub(super) fn send_first(
+    ctx: &RunContext<'_>,
+    session: SessionId,
+    message: Message,
+) -> Result<FirstSend, RunError> {
+    match ctx.send(session, message, Some(FIRST_PROMPT_COUNT)) {
+        Ok(_) => Ok(FirstSend::Sent),
+        Err(RunError::Send(SendRefused::CountRose { now })) => Ok(FirstSend::CountRose { now }),
+        Err(RunError::Send(SendRefused::NotIdle)) => Ok(FirstSend::NotIdle),
         Err(error) => Err(error),
     }
 }
@@ -884,8 +960,12 @@ mod owner {
             "feedback.rs still defines run_base"
         );
         assert!(
-            defines("start.rs", "run_base"),
-            "start.rs lost its own run_base"
+            !defines("start.rs", "run_base"),
+            "start.rs still defines run_base"
+        );
+        assert!(
+            defines("start.rs", "issue_base"),
+            "start.rs does not define issue_base"
         );
         assert!(
             defines("round.rs", "stuck_step"),
@@ -936,6 +1016,62 @@ mod owner {
                 1,
                 "resume.rs keeps only the claim move's"
             );
+        }
+    }
+
+    mod first_launch {
+        use super::{defines, source};
+
+        const SHARED: [&str; 6] = [
+            "create_workspace",
+            "setup_end",
+            "factory_session",
+            "start_first",
+            "untouched",
+            "send_first",
+        ];
+
+        fn count(file: &str, text: &str) -> usize {
+            let whole = source(file);
+            let code = whole.split("#[cfg(test)]").next().unwrap_or_default();
+            code.matches(text).count()
+        }
+
+        #[test]
+        fn the_shared_launch_parts_are_defined_in_round_only() {
+            for name in SHARED {
+                assert!(defines("round.rs", name), "{name} is not in round.rs");
+                assert!(!defines("start.rs", name), "start.rs still defines {name}");
+            }
+        }
+
+        #[test]
+        fn the_first_launch_creates_starts_and_resends_through_round() {
+            for text in [
+                "ctx.create(",
+                "ctx.start_session(",
+                "ctx.send(",
+                ".session_of(",
+                "turn.prompts == FIRST_PROMPT_COUNT",
+                "turn_mode: super::turn_mode(events)",
+            ] {
+                assert_eq!(count("start.rs", text), 0, "start.rs has {text}");
+                assert_eq!(count("round.rs", text), 1, "round.rs has {text}");
+            }
+        }
+
+        #[test]
+        fn the_setup_tail_is_read_in_round_and_again_only_for_a_recorded_decision() {
+            assert_eq!(count("start.rs", "ctx.tail("), 1, "start.rs");
+            assert_eq!(count("round.rs", "ctx.tail("), 1, "round.rs");
+        }
+
+        #[test]
+        fn the_launch_model_is_chosen_by_model_of_alone() {
+            for text in ["seen.launch_model", ".launch_model\n"] {
+                assert_eq!(count("start.rs", text), 0, "start.rs has {text:?}");
+            }
+            assert_eq!(count("round.rs", "seen.launch_model"), 1, "round.rs");
         }
     }
 
