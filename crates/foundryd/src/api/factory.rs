@@ -84,8 +84,8 @@
 //!   A refusal's answer is `{error, field}`, `field` the key of the field it names: `logins` for
 //!   `login` and `logins` sent together, a login that is not one (`secrets::LOGIN_RULE`), a project that is on with none
 //!   named, and a turn-on the coordinator has no default login for; `on` for a turn-on of a repo
-//!   that is not on GitHub over HTTPS, and for the coordinator's `409` of a fleet switch turned on
-//!   beside the host switch. A body of another shape, a project not held and a `503` name none. Any other edit goes through
+//!   that is not on GitHub over HTTPS, and for the coordinator's `409` of the factory turned off while a host run has not ended;
+//!   its `409` of an edit that keeps the project on beside the host switch with logins not `host:vims.login` alone names `logins`. A body of another shape, a project not held and a `503` name none. Any other edit goes through
 //!   [`Coordinator::edit`], which sends it to whichever machine acts.
 //!
 //!   These rules are checked when the request is read, not when the edit is numbered, which
@@ -108,12 +108,12 @@
 //!   to a machine that no longer acts is `503`, never carried on. The templates are
 //!   trimmed. A field left out or one it does not have is `422`, a
 //!   project not held is `404`, and an edit that breaks a project rule (a blank template while
-//!   on, a repo not on GitHub, a host turned on beside the fleet switch, and so on) is `409`
+//!   on, a repo not on GitHub, logins not `host:vims.login` alone, and so on) is `409`
 //!   with that rule's reason in the coordinator's words. A refusal's answer, that `409` or the
 //!   `422` of a kind not known, is `{error, field}`, `field` the key of the field it names
 //!   (`kind`, `on`, `paused`, `template`, `gate_template`, `login`, `factory`) when it
-//!   names one, also when carried; a turn-on refused for fleet runs not ended adds `runs`, each
-//!   `{run, step}` in issue order, also when passed on from `REFUSED_RUNS_SINCE`; no other does.
+//!   names one, also when carried; a turn-on refused for fleet runs not ended, which only a coordinator
+//!   below `OVERFLOW_SINCE` makes, adds `runs`, each `{run, step}` in issue order; no other does.
 //!
 //! All the edits above are values sent whole, as P1's edits are, so an edit never merges a field with a
 //! copy that may be older: the last one numbered wins, as with any shared setting.

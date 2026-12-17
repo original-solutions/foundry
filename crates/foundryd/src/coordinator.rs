@@ -8579,6 +8579,53 @@ mod tests {
             fleet_run(&h, 3);
             numbered_ok(&h, &Edit::RemoveProject { id: portal().id }).await;
         }
+
+        #[tokio::test]
+        async fn the_factory_turned_on_from_off_with_its_stored_logins_is_refused_while_vims_is_on()
+        {
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, false, &["someone"]);
+            });
+            assert_eq!(
+                refusal(&h, &factory_edit(true, false, &["someone"])).await,
+                (LOGINS_CHANGED.to_owned(), Some(field::LOGINS))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_vims_run_known_only_by_its_host_run_record_refuses_each_vims_run_check() {
+            let claimed_without_machine = |held: fn(&mut SharedSettings)| {
+                let h = hosted(held);
+                event(&h, 9, "claimed", serde_json::json!({}));
+                store_host_run(&h, 0);
+                h
+            };
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                factory_held(held, false, &["tomkaczocha"]);
+            });
+            assert_eq!(
+                refusal(&h, &Edit::RemoveProject { id: portal().id }).await,
+                (REMOVE_WHILE_RUN.to_owned(), None)
+            );
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            assert_eq!(
+                refusal(&h, &host_with(false, "other", "")).await,
+                (TEMPLATES_WHILE_RUN.to_owned(), Some(field::TEMPLATE))
+            );
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            assert_eq!(
+                refusal(&h, &factory_edit(false, false, &["tomkaczocha"])).await,
+                (FACTORY_OFF_WHILE_RUN.to_owned(), Some(field::ON))
+            );
+        }
     }
 
     mod relay_setting {
