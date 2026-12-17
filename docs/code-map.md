@@ -75,6 +75,12 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Generated types | `web/src/generated/`: `wire.ts`, `rest.ts` and `limits.ts`, written by Rust tests, never by hand |
 | End-to-end | `web/e2e/`, Playwright against a real daemon |
 
+## Tools
+
+| Tool | Use |
+|------|-----|
+| `perf/run.mjs`, with `crates/foundryd/examples/perf_bench.rs` | Benchmarks a release build of the daemon and the web UI. Run `node perf/run.mjs --baseline perf/baseline-main.json`. `perf/baseline-main.json` was recorded at commit `b88b4e98` on 2026-12-10, so record it again from `main` with `node perf/run.mjs --out perf/baseline-main.json` before comparing against it. |
+
 ## Adding a feature that crosses the wire
 
 In build order:
