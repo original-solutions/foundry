@@ -1188,4 +1188,39 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
     expect(button.textContent).toBe("Could not copy");
     expect(within(button).getByText("Could not copy").className.split(" ")).toContain("text-(--flow-err)");
   });
+
+  describe("review round 1: a shell start in flight, the sweep label and a manual card's pull request row", () => {
+    const shellPosts = () => daemon.reads.filter((r) => r.method === "POST" && r.url === "/api/workspaces/w1/shells");
+
+    it("starts one shell for a double click on New shell, and keeps New shell disabled until the start settles", async () => {
+      let release: (reply: Response) => void = () => {};
+      daemon.answer("POST /api/workspaces/:id/shells", () => new Promise<Response>((resolve) => (release = resolve)));
+      const machine = fleet(fleetView());
+      const { onOpen } = await peekOn(on(machine), [machine]);
+      const button = within(workspaceRow()).getByRole("button", { name: "New shell" });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(button).toHaveProperty("disabled", true));
+      fireEvent.click(button);
+      await waitFor(() => expect(shellPosts()).toHaveLength(1));
+      await act(async () => release(json(201, { id: "t5" })));
+      await waitFor(() => expect(onOpen.mock.calls.map(([id]) => id)).toContain("t5"));
+      await waitFor(() => expect(button).toHaveProperty("disabled", false));
+      expect(shellPosts()).toHaveLength(1);
+    });
+
+    it("reads Clear 2 ended for a workspace with two ended terminals", async () => {
+      const machine = fleet(view({ sessions: [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1" }], shells: [exited, { ...exited, id: "t3" }] }));
+      await peekOn(on(machine), [machine]);
+      expect(names(workspaceRow())).toEqual(["Changes", "New session", "New shell", "Clear 2 ended", "Archive"]);
+    });
+
+    it("gives a manual card with a pull request a Pull request row with its link and Copy link", async () => {
+      const url = "https://github.com/o/r/pull/1441";
+      const { drawer } = await peek(placed({ column: "merge", prUrl: url }));
+      const row = within(drawer).getByText("Pull request", { selector: "dt" }).parentElement!;
+      expect(within(row).getByRole("link", { name: "PR #1441" }).getAttribute("href")).toBe(url);
+      expect(within(row).getByRole("button", { name: "Copy link to PR #1441" }).textContent).toBe("Copy link");
+    });
+  });
 });
