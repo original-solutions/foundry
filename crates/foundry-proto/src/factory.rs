@@ -2564,7 +2564,7 @@ pub(crate) mod tests {
         }
 
         const RUN_KEYS: &[&str] = &["claimed_at", "built_at", "gate_at"];
-        const HELD_KEYS: &[&str] = &["held_since", "title"];
+        const HELD_KEYS: &[&str] = &["held_since", "title", "code"];
         const STATUS_KEYS: &[&str] = &["typical_minutes"];
 
         fn has_none_of(value: &serde_json::Value, keys: &[&str]) -> bool {
@@ -2585,6 +2585,7 @@ pub(crate) mod tests {
             HeldUp {
                 held_since: None,
                 title: None,
+                code: None,
                 ..status().held_up[0].clone()
             }
         }
@@ -2627,6 +2628,23 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_held_run_with_its_stuck_code_set_round_trips_as_the_code_text() {
+            for code in [
+                StuckCode::TimeLimit,
+                StuckCode::SessionWaiting,
+                StuckCode::Other("no-such-code".into()),
+            ] {
+                let held = HeldUp {
+                    code: Some(code.clone()),
+                    ..bare_held()
+                };
+                assert_round_trip(&held);
+                let json = serde_json::to_value(&held).unwrap();
+                assert_eq!(json["code"], code.as_str(), "{json}");
+            }
+        }
+
+        #[test]
         fn a_status_with_its_typical_minutes_set_round_trips() {
             let status = FactoryStatus {
                 typical_minutes: Some(53),
@@ -2658,12 +2676,14 @@ pub(crate) mod tests {
 
             let read: HeldUp = serde_json::from_str(TODAYS_HELD).unwrap();
             assert_eq!((read.held_since, read.title), (None, None));
+            assert_eq!(read.code, None);
             assert_eq!(read.reason, "no");
 
             let read: FactoryStatus = serde_json::from_str(&todays_status()).unwrap();
             assert_eq!(read.typical_minutes, None);
             assert_eq!(read.runs[0].claimed_at, None);
             assert_eq!(read.held_up[0].held_since, None);
+            assert_eq!(read.held_up[0].code, None);
         }
 
         #[test]

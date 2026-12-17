@@ -3624,6 +3624,102 @@ mod tests {
         );
     }
 
+    mod stuck_code {
+        use foundry_proto::factory::StuckCode;
+
+        use super::*;
+        use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT};
+        use crate::factory::runs::building::SESSION_WAITING;
+
+        const TIME_LIMIT_TODO: &str = "Check how far the run's branch got. To continue from it, \
+                                       move the issue to factory:ready without editing the issue \
+                                       text";
+        const WAITING_TODO: &str = "Read the factory's last comment on the issue, answer it there \
+                                    or fix the cause, then move the issue out of factory:stuck";
+        const MODEL_REQUEST_TODO: &str = "Read the API error in the factory's last comment on the \
+                                          issue. Once its cause has cleared, move the issue to \
+                                          factory:ready without editing the issue text to \
+                                          continue from the run's branch";
+        const OTHER_TODO: &str = "Read the factory's last comment on the issue, fix the cause, \
+                                  then move the issue out of factory:stuck";
+
+        fn coded_todo(code: Option<StuckCode>, reason: &str) -> String {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.held_up.push(HeldUp {
+                code,
+                ..held_up(12, HeldUpKind::Stuck, reason)
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::RunStuck);
+            assert_eq!(items.len(), 1, "{items:?}");
+            items[0].todo.clone()
+        }
+
+        #[test]
+        fn the_time_limit_code_says_to_continue_from_the_branch_whatever_the_reason_says() {
+            for reason in ["the run was stopped", SESSION_WAITING, MODEL_REQUEST_FAILED] {
+                assert_eq!(
+                    coded_todo(Some(StuckCode::TimeLimit), reason),
+                    TIME_LIMIT_TODO,
+                    "{reason}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_waiting_code_says_to_read_the_last_comment_and_answer_it_whatever_the_reason_says() {
+            for reason in [
+                "the session asked a question",
+                TIME_LIMIT,
+                MODEL_REQUEST_FAILED,
+            ] {
+                assert_eq!(
+                    coded_todo(Some(StuckCode::SessionWaiting), reason),
+                    WAITING_TODO,
+                    "{reason}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_model_request_code_says_to_clear_its_cause_and_continue_whatever_the_reason_says() {
+            for reason in ["the model said no", TIME_LIMIT, SESSION_WAITING] {
+                assert_eq!(
+                    coded_todo(Some(StuckCode::SessionApiError), reason),
+                    MODEL_REQUEST_TODO,
+                    "{reason}"
+                );
+            }
+        }
+
+        #[test]
+        fn any_other_code_says_to_read_the_last_comment_whatever_the_reason_says() {
+            for code in [
+                StuckCode::SessionGone,
+                StuckCode::GateSessionWaited,
+                StuckCode::Other("time-limit-ish".into()),
+            ] {
+                for reason in [TIME_LIMIT, SESSION_WAITING, MODEL_REQUEST_FAILED] {
+                    assert_eq!(
+                        coded_todo(Some(code.clone()), reason),
+                        OTHER_TODO,
+                        "{code} {reason}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_status_without_a_code_falls_back_to_the_opening_words_of_the_reason() {
+            assert_eq!(coded_todo(None, TIME_LIMIT), TIME_LIMIT_TODO);
+            assert_eq!(coded_todo(None, SESSION_WAITING), WAITING_TODO);
+            assert_eq!(coded_todo(None, MODEL_REQUEST_FAILED), MODEL_REQUEST_TODO);
+            assert_eq!(coded_todo(None, "the gate failed 3 times"), OTHER_TODO);
+        }
+    }
+
     #[test]
     fn a_run_stuck_item_is_retryable_only_when_the_factory_says_its_run_is_and_recorded_its_approval()
      {
