@@ -139,11 +139,13 @@ export function search(all: Destination[], query: string, { found = [], project,
   const shown = local.flatMap((d) => (d.kind === "card" ? d.numbers.map((n) => `${d.card.project}#${n}`) : []));
   const github = found.filter((d) => d.kind !== "found" || !shown.includes(`${d.item.project}#${d.item.number}`));
   const of = (kind: Destination["kind"]) => local.filter((d) => d.kind === kind);
-  if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...github, ...of("command"), ...local.filter((d) => d.kind !== "card" && d.kind !== "command")];
   const named = (d: Destination) => words.every((word) => d.title.toLowerCase().includes(word));
   const settings = local.flatMap((d) => (d.kind === "setting" ? [d] : []));
   const loose = settings.filter((d) => !named(d)).map((d) => ({ ...d, loose: true }));
-  return [...of("command"), ...settings.filter(named), ...local.filter((d) => d.kind !== "command" && d.kind !== "setting"), ...loose, ...github];
+  const ranked = (rest: Destination[]) => [...of("command"), ...settings.filter(named), ...rest, ...loose];
+  const rest = local.filter((d) => d.kind !== "command" && d.kind !== "setting");
+  if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...github, ...ranked(rest.filter((d) => d.kind !== "card"))];
+  return [...ranked(rest), ...github];
 }
 
 export function newWorkspace(query: string): Destination[] {

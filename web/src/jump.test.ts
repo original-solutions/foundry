@@ -149,12 +149,16 @@ describe("settings in the palette", () => {
     expect(loose("poll")).toEqual([["Poll interval", false]]);
   });
 
-  it("keeps a setting found by a number in one block, never loose", () => {
-    const withFactory = settingsToFind({ factory: { paused: false, poll_seconds: 45, feedback_seconds: 900, max_runs: 4, max_gates: 3, model: "sonnet", effort: "medium" }, machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" });
-    const numbered = search([...settingRows(withFactory), ...all], "45");
-    const kinds = numbered.map((d) => d.kind);
-    expect(numbered.flatMap((d) => (d.kind === "setting" ? [[d.title, d.loose]] : []))).toEqual([["Poll interval", undefined]]);
-    expect(kinds.lastIndexOf("setting") - kinds.indexOf("setting")).toBe(0);
+  it("puts settings found by a number in their value after the terminals and shells, loose like any other found by its value", () => {
+    const numbered = fleet([workspace(ME, "w1", "bump to 45"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
+    const found = settingsToFind({ factory: { paused: false, poll_seconds: 45, feedback_seconds: 900, max_runs: 45, max_gates: 3, model: "sonnet", effort: "medium" }, machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" });
+    const rows = search([...destinations(numbered, commands), ...settingRows(found)], "45");
+    expect(rows.map((d) => [d.title, d.kind === "setting" && d.loose === true])).toEqual([
+      ["bump to 45 / opus", false],
+      ["New shell in bump to 45", false],
+      ["Runs at once", true],
+      ["Poll interval", true],
+    ]);
   });
 });
 

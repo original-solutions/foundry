@@ -739,6 +739,17 @@ describe("settings in the palette", () => {
     expect(under("More settings")).toContain("Pause claims");
   });
 
+  it("heads a setting found by a number in its value More settings", async () => {
+    daemon();
+    const { dialog, input } = await showSettings();
+    fireEvent.change(input, { target: { value: "45" } });
+    const rows = Array.from(dialog.querySelectorAll("#jump-list > *"));
+    const heads = rows.filter((r) => r.getAttribute("role") === "presentation").map((h) => h.textContent);
+    expect(heads).toContain("More settings");
+    expect(heads).not.toContain("Settings");
+    expect(rows[rows.findIndex((r) => r.textContent === "More settings") + 1].textContent).toContain("Poll interval");
+  });
+
   it("opens the setting's page at its field on Enter, and closes", async () => {
     daemon();
     const { dialog, input, router } = await showSettings();
