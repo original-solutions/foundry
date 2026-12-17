@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { Project, ProjectFactory } from "./api";
 import { factoryKey, keepAnswer, stillKept, type KeptAnswer } from "./factory";
 import { button, inlineField } from "./Modal";
-import { parseLogins, sameLogins, saveProjectFactory, showLogins, type FactoryEdit } from "./projectApi";
+import { factoryReads, factorySwitch, parseLogins, sameLogins, saveProjectFactory, showLogins, type FactoryEdit } from "./projectApi";
 
 export function ProjectFactoryControls({ project, factory }: { project: Project; factory: ProjectFactory }) {
   const client = useQueryClient();
@@ -20,7 +20,7 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
       return client.invalidateQueries({ queryKey: factoryKey });
     },
   });
-  const reads = held.on && !held.paused;
+  const reads = factoryReads(held);
   const change = (edit: Partial<FactoryEdit>, savingLogin = false) => {
     send.mutate({ next: { on: held.on, paused: held.paused, logins: held.logins, ...edit }, base: factory, prior: answered, savingLogin, sentTyped: typed });
   };
@@ -33,7 +33,7 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
         aria-checked={reads}
         aria-label={`Factory for ${project.name}`}
         disabled={send.isPending}
-        onClick={() => change(reads ? { paused: true } : { on: true, paused: false })}
+        onClick={() => change(factorySwitch(held, !reads))}
         className={`${button} ${reads ? "border-emerald-400/50 text-emerald-200" : ""}`}
       >
         {reads ? "Factory on" : "Factory off"}

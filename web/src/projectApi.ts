@@ -26,6 +26,16 @@ export function parseLogins(text: string): string[] {
 
 export const showLogins = (logins: string[]): string => logins.join(", ");
 
+type Switch = { on: boolean; paused: boolean };
+
+export const factoryReads = (f: Switch): boolean => f.on && !f.paused;
+
+export const factorySwitch = (f: Switch, turnOn: boolean): Switch => (turnOn ? { on: true, paused: false } : { on: f.on, paused: true });
+
+export const overflowReads = (h: Switch): boolean => h.on && !h.paused;
+
+export const overflowSwitch = (turnOn: boolean): Switch => ({ on: turnOn, paused: false });
+
 export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => login === b[i]);
 
 export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority, heldArbiter?: string): Promise<ProjectFactory> {

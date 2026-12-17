@@ -2,7 +2,8 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type FactoryStatus, type HostKind, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
+import { type FactoryStatus, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
+import type { HostKind } from "./generated/wire";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
@@ -1589,7 +1590,7 @@ describe("SettingsProjects: the projects table", () => {
       await showRuns({ statuses: { p1: status("p1", { runs: [live, second], held_up: [stuck, asking] }), p2: status("p2") } });
       const table = screen.getByRole("table");
       const columns = table.querySelectorAll("colgroup > col").length;
-      expect(table.querySelectorAll("thead th").length).toBe(columns);
+      expect(table.querySelectorAll("thead > tr > *").length).toBe(columns);
       fireEvent.click(chevron("demo"));
       fireEvent.click(chevron("foundry"));
       const rows = [...children("demo"), ...children("foundry")];

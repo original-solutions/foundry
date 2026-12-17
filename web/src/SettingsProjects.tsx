@@ -12,7 +12,7 @@ import { machineName, type MachineView } from "./fleet";
 import type { ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
-import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
+import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { changeMark, Page, Row, type PageProps } from "./SettingsRow";
@@ -70,11 +70,11 @@ const PRIORITIES: { value: Priority; label: string }[] = [
 ];
 
 function flat(id: string, f: ProjectFactory): Values {
-  return { [keyOn(id)]: f.on && !f.paused, [keyLogins(id)]: showLogins(f.logins), [keyPriority(id)]: f.priority ?? "normal", [keyArbiter(id)]: f.arbiter ?? "" };
+  return { [keyOn(id)]: factoryReads(f), [keyLogins(id)]: showLogins(f.logins), [keyPriority(id)]: f.priority ?? "normal", [keyArbiter(id)]: f.arbiter ?? "" };
 }
 
 function flatHost(id: string, h: HostView): Values {
-  return { [keyVims(id)]: h.on && !h.paused, [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
+  return { [keyVims(id)]: overflowReads(h), [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
 }
 
 function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
@@ -118,9 +118,6 @@ const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a
 type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; pr?: string; number?: number };
 
 const DRAIN_GUIDANCE = "A machine in the fleet runs an older Foundry, which cannot build one project on machines and Vims at once. Update every machine, then save again.";
-
-const switched = (edited: boolean, turnedOn: boolean, stored: { on: boolean; paused: boolean }, offPauses: boolean) =>
-  !edited ? { on: stored.on, paused: stored.paused } : turnedOn ? { on: true, paused: false } : { on: offPauses && stored.on, paused: offPauses };
 
 function unendedRuns(runs: UnendedRun[], status: FactoryStatus | undefined, name: (id: string) => string): Unended[] {
   return runs.map((run): Unended => {
@@ -294,14 +291,19 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
       const factoryChanged = touched(factoryKeys(p.id));
-      const hostChanged = touched(hostKeys(p.id));
+      const storedFactory = savedOf(p.id) ?? FACTORY_OFF;
+      const storedHost = hostOf(p.id) ?? hostView(undefined);
+      const hiddenOn = keyVims(p.id) in values && values[keyVims(p.id)] === false && storedHost.on;
+      const vimsOff = hiddenOn && (touched(hostKeys(p.id)) || touched([keyLogins(p.id), keyOn(p.id)]));
+      const vimsEdited = touched([keyVims(p.id)]) || vimsOff;
+      const hostChanged = touched(hostKeys(p.id)) || vimsOff;
       const outcome: Outcome = {};
       const sendFactory = async (): Promise<boolean> => {
         try {
           outcome.factory = await saveProjectFactory(
             p.id,
             {
-              ...switched(changes.some((c) => c.key === keyOn(p.id)), values[keyOn(p.id)] === true, savedOf(p.id) ?? FACTORY_OFF, true),
+              ...(touched([keyOn(p.id)]) ? factorySwitch(storedFactory, values[keyOn(p.id)] === true) : { on: storedFactory.on, paused: storedFactory.paused }),
               logins: parseLogins(String(values[keyLogins(p.id)])),
               ...(changes.some((c) => c.key === keyArbiter(p.id)) ? { arbiter: String(values[keyArbiter(p.id)]).trim() } : {}),
             },
@@ -321,7 +323,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       const sendHost = async (): Promise<boolean> => {
         try {
           const answer = hostView(
-            await saveProjectHost(p.id, { ...switched(changes.some((c) => c.key === keyVims(p.id)), values[keyVims(p.id)] === true, hostOf(p.id) ?? hostView(undefined), false), template: String(values[keyTemplate(p.id)]), gate_template: String(values[keyGate(p.id)]) }),
+            await saveProjectHost(p.id, { ...(vimsEdited ? overflowSwitch(values[keyVims(p.id)] === true) : { on: storedHost.on, paused: storedHost.paused }), template: String(values[keyTemplate(p.id)]), gate_template: String(values[keyGate(p.id)]) }),
           );
           outcome.host = { ...answer, login: answer.login || (hostOf(p.id)?.login ?? "") };
           return true;
@@ -332,7 +334,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           return false;
         }
       };
-      const vimsOff = hostChanged && now[keyVims(p.id)] === true && values[keyVims(p.id)] === false;
       const steps = [factoryChanged && sendFactory, hostChanged && sendHost].filter((step): step is () => Promise<boolean> => step !== false);
       if (vimsOff) steps.reverse();
       for (const step of steps) if (!(await step())) break;
@@ -462,7 +463,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 const isOpen = forced || open.has(p.id);
                 const on = Boolean(values[keyOn(p.id)]);
                 const overflow = Boolean(values[keyVims(p.id)]);
-                const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host).length ?? 0);
+                const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host?.kind === "vims").length ?? 0);
                 const idle = status?.idle;
                 return (
                   <tbody key={p.id} id={`project-${p.id}`} aria-label={p.name} className="border-b border-neutral-800 last:border-b-0">
@@ -840,7 +841,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
     return (
       <tr data-child="" className={childRow}>
         <td />
-        <td colSpan={7} className={`${treeCell} text-neutral-500`}>
+        <td colSpan={6} className={`${treeCell} text-neutral-500`}>
           {empty}
         </td>
       </tr>
@@ -864,7 +865,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
             </td>
             <td className={`${childCell} text-sky-300`}>{run.step}</td>
             <td className={childCell}>{run.minutes_used} min</td>
-            <td colSpan={2} className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
+            <td className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
             <td className={`${childCell} text-right`}>
               <RunWorkspace run={run} machines={machines}>
                 ↗
@@ -884,7 +885,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
             <td className={`${childCell} truncate font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
             <td className={`${childCell} ${stuck ? "text-red-400" : "text-amber-300"}`}>{stuck ? "stuck" : "needs info"}</td>
             <td className={childCell} />
-            <td colSpan={2} className={childCell}>
+            <td className={childCell}>
               <div className="flex min-w-0 items-center gap-2">
                 {item.pr_url && number !== undefined && <PrLink url={item.pr_url} number={number} />}
                 <span title={item.reason} className="min-w-0 truncate text-neutral-400">
