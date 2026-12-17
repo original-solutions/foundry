@@ -197,10 +197,21 @@ describe("ShipChip", () => {
 
   it("shows nothing after the read fails", async () => {
     const urls = failing(500);
-    const view = await renderApp(<ShipChip located={placed({ factory: run("https://github.com/o/r/pull/31") })} />);
+    const view = await renderApp(<ShipChip located={placed({ factory: run() })} />);
     await waitFor(() => expect(urls).toEqual(["/api/workspaces/w1/pr"]));
     await act(() => new Promise((r) => setTimeout(r, 20)));
     expect(view.container.textContent).toBe("");
+  });
+
+  it("links the factory's pull request after the read fails", async () => {
+    const urls = failing(500);
+    await renderApp(<ShipChip located={placed({ factory: run("https://github.com/o/r/pull/31") })} />);
+    const link = await screen.findByRole("link", { name: "PR #31" });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/31");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.className.split(" ")).toContain("text-neutral-400");
+    expect(urls).toEqual(["/api/workspaces/w1/pr"]);
+    expect(screen.queryByText("No PR")).toBeNull();
   });
 
   it("on a relay, links the factory's pull request and reads nothing", async () => {
