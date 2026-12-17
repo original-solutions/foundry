@@ -122,6 +122,12 @@ describe("SettingsNotifications, one shared switch", () => {
     expect(drawn(/^Desktop/)[0].className).toContain("opacity-40");
     expect(drawn(/^Cards/)[0].className).not.toContain("opacity-40");
   });
+
+  it("rings a focused choice in the --set-* accent, as the shared switch does", () => {
+    render(<Harness state="working" onOpen={() => {}} />);
+    expect(toggle(/^Cards/).className).toContain("focus-visible:outline-(--set-accent)");
+    expect(toggle(/^Cards/).className).not.toContain("sky-400");
+  });
 });
 
 describe("useAlerts", () => {
