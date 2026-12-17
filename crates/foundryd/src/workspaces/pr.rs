@@ -505,4 +505,64 @@ mod tests {
         assert_eq!(with("APPROVED"), Review::Approved);
         assert_eq!(with(""), Review::None);
     }
+
+    mod create_on_a_pull_request {
+        use super::*;
+
+        #[test]
+        fn an_open_pull_request_from_this_repository_is_its_head_branch() {
+            assert_eq!(
+                head_from(r#"{"headRefName":"feature","isCrossRepository":false,"state":"OPEN"}"#),
+                PrHead::Branch("feature".into())
+            );
+        }
+
+        #[test]
+        fn a_fork_merged_or_closed_pull_request_is_said_so() {
+            assert_eq!(
+                head_from(r#"{"headRefName":"feature","isCrossRepository":true,"state":"OPEN"}"#),
+                PrHead::Fork
+            );
+            assert_eq!(
+                head_from(
+                    r#"{"headRefName":"feature","isCrossRepository":false,"state":"MERGED"}"#
+                ),
+                PrHead::Ended(PrState::Merged)
+            );
+            assert_eq!(
+                head_from(
+                    r#"{"headRefName":"feature","isCrossRepository":false,"state":"CLOSED"}"#
+                ),
+                PrHead::Ended(PrState::Closed)
+            );
+        }
+
+        #[test]
+        fn output_that_is_not_a_pull_request_is_unread() {
+            assert_eq!(head_from(""), PrHead::Unread);
+            assert_eq!(head_from("not json"), PrHead::Unread);
+            assert_eq!(head_from(r#"{"state":"OPEN"}"#), PrHead::Unread);
+            assert_eq!(
+                head_from(r#"{"headRefName":"","isCrossRepository":false,"state":"OPEN"}"#),
+                PrHead::Unread
+            );
+            assert_eq!(
+                head_from(r#"{"headRefName":"x","isCrossRepository":false,"state":"DRAFTED"}"#),
+                PrHead::Unread
+            );
+        }
+
+        #[test]
+        fn only_gh_saying_it_found_no_such_pull_request_is_missing() {
+            assert!(missing(
+                "GraphQL: Could not resolve to a PullRequest with the number of 7. (repository.pullRequest)"
+            ));
+            assert!(!missing(
+                "To get started with GitHub CLI, please run:  gh auth login"
+            ));
+            assert!(!missing(
+                "GraphQL: Could not resolve to a Repository with the name 'o/r'."
+            ));
+        }
+    }
 }
