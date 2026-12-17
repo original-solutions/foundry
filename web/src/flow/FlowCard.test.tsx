@@ -490,6 +490,29 @@ describe("flow card title", () => {
     expect(title.getAttribute("title")).toBe(long);
   });
 
+  describe("a reason with a long unbroken word", () => {
+    const token = "api::machine_add::tests::a_listing_the_coordinator_cannot_read_is_reported_to_the_person";
+
+    it("breaks long words in a Need you card's reason and shows the whole reason", async () => {
+      const said = `the session stopped and said it was stuck: ${token}`;
+      expect(token.length).toBeGreaterThanOrEqual(80);
+      const reason = (await showNeed(held(heldUp({ reason: said })))).querySelector("[data-reason]") as HTMLElement;
+      expect(reason.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "leading-[17px]", "text-(--flow-err)", "break-words"]));
+      expect(reason.className).not.toMatch(/line-clamp|truncate/);
+      expect(reason.getAttribute("title")).toBeNull();
+      expect(reason.textContent).toBe(said);
+    });
+
+    it("breaks long words in an Up next card's reason and shows the whole reason", () => {
+      const said = `waits on ${token}`;
+      const reason = show(readyCard({ issue: 7, title: "a", reason: said, run: null })).querySelector("[data-ready-reason]") as HTMLElement;
+      expect(reason.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "leading-[17px]", "text-(--flow-muted)", "break-words"]));
+      expect(reason.className).not.toMatch(/line-clamp|truncate/);
+      expect(reason.getAttribute("title")).toBeNull();
+      expect(reason.textContent).toBe(said);
+    });
+  });
+
   it("shows the workspace name when the lead session has no title", () => {
     const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1" }];
     const lead = sessionRow("working");
