@@ -507,6 +507,22 @@ mod tests {
             );
             assert_eq!(listed.held(joining.id), None);
         }
+
+        #[tokio::test]
+        async fn a_current_machine_is_added_while_the_factory_records_cannot_be_read() {
+            let listed = Listed::with(&[], with_portal);
+            rusqlite::Connection::open(listed._data.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch("DROP TABLE factory_records")
+                .unwrap();
+            let joining = joining();
+            listed
+                .lister
+                .list(joining.clone(), Some(RELAY_TURNS_SINCE))
+                .await
+                .unwrap();
+            assert!(listed.held(joining.id).is_some());
+        }
     }
 
     #[test]

@@ -1275,6 +1275,7 @@ pub(crate) mod tests {
             assert!(held.is_removed(id(3)) && held.is_removed(id(4)));
             assert!(!held.is_removed(id(1)) && !held.is_removed(id(2)));
             assert!(!held.is_removed(id(5)));
+            assert!(!held.is_removed(id(6)));
         }
     }
 

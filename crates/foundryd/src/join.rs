@@ -2600,17 +2600,6 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn removed_names_the_machines_stamped_removed_and_not_listed() {
-        let (gone, kept) = (MachineId::random(), MachineId::random());
-        let settings = settings_with(3, vec![machine(kept)], &[gone, kept]);
-
-        assert_eq!(settings.removed().collect::<Vec<_>>(), [gone]);
-        assert!(settings.is_removed(gone));
-        assert!(!settings.is_removed(kept));
-        assert!(!settings.is_removed(MachineId::random()));
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_listed_key_never_replaces_a_revocation_or_another_key_held() {
         let host = machine_keys();
