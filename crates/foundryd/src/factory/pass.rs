@@ -1032,6 +1032,10 @@ fn no_machine_reason(refused: &placing::Refused) -> String {
     }
 }
 
+fn and_vims_reason(reason: &str, _why: Option<&str>) -> String {
+    reason.to_owned()
+}
+
 /// Whose claim an issue in `triage` or `building` carries.
 enum Found {
     Ours(RunId),
