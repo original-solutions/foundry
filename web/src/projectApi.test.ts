@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, HIDDEN_BEFORE_FLAG, type ProjectFactory } from "./api";
-import { factoryRefusalField, hostRefusalField, parseLogins, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
+import { factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, parseLogins, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -193,5 +193,32 @@ describe("a refusal's field", () => {
     expect((unnamed as ApiError).field).toBeUndefined();
     const odd = await saveProjectHost("p1", edit).catch((e: unknown) => e);
     expect((odd as ApiError).field).toBeUndefined();
+  });
+});
+
+describe("the Factory and Overflow to Vims switches", () => {
+  it("reads the Factory switch on only while on and not paused", () => {
+    expect(factoryReads({ on: true, paused: false })).toBe(true);
+    expect(factoryReads({ on: true, paused: true })).toBe(false);
+    expect(factoryReads({ on: false, paused: false })).toBe(false);
+    expect(factoryReads({ on: false, paused: true })).toBe(false);
+  });
+
+  it("turns the Factory switch on as on and not paused, and off as paused with on kept", () => {
+    expect(factorySwitch({ on: false, paused: false }, true)).toEqual({ on: true, paused: false });
+    expect(factorySwitch({ on: true, paused: true }, true)).toEqual({ on: true, paused: false });
+    expect(factorySwitch({ on: true, paused: false }, false)).toEqual({ on: true, paused: true });
+    expect(factorySwitch({ on: false, paused: false }, false)).toEqual({ on: false, paused: true });
+  });
+
+  it("reads Overflow to Vims on only while on and not paused", () => {
+    expect(overflowReads({ on: true, paused: false })).toBe(true);
+    expect(overflowReads({ on: true, paused: true })).toBe(false);
+    expect(overflowReads({ on: false, paused: false })).toBe(false);
+  });
+
+  it("turns Overflow to Vims on as on and not paused, and off as neither", () => {
+    expect(overflowSwitch(true)).toEqual({ on: true, paused: false });
+    expect(overflowSwitch(false)).toEqual({ on: false, paused: false });
   });
 });

@@ -2,7 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type FactoryStatus, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
+import { type FactoryStatus, type HostKind, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
@@ -1178,6 +1178,48 @@ describe("SettingsProjects: Vims", () => {
     expect(bar()!.textContent).toContain("2 changes");
   });
 
+  describe("a Vims host stored on and paused, which reads Off", () => {
+    it("is turned off before a save that changes the logins, so the login rule does not refuse it", async () => {
+      const calls = mockFetch(json(200, { host: hostOn({ on: false, paused: false }) }), json(200, { factory: { on: true, logins: ["ops", "bot"], login: "ops", paused: false } }));
+      await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
+      expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
+      type("GitHub logins for foundry", "ops, bot");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
+      expect(calls[0].body).toEqual({ kind: "vims", on: false, paused: false, template: "tpl", gate_template: "gate-tpl" });
+      expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["ops", "bot"] });
+    });
+
+    it("is turned off before a save that turns the factory on", async () => {
+      const calls = mockFetch(json(200, { host: hostOn({ on: false, paused: false }) }), json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false } }));
+      await showVims({ factory: { p1: off, p2: { ...fleetOn(), on: false } }, projectHost: { p2: hostOn({ paused: true }) } });
+      fireEvent.click(screen.getByRole("switch", { name: "Factory for foundry" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
+      expect(calls[0].body).toEqual({ kind: "vims", on: false, paused: false, template: "tpl", gate_template: "gate-tpl" });
+    });
+
+    it("is left as stored by a save of the priority alone", async () => {
+      const calls = mockFetch(json(200, { factory: { ...fleetOn(), priority: "low" } }));
+      await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
+      fireEvent.change(screen.getByLabelText("Priority for foundry"), { target: { value: "low" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].url).toBe("/api/projects/p2/factory");
+    });
+
+    it("sends no logins edit when turning it off is refused, and shows the reason under the Overflow to Vims switch", async () => {
+      const calls = mockFetch(json(409, { error: "the edit breaks a project rule: a reason", field: "on" }));
+      await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
+      type("GitHub logins for foundry", "ops, bot");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(within(rowOf("Overflow to Vims for foundry")).getByText(/a reason/)).toBeDefined());
+      expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/host"]);
+    });
+  });
+
   it("keeps a pending edit when the other switch changes by an incoming change", async () => {
     await showVims({ projectHost: { p2: hostOn({ on: false }) } });
     type("Vims template for foundry", "mine");
@@ -1444,6 +1486,13 @@ describe("SettingsProjects: runs that have not ended", () => {
       expect(within(vimsRow()).getByText("2 runs still finishing on Vims")).toBeDefined();
     });
 
+    it("counts no run on a host that is not Vims", async () => {
+      mockFetch();
+      const elsewhere = liveRun({ run: "O__foundry__60__1", step: "building", machine: "m1", host: { kind: "other" as HostKind, workspace: "foundry-60", unreachable: false } });
+      await showRuns({ statuses: status({ runs: [onVims(50), elsewhere], held_up: [] }) });
+      expect(within(vimsRow()).getByText("1 run still finishing on Vims")).toBeDefined();
+    });
+
     it("says nothing while the switch reads On, nor for runs on the fleet", async () => {
       mockFetch();
       await showRuns({ projectHost: { p2: { ...vimsOff, on: true } }, statuses: status({ runs: [onVims(50)], held_up: [] }) });
@@ -1531,6 +1580,22 @@ describe("SettingsProjects: the projects table", () => {
       expect(within(row).queryByRole("combobox")).toBeNull();
     }
     expect(children("foundry")).toHaveLength(0);
+  });
+
+  describe("with one Factory switch, the child rows", () => {
+    const span = (row: HTMLElement) => Array.from(row.querySelectorAll(":scope > td")).reduce((n, cell) => n + ((cell as HTMLTableCellElement).colSpan || 1), 0);
+
+    it("span as many columns as the table has, for runs, held-up runs and none", async () => {
+      await showRuns({ statuses: { p1: status("p1", { runs: [live, second], held_up: [stuck, asking] }), p2: status("p2") } });
+      const table = screen.getByRole("table");
+      const columns = table.querySelectorAll("colgroup > col").length;
+      expect(table.querySelectorAll("thead th").length).toBe(columns);
+      fireEvent.click(chevron("demo"));
+      fireEvent.click(chevron("foundry"));
+      const rows = [...children("demo"), ...children("foundry")];
+      expect(rows).toHaveLength(5);
+      for (const row of rows) expect(span(row)).toBe(columns);
+    });
   });
 
   it("collapses an open row on its chevron, and keeps several open at once", async () => {
