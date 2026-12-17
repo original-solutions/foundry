@@ -1610,4 +1610,32 @@ mod tests {
             );
         }
     }
+
+    mod log_bound {
+        use std::fs::{self, File};
+
+        use super::super::*;
+
+        #[test]
+        fn the_open_file_is_the_log_until_the_log_is_renamed() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("foundryd.log");
+            let open = File::create(&log).unwrap();
+
+            assert!(writes_to(&open, &log));
+
+            fs::rename(&log, dir.path().join("foundryd.log.1")).unwrap();
+            File::create(&log).unwrap();
+
+            assert!(!writes_to(&open, &log));
+        }
+
+        #[test]
+        fn a_missing_log_is_not_the_open_file() {
+            let dir = tempfile::tempdir().unwrap();
+            let open = File::create(dir.path().join("other")).unwrap();
+
+            assert!(!writes_to(&open, &dir.path().join("foundryd.log")));
+        }
+    }
 }
