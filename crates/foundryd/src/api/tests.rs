@@ -7829,6 +7829,22 @@ mod create_on_a_pull_request {
     }
 
     #[tokio::test]
+    async fn a_create_naming_a_pull_request_fetches_origin_once() {
+        let gh = Gh::new();
+        gh.answers(&open("feature"));
+        let daemon = daemon(&gh.path()).await;
+        let (project, _) = on_github(&daemon).await;
+        let before = daemon.workspaces.fetches_of(project);
+
+        let reply = daemon
+            .call("POST", "/api/workspaces", Some(body(project, "once")))
+            .await;
+
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        assert_eq!(daemon.workspaces.fetches_of(project), before + 1);
+    }
+
+    #[tokio::test]
     async fn a_create_naming_a_pull_request_needs_no_base() {
         let gh = Gh::new();
         gh.answers(&open("feature"));

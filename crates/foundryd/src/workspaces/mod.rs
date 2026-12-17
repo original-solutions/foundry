@@ -907,6 +907,11 @@ impl Workspaces {
     }
 
     #[cfg(test)]
+    pub(crate) fn fetches_of(&self, project: ProjectId) -> u64 {
+        self.inner.fetch_generation(project).unwrap_or(0)
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_gh_within(mut self, within: Duration) -> Self {
         Arc::get_mut(&mut self.inner)
             .expect("set before the workspaces are shared")
