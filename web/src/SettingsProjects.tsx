@@ -12,7 +12,7 @@ import { machineName, type MachineView } from "./fleet";
 import type { ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
-import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
+import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { changeMark, Page, Row, type PageProps } from "./SettingsRow";
@@ -74,7 +74,7 @@ function flat(id: string, f: ProjectFactory): Values {
 }
 
 function flatHost(id: string, h: HostView): Values {
-  return { [keyVims(id)]: overflowReads(h), [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
+  return { [keyVims(id)]: overflowReads(h) || (h.on ? "paused" : false), [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
 }
 
 function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
@@ -86,7 +86,7 @@ function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
     { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
     ...(vimsIds.has(p.id)
       ? [
-          { key: keyVims(p.id), label: `${p.name} overflow to vims`, show: onOff },
+          { key: keyVims(p.id), label: `${p.name} overflow to vims`, show: (v: boolean | string) => (v === "paused" ? "paused" : onOff(v)) },
           { key: keyTemplate(p.id), label: `${p.name} vims template`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
           { key: keyGate(p.id), label: `${p.name} vims gate template`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
         ]
@@ -264,6 +264,11 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     if (saved && savedHost) Object.assign(now, flatHost(p.id, savedHost));
   }
   const values = { ...now, ...edits } as Values;
+  for (const p of projects) {
+    const saved = savedOf(p.id);
+    if (!saved || keyVims(p.id) in edits) continue;
+    if (pausedHostBlocks(hostOf(p.id), saved, { on: values[keyOn(p.id)] === true || saved.on, logins: parseLogins(String(values[keyLogins(p.id)])) })) values[keyVims(p.id)] = false;
+  }
   const loginsKeys = new Set(projects.map((p) => keyLogins(p.id)));
   const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (loginsKeys.has(k) ? showLogins(parseLogins(x)) : x.trim()) : x]));
   const changes = diff(trimmed(now), trimmed(values), fields);
@@ -293,10 +298,8 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       const factoryChanged = touched(factoryKeys(p.id));
       const storedFactory = savedOf(p.id) ?? FACTORY_OFF;
       const storedHost = hostOf(p.id) ?? hostView(undefined);
-      const hiddenOn = keyVims(p.id) in values && values[keyVims(p.id)] === false && storedHost.on;
-      const vimsOff = hiddenOn && (touched(hostKeys(p.id)) || touched([keyLogins(p.id), keyOn(p.id)]));
-      const vimsEdited = touched([keyVims(p.id)]) || vimsOff;
-      const hostChanged = touched(hostKeys(p.id)) || vimsOff;
+      const vimsEdited = touched([keyVims(p.id)]);
+      const hostChanged = touched(hostKeys(p.id));
       const outcome: Outcome = {};
       const sendFactory = async (): Promise<boolean> => {
         try {
@@ -335,7 +338,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         }
       };
       const steps = [factoryChanged && sendFactory, hostChanged && sendHost].filter((step): step is () => Promise<boolean> => step !== false);
-      if (vimsOff) steps.reverse();
+      if (vimsEdited && values[keyVims(p.id)] === false) steps.reverse();
       for (const step of steps) if (!(await step())) break;
       return outcome;
     };
@@ -462,7 +465,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 const forced = hostKeys(p.id).some((key) => isChanged(key) || isStale(key)) || note?.vimsLogin === true || (note?.key !== undefined && hostKeys(p.id).includes(note.key));
                 const isOpen = forced || open.has(p.id);
                 const on = Boolean(values[keyOn(p.id)]);
-                const overflow = Boolean(values[keyVims(p.id)]);
+                const overflow = values[keyVims(p.id)] === true;
                 const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host?.kind === "vims").length ?? 0);
                 const idle = status?.idle;
                 return (

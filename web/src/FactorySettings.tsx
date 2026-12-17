@@ -1,11 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { Project, ProjectFactory } from "./api";
+import type { Project, ProjectFactory, ProjectHost } from "./api";
 import { factoryKey, keepAnswer, stillKept, type KeptAnswer } from "./factory";
 import { button, inlineField } from "./Modal";
-import { factoryReads, factorySwitch, parseLogins, sameLogins, saveProjectFactory, showLogins, type FactoryEdit } from "./projectApi";
+import { factoryReads, factorySwitch, parseLogins, sameLogins, saveFactoryPastHost, showLogins, type FactoryEdit } from "./projectApi";
 
-export function ProjectFactoryControls({ project, factory }: { project: Project; factory: ProjectFactory }) {
+export function ProjectFactoryControls({ project, factory, host }: { project: Project; factory: ProjectFactory; host?: ProjectHost }) {
   const client = useQueryClient();
   const [typed, setTyped] = useState<string>();
   const [answered, setAnswered] = useState<KeptAnswer>();
@@ -13,7 +13,7 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
   const held = answered?.value ?? factory;
   const shown = typed ?? showLogins(held.logins);
   const send = useMutation({
-    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveProjectFactory(project.id, next, undefined, factory.priority, factory.arbiter),
+    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveFactoryPastHost(project.id, host, held, next, factory.priority, factory.arbiter),
     onSuccess: (answer, { base, prior, savingLogin, sentTyped }) => {
       setTyped((t) => (t === undefined || (savingLogin && t === sentTyped) || sameLogins(parseLogins(t), answer.logins) ? undefined : t));
       setAnswered(keepAnswer(prior, answer, base));

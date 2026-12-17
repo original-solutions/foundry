@@ -75,6 +75,24 @@ export async function saveProjectHost(id: string, edit: ProjectHostEdit): Promis
   return setProjectHost(id, { ...edit, template: edit.template.trim(), gate_template: edit.gate_template.trim() });
 }
 
+type Claims = { on: boolean; logins: string[] };
+
+const loginKey = (login: string) => login.trim().toLowerCase();
+
+export const pausedHostBlocks = (host: Switch | undefined, stored: Claims, next: Claims): boolean =>
+  host !== undefined &&
+  host.on &&
+  !overflowReads(host) &&
+  next.on &&
+  !(stored.on && stored.logins.length === next.logins.length && stored.logins.every((login, i) => loginKey(login) === loginKey(next.logins[i])));
+
+export const pausedHostOff = (host: { template: string; gate_template: string }): ProjectHostEdit => ({ ...overflowSwitch(false), template: host.template, gate_template: host.gate_template });
+
+export async function saveFactoryPastHost(id: string, host: ProjectHost | undefined, stored: Claims, next: FactoryEdit, held?: Priority, heldArbiter?: string): Promise<ProjectFactory> {
+  if (host && pausedHostBlocks(host, stored, next)) await saveProjectHost(id, pausedHostOff(host));
+  return saveProjectFactory(id, next, undefined, held, heldArbiter);
+}
+
 export type HostField = "gate" | "template" | "fleet" | "login" | "vims" | "paused";
 
 export function hostRefusalField(field: string | undefined): HostField | undefined {
