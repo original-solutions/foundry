@@ -2130,6 +2130,72 @@ async fn a_machine_that_passes_a_forwarded_edit_on_passes_its_answer_back() {
     assert_eq!(answers_sent(&said_s), [(id, refused)]);
 }
 
+fn edit_with_no_id(edit: Edit) -> PeerMessage {
+    PeerMessage::Edit {
+        protocol: PROTOCOL,
+        id: None,
+        edit,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edit_with_no_id_is_passed_on_once_on_a_current_link_and_never_answered() {
+    let (acting, sender) = (MachineId::random(), MachineId::random());
+    let fleet = Fleet::start_coordinated_with(1, &[acting, sender]);
+    let daemon = &fleet.daemons[0];
+    let theirs = ordered_by(&daemon.settings(), acting, vec![acting, daemon.id, sender]);
+    let (ca, said_a) = recorded(raw_link(daemon, acting).await);
+    let (cs, said_s) = recorded(raw_link(daemon, sender).await);
+    say(&ca, &settings_message(theirs.clone())).await;
+    say(&cs, &settings_message(theirs.clone())).await;
+    let beat_a = beating(ca.clone());
+    let _beat_s = beating(cs.clone());
+    acting_becomes(&daemon.coordinator(), acting, WAIT).await;
+
+    let edit = set_project(7, "no id");
+    say(&cs, &edit_with_no_id(edit.clone())).await;
+    until(Duration::from_secs(2), "the edit is passed on", || {
+        !edits_sent(&said_a).is_empty()
+    })
+    .await;
+    let passed = lock(&said_a)
+        .iter()
+        .filter(|m| m["type"] == "edit")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    assert!(passed[0].get("id").is_none(), "{}", passed[0]);
+    assert_eq!(edits_sent(&said_a), [(None, edit)]);
+
+    beat_a.abort();
+    drop(ca);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (again, said_again) = recorded(raw_link(daemon, acting).await);
+    say(&again, &settings_message(theirs)).await;
+    let _beat_again = beating(again.clone());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(edits_sent(&said_again), [], "sent again on the new link");
+    assert_eq!(edits_sent(&said_a).len(), 1);
+    assert_eq!(answers_sent(&said_s), []);
+    assert_eq!(
+        project_named(&daemon.settings(), 7),
+        None,
+        "numbered while not acting"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edit_with_no_id_forwarded_to_the_acting_machine_is_numbered_and_never_answered() {
+    let (fleet, _, conn, said) = acting_with_a_peer().await;
+    let daemon = &fleet.daemons[0];
+    say(&conn, &edit_with_no_id(set_project(7, "no id"))).await;
+    let settings = holds_project(daemon, 7, Duration::from_secs(2)).await;
+    assert_eq!(project_named(&settings, 7).as_deref(), Some("no id"));
+    assert_eq!(settings.stamps[&project_key(7)].by, daemon.id);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(answers_sent(&said), []);
+}
+
 // --- forwarded edits: refusals, copies, ids and read errors ---
 
 #[tokio::test(start_paused = true)]
