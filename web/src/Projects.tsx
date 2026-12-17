@@ -12,12 +12,14 @@ export function Projects({
   projects,
   onAdded,
   hosts,
+  vimsLogin,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projects: Project[];
   onAdded: (id: string) => void;
   hosts?: Record<string, ProjectHost>;
+  vimsLogin?: string;
 }) {
   const factories = useProjectFactory();
   const removal = useRemoval();
@@ -67,7 +69,7 @@ export function Projects({
                 <RemoveButtons project={p} removal={removal} />
               </div>
               {factories ? (
-                <ProjectFactoryControls project={p} factory={factories[p.id] ?? FACTORY_OFF} host={hosts?.[p.id]} />
+                <ProjectFactoryControls project={p} factory={factories[p.id] ?? FACTORY_OFF} host={hosts?.[p.id]} vimsLogin={vimsLogin} />
               ) : (
                 <p className="mt-2 text-xs text-neutral-500">The factory setting shows once the daemon&apos;s settings arrive.</p>
               )}

@@ -267,7 +267,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   for (const p of projects) {
     const saved = savedOf(p.id);
     if (!saved || keyVims(p.id) in edits) continue;
-    if (pausedHostBlocks(hostOf(p.id), saved, { on: values[keyOn(p.id)] === true || saved.on, logins: parseLogins(String(values[keyLogins(p.id)])) })) values[keyVims(p.id)] = false;
+    if (pausedHostBlocks(hostOf(p.id), saved, { on: values[keyOn(p.id)] === true || saved.on, logins: parseLogins(String(values[keyLogins(p.id)])) }, state.settings.host?.vims?.login)) values[keyVims(p.id)] = false;
   }
   const loginsKeys = new Set(projects.map((p) => keyLogins(p.id)));
   const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (loginsKeys.has(k) ? showLogins(parseLogins(x)) : x.trim()) : x]));
@@ -278,7 +278,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
 
   const set = (projectId: string, key: string, value: boolean | string) => {
     setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
-    const same = diff(trimmed(now), trimmed({ ...now, [key]: value }), fields).length === 0;
+    const same = (key === keyVims(projectId) && value === false && now[key] === "paused") || diff(trimmed(now), trimmed({ ...now, [key]: value }), fields).length === 0;
     setDraft((d) => (same ? { edits: without(d.edits, [key]), from: without(d.from, [key]) } : { edits: { ...d.edits, [key]: value }, from: { ...d.from, [key]: now[key] } }));
   };
 

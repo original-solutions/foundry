@@ -5,7 +5,7 @@ import { factoryKey, keepAnswer, stillKept, type KeptAnswer } from "./factory";
 import { button, inlineField } from "./Modal";
 import { factoryReads, factorySwitch, parseLogins, sameLogins, saveFactoryPastHost, showLogins, type FactoryEdit } from "./projectApi";
 
-export function ProjectFactoryControls({ project, factory, host }: { project: Project; factory: ProjectFactory; host?: ProjectHost }) {
+export function ProjectFactoryControls({ project, factory, host, vimsLogin }: { project: Project; factory: ProjectFactory; host?: ProjectHost; vimsLogin?: string }) {
   const client = useQueryClient();
   const [typed, setTyped] = useState<string>();
   const [answered, setAnswered] = useState<KeptAnswer>();
@@ -13,7 +13,7 @@ export function ProjectFactoryControls({ project, factory, host }: { project: Pr
   const held = answered?.value ?? factory;
   const shown = typed ?? showLogins(held.logins);
   const send = useMutation({
-    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveFactoryPastHost(project.id, host, held, next, factory.priority, factory.arbiter),
+    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveFactoryPastHost(project.id, host, held, next, factory.priority, factory.arbiter, vimsLogin),
     onSuccess: (answer, { base, prior, savingLogin, sentTyped }) => {
       setTyped((t) => (t === undefined || (savingLogin && t === sentTyped) || sameLogins(parseLogins(t), answer.logins) ? undefined : t));
       setAnswered(keepAnswer(prior, answer, base));
