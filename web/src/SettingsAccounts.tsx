@@ -27,7 +27,7 @@ import {
 } from "./accounts";
 import type { AnyRecord } from "./api";
 import type { AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
-import type { PageProps } from "./SettingsRow";
+import { pageAction, type PageProps } from "./SettingsRow";
 
 const edge = "linear-gradient(var(--set-border), var(--set-border))";
 
@@ -441,9 +441,9 @@ export function SettingsAccounts(props: PageProps) {
               <p className="w-[420px] text-right text-[11px] leading-[15px] text-(--set-dim) max-md:w-full max-md:text-left">
                 Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.
               </p>
-              <button type="button" onClick={() => setAdding({})} className="flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-(--set-on-accent)">
+              <button type="button" onClick={() => setAdding({})} className={pageAction}>
                 <PlusIcon />
-                <span className="text-[12px] font-semibold whitespace-nowrap">Add Claude account</span>
+                <span>Add Claude account</span>
               </button>
             </div>
           </SectionHead>
