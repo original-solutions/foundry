@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, HIDDEN_BEFORE_FLAG, type ProjectFactory } from "./api";
-import { factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, parseLogins, pausedHostBlocks, pausedHostOff, saveFactoryPastHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
+import { factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, parseLogins, pausedHostBlocks, pausedHostOff, sameLogins, saveFactoryPastHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -291,5 +291,21 @@ describe("a Vims host stored on and paused, and the factory's logins the Vims lo
     const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }));
     await saveFactoryPastHost("p2", host, off, { on: true, paused: false, logins: ["ops"] }, undefined, undefined, "ops");
     expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
+  });
+});
+
+describe("one login comparison, trimmed and in any case, as the daemon's", () => {
+  it("reads logins that differ only in spaces or case as the same, and a changed order or count as changed", () => {
+    expect(sameLogins([" OPS ", "Bot"], ["ops", "bot"])).toBe(true);
+    expect(sameLogins(["ops", "bot"], ["bot", "ops"])).toBe(false);
+    expect(sameLogins(["ops"], ["ops", "bot"])).toBe(false);
+  });
+
+  it("agrees with pausedHostBlocks: logins that differ only in case need no host turned off", () => {
+    const paused = { on: true, paused: true };
+    const stored = { on: true, logins: ["ops"] };
+    const next = { on: true, logins: ["OPS"] };
+    expect(sameLogins(stored.logins, next.logins)).toBe(true);
+    expect(pausedHostBlocks(paused, stored, next)).toBe(false);
   });
 });

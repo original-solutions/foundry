@@ -510,3 +510,17 @@ describe("ProjectFactoryControls, a Vims host stored on and paused, and the Vims
     expect(calls[0]).toEqual({ url: "/api/projects/p2/factory", method: "POST", body: { on: true, paused: false, logins: ["ops"] } });
   });
 });
+
+describe("ProjectFactoryControls and one login comparison", () => {
+  const project = { id: "p2", name: "foundry", repo: "https://github.com/acme/foundry.git" };
+  const fleetOn: ProjectFactory = { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" };
+
+  it("offers no Save logins for logins that differ from the saved ones only in spaces or case", async () => {
+    mockFetch();
+    await renderApp(<ProjectFactoryControls project={project} factory={fleetOn} />);
+    fireEvent.change(screen.getByLabelText("GitHub logins for foundry"), { target: { value: " OPS " } });
+    expect(screen.queryByRole("button", { name: "Save logins" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("GitHub logins for foundry"), { target: { value: "ops, bot" } });
+    expect(screen.getByRole("button", { name: "Save logins" })).toBeDefined();
+  });
+});

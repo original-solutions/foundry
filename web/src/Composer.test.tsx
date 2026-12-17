@@ -723,3 +723,30 @@ describe("Composer skill suggestions", () => {
     expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
   });
 });
+
+describe("Composer and the fleet's Vims login in the Projects dialog", () => {
+  const foundry = { id: "p2", name: "foundry", repo: "https://github.com/acme/foundry.git" };
+  const shown = settings({
+    projects: [foundry],
+    host: { vims: { kind: "vims", login: "ops", vcpu_limit: 8 } },
+    project_host: { p2: { kind: "vims", on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" } },
+  });
+  function WithVims() {
+    const launch = useCreateWorkspace();
+    return (
+      <FactoryContext.Provider value={{ p2: { on: false, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }}>
+        <Composer id="task" projects={[foundry]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={shown} />
+      </FactoryContext.Provider>
+    );
+  }
+
+  it("turns a project on with the fleet's Vims login alone and leaves its paused Vims host as stored", async () => {
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }));
+    await renderApp(<WithVims />);
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    const dialog = await screen.findByRole("dialog", { name: "Projects" });
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Factory for foundry" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
+  });
+});
