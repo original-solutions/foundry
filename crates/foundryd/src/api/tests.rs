@@ -7502,7 +7502,7 @@ mod create_on_a_pull_request {
     }
 
     fn body(project: ProjectId, name: &str) -> serde_json::Value {
-        serde_json::json!({"project": project, "base": "main", "name": name, "pr": 7})
+        serde_json::json!({"project": project, "name": name, "pr": 7})
     }
 
     #[tokio::test]
@@ -7932,5 +7932,23 @@ mod create_on_a_pull_request {
         assert_eq!(reply.status, 422, "{}", reply.body);
         assert_eq!(reply.json()["field"], "base", "{}", reply.body);
         assert_eq!(workspaces(&daemon), 0);
+    }
+    #[tokio::test]
+    async fn a_create_naming_both_a_pull_request_and_a_base_is_422_on_the_base_field() {
+        let gh = Gh::new();
+        gh.answers(&open("feature"));
+        let daemon = daemon(&gh.path()).await;
+        let (project, _) = on_github(&daemon).await;
+        let mut sent = body(project, "both");
+        sent["base"] = serde_json::json!("release");
+        let before = workspaces(&daemon);
+
+        let reply = daemon.call("POST", "/api/workspaces", Some(sent)).await;
+
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        assert_eq!(reply.json()["field"], "base", "{}", reply.body);
+        assert!(reply.body.contains("#7"), "{}", reply.body);
+        assert_eq!(workspaces(&daemon), before);
+        assert!(gh.calls().is_empty(), "{:?}", gh.calls());
     }
 }
