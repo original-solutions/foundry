@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { type MutationFilters, useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ComponentType, useRef, useState } from "react";
-import type { LiveRun, Project } from "../api";
+import { type LiveRun, type Project, startShell } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
+import { ended } from "../ends";
 import { stepStage } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
@@ -43,7 +44,9 @@ const relayed = (card: Placed, workspace: string) => card.terminals.some((t) => 
 
 const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
 
-const OUTLINED = `${BUTTON} max-md:h-10 outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`;
+const OUTLINE = `${BUTTON} outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`;
+
+const OUTLINED = `${OUTLINE} max-md:h-10`;
 
 const ACT_ICONS: Record<string, { name: string; Icon: ComponentType<{ className?: string }> }> = {
   changes: { name: "file-diff", Icon: LucideFileDiff },
@@ -59,30 +62,43 @@ const SHORT: Record<string, string> = { changes: "Changes", session: "New sessio
 
 const CONTROLS = ["steps", "rename", "end", "clear"];
 
-const shortLabel = (act: Act) => (act.key === "sweep" ? act.label.slice(0, act.label.indexOf(" ended") + " ended".length) : (SHORT[act.key] ?? act.label));
-
-function ActButton({ act, className }: { act: Act; className?: string }) {
+function ActButton({ act, className, label, disabled }: { act: Act; className?: string; label?: string; disabled?: boolean }) {
   const icon = ACT_ICONS[act.key];
   return (
-    <button type="button" onClick={act.run} className={[className, OUTLINED, act.danger ? "text-(--flow-err)" : "text-(--flow-text)"].filter(Boolean).join(" ")}>
+    <button type="button" onClick={act.run} disabled={disabled} className={[className, OUTLINED, act.danger ? "text-(--flow-err)" : "text-(--flow-text)"].filter(Boolean).join(" ")}>
       {icon && (
         <span data-icon={icon.name} aria-hidden className="shrink-0">
           <icon.Icon className="size-[13px]" />
         </span>
       )}
-      {shortLabel(act)}
+      {label ?? SHORT[act.key] ?? act.label}
     </button>
   );
 }
 
+const startingShellIn = (workspace: string | undefined): MutationFilters => ({
+  predicate: (mutation) => mutation.options.mutationFn === startShell && mutation.state.variables === workspace,
+});
+
 function WorkspaceActions({ card }: { card: Placed }) {
   const acts = useFleetActs(card);
-  if (acts.length === 0) return null;
+  const client = useQueryClient();
+  const workspace = card.workspaces[0]?.workspace;
+  const starting = startingShellIn(workspace?.id);
+  const shelling = useIsMutating(starting) > 0;
+  if (acts.length === 0 || !workspace) return null;
   const right = acts.findIndex((act) => act.group === "end");
+  const guarded = (act: Act): Act => (act.key === "shell" ? { ...act, run: () => void (client.isMutating(starting) === 0 && act.run()) } : act);
   return (
     <div role="group" aria-label="Workspace actions" className="flex flex-wrap items-center gap-2 leading-[normal]">
       {acts.map((act, i) => (
-        <ActButton key={act.key} act={act} className={i === right ? "ml-auto" : undefined} />
+        <ActButton
+          key={act.key}
+          act={guarded(act)}
+          className={i === right ? "ml-auto" : undefined}
+          label={act.key === "sweep" ? `Clear ${ended(workspace).length} ended` : undefined}
+          disabled={act.key === "shell" && shelling}
+        />
       ))}
     </div>
   );
@@ -349,7 +365,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
           </Link>
         )}
         {stoppable(card) && (
-          <button type="button" onClick={() => setStopping(true)} className={`${BUTTON} text-(--flow-text) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`}>
+          <button type="button" onClick={() => setStopping(true)} className={`${OUTLINE} text-(--flow-text)`}>
             <LucideSquare className="size-[13px]" />
             Stop
           </button>
