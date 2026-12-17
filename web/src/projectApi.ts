@@ -61,13 +61,6 @@ export function factoryRefusalField(field: string | undefined): FactoryField | u
   }
 }
 
-export type Host = "fleet" | "Vims" | "none" | "both";
-
-export function projectHost(fleetOn: boolean, vimsOn: boolean): Host {
-  if (fleetOn && vimsOn) return "both";
-  return fleetOn ? "fleet" : vimsOn ? "Vims" : "none";
-}
-
 export async function saveProjectHost(id: string, edit: ProjectHostEdit): Promise<ProjectHost> {
   return setProjectHost(id, { ...edit, template: edit.template.trim(), gate_template: edit.gate_template.trim() });
 }

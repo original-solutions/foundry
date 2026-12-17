@@ -20,6 +20,7 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
       return client.invalidateQueries({ queryKey: factoryKey });
     },
   });
+  const reads = held.on && !held.paused;
   const change = (edit: Partial<FactoryEdit>, savingLogin = false) => {
     send.mutate({ next: { on: held.on, paused: held.paused, logins: held.logins, ...edit }, base: factory, prior: answered, savingLogin, sentTyped: typed });
   };
@@ -29,13 +30,13 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
       <button
         type="button"
         role="switch"
-        aria-checked={held.on}
+        aria-checked={reads}
         aria-label={`Factory for ${project.name}`}
         disabled={send.isPending}
-        onClick={() => change({ on: !held.on })}
-        className={`${button} ${held.on ? "border-emerald-400/50 text-emerald-200" : ""}`}
+        onClick={() => change(reads ? { paused: true } : { on: true, paused: false })}
+        className={`${button} ${reads ? "border-emerald-400/50 text-emerald-200" : ""}`}
       >
-        {held.on ? "Factory on" : "Factory off"}
+        {reads ? "Factory on" : "Factory off"}
       </button>
       <label className="flex items-center gap-1.5">
         GitHub logins
@@ -54,10 +55,6 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
           Save logins
         </button>
       )}
-      <label className="flex items-center gap-1.5">
-        <input type="checkbox" aria-label={`Pause claims for ${project.name}`} checked={held.paused} disabled={send.isPending} onChange={(e) => change({ paused: e.target.checked })} />
-        Pause claims
-      </label>
       {send.isError && (
         <p role="alert" className="basis-full text-red-400">
           {send.error.message}
