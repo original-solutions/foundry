@@ -267,6 +267,8 @@ const UNREADABLE_SWEPT: &str = "its events cannot be read by this build: the swe
 /// What a ready issue waits for when no run slot is free.
 pub const NO_SLOT: &str = "no run slot is free";
 
+pub const VIMS_TO_REMOVE: &str = "its last run's Vims workspace is still to be removed";
+
 /// How old the project's issue snapshot may be, on the pass clock, before a pass reads it again.
 pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(60);
 
@@ -1000,10 +1002,15 @@ fn only_host_reason(kind: HostKind) -> String {
     )
 }
 
-fn can_overflow(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> bool {
+fn vims_out(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> Option<String> {
     let project = world.project.id;
-    let Some(host) = world.shared.project_host.get(&project) else {
-        return false;
+    let Some(host) = world
+        .shared
+        .project_host
+        .get(&project)
+        .filter(|host| host.on)
+    else {
+        return Some(format!("its {} switch is off", kind.display_name()));
     };
     let vims_login = super::vims::rules::fleet_login(world.shared);
     let logins = world
@@ -1011,13 +1018,24 @@ fn can_overflow(world: &World<'_>, kind: HostKind, state: Option<&HostState>) ->
         .project_factory
         .get(&project)
         .map_or(&[][..], |factory| factory.logins.as_slice());
-    host.on
-        && !host.paused
-        && matches!(logins, [only] if only.eq_ignore_ascii_case(&vims_login))
-        && host.login.eq_ignore_ascii_case(&vims_login)
-        && world.view.online(Target::Host(kind))
-        && world.worker.host().is_some()
-        && state.is_none_or(|state| state.refused.is_none() && state.waits.is_none())
+    if host.paused {
+        Some(format!("its {} claims are paused", kind.display_name()))
+    } else if !matches!(logins, [only] if only.eq_ignore_ascii_case(&vims_login)) {
+        Some(format!(
+            "cannot overflow to {kind} while factory:<project>.logins is not host:{kind}.login \
+             alone"
+        ))
+    } else if !host.login.eq_ignore_ascii_case(&vims_login) {
+        Some(format!("host:<project>.login is not host:{kind}.login"))
+    } else if !world.view.online(Target::Host(kind)) || world.worker.host().is_none() {
+        Some(format!("host {kind} does not answer"))
+    } else if let Some(why) = state.and_then(|state| state.refused.clone()) {
+        Some(why)
+    } else {
+        state
+            .and_then(|state| state.waits.as_ref())
+            .map(|why| format!("a step waits on {}: {why}", kind.display_name()))
+    }
 }
 
 /// Why no machine can take a claim: `waiting behind <names>` or `waiting behind <n> gate(s)` when
@@ -1032,8 +1050,11 @@ fn no_machine_reason(refused: &placing::Refused) -> String {
     }
 }
 
-fn and_vims_reason(reason: &str, _why: Option<&str>) -> String {
-    reason.to_owned()
+fn and_vims_reason(reason: &str, why: Option<&str>) -> String {
+    match why {
+        Some(why) => format!("{reason}, and Vims cannot take it: {why}"),
+        None => reason.to_owned(),
+    }
 }
 
 /// Whose claim an issue in `triage` or `building` carries.
@@ -1536,9 +1557,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             .host
             .or_else(|| world.project.finishing.values().next().copied())
             .or(self.claimed_on)
+            .or(world.project.overflow)
         else {
             return;
         };
+        let overflows = world.project.host.is_none() && world.project.overflow.is_some();
         let state = world
             .worker
             .host()
@@ -1555,7 +1578,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         } else {
             self.memo.silent_passes.saturating_add(1)
         };
-        let idle = if let Some(why) = state.refused {
+        let idle = if let Some(why) = state.refused.filter(|_| !overflows) {
             Some(why)
         } else if let Some(why) = state
             .waits
@@ -1995,13 +2018,24 @@ impl<'a, 'w> Pass<'a, 'w> {
             world
                 .project
                 .overflow
-                .filter(|&kind| can_overflow(world, kind, state))
+                .map(|kind| vims_out(world, kind, state).map_or(Ok(kind), Err))
         };
         let mut overflow = overflow_to(host_state.as_ref());
         let only_host = world.project.host.map(only_host_reason);
         if let Some(why) = &only_host {
             self.results.idle = Some(world.tracker.hide(why));
         }
+        let to_remove: BTreeSet<u64> = world
+            .project
+            .overflow
+            .filter(|_| !issues.is_empty())
+            .and_then(|_| world.worker.host())
+            .and_then(|host| host.to_remove())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|ws| ws.waits_on.is_some() && ws.run.repo().eq_ignore_ascii_case(&repo))
+            .map(|ws| ws.run.issue())
+            .collect();
         let mut refreshed = false;
         for issue in issues {
             let n = issue.number;
@@ -2051,7 +2085,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, why.clone());
                 continue;
             }
-            let vims = overflow.filter(|_| no_room.is_none());
+            let vims = overflow
+                .as_ref()
+                .and_then(|out| out.as_ref().ok().copied())
+                .filter(|_| no_room.is_none());
+            let vims_why = overflow.as_ref().and_then(|out| match out {
+                Err(why) => Some(world.tracker.hide(why)),
+                Ok(_) => no_room.as_deref().map(|why| world.tracker.hide(why)),
+            });
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
@@ -2082,6 +2123,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, why);
                 continue;
             }
+            if to_remove.contains(&n) {
+                wait(self, VIMS_TO_REMOVE.into());
+                continue;
+            }
             // The issue's own triage runs that have no session end with this claim, and leave
             // their slot to it.
             let freed = of_issue
@@ -2096,7 +2141,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 && !(freed > 0 && *kept)
                 && vims.is_none()
             {
-                leave(self, reason.clone());
+                leave(self, and_vims_reason(reason, vims_why.as_deref()));
                 continue;
             }
             // Read before the blockers, so an issue the limit holds back costs no read. Such an
@@ -2192,14 +2237,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                     match room {
                         Some(Ok(target)) => target,
                         Some(Err(why)) => {
+                            let hidden = world.tracker.hide(&why);
                             no_room = Some(why);
                             give_back(book);
-                            leave(self, reason);
+                            leave(self, and_vims_reason(&reason, Some(&hidden)));
                             continue;
                         }
                         None => {
                             give_back(book);
-                            leave(self, reason);
+                            leave(self, and_vims_reason(&reason, vims_why.as_deref()));
                             continue;
                         }
                     }
