@@ -6094,6 +6094,19 @@ mod view_tests {
             .await;
         assert_eq!(status, 200, "{answer}");
         until(|| other.settings().host.len() == 1).await;
+        {
+            let mut store = coordinator.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.project_factory.insert(
+                project_id(),
+                ProjectFactory {
+                    logins: vec!["fleet-bot".into()],
+                    ..ProjectFactory::default()
+                },
+            );
+            assert!(store.apply_settings(settings).unwrap());
+        }
         let (status, answer) = other
             .post(&host_path(), Some(host_body(true, false, "portal", "")))
             .await;
@@ -6103,7 +6116,7 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_turn_on_refused_for_unended_runs_answers_them_in_issue_order_and_other_refusals_answer_none()
+    async fn a_turn_on_with_fleet_runs_not_ended_is_not_refused_for_them_and_no_refusal_answers_runs()
      {
         use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent};
         let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
@@ -6166,20 +6179,13 @@ mod view_tests {
         assert_eq!(
             answer["error"],
             json!(format!(
-                "the edit breaks a project rule: {} cannot turn vims on while the project has \
-                 fleet runs that have not ended: #5 (stuck), #915 (pr-open)",
-                coordinator.me
+                "the edit breaks a project rule: {} {}",
+                coordinator.me,
+                crate::factory::vims::rules::LOGINS_NOT_ALONE
             )),
             "{answer}"
         );
-        assert_eq!(
-            answer["runs"],
-            json!([
-                { "run": RunId::new(REPO, 5, 1).unwrap().to_string(), "step": "stuck" },
-                { "run": RunId::new(REPO, 915, 1).unwrap().to_string(), "step": "pr-open" },
-            ]),
-            "{answer}"
-        );
+        assert!(answer.get("runs").is_none(), "{answer}");
 
         let (status, answer) = other
             .post(&host_path(), Some(host_body(true, false, "", "")))
@@ -6191,6 +6197,13 @@ mod view_tests {
             let mut store = coordinator.store.lock().unwrap();
             let mut settings = store.settings().unwrap();
             settings.seq += 1;
+            settings.project_factory.insert(
+                project_id(),
+                ProjectFactory {
+                    logins: vec!["softfac-bot".into()],
+                    ..ProjectFactory::default()
+                },
+            );
             settings.machines.push(Machine {
                 id: MachineId::random(),
                 name: "machine-new".into(),
