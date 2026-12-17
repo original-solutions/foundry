@@ -9820,6 +9820,81 @@ mod the_held_up_runs_of_the_status {
         }
     }
 
+    fn ended_as(rig: &Rig, run: &RunId, to: State, finished: bool) {
+        let cause = Cause::new(CauseStep::Start, "test");
+        let mut events = vec![Event::StateChanged {
+            from: State::Building,
+            to,
+        }];
+        if finished {
+            let (said, outcome) = if to == State::Stuck {
+                let said = Event::Stuck {
+                    reason: "no".into(),
+                    branch: None,
+                    commits_ahead: None,
+                };
+                (said, Outcome::Stuck)
+            } else {
+                let said = Event::QuestionsPosted {
+                    questions: "Which login?".into(),
+                };
+                (said, Outcome::NeedsInfo)
+            };
+            events.push(said);
+            events.push(Event::Finished {
+                outcome,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            });
+        }
+        for event in events {
+            rig.ledger.write(run, &event, &cause).unwrap();
+        }
+        if !finished {
+            let conn = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER no_finish BEFORE INSERT ON factory_records \
+                 WHEN NEW.kind = 'run_event' AND NEW.record LIKE '%\"finished\"%' \
+                 BEGIN SELECT RAISE(ABORT, 'the write failed'); END;",
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_stuck_run_carries_the_code_of_its_recorded_stop_whether_or_not_it_finished() {
+        for finished in [false, true] {
+            let mut rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            decided(&rig, &run, "session-waiting");
+            ended_as(&rig, &run, State::Stuck, finished);
+            assert_eq!(
+                held_of(&mut rig, 5).code,
+                Some(crate::factory::runs::StuckCode::SessionWaiting),
+                "finished: {finished}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_that_asked_questions_carries_no_code_even_with_a_recorded_stop() {
+        for finished in [false, true] {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:needs-info"]);
+            let run = rig.run_in(5, 1, State::Building);
+            decided(&rig, &run, "session-waiting");
+            ended_as(&rig, &run, State::NeedsInfo, finished);
+            rig.pass();
+            let held = rig.status().held_up;
+            assert_eq!(held.len(), 1, "finished: {finished}, {held:?}");
+            assert_eq!(held[0].kind, HeldUpKind::NeedsInfo, "finished: {finished}");
+            assert_eq!(held[0].code, None, "finished: {finished}");
+        }
+    }
+
     #[test]
     fn a_live_stuck_run_names_its_pull_request_and_session() {
         let mut rig = Rig::new();
