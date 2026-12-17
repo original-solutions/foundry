@@ -509,9 +509,33 @@ fn write_plist(
     ))
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const LOG_LIMIT: u64 = 64 * 1024 * 1024;
+
+pub(crate) fn launchd_log(user_home: &Path) -> PathBuf {
+    user_home.join("Library/Logs/foundry/foundryd.log")
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn move_aside_if_over(log: &Path, limit: u64) -> io::Result<bool> {
+    let size = match fs::metadata(log) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if size <= limit {
+        return Ok(false);
+    }
+    let mut older = log.as_os_str().to_owned();
+    older.push(".1");
+    fs::rename(log, PathBuf::from(older))?;
+    OpenOptions::new().append(true).create(true).open(log)?;
+    Ok(true)
+}
+
 fn install_macos(home: &Path, old: &OldService) -> Result<String, ServiceError> {
     let user_home = PathBuf::from(std::env::var_os("HOME").ok_or(ServiceError::NoUserHome)?);
-    let log = user_home.join("Library/Logs/foundry/foundryd.log");
+    let log = launchd_log(&user_home);
     let path = plist_path()?;
     let message = write_plist(&path, home, &log, old, |n| std::env::var(n).ok())?;
     bootout();
@@ -1638,6 +1662,81 @@ Environment=\"FOUNDRY_TAB=a\\tb\\nc\"\n";
             place(home.path(), &src.path().join("foundryd"), version).unwrap();
 
             assert_eq!(update::state(home.path()).unwrap().ready, None, "{version}");
+        }
+    }
+
+    mod log_bound {
+        use std::fs;
+        use std::path::Path;
+
+        use super::super::*;
+
+        fn log_of(dir: &Path, bytes: usize) -> std::path::PathBuf {
+            let log = dir.join("foundryd.log");
+            fs::write(&log, vec![b'x'; bytes]).unwrap();
+            log
+        }
+
+        #[test]
+        fn the_launchd_log_is_under_the_users_library_logs() {
+            assert_eq!(
+                launchd_log(Path::new("/Users/tom")),
+                Path::new("/Users/tom/Library/Logs/foundry/foundryd.log")
+            );
+        }
+
+        #[test]
+        fn the_limit_is_64_mib() {
+            assert_eq!(LOG_LIMIT, 64 * 1024 * 1024);
+        }
+
+        #[test]
+        fn a_log_over_the_limit_is_moved_aside_whole_and_a_new_empty_one_made() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = log_of(dir.path(), 11);
+
+            assert!(move_aside_if_over(&log, 10).unwrap());
+
+            assert_eq!(
+                fs::read(dir.path().join("foundryd.log.1")).unwrap(),
+                vec![b'x'; 11]
+            );
+            assert_eq!(fs::metadata(&log).unwrap().len(), 0);
+        }
+
+        #[test]
+        fn a_log_at_the_limit_is_left_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = log_of(dir.path(), 10);
+
+            assert!(!move_aside_if_over(&log, 10).unwrap());
+
+            assert_eq!(fs::read(&log).unwrap(), vec![b'x'; 10]);
+            assert!(!dir.path().join("foundryd.log.1").exists());
+        }
+
+        #[test]
+        fn an_older_copy_is_replaced() {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("foundryd.log.1"), b"older").unwrap();
+            let log = log_of(dir.path(), 11);
+
+            assert!(move_aside_if_over(&log, 10).unwrap());
+
+            assert_eq!(
+                fs::read(dir.path().join("foundryd.log.1")).unwrap(),
+                vec![b'x'; 11]
+            );
+        }
+
+        #[test]
+        fn a_missing_log_makes_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("foundryd.log");
+
+            assert!(!move_aside_if_over(&log, 10).unwrap());
+
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         }
     }
 }

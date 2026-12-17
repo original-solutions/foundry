@@ -120,6 +120,8 @@ fn start() -> Result<(), DaemonError> {
     make_home(&home)?;
     // Held until this function returns.
     let _lock = lock(&home)?;
+    #[cfg(target_os = "macos")]
+    bound_the_log();
     let filter = log_filter(std::env::var("RUST_LOG").ok().as_deref());
     let _ = tracing_subscriber::registry()
         .with(filter)
@@ -133,6 +135,43 @@ fn start() -> Result<(), DaemonError> {
     let result = runtime.block_on(serve(home, port));
     runtime.shutdown_timeout(EXIT_WITHIN);
     result
+}
+
+#[cfg(target_os = "macos")]
+fn bound_the_log() {
+    let Some(user_home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let log = crate::service::launchd_log(Path::new(&user_home));
+    if !writes_to(io::stdout(), &log) {
+        return;
+    }
+    if let Err(error) = move_the_log_aside(&log) {
+        eprintln!("foundryd run: {} stays as it is: {error}", log.display());
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn move_the_log_aside(log: &Path) -> io::Result<()> {
+    if !crate::service::move_aside_if_over(log, crate::service::LOG_LIMIT)? {
+        return Ok(());
+    }
+    let file = OpenOptions::new().append(true).open(log)?;
+    nix::unistd::dup2_stdout(&file)?;
+    nix::unistd::dup2_stderr(&file)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn writes_to(open: impl std::os::fd::AsFd, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(open) = open.as_fd().try_clone_to_owned() else {
+        return false;
+    };
+    let (Ok(open), Ok(named)) = (File::from(open).metadata(), std::fs::metadata(path)) else {
+        return false;
+    };
+    open.dev() == named.dev() && open.ino() == named.ino()
 }
 
 fn open_files_target(soft: u64, hard: u64) -> Option<u64> {
@@ -1653,6 +1692,34 @@ mod tests {
                     std::env::var_os("HOME"),
                 )
             );
+        }
+    }
+
+    mod log_bound {
+        use std::fs::{self, File};
+
+        use super::super::*;
+
+        #[test]
+        fn the_open_file_is_the_log_until_the_log_is_renamed() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("foundryd.log");
+            let open = File::create(&log).unwrap();
+
+            assert!(writes_to(&open, &log));
+
+            fs::rename(&log, dir.path().join("foundryd.log.1")).unwrap();
+            File::create(&log).unwrap();
+
+            assert!(!writes_to(&open, &log));
+        }
+
+        #[test]
+        fn a_missing_log_is_not_the_open_file() {
+            let dir = tempfile::tempdir().unwrap();
+            let open = File::create(dir.path().join("other")).unwrap();
+
+            assert!(!writes_to(&open, &dir.path().join("foundryd.log")));
         }
     }
 }

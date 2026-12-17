@@ -13,6 +13,11 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the api serves the factory's routes, and the factory's worker calls run through them",
     ),
     (
+        "daemon",
+        "service",
+        "service makes the data directory through daemon::make_home, and the daemon names service's launchd log to move it aside at start on macOS",
+    ),
+    (
         "factory",
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
@@ -24,23 +29,29 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[(
-    &[
-        "accounts",
-        "api",
-        "attention",
-        "coordinator",
-        "factory",
-        "gateway",
-        "lessons",
-        "placement",
-        "schedule",
-        "sessions",
-        "skills",
-        "workspaces",
-    ],
-    "the api, the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
-)];
+const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
+    (
+        &["daemon", "service"],
+        "service makes the data directory through daemon::make_home, and the daemon names service's launchd log to move it aside at start on macOS",
+    ),
+    (
+        &[
+            "accounts",
+            "api",
+            "attention",
+            "coordinator",
+            "factory",
+            "gateway",
+            "lessons",
+            "placement",
+            "schedule",
+            "sessions",
+            "skills",
+            "workspaces",
+        ],
+        "the api, the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
+    ),
+];
 
 const API_IMPORTERS: &[(&str, &str)] = &[
     ("daemon.rs", "the daemon serves the api"),
