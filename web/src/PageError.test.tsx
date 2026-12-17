@@ -210,6 +210,60 @@ describe("a page that fails to render", () => {
     });
   });
 
+  describe("the board drawn at an unmatched path", () => {
+    it("shows the message in the page's area and keeps the top bar", async () => {
+      flow.throws = true;
+      const router = await open("/board");
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("This part of the page could not be drawn.");
+      expect(alert.textContent).toContain("the card's run has no stage");
+      expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
+      expect(screen.queryByText("Something went wrong!")).toBeNull();
+      expect(router.state.location.pathname).toBe("/board");
+    });
+
+    it("keeps an attached terminal pane and its socket", async () => {
+      const router = await open("/terminals/t1");
+      const pane = screen.getByTestId("pane-t1");
+      const socket = sockets("/api/terminals/t1").at(-1)!;
+      act(() => socket.open());
+
+      flow.throws = true;
+      await act(() => router.navigate({ href: "/board" }));
+      await screen.findByText("This part of the page could not be drawn.");
+
+      expect(screen.getByTestId("pane-t1")).toBe(pane);
+      expect(pane.isConnected).toBe(true);
+      expect(socket.live).toBe(true);
+      expect(sockets("/api/terminals/t1")).toHaveLength(1);
+    });
+
+    it("clears the message on moving to the Machines page", async () => {
+      flow.throws = true;
+      const router = await open("/board");
+      await screen.findByText("This part of the page could not be drawn.");
+
+      await act(() => router.navigate({ to: "/machines" }));
+      expect(await screen.findByRole("article", { name: "studio" })).toBeDefined();
+      expect(screen.queryByText("This part of the page could not be drawn.")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("draws the board again on moving to another unmatched path once it no longer throws", async () => {
+      flow.throws = true;
+      const router = await open("/board");
+      await screen.findByText("This part of the page could not be drawn.");
+
+      flow.throws = false;
+      await act(() => router.navigate({ href: "/nowhere" }));
+
+      expect(await screen.findByRole("region", { name: COLUMN_NAMES.building })).toBeDefined();
+      expect(screen.queryByText("This part of the page could not be drawn.")).toBeNull();
+      expect(router.state.location.pathname).toBe("/nowhere");
+    });
+  });
+
   it("shows the same message on the full page when Layout itself throws, not the router's unstyled text", async () => {
     elsewhere.topBar = true;
     await open("/");

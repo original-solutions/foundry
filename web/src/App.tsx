@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Outlet, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { CatchBoundary, createRootRoute, createRoute, createRouter, Outlet, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
@@ -288,9 +288,18 @@ function NewSessionIn({ id, name, machines, onClose, onStarted }: { id: string; 
   return <NewSession key={id} workspace={id} name={name} project={workspace.project} branch={workspace.branch} machine={{ id: machine.id, name: machine.name }} onClose={onClose} onStarted={onStarted} />;
 }
 
+function UnmatchedFlow() {
+  const href = useRouterState({ select: (s) => s.location.href });
+  return (
+    <CatchBoundary getResetKey={() => href} errorComponent={PageError}>
+      <FlowRoute />
+    </CatchBoundary>
+  );
+}
+
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
-  notFoundComponent: FlowRoute,
+  notFoundComponent: UnmatchedFlow,
   errorComponent: PageError,
   component: () => (
     <FleetViewProvider>
