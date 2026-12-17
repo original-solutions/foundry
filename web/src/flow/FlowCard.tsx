@@ -341,7 +341,7 @@ export function FlowCard({
   const [stopping, setStopping] = useState(false);
   const box = useRef<HTMLElement>(null);
   const acts = useCardActs(card, projects, () => setStopping(true));
-  const menu = card.kind !== "ready" && card.kind !== "alert" && acts.length > 0;
+  const menu = card.kind !== "alert" && acts.length > 0;
   const title = titleOf(card);
   const need = card.column === "need" ? needOf(card) : undefined;
   const openMenu = menu ? setMenuAt : undefined;

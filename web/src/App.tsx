@@ -90,7 +90,7 @@ function Layout() {
   };
   const openJump = useCallback(() => setJump("jump"), [setJump]);
   const openChanges = useCallback((workspace: string, file?: string) => setChangesOf({ workspace, file }), [setChangesOf]);
-  const { openCreate, openSchedule, dialog: newTask } = useNewTask({
+  const { openCreate, openSchedule, openTask, dialog: newTask } = useNewTask({
     projects: state.settings.projects,
     workspaces: machines.flatMap((m) => m.workspaces),
     settings: state.settings,
@@ -149,6 +149,7 @@ function Layout() {
             onChanges={openChanges}
             onFind={() => setFinding((n) => n + 1)}
             onNewSession={(id, name) => setSessionIn({ id, name })}
+            onNewTask={openTask}
           >
             <div className="flex h-dvh flex-col overflow-hidden bg-neutral-950 text-neutral-100">
               <div {...frozen} className="flex shrink-0 flex-col">

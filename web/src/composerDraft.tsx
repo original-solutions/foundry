@@ -9,6 +9,7 @@ export interface Draft {
   model: string;
   projectId?: string;
   machine?: string;
+  pr?: number;
 }
 
 const freshOn = (model: string): Draft => ({ task: "", name: "", base: "", model });

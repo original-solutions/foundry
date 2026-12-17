@@ -996,6 +996,7 @@ describe("flow card new work from its issue and pull request", () => {
   const entries = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
   const layout = () => [...screen.getByRole("menu").children].map((child) => (child.getAttribute("role") === "separator" ? "---" : child.textContent));
   const hooks = { onNewTask: vi.fn(), onOpen: vi.fn() };
+  const here = { "/api/machine": () => json(200, { id: ME }) };
   const actions = (ui: ReactNode) =>
     withFleet(
       <TerminalActions onOpen={hooks.onOpen} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}} onNewTask={hooks.onNewTask}>
@@ -1092,7 +1093,7 @@ describe("flow card new work from its issue and pull request", () => {
   });
 
   it("opens New task with the project, the issue and pull request lines, the pull request's name and the pull request, and starts nothing", async () => {
-    const daemon = fakeDaemon({});
+    const daemon = fakeDaemon(here);
     const card = show(runCard(liveRun({ run: "o__r__42__1", pr_url: prUrl }), "building", { project: "p2", prUrl }), { wrap: actions });
     fireEvent.contextMenu(card);
     await pick("New Claude session for #42");
@@ -1115,7 +1116,7 @@ describe("flow card new work from its issue and pull request", () => {
   });
 
   it("makes a workspace on this machine from the pull request, starts a shell in it and opens it", async () => {
-    const daemon = fakeDaemon({}, json(201, { id: "w9" }), json(201, { id: "t9" }));
+    const daemon = fakeDaemon(here, json(201, { id: "w9" }), json(201, { id: "t9" }));
     const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
     fireEvent.contextMenu(card);
     await pick("New shell for PR #77");
@@ -1128,7 +1129,7 @@ describe("flow card new work from its issue and pull request", () => {
 
   it("makes the workspace from the default branch for a card with no pull request, trying issue-<n>-2 up to issue-<n>-5 when the name is taken", async () => {
     const taken = () => json(409, { error: "a workspace is already on issue-7" });
-    const daemon = fakeDaemon({}, taken(), taken(), json(201, { id: "w9" }), json(201, { id: "t9" }));
+    const daemon = fakeDaemon(here, taken(), taken(), json(201, { id: "w9" }), json(201, { id: "t9" }));
     const card = show(readyCard({ issue: 7, title: "Add search", reason: "ready", run: null }), { wrap: actions });
     fireEvent.contextMenu(card);
     await pick("New shell for #7");
@@ -1142,7 +1143,7 @@ describe("flow card new work from its issue and pull request", () => {
   });
 
   it("shows a refused create where a failed New shell shows, and opens nothing", async () => {
-    const daemon = fakeDaemon({}, json(422, { error: "pull request #77 is merged" }));
+    const daemon = fakeDaemon(here, json(422, { error: "pull request #77 is merged" }));
     const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
     fireEvent.contextMenu(card);
     await pick("New shell for PR #77");

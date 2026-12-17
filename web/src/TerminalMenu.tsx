@@ -10,6 +10,7 @@ import { matches, MD } from "./media";
 import { locate, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
+import { shellFrom, type ShellFrom } from "./launch";
 
 interface Actions {
   current?: string;
@@ -19,6 +20,14 @@ interface Actions {
   onChanges: (workspace: string) => void;
   onFind: () => void;
   onNewSession: (workspace: string, name: string) => void;
+  onNewTask?: (from: NewTaskFrom) => void;
+}
+
+export interface NewTaskFrom {
+  project: string;
+  task: string;
+  name: string;
+  pr?: number;
 }
 
 export type Place = "row" | "tab";
@@ -34,6 +43,7 @@ export interface Context extends Actions {
   clear: (ids: string[]) => void;
   shell: (workspace: string) => void;
   archive: (workspace: string) => void;
+  shellFrom: (from: ShellFrom) => void;
 }
 
 export const ARCHIVED_FOR = 6000;
@@ -101,6 +111,12 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onSuccess: actions.onOpen,
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
+  const shellFromCard = useMutation({
+    mutationKey: ["shell-from"],
+    mutationFn: shellFrom,
+    onSuccess: (id) => actions.onOpen(id),
+    onError: (error) => setFailed(couldNot("start a shell", error)),
+  });
   const { data: here } = useQuery(machineQuery);
   const { machines, stale } = useFleetView();
   const { current } = actions;
@@ -118,9 +134,11 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       onChanges: (workspace: string) => latest.current.onChanges(workspace),
       onFind: () => latest.current.onFind(),
       onNewSession: (workspace: string, name: string) => latest.current.onNewSession(workspace, name),
+      onNewTask: (from: NewTaskFrom) => latest.current.onNewTask?.(from),
     }),
     [],
   );
+  const offersNewTask = actions.onNewTask !== undefined;
   const start = useCallback(
     ({ id, name, branch }: WorkspaceView, force: boolean) => {
       done(id);
@@ -133,12 +151,14 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   );
   const clearMutate = clearing.mutate;
   const shellMutate = shell.mutate;
+  const shellFromMutate = shellFromCard.mutate;
   const context = useMemo<Context>(
     () => ({
       machines,
       stale,
       current,
       ...handlers,
+      onNewTask: offersNewTask ? handlers.onNewTask : undefined,
       here,
       end: (id) => {
         const found = locate(machines, id);
@@ -147,6 +167,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       },
       clear: (ids) => clearMutate(ids),
       shell: (workspace) => shellMutate(workspace),
+      shellFrom: (from) => shellFromMutate(from),
       archive: (workspace) => {
         if (archive.archiving(workspace)) return;
         const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
@@ -160,7 +181,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       },
       stopRenaming: () => setRenaming(undefined),
     }),
-    [machines, stale, current, handlers, here, renaming, start, ask, archive, clearMutate, shellMutate],
+    [machines, stale, current, handlers, offersNewTask, here, renaming, start, ask, archive, clearMutate, shellMutate, shellFromMutate],
   );
   const contextRef = useRef(context);
   useEffect(() => {
@@ -333,7 +354,7 @@ export interface Act {
   label: string;
   icon: string;
   run: () => void;
-  group: "go" | "new" | "link" | "end";
+  group: "go" | "new" | "from" | "link" | "end";
   danger?: boolean;
 }
 
@@ -341,8 +362,8 @@ export function startsIn(machine: MachineView, here: string | undefined): boolea
   return machine.id === here || machine.status === "online";
 }
 
-const SESSION_ICON = "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z";
-const SHELL_ICON = "M2.5 3h11v10h-11zM5 6.5l1.75 1.5L5 9.5M8.5 9.5h2.5";
+export const SESSION_ICON = "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z";
+export const SHELL_ICON = "M2.5 3h11v10h-11zM5 6.5l1.75 1.5L5 9.5M8.5 9.5h2.5";
 const CHANGES_ICON = "M8 2.5v6M5 5.5h6M5 12.5h6";
 const SWEEP_ICON = "M11.5 2l-3 6M4 8h7l1 5.5H3zM6 10.5v3M9 10.5v3";
 

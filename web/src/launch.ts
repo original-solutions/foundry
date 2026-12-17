@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, sendWorkspaceFile, startSession, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
+import { ApiError, createWorkspace, sendWorkspaceFile, startSession, startShell, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
 import { onGithub } from "./integrations";
 import { placementsKey } from "./placement/placementsRead";
 
@@ -16,6 +16,7 @@ export interface CreateInput {
   prompt?: string;
   files?: File[];
   then?: string[];
+  pr?: number;
 }
 
 export function whereOf(machine: string | undefined): Placing {
@@ -51,24 +52,43 @@ export async function sendThenStart(workspace: string, pick: SessionPick, prompt
   return startSession(workspace, pick, paths.length > 0 ? withPaths(prompt ?? "", paths) : prompt);
 }
 
+async function firstFree<T>(names: string[], make: (name: string) => Promise<T>): Promise<T> {
+  for (const [i, name] of names.entries()) {
+    try {
+      return await make(name);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 409) || i === names.length - 1) throw error;
+    }
+  }
+  throw new Error("no workspace name to try");
+}
+
+const SHELL_NAME_TRIES = 5;
+
+export interface ShellFrom {
+  project: string;
+  name: string;
+  pr?: number;
+}
+
+export async function shellFrom({ project, name, pr }: ShellFrom): Promise<string> {
+  const names = pr !== undefined ? [name] : Array.from({ length: SHELL_NAME_TRIES }, (_, i) => (i === 0 ? name : `${name}-${i + 1}`));
+  const workspace = await firstFree(names, (next) => createWorkspace({ project, base: "", name: next, where: { on: "here" }, pr }));
+  if ("request" in workspace) throw new Error("the workspace waits for a machine");
+  return startShell(workspace.id);
+}
+
 export async function makeWorkspace(
   input: CreateInput,
   client: QueryClient,
   { onName = () => {}, onSession = () => {} }: { onName?: (name: string) => void; onSession?: () => void } = {},
 ): Promise<{ session: string | null; warning: string | null }> {
   const where: Where = input.where.on === "choose" || input.where.on === "vims" ? { on: input.where.on, model: input.model, prompt: input.prompt } : input.where;
-  const names = [input.name, ...(input.then ?? [])];
-  let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
-  for (const [i, name] of names.entries()) {
+  const names = input.pr !== undefined ? [input.name] : [input.name, ...(input.then ?? [])];
+  const workspace = await firstFree(names, (name) => {
     onName(name);
-    try {
-      workspace = await createWorkspace({ project: input.project, base: input.base, name, where });
-      break;
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 409) || i === names.length - 1) throw error;
-    }
-  }
-  if (!workspace) throw new Error("no workspace name to try");
+    return createWorkspace({ project: input.project, base: input.base, name, where, pr: input.pr });
+  });
   if ("request" in workspace) {
     await client.invalidateQueries({ queryKey: placementsKey });
     return { session: null, warning: null };

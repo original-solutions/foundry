@@ -6,6 +6,7 @@ import { Composer, useCreateWorkspace } from "./Composer";
 import { SparkIcon } from "./FirstPrompt";
 import { useReturnFocus } from "./Modal";
 import type { WorkspaceView } from "./fleet";
+import type { NewTaskFrom } from "./TerminalMenu";
 import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
 
 export function useNewTask({
@@ -21,9 +22,10 @@ export function useNewTask({
   held?: MachineHeld;
   onCreated: (session: string) => void;
 }) {
-  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string; repeat?: When }>({ open: false, task: "", machine: undefined });
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string; repeat?: When; project?: string; name?: string; pr?: number }>({ open: false, task: "", machine: undefined });
   const navigate = useNavigate();
   const openCreate = useCallback((task = "", machine?: string) => setCreate({ open: true, task, machine }), [setCreate]);
+  const openTask = useCallback(({ project, task, name, pr }: NewTaskFrom) => setCreate({ open: true, task, machine: undefined, project, name, pr }), [setCreate]);
   const openSchedule = useCallback((repeat: When) => setCreate({ open: true, task: "", machine: undefined, repeat }), [setCreate]);
   const shared = useSearch({ from: "__root__", select: (search) => search.share });
   useEffect(() => {
@@ -51,12 +53,15 @@ export function useNewTask({
       note={create.note}
       share={create.share}
       repeat={create.repeat}
+      project={create.project}
+      name={create.name}
+      pr={create.pr}
       settings={settings}
       held={held}
       onCreated={onCreated}
     />
   );
-  return { openCreate, openSchedule, dialog };
+  return { openCreate, openSchedule, openTask, dialog };
 }
 
 export function NewTask({
@@ -70,6 +75,9 @@ export function NewTask({
   note,
   share,
   repeat,
+  project,
+  name,
+  pr,
   settings,
   held,
   onCreated,
@@ -84,6 +92,9 @@ export function NewTask({
   note?: string;
   share?: string;
   repeat?: When;
+  project?: string;
+  name?: string;
+  pr?: number;
   settings?: SharedSettings;
   held?: MachineHeld;
   onCreated: (session: string) => void;
@@ -113,6 +124,9 @@ export function NewTask({
             files={files}
             note={note}
             repeat={repeat}
+            project={project}
+            name={name}
+            pr={pr}
             settings={settings}
             held={held}
             onCreated={(session) => {
@@ -136,6 +150,9 @@ function Body({
   files,
   note,
   repeat,
+  project,
+  name,
+  pr,
   settings,
   held,
   onCreated,
@@ -149,6 +166,9 @@ function Body({
   files?: File[];
   note?: string;
   repeat?: When;
+  project?: string;
+  name?: string;
+  pr?: number;
   settings?: SharedSettings;
   held?: MachineHeld;
   onCreated: (session: string) => void;
@@ -182,6 +202,9 @@ function Body({
         initialMachine={machine}
         initialFiles={files}
         initialRepeat={repeat}
+        initialProject={project}
+        initialName={name}
+        initialPr={pr}
         settings={settings}
         held={held}
         backRef={backRef}

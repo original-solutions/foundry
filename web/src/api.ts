@@ -273,9 +273,9 @@ function placement(where: Where): Record<string, string | undefined> {
   }
 }
 
-export async function createWorkspace(input: { project: string; base: string; name: string; where: Where }): Promise<Made | Chosen<Made> | Waiting> {
-  const { project, base, name, where } = input;
-  const { status, json } = await post("/api/workspaces", { project, base, name, ...placement(where) });
+export async function createWorkspace(input: { project: string; base: string; name: string; where: Where; pr?: number }): Promise<Made | Chosen<Made> | Waiting> {
+  const { project, base, name, where, pr } = input;
+  const { status, json } = await post("/api/workspaces", pr !== undefined ? { project, name, pr, ...placement(where) } : { project, base, name, ...placement(where) });
   if (status === 202) return { request: String(json.request), reasons: Array.isArray(json.reasons) ? json.reasons.map(String) : [] };
   if (status !== 201) throw refused(status, json);
   const made: Made = { id: String(json.id), error: text(json.error), warning: text(json.warning) };
