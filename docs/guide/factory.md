@@ -38,7 +38,7 @@ Each project has these settings:
 
 In **Settings → Projects**, a change waits in the bar at the foot until you save it, as [Save your changes](settings.md#save-your-changes) describes. In the dialog, the switch and the pause are sent at once. Logins typed there need **Save logins**, which shows once you type, and the switch always sends the saved logins, never ones you typed but did not save.
 
-The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is not, Foundry refuses to turn the factory on and says why beside the field you changed, and in the bar. Other hosts and SSH URLs (`git@github.com:…`) do not work with the factory. Turning it on with no login saved, when the coordinator has no default login, is refused as well. Name a login, or make one the default on the coordinator's page in Settings, or with `foundryd github default <login>`. A login must be letters, digits and `-`, at most 39 characters.
+The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is not, Foundry refuses to turn the factory on and says why beside the field you changed, and in the bar. Other hosts and SSH URLs (`git@github.com:…`) do not work with the factory. Turning it on with no login saved, when the coordinator has no default login, is refused as well. Name a login, or make one the default on the coordinator's page in Settings, or with `foundryd github default <login>`. A login must be letters, digits, `-` and `_`, at most 39 characters.
 
 ![Settings → Projects refusing to turn storefront's factory on because its repo is not a GitHub https URL, with the reason beside the switch and in the bar](images/factory-refusal.png)
 
