@@ -59,7 +59,11 @@ The HTML files are pen.dev's `html-css` export of the same frames, with each ele
 
 The test compares elements, not whole frames. The frames show states side by side that the app shows one at a time: three modal states in one frame, and the account menu in a callout beside the dialog. The backdrops (the Flow board behind the dialogs, the rest of the machine page) are context and are not compared. In the "Start refused" frame, the at-limit notice is inside `New Session Dialog`, and the signed-out variant is compared on its own as `Signed out Notice`.
 
+Strokes in the .pen. In the Add account frames, a stroke on some sides of a box only (each `Modal Footer`'s top line, the machine rows' bottom lines) is set to inside. pen.dev exports a centred one as `box-sizing: content-box` at the box's full width without taking off its padding, which made each footer 40 px wider than its modal and cut off its buttons. An inside one exports as a `border-box` border, which adds 1 px to a box whose height fits its content, so the HTML's footers and bordered rows are 1 px taller than the PNG draws them. Keep this setting when a frame changes.
+
 Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it. Each visible string in a compared element is the reference's string, filled from the fixture.
+
+One exception, approved by the owner on 2026-12-17 ([#1550](https://github.com/original-solutions/foundry/issues/1550)): the Add account frames were re-exported in the same pull request as the `AddAccount.tsx` change that matches them. A references-only pull request fails the pixel test against today's app, and the app change fails it against today's references, so the two can only pass together, as with #1469.
 
 ## Terms this rests on
 

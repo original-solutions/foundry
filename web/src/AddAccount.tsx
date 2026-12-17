@@ -34,7 +34,7 @@ export function DialogHead({ title, className = "" }: { title: string; className
 }
 
 function Footer({ children }: { children: ReactNode }) {
-  return <div className="mt-[-0.5px] box-content flex h-[53.5px] w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">{children}</div>;
+  return <div className="flex w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">{children}</div>;
 }
 
 function Done() {
@@ -54,7 +54,7 @@ function Status({ online }: { online: boolean }) {
 
 function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; last: boolean; onPick: () => void }) {
   const online = machine.status === "online";
-  const shape = last ? "w-full" : "mb-[-0.5px] box-content h-[38.5px] w-full border-b border-(--set-border)";
+  const shape = last ? "w-full" : "w-full border-b border-(--set-border)";
   return (
     <button
       type="button"

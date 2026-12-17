@@ -233,6 +233,20 @@ async function referenceShots(page: Page, guard: Guard, theme: Theme, board: Boa
   return shots;
 }
 
+async function inside(element: Locator, what: string) {
+  const past = await element.evaluate((modal) => {
+    const edge = modal.getBoundingClientRect().right;
+    return [...modal.querySelectorAll<HTMLElement>("*")].filter((node) => node.getBoundingClientRect().right > edge + 0.5).map((node) => node.dataset.pencilName ?? node.dataset.testid ?? node.textContent?.trim() ?? node.tagName);
+  });
+  expect(past, `the elements in ${what} that end past its right edge`).toEqual([]);
+}
+
+async function addAccountShot(page: Page, guard: Guard, theme: Theme, target: Target): Promise<Shot> {
+  const shot = (await referenceShots(page, guard, theme, "add-account", [target])).get(target)!;
+  await inside(page.locator(`[data-pencil-name="${target.layer}"]`), `the ${theme} reference's ${target.layer}`);
+  return shot;
+}
+
 async function openAccounts(page: Page, guard: Guard, theme: Theme) {
   await page.goto(`${appUrl()}/settings/appearance`);
   await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
@@ -382,15 +396,17 @@ for (const theme of ["dark", "light"] as const) {
   });
 
   test(`${theme}: the Add Claude account modal with foundry-w5 picked matches the reference`, async ({ page, guard }) => {
-    const shots = await referenceShots(page, guard, theme, "add-account", [PICK]);
-    await openPick(page, guard, theme);
-    await compare(page, theme, PICK, shots.get(PICK)!);
+    const shot = await addAccountShot(page, guard, theme, PICK);
+    const modal = await openPick(page, guard, theme);
+    await inside(modal, `the app's ${theme} ${PICK.testId}`);
+    await compare(page, theme, PICK, shot);
   });
 
   test(`${theme}: the Signed in modal matches the reference`, async ({ page, guard }) => {
-    const shots = await referenceShots(page, guard, theme, "add-account", [SIGNED_IN]);
+    const shot = await addAccountShot(page, guard, theme, SIGNED_IN);
     await signIn(page, guard, theme, SIGNED_IN);
-    await compare(page, theme, SIGNED_IN, shots.get(SIGNED_IN)!);
+    await inside(page.getByTestId(SIGNED_IN.testId), `the app's ${theme} ${SIGNED_IN.testId}`);
+    await compare(page, theme, SIGNED_IN, shot);
   });
 }
 
@@ -436,9 +452,10 @@ test.describe("a sign-in the machine already holds", () => {
 
   for (const theme of ["dark", "light"] as const) {
     test(`${theme}: the Already signed in modal matches the reference`, async ({ page, guard }) => {
-      const shots = await referenceShots(page, guard, theme, "add-account", [ALREADY]);
+      const shot = await addAccountShot(page, guard, theme, ALREADY);
       await signIn(page, guard, theme, ALREADY);
-      await compare(page, theme, ALREADY, shots.get(ALREADY)!);
+      await inside(page.getByTestId(ALREADY.testId), `the app's ${theme} ${ALREADY.testId}`);
+      await compare(page, theme, ALREADY, shot);
     });
   }
 });
