@@ -1461,6 +1461,47 @@ describe("the shared draft", () => {
     expect(input("GitHub logins for foundry").value).toBe("robot3");
     expect(input("Vims template for foundry").value).toBe("tpl2");
   });
+
+  it("keeps a login typed back to the saved value while the save is on its way, once the sent login lands", async () => {
+    let answer: (r: Response) => void = () => {};
+    const later = new Promise<Response>((resolve) => (answer = resolve));
+    const calls = mockFetch(later as unknown as Response);
+    await show({ factory: { p1: off, p2: fleetOn } });
+    openRuns("foundry");
+
+    type("GitHub logins for foundry", "robot");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    type("GitHub logins for foundry", "ops");
+    await act(async () => answer(landed("robot")));
+
+    await waitFor(() => expect(bar()?.textContent).toContain("robot → ops"));
+    expect(bar()?.textContent).toContain("1 change");
+    expect(input("GitHub logins for foundry").value).toBe("ops");
+    expect(posts(calls)).toHaveLength(1);
+  });
+
+  it("drops a login typed back to the saved value while the save is on its way, once the sent login is refused", async () => {
+    let answer: (r: Response) => void = () => {};
+    const later = new Promise<Response>((resolve) => (answer = resolve));
+    const calls = mockFetch(later as unknown as Response);
+    await show({ factory: { p1: off, p2: fleetOn } });
+    openRuns("foundry");
+
+    type("GitHub logins for foundry", "robot");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    type("GitHub logins for foundry", "ops");
+    await act(async () => answer(json(409, { error: "the edit breaks a project rule: no such login", field: "logins" })));
+
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(input("GitHub logins for foundry").value).toBe("ops");
+    expect(posts(calls)).toHaveLength(1);
+
+    act(() => setGiven({ factory: { p1: off, p2: { ...fleetOn, logins: ["elsewhere"], login: "elsewhere" } } }));
+    expect(input("GitHub logins for foundry").value).toBe("elsewhere");
+    expect(bar()).toBeNull();
+  });
 });
 
 describe("SettingsProjects: runs that have not ended", () => {
