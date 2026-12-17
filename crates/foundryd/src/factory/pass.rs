@@ -599,7 +599,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         world.book.stop_waiting(ticket);
         refresh_book(world, ticket, pass);
         let why = NotHolding::NoToken {
-            login: world.project.login.clone(),
+            login: world.project.fleet_login.clone(),
         };
         write(
             world,
@@ -787,7 +787,7 @@ fn not_holding(world: &World<'_>, report: &mut PassReport, pass: u64) {
         LeaseState::NoToken => status::not_holding(
             project,
             NotHolding::NoToken {
-                login: world.project.login.clone(),
+                login: world.project.fleet_login.clone(),
             },
         ),
         LeaseState::HeldBy {
@@ -1772,7 +1772,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         resume::Placing::MovedClaim { avoid } => placing::place_claim(
                             world.view,
                             world.shared,
-                            &world.project.login,
+                            &world.project.fleet_login,
                             reserved,
                             &[],
                             avoid,
@@ -1781,7 +1781,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         resume::Placing::Resume { .. } => placing::place_run(
                             world.view,
                             world.shared,
-                            &world.project.login,
+                            &world.project.fleet_login,
                             reserved,
                         ),
                     };
@@ -2223,7 +2223,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let placed = placing::place_claim(
                 world.view,
                 world.shared,
-                &world.project.login,
+                &world.project.fleet_login,
                 reserved,
                 &kept,
                 &[],
@@ -2329,7 +2329,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .iter()
                 .find(|p| p.id == world.project.id)
                 .map_or(repo.as_str(), |p| p.name.as_str());
-            book.wait(ticket, self.results.pass, &world.project.login, name);
+            book.wait(ticket, self.results.pass, &world.project.fleet_login, name);
         }
         Ok(())
     }

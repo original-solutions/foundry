@@ -391,7 +391,7 @@ impl Rig {
             project: RunProject {
                 id: project_id(),
                 repo: REPO.into(),
-                login: LOGIN.into(),
+                fleet_login: LOGIN.into(),
                 logins: vec![LOGIN.into()],
                 bot: None,
                 host: None,
@@ -5914,7 +5914,7 @@ mod stuck_rounds {
         use super::*;
 
         fn fallen_back(rig: &mut Rig) {
-            rig.project.login = "second".into();
+            rig.project.fleet_login = "second".into();
             rig.project.logins = vec![LOGIN.into(), "second".into()];
         }
 
@@ -14893,7 +14893,7 @@ mod factory_identity {
     fn a_claim_by_an_earlier_login_is_ours_after_the_factory_falls_back_to_a_later_one() {
         let run = RunId::new(REPO, 5, 1).unwrap();
         let mut rig = Rig::new();
-        rig.project.login = "second".into();
+        rig.project.fleet_login = "second".into();
         rig.project.logins = vec![LOGIN.into(), "second".into()];
         claimed_by_the_first_login(&rig, &run);
         let report = rig.pass();
@@ -14914,7 +14914,7 @@ mod factory_identity {
     fn a_claim_by_a_login_the_project_no_longer_lists_is_not_ours() {
         let run = RunId::new(REPO, 5, 1).unwrap();
         let mut rig = Rig::new();
-        rig.project.login = "second".into();
+        rig.project.fleet_login = "second".into();
         rig.project.logins = vec!["second".into()];
         claimed_by_the_first_login(&rig, &run);
         let report = rig.pass();
@@ -14926,7 +14926,7 @@ mod factory_identity {
     #[test]
     fn a_runs_project_identity_holds_the_acting_login_every_listed_login_and_the_app_bot() {
         let mut rig = Rig::new();
-        rig.project.login = "second".into();
+        rig.project.fleet_login = "second".into();
         rig.project.logins = vec![LOGIN.into(), "Second".into()];
         rig.project.bot = Some("acme-foundry[bot]".into());
         let identity = rig.project.identity();

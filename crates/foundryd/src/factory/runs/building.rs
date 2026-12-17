@@ -3082,7 +3082,7 @@ mod tests {
         #[test]
         fn an_old_claim_assigned_to_another_login_of_the_project_is_released() {
             let (mut rig, run) = waiting_in_needs_info();
-            rig.project.login = "second".into();
+            rig.project.fleet_login = "second".into();
             rig.project.logins = vec![LOGIN.into(), "second".into()];
             rig.sim.set_labels(&["factory:building"]);
             rig.sim.set_assignees(&[LOGIN]);
