@@ -4821,24 +4821,25 @@ mod tests {
         }
 
         #[test]
-        fn a_writer_with_a_run_event_that_cannot_be_read_keeps_its_mark_and_its_other_events_still_count()
+        fn a_writer_with_a_run_event_that_cannot_be_read_is_marked_just_below_it_and_its_other_events_still_count()
          {
             let (dir, store) = open_store();
             let db = dir.path().join("foundry.db");
             a_run_event_at(&store, 3, 7);
             let mut generations = EventGenerations::default();
             generations.read(&store, "rawphp/softfac").unwrap();
-            let first = stored_by(&store, me());
             a_run_event_at(&store, 4, 12);
             a_run_event_at(&store, 5, 9);
-            unreadable_run_event_by(&db, me(), 4, stored_by(&store, me()) + 1);
+            let unreadable = stored_by(&store, me()) + 1;
+            unreadable_run_event_by(&db, me(), 4, unreadable);
             for _ in 0..3 {
                 assert!(generations.read(&store, "rawphp/softfac").is_err());
                 assert_eq!(generations.highest, 12);
-                assert_eq!(generations.marks.get(&me()), Some(&first));
+                assert_eq!(generations.marks.get(&me()), Some(&(unreadable - 1)));
             }
             without_unreadable_rows(&db);
             assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 12);
+            assert_eq!(generations.marks.get(&me()), Some(&stored_by(&store, me())));
         }
 
         #[test]
@@ -5368,13 +5369,29 @@ mod tests {
             a_run_event_of(&store, "rawphp/softfac", 7, 11);
             a_run_event_by(&store, third(), 2, 9, 12);
             assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert_eq!(generations.marks.get(&other()), Some(&1));
+            assert_eq!(generations.marks.get(&other()), Some(&(2 - 1)));
             assert_eq!(generations.marks.get(&me()), Some(&stored_by(&store, me())));
             assert_eq!(generations.marks.get(&third()), Some(&2));
             assert_eq!(generations.highest, 15);
             without_unreadable_rows(&db);
             assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 15);
             assert_eq!(generations.marks.get(&other()), Some(&3));
+        }
+
+        #[test]
+        fn a_writer_with_a_run_event_that_cannot_be_read_hands_back_only_that_row_on_the_next_tick()
+        {
+            let (dir, store) = open_store();
+            let db = dir.path().join("foundry.db");
+            for issue in 1..=50 {
+                a_run_event_of(&store, "rawphp/softfac", issue, issue + 3);
+            }
+            an_unreadable_run_event_by(&db, me(), 51, stored_by(&store, me()) + 1);
+            let mut generations = EventGenerations::default();
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            let before = Store::run_rows_read();
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(Store::run_rows_read() - before, 1);
         }
     }
 
