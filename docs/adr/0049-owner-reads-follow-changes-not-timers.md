@@ -10,7 +10,7 @@ A changes read runs git several times, and a fleet has dozens of workspaces. A s
 
 `BOARD_BUSY_EVERY` polls a workspace's changes in the preview only while an agent in it works. Otherwise the preview reads them when it opens. `addsSteps` reads steps on a timer only for starting and working sessions. `useRereadTrailsOnChange` in `web/src/poll.ts` re-reads a trail when its glyph changes, not its label, which can change with the run's stage without new steps. Every view of a trail (the catch-up card, the Steps panel and the preview) spreads `readAgainOnlyOnChange` and calls `useRereadTrailsOnChange`, so a trail whose owner answered 404 or 400 is read again only when its session's state changes. A view that switches its trail read on later, as the preview's `LastTurn` does once it rests, keeps a gone read switched on, because switching a query on reads it again.
 
-A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a workspace's shipping at most once in that time.
+A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a workspace's shipping at most once in that time. `ShipChip` in the terminal header reads it the same way, with `retry: false` and `keepGone`, every `CHECKS_EVERY` only while its checks are pending, and again when the open terminal's glyph changes through `useRereadOnChange`, with no other timer.
 
 `ChangesButton` reads nothing until the changes have been opened once.
 
@@ -24,4 +24,5 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a wo
 - `web/src/Peek.tsx`: `LastTurn`
 - `web/src/shippingRead.ts`: `SHIPPING_STALE`
 - `web/src/ShipLine.tsx`: `ShipLine`
+- `web/src/ShipLine.tsx`: `ShipChip`
 - `web/src/TerminalHeader.tsx`: `ChangesButton`

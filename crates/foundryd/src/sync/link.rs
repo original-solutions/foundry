@@ -2,10 +2,8 @@
 //!
 //! The dialing end says hello first. The accepting end waits for that hello and answers in
 //! the lower of the two protocol numbers, and from then on each end sends in that protocol, so
-//! a newer machine speaks the older form to an older peer. Protocol 1 has no shared settings
-//! or edits on a link (see [`EDITS_SINCE`]), so a link in it sends neither; otherwise the
-//! forms differ only in the number. A later protocol that changes a message's shape converts
-//! it to the older shape where [`records_message`] builds it.
+//! a newer machine speaks the older form to an older peer. A later protocol that changes a
+//! message's shape converts it to the older shape where [`records_message`] builds it.
 //!
 //! Past the hellos, sending and reading run side by side, so a send that waits on a slow peer
 //! never stops this end hearing it.
@@ -19,27 +17,20 @@
 //! not the store, so a store call that never returns leaves this machine online to its peers
 //! while its records stop. The receiving end hears an empty message without touching its store.
 //!
-//! Once a coordinator is set ([`super::Peers::coordinate`]), each end of a link that speaks
-//! [`EDITS_SINCE`] or later sends the shared settings it holds first after the hellos, before
-//! any record, and again whenever their `seq` changes; a machine is therefore never heard from
+//! Once a coordinator is set ([`super::Peers::coordinate`]), each end of a link sends the shared
+//! settings it holds first after the hellos, before any record, and again whenever their `seq` changes; a machine is therefore never heard from
 //! on such a link before its settings are taken. Settings and edits a link receives go to the
 //! coordinator, which merges them or numbers the edit, and an answer to an edit this machine
-//! sent goes to the coordinator that waits for it; with none set they are ignored. A link in
-//! protocol 4 or later ([`foundry_proto::messages::ANSWERS_SINCE`]) carries an edit's id and its
-//! answer; an older one carries neither.
+//! sent goes to the coordinator that waits for it; with none set they are ignored.
 //!
-//! A link in protocol 5 or later ([`foundry_proto::messages::FACTORY_SINCE`]) also carries factory
-//! records ([`super::factory`]): each hello names the factory versions it holds, of its own the
-//! newest the link carries, and each round sends this machine's new factory records after its P1
-//! records, on a cursor of their own. An older link carries none, and its P1 catch-up is as it was.
-//! It carries no factory setting either: the settings it sends are the copy for its protocol, and a
-//! copy it receives leaves the factory settings held here as they are
-//! ([`crate::coordinator::keep_family`] for [`foundry_proto::settings::Family::Factory`]).
+//! A link also carries factory records ([`super::factory`]): each hello names the factory versions
+//! it holds, of its own the newest the link carries, and each round sends this machine's new
+//! factory records after its P1 records, on a cursor of their own.
 
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{EDITS_SINCE, PROTOCOL, PeerMessage, PeerMessageOf};
+use foundry_proto::messages::{MIN_PROTOCOL, PROTOCOL, PeerMessage, PeerMessageOf};
 use foundry_proto::record::AnyRecord;
 use serde::Serialize;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -238,18 +229,16 @@ async fn drained(send: &Sender<String>) -> bool {
 
 const DRAIN_POLL: Duration = Duration::from_millis(10);
 
-/// Sends the shared settings this machine holds when a coordinator is set, the link speaks
-/// [`EDITS_SINCE`] or later, and their `seq` is not the one last sent on this link (`last`),
-/// and says whether the link is still open. The copy is the one for the link's protocol
-/// ([`foundry_proto::settings::SharedSettings::for_protocol`]), so a peer before
-/// [`foundry_proto::messages::FACTORY_SINCE`] is sent no factory setting.
+/// Sends the shared settings this machine holds when a coordinator is set and their `seq` is not
+/// the one last sent on this link (`last`), and says whether the link is still open. The copy is
+/// the one for the link's protocol ([`foundry_proto::settings::SharedSettings::for_protocol`]).
 async fn send_settings(
     inner: &Inner,
     send: &Sender<String>,
     open: &Open,
     last: &mut Option<u64>,
 ) -> bool {
-    if inner.coordinator().is_none() || open.speak < EDITS_SINCE {
+    if inner.coordinator().is_none() {
         return true;
     }
     let prev = *last;
@@ -350,18 +339,13 @@ async fn reading(
                 Ok(())
             }
             Ok(message) => take(inner, peer, speak, message).await,
-            // A factory message this build cannot read, such as one holding a kind a newer
-            // build writes, is refused as a factory record the store refuses is. On a link that
-            // carries no factory record it is dropped, as one that can be read is.
             Err(error) if factory::is_message(&text) => {
-                if factory::carried(speak) {
-                    factory_refused.get_or_insert_with(|| {
-                        refuse_factory(
-                            peer,
-                            &format!("a factory message from {peer} could not be read: {error}"),
-                        )
-                    });
-                }
+                factory_refused.get_or_insert_with(|| {
+                    refuse_factory(
+                        peer,
+                        &format!("a factory message from {peer} could not be read: {error}"),
+                    )
+                });
                 Ok(())
             }
             Err(error) => Err(format!("a message from {peer} could not be read: {error}")),
@@ -539,6 +523,12 @@ async fn hello(
         });
     }
     let speak = protocol.min(PROTOCOL);
+    if protocol < MIN_PROTOCOL {
+        tracing::warn!("sync: refused a link from {machine}: it speaks protocol {protocol}");
+        return Err(format!(
+            "it speaks protocol {protocol}, below {MIN_PROTOCOL}, the oldest this build links with: update that machine to this build"
+        ));
+    }
     if dialed.is_none() {
         (from_zero, _) = factory::from_zero(inner, machine, Some(speak)).await;
         let own = own_hello(inner, speak, speak, from_zero.then_some(machine))
@@ -554,19 +544,12 @@ async fn hello(
         peer: machine,
         speak,
         sent: versions.get(&inner.me).copied().unwrap_or(0),
-        factory_sent: if factory::carried(speak) {
-            factory_versions.get(&inner.me).copied().unwrap_or(0)
-        } else {
-            0
-        },
+        factory_sent: factory_versions.get(&inner.me).copied().unwrap_or(0),
     };
     Ok((open, catching))
 }
 
-/// This machine's hello in `protocol`: the P1 versions it holds, and the factory versions when
-/// the protocol carries factory records. A dialing end says hello in this build's protocol
-/// before it knows the peer's, so an older peer is sent factory versions it does not read.
-/// With `ask_all_of`, the factory versions name none of that peer's, so it is sent every one it
+/// This machine's hello in `protocol`: the P1 versions it holds, and the factory versions. With `ask_all_of`, the factory versions name none of that peer's, so it is sent every one it
 /// owns ([`factory::from_zero`]).
 async fn own_hello(
     inner: &Inner,
@@ -579,7 +562,7 @@ async fn own_hello(
             protocol,
             machine: inner.me,
             versions,
-            factory_versions: factory::versions(inner, protocol, carries, ask_all_of).await,
+            factory_versions: factory::versions(inner, carries, ask_all_of).await,
         }),
         Err(error) => {
             tracing::warn!("sync: cannot read the versions held: {error}");
@@ -931,7 +914,7 @@ mod tests {
         let mut sent_removal = false;
         while let Ok(Some(text)) = timeout(WAIT, theirs.recv.recv()).await {
             if let PeerMessage::Settings { settings, .. } = serde_json::from_str(&text).unwrap() {
-                sent_removal |= crate::join::is_removed(&settings, peer);
+                sent_removal |= settings.is_removed(peer);
             }
         }
         assert!(
@@ -1133,104 +1116,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_link_in_the_lowest_protocol_sends_empty_records_while_its_round_waits_on_the_store()
-    {
-        let (_data, me, store, peers) = node();
-        let a_id = MachineId::random();
-        let (ours, mut theirs) = Conn::pair();
-        let accept = tokio::spawn(async move { peers.accept(ours).await });
-        theirs.send.send(hello_as(a_id, 1)).await.unwrap();
-        let reply = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
-        assert!(matches!(
-            serde_json::from_str(&reply),
-            Ok(PeerMessage::Hello { protocol: 1, .. })
-        ));
-        // The link writes to the store (`factory::spoke`) before it starts sending, so a hold
-        // taken now could land on link open rather than on a round. Its first round's empty
-        // records say it is sending. The hold then lands half a tick later, between that round
-        // and the next, which waits on the store: its tick passes with no heartbeat (the round
-        // is not late yet), so the first heartbeat comes a tick and a half into the hold.
-        let first = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
-        assert!(
-            matches!(
-                serde_json::from_str(&first),
-                Ok(PeerMessage::Records { protocol: 1, ref records }) if records.is_empty()
-            ),
-            "the first message after the hello: {first}"
-        );
-        tokio::time::sleep(TICK / 2).await;
-
-        let held_for = Duration::from_millis(4000);
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let writing = written.clone();
-        let held = hold_store(
-            &store,
-            held_for + Duration::from_millis(500),
-            move |store| {
-                for _ in 0..3 {
-                    let record = workspace_record(store, me);
-                    writing.lock().unwrap().push(record.version());
-                }
-            },
-        )
-        .await;
-        let start = Instant::now();
-        let mut last = start;
-        let mut beats = 0;
-        while let Ok(Some(text)) =
-            timeout(held_for.saturating_sub(start.elapsed()), theirs.recv.recv()).await
-        {
-            if let PeerMessage::Records { protocol, records } = serde_json::from_str(&text).unwrap()
-            {
-                assert_eq!(protocol, 1);
-                assert!(records.is_empty());
-                assert!(
-                    last.elapsed() <= TICK * 2,
-                    "no heartbeat for {:?}",
-                    last.elapsed()
-                );
-                last = Instant::now();
-                beats += 1;
-            }
-        }
-        assert!(last.elapsed() <= TICK * 2, "no heartbeat at the end");
-        assert!(beats >= 3, "{beats} heartbeats in {held_for:?}");
-        tokio::task::spawn_blocking(move || held.join().unwrap())
-            .await
-            .unwrap();
-
-        let written = written.lock().unwrap().clone();
-        let mut seen: Vec<u64> = Vec::new();
-        let deadline = Instant::now() + WAIT;
-        while seen.len() < written.len() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(Some(text)) = timeout(left, theirs.recv.recv()).await else {
-                break;
-            };
-            if let PeerMessage::Records { records, .. } = serde_json::from_str(&text).unwrap() {
-                seen.extend(records.iter().map(AnyRecord::version));
-            }
-        }
-        assert_eq!(seen, written, "the records on the wire");
-        let quiet_until = Instant::now() + TICK * 3;
-        while let Ok(Some(text)) = timeout(
-            quiet_until.saturating_duration_since(Instant::now()),
-            theirs.recv.recv(),
-        )
-        .await
-        {
-            if let PeerMessage::Records { records, .. } = serde_json::from_str(&text).unwrap() {
-                assert!(
-                    records.is_empty(),
-                    "a later round resent records: {:?}",
-                    records.iter().map(AnyRecord::version).collect::<Vec<_>>()
-                );
-            }
-        }
-        accept.abort();
-    }
-
-    #[tokio::test]
     async fn the_first_settings_go_before_any_heartbeat_when_the_store_is_slow_at_link_open() {
         use crate::coordinator::Coordinator;
 
@@ -1288,6 +1173,126 @@ mod tests {
         assert!(recv.try_recv().is_err(), "the heartbeat took a slot");
         drop(recv);
         assert!(!beat(&send, &open), "a closed queue did not end the link");
+    }
+
+    mod protocol_floor {
+        use foundry_proto::messages::MIN_PROTOCOL;
+
+        use super::*;
+
+        struct OneConn(Mutex<Option<Conn>>);
+
+        impl Dialer for OneConn {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+                match self.0.lock().unwrap().take() {
+                    Some(conn) => Box::pin(async move { Ok(conn) }),
+                    None => Box::pin(std::future::pending()),
+                }
+            }
+        }
+
+        fn refusal(protocol: u16) -> String {
+            format!(
+                "it speaks protocol {protocol}, below {MIN_PROTOCOL}, the oldest this build links with: update that machine to this build"
+            )
+        }
+
+        #[tokio::test]
+        async fn a_peer_below_the_floor_that_this_machine_dials_is_refused_after_its_hello_and_the_dial_notes_why()
+         {
+            let (_data, me, store, _) = node();
+            let (ours, mut theirs) = Conn::pair();
+            let peers = Peers::new(me, store, Arc::new(OneConn(Mutex::new(Some(ours)))));
+            let old = Machine {
+                id: MachineId::random(),
+                name: "old".into(),
+                address: "100.64.0.2".into(),
+                key: Hex::default(),
+            };
+            let old_id = old.id;
+            let dialing = tokio::spawn(peers.clone().dial_forever(old));
+
+            let ours_hello = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+            assert!(
+                matches!(
+                    serde_json::from_str(&ours_hello),
+                    Ok(PeerMessage::Hello {
+                        protocol: PROTOCOL,
+                        ..
+                    })
+                ),
+                "the dialing end's hello: {ours_hello}"
+            );
+            theirs
+                .send
+                .send(hello_as(old_id, MIN_PROTOCOL - 1))
+                .await
+                .unwrap();
+            let after = timeout(WAIT, theirs.recv.recv()).await.unwrap();
+            assert_eq!(after, None, "the link sent more after the peer's hello");
+            until("the dial noted no trouble", || {
+                peers.trouble(old_id).is_some()
+            })
+            .await;
+            assert_eq!(
+                peers.trouble(old_id).unwrap().why,
+                refusal(MIN_PROTOCOL - 1)
+            );
+            assert!(
+                !peers.online().contains(&old_id),
+                "the old peer shows online"
+            );
+            dialing.abort();
+        }
+
+        #[tokio::test]
+        async fn a_peer_below_the_floor_that_dials_this_machine_is_sent_nothing_and_its_link_ends()
+        {
+            let (_data, _me, _store, peers) = node();
+            let old_id = MachineId::random();
+            let (ours, mut theirs) = Conn::pair();
+            let accepting = peers.clone();
+            let accept = tokio::spawn(async move { accepting.accept(ours).await });
+            theirs
+                .send
+                .send(hello_as(old_id, MIN_PROTOCOL - 1))
+                .await
+                .unwrap();
+            let sent = timeout(WAIT, theirs.recv.recv()).await.unwrap();
+            assert_eq!(sent, None, "the accepting end sent something");
+            timeout(WAIT, accept).await.unwrap().unwrap();
+            assert_eq!(peers.trouble(old_id), None);
+            assert!(
+                !peers.online().contains(&old_id),
+                "the old peer shows online"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_peer_at_the_floor_is_answered_in_the_floor_protocol() {
+            let (_data, _me, _store, peers) = node();
+            let peer = MachineId::random();
+            let (ours, mut theirs) = Conn::pair();
+            let accepting = peers.clone();
+            let accept = tokio::spawn(async move { accepting.accept(ours).await });
+            theirs
+                .send
+                .send(hello_as(peer, MIN_PROTOCOL))
+                .await
+                .unwrap();
+            let reply = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+            assert!(
+                matches!(
+                    serde_json::from_str(&reply),
+                    Ok(PeerMessage::Hello {
+                        protocol: MIN_PROTOCOL,
+                        ..
+                    })
+                ),
+                "the reply to a hello at the floor: {reply}"
+            );
+            accept.abort();
+        }
     }
 
     mod arrived_as_sent {

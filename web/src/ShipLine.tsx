@@ -1,7 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PullRequest, Shipping } from "./api";
-import { plural } from "./labels";
-import { pollEvery } from "./poll";
+import { prNumber } from "./factory";
+import type { Located } from "./fleet";
+import { plural, type Glyph } from "./labels";
+import { keepGone, pollEvery, useRereadOnChange } from "./poll";
 import { checksPending, CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
 
 type Tone = "quiet" | "warn" | "bad" | "good" | "merged";
@@ -60,6 +62,17 @@ const toneText: Record<Tone, string> = {
 
 const PR_ICON = "M4 5.5v5M12 10.5V7a2.5 2.5 0 0 0-2.5-2.5H7m1.5-1.5L7 4.5 8.5 6";
 
+function PrIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="4" cy="3.5" r="1.5" />
+      <circle cx="4" cy="12" r="1.5" />
+      <circle cx="12" cy="12" r="1.5" />
+      <path d={PR_ICON} />
+    </svg>
+  );
+}
+
 export function ShipLine({
   workspace,
   enabled,
@@ -82,12 +95,7 @@ export function ShipLine({
   if (!line) return null;
   const lead = (
     <>
-      <svg viewBox="0 0 16 16" className="size-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="4" cy="3.5" r="1.5" />
-        <circle cx="4" cy="12" r="1.5" />
-        <circle cx="12" cy="12" r="1.5" />
-        <path d={PR_ICON} />
-      </svg>
+      <PrIcon />
       <span className="font-medium">{line.lead}</span>
     </>
   );
@@ -120,5 +128,60 @@ export function ShipLine({
         {line.pr && <span className="pl-1.5 text-neutral-500">{line.pr.title}</span>}
       </span>
     </div>
+  );
+}
+
+const chip = "flex shrink-0 items-center gap-1.5 text-xs";
+
+export function ShipChip({ located }: { located: Located }) {
+  const prUrl = located.workspace.factory?.prUrl;
+  if (located.relay) return <FactoryPr url={prUrl} />;
+  return <ShippingChip workspace={located.workspace.id} glyph={located.glyph} prUrl={prUrl} />;
+}
+
+function FactoryPr({ url }: { url: string | undefined }) {
+  const number = prNumber(url);
+  if (!url || number === undefined) return null;
+  return (
+    <a href={url} target="_blank" rel="noreferrer" className={`${chip} rounded text-neutral-400 hover:underline hover:underline-offset-4`}>
+      <PrIcon />
+      <span className="font-medium">PR #{number}</span>
+    </a>
+  );
+}
+
+function ShippingChip({ workspace, glyph, prUrl }: { workspace: string; glyph: Glyph; prUrl: string | undefined }) {
+  const client = useQueryClient();
+  const { queryKey } = shippingQuery(workspace);
+  const { data, isError } = useQuery({
+    ...shippingQuery(workspace),
+    ...keepGone(client, queryKey),
+    staleTime: SHIPPING_STALE,
+    retry: false,
+    refetchInterval: (query) => pollEvery(CHECKS_EVERY, checksPending(query.state.data))(query),
+  });
+  useRereadOnChange(queryKey, glyph);
+  if (isError) return <FactoryPr url={prUrl} />;
+  if (!data) return null;
+  const line = data.pr ? shipLine(data) : undefined;
+  if (line?.pr)
+    return (
+      <a
+        href={line.pr.url}
+        target="_blank"
+        rel="noreferrer"
+        title={[line.pr.title, ...line.notes.map((n) => n.text)].join(" · ")}
+        className={`${chip} rounded hover:underline hover:underline-offset-4 ${toneText[line.tone]}`}
+      >
+        <PrIcon />
+        <span className="font-medium">{line.lead}</span>
+      </a>
+    );
+  if (prUrl) return <FactoryPr url={prUrl} />;
+  const why = !data.pushed ? " · not pushed" : data.unreachable ? " · GitHub not reachable" : "";
+  return (
+    <span className={`${chip} text-neutral-500`} title={`Branch ${data.branch}${why}`}>
+      No PR
+    </span>
   );
 }

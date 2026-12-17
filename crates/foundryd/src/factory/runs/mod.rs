@@ -113,7 +113,7 @@ pub struct RunProject {
     pub id: ProjectId,
     /// `owner/name`.
     pub repo: String,
-    pub login: String,
+    pub fleet_login: String,
     pub logins: Vec<String>,
     /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
     /// factory as the login is: its comments, its claim and its pull requests are the
@@ -128,24 +128,31 @@ pub struct RunProject {
     pub host: Option<foundry_proto::factory::HostKind>,
     pub finishing: BTreeMap<RunId, foundry_proto::factory::HostKind>,
     pub host_login: Option<String>,
+    pub overflow: Option<foundry_proto::factory::HostKind>,
 }
 
 impl RunProject {
+    pub fn claims_on(&self) -> Option<foundry_proto::factory::HostKind> {
+        self.host.or(self.overflow)
+    }
+
     pub fn owns_host_claim(&self, kind: foundry_proto::factory::HostKind, run: &RunId) -> bool {
-        self.host == Some(kind) || self.finishing.get(run) == Some(&kind)
+        self.host == Some(kind)
+            || self.overflow == Some(kind)
+            || self.finishing.get(run) == Some(&kind)
     }
 
     pub fn login_on(&self, host: Option<foundry_proto::factory::HostKind>) -> &str {
         match (host, &self.host_login) {
             (Some(_), Some(login)) => login,
-            _ => &self.login,
+            _ => &self.fleet_login,
         }
     }
 
     pub fn identity(&self) -> FactoryIdentity {
         let mut logins: Vec<String> = Vec::new();
-        let on_host = self.host.is_some() || !self.finishing.is_empty();
-        for login in std::iter::once(&self.login)
+        let on_host = self.host.is_some() || self.overflow.is_some() || !self.finishing.is_empty();
+        for login in std::iter::once(&self.fleet_login)
             .chain(&self.logins)
             .chain(self.host_login.iter().filter(|_| on_host))
         {
@@ -2682,12 +2689,13 @@ pub(crate) mod testing {
                 project: RunProject {
                     id: project_id(),
                     repo: REPO.into(),
-                    login: LOGIN.into(),
+                    fleet_login: LOGIN.into(),
                     logins: vec![LOGIN.into()],
                     bot: None,
                     host: None,
                     finishing: BTreeMap::new(),
                     host_login: None,
+                    overflow: None,
                 },
                 config: config(),
                 settings: RunSettings {
@@ -6630,7 +6638,7 @@ mod tests {
 
         fn fallen_back() -> Rig {
             let mut rig = Rig::new();
-            rig.project.login = "second".into();
+            rig.project.fleet_login = "second".into();
             rig.project.logins = vec![LOGIN.into(), "second".into()];
             rig
         }
@@ -6776,7 +6784,7 @@ mod tests {
             let mut rig = two_logins();
             rig.project.host = None;
             rig.project.finishing.insert(run_id(1), HostKind::Vims);
-            rig.project.login = "edited".into();
+            rig.project.fleet_login = "edited".into();
             assert_eq!(
                 assigned_to_machine(&rig, Target::Host(HostKind::Vims)),
                 vec![HOST_LOGIN.to_owned()]
@@ -6832,6 +6840,38 @@ mod tests {
             let rig = fleet_with_host_off();
             rig.sim.comment_as(HOST_LOGIN, &marked);
             assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        }
+    }
+
+    mod overflow {
+        use foundry_proto::factory::HostKind;
+
+        use super::*;
+
+        fn overflowing() -> Rig {
+            let mut rig = Rig::new();
+            rig.project.overflow = Some(HostKind::Vims);
+            rig.project.host_login = Some("vims-login".into());
+            rig
+        }
+
+        #[test]
+        fn a_project_that_overflows_owns_its_vims_claims() {
+            let rig = overflowing();
+            let run = RunId::new(REPO, ISSUE, 1).unwrap();
+            assert!(rig.project.owns_host_claim(HostKind::Vims, &run));
+            let mut fleet = rig.project.clone();
+            fleet.overflow = None;
+            assert!(!fleet.owns_host_claim(HostKind::Vims, &run));
+        }
+
+        #[test]
+        fn the_identity_of_a_project_that_overflows_covers_its_vims_login() {
+            let rig = overflowing();
+            assert!(rig.project.identity().is_own_login("vims-login"));
+            let mut fleet = rig.project.clone();
+            fleet.overflow = None;
+            assert!(!fleet.identity().is_own_login("vims-login"));
         }
     }
 

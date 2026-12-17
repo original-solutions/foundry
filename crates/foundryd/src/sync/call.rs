@@ -19,7 +19,7 @@
 //! host's token needs the host's protocol, [`HOSTS_SINCE`], and the machine's own record must
 //! report that host's token flag, which a build that refuses the name never writes),
 //! [`HOSTS_SINCE`] for a project's host setting, [`FACTORY_CONFIG_SINCE`] for its factory config,
-//! [`CALLS_SINCE`] for every other. Any other is refused before a link opens, so the refusal
+//! [`MIN_PROTOCOL`] for every other. Any other is refused before a link opens, so the refusal
 //! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
@@ -41,8 +41,9 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
-    MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
+    MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE,
+    UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -99,7 +100,7 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
 /// machine's install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login,
 /// which an older machine does not serve, except that a secret that may be a host's token
 /// ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]); [`HOSTS_SINCE`] for a
-/// project's host setting; [`FACTORY_CONFIG_SINCE`] for its factory config; [`CALLS_SINCE`] for
+/// project's host setting; [`FACTORY_CONFIG_SINCE`] for its factory config; [`MIN_PROTOCOL`] for
 /// every other route. A secret's body that does not read as `{name}` fails closed: it needs the
 /// highest protocol any host's token needs. A machine at that protocol may still be a build that
 /// refuses the name, so [`Peers::call`] also asks its own record whether it holds the token's flag.
@@ -122,7 +123,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
-        _ => CALLS_SINCE,
+        _ => MIN_PROTOCOL,
     }
 }
 
@@ -226,7 +227,7 @@ pub enum CallError {
     /// sent.
     #[error("{0} is offline")]
     Offline(String),
-    /// The owner, named here, speaks a protocol older than [`CALLS_SINCE`]. Nothing was sent.
+    /// The owner, named here, speaks a protocol older than the call needs. Nothing was sent.
     #[error("{0} runs an older Foundry, which cannot take this call")]
     Older(String),
     /// The link to the owner, named here, could not be opened. Nothing was sent.
@@ -611,24 +612,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_install_is_never_sent_on_a_link_below_updates_since_and_a_workspace_call_still_is()
-    {
+    async fn a_default_login_is_never_sent_on_a_link_at_the_floor_and_a_workspace_call_still_is() {
         let (me, old) = (MachineId::random(), MachineId::random());
         let (_dir, peers, dialed) = listing(me, old);
         peers.inner.heard_from(old);
         let (link, _unread) = mpsc::channel(4);
-        let _open = peers.inner.opened(old, UPDATES_SINCE - 1, link);
+        let _open = peers.inner.opened(old, MIN_PROTOCOL, link);
 
-        let install = format!("/api/machines/{old}/update");
-        let body = br#"{"tag":"v0.9.1"}"#;
+        let default = format!("/api/machines/{old}/github/default");
+        assert!(needs(&default, b"") > MIN_PROTOCOL);
+        let body = br#"{"login":"octo"}"#;
         match peers
-            .call(old, &install, Some("application/json"), body)
+            .call(old, &default, Some("application/json"), body)
             .await
         {
             Err(CallError::Older(name)) => assert_eq!(name, "peer"),
             other => panic!("not refused as older: {other:?}"),
         }
-        assert!(lock(&dialed).is_empty(), "the install was sent");
+        assert!(lock(&dialed).is_empty(), "the default login was sent");
 
         let shells = format!("/api/workspaces/{}/shells", WorkspaceId::random());
         let calling = tokio::spawn({
@@ -660,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_install_needs_updates_since_and_every_other_route_calls_since() {
+    fn only_the_install_needs_updates_since_and_every_other_route_the_floor() {
         let id = uuid::Uuid::new_v4();
         assert_eq!(
             needs(&format!("/api/machines/{id}/update"), b""),
@@ -672,7 +673,11 @@ mod tests {
             format!("/api/terminals/{id}/close"),
             format!("/api/machines/{id}/remove"),
         ] {
-            assert_eq!(needs(&other, br#"{"name":"vims"}"#), CALLS_SINCE, "{other}");
+            assert_eq!(
+                needs(&other, br#"{"name":"vims"}"#),
+                MIN_PROTOCOL,
+                "{other}"
+            );
         }
     }
 
@@ -698,7 +703,7 @@ mod tests {
         assert_eq!(needs(&format!("/api/projects/{id}/host"), b""), HOSTS_SINCE);
         assert_eq!(
             needs(&format!("/api/projects/{id}/factory"), b""),
-            CALLS_SINCE
+            MIN_PROTOCOL
         );
     }
 
@@ -784,7 +789,7 @@ mod tests {
         assert_eq!(SKILLS_SINCE, 12);
         let id = uuid::Uuid::new_v4();
         for other in ["/api/skills".to_owned(), format!("/api/skills/{id}/remove")] {
-            assert_eq!(needs(&other, b""), CALLS_SINCE, "{other}");
+            assert_eq!(needs(&other, b""), MIN_PROTOCOL, "{other}");
         }
     }
 
@@ -1364,7 +1369,7 @@ mod tests {
             }
             assert_eq!(
                 needs(&format!("/api/machines/{id}/accounts"), b""),
-                CALLS_SINCE
+                MIN_PROTOCOL
             );
         }
     }
@@ -1402,7 +1407,7 @@ mod tests {
             let id = uuid::Uuid::new_v4();
             for other in ["rename", "trail", "stop"] {
                 let path = format!("/api/sessions/{id}/{other}");
-                assert_eq!(needs(&path, b"{}"), CALLS_SINCE, "{path}");
+                assert_eq!(needs(&path, b"{}"), MIN_PROTOCOL, "{path}");
             }
         }
 

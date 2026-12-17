@@ -120,6 +120,8 @@ fn start() -> Result<(), DaemonError> {
     make_home(&home)?;
     // Held until this function returns.
     let _lock = lock(&home)?;
+    #[cfg(target_os = "macos")]
+    bound_the_log();
     let filter = log_filter(std::env::var("RUST_LOG").ok().as_deref());
     let _ = tracing_subscriber::registry()
         .with(filter)
@@ -133,6 +135,43 @@ fn start() -> Result<(), DaemonError> {
     let result = runtime.block_on(serve(home, port));
     runtime.shutdown_timeout(EXIT_WITHIN);
     result
+}
+
+#[cfg(target_os = "macos")]
+fn bound_the_log() {
+    let Some(user_home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let log = crate::service::launchd_log(Path::new(&user_home));
+    if !writes_to(io::stdout(), &log) {
+        return;
+    }
+    if let Err(error) = move_the_log_aside(&log) {
+        eprintln!("foundryd run: {} stays as it is: {error}", log.display());
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn move_the_log_aside(log: &Path) -> io::Result<()> {
+    if !crate::service::move_aside_if_over(log, crate::service::LOG_LIMIT)? {
+        return Ok(());
+    }
+    let file = OpenOptions::new().append(true).open(log)?;
+    nix::unistd::dup2_stdout(&file)?;
+    nix::unistd::dup2_stderr(&file)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn writes_to(open: impl std::os::fd::AsFd, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(open) = open.as_fd().try_clone_to_owned() else {
+        return false;
+    };
+    let (Ok(open), Ok(named)) = (File::from(open).metadata(), std::fs::metadata(path)) else {
+        return false;
+    };
+    open.dev() == named.dev() && open.ino() == named.ino()
 }
 
 fn open_files_target(soft: u64, hard: u64) -> Option<u64> {
@@ -261,6 +300,19 @@ pub(crate) struct NodeConfig {
     pub claude_json: PathBuf,
     pub gateway_url: Option<String>,
     pub clock: Arc<dyn Clock>,
+    pub seams: Seams,
+}
+
+#[derive(Default)]
+pub(crate) struct Seams {
+    pub claude: Option<Vec<String>>,
+    pub sign_in: Option<Vec<String>>,
+    pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
+    pub host_names: Option<Vec<String>>,
+    pub user_home: Option<PathBuf>,
+    pub stop: Option<Stop>,
+    #[cfg(test)]
+    pub gh: Option<PathBuf>,
 }
 
 pub(crate) struct Node {
@@ -271,6 +323,8 @@ pub(crate) struct Node {
     pub coordinator: Arc<Coordinator>,
     pub api: Api,
     pub sessions: Arc<Sessions>,
+    pub ui: Router,
+    pub gateway: Arc<gateway::Reader>,
     pub app: Router,
     pub services: Vec<(&'static str, BoxFuture<'static, ()>)>,
 }
@@ -303,6 +357,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         coordinator,
         api: placing,
         sessions: _sessions,
+        ui: _ui,
+        gateway: _gateway,
         app,
         services: built,
     } = build(NodeConfig {
@@ -314,6 +370,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         claude_json,
         gateway_url,
         clock: daemon_clock(),
+        seams: Seams::default(),
     })
     .await?;
 
@@ -375,7 +432,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     stopped
 }
 
-async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
+pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let NodeConfig {
         home,
         port,
@@ -385,6 +442,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         claude_json,
         gateway_url,
         clock,
+        seams,
     } = config;
     let store = Arc::new(Mutex::new(Store::open(home.join("store.sqlite"))?));
     let keys = {
@@ -396,7 +454,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         tokio::task::spawn_blocking(move || {
             (
                 secrets.get(GATEWAY),
-                sessions::url_now(install, Some(&*secrets)).map(|url| url.map(|(url, _)| url)),
+                gateway::url_now(install, Some(&*secrets)).map(|url| url.map(|(url, _)| url)),
             )
         })
         .await?
@@ -405,13 +463,20 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
-    let workspaces = Arc::new(
-        Workspaces::new(me, store.clone(), &home, terminals.clone())
-            .with_secrets(secrets.clone())
-            .with_gateway_url(gateway_url.clone())
-            .with_review_link(crate::factory::held::review_link(std::env::var_os("HOME")))
-            .with_clock(clock.clone()),
-    );
+    let workspaces = Workspaces::new(me, store.clone(), &home, terminals.clone())
+        .with_secrets(secrets.clone())
+        .with_gateway_url(gateway_url.clone())
+        .with_review_link(crate::factory::held::review_link(match &seams.user_home {
+            Some(home) => Some(home.clone().into()),
+            None => std::env::var_os("HOME"),
+        }))
+        .with_clock(clock.clone());
+    #[cfg(test)]
+    let workspaces = match &seams.gh {
+        Some(gh) => workspaces.with_gh(gh),
+        None => workspaces,
+    };
+    let workspaces = Arc::new(workspaces);
     workspaces.sweep().await?;
 
     // Whether the key is stored is read again at each start: a key stored later, from the
@@ -423,35 +488,44 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     }
     let lessons = crate::lessons::Queue::new();
     let factory_lessons = lessons.sender();
-    let sessions = Arc::new(
-        Sessions::new(
-            me,
-            store.clone(),
-            terminals.clone(),
-            &home,
-            sessions::Config {
-                claude: vec!["claude".into()],
-                claude_json,
-                hook_port: port,
-                gateway_url: gateway_url.clone(),
-            },
-        )
-        .with_secrets(secrets.clone())
-        .with_lessons(lessons.sender())
-        .with_folders(crate::workspaces::folder_in),
-    );
+    let sessions = Sessions::new(
+        me,
+        store.clone(),
+        terminals.clone(),
+        &home,
+        sessions::Config {
+            claude: seams.claude.unwrap_or_else(|| vec!["claude".into()]),
+            claude_json,
+            hook_port: port,
+            gateway_url: gateway_url.clone(),
+        },
+    )
+    .with_secrets(secrets.clone())
+    .with_lessons(lessons.sender())
+    .with_folders(crate::workspaces::folder_in);
+    #[cfg(test)]
+    let sessions = match &seams.user_home {
+        Some(home) => sessions.with_git_home(home.clone()),
+        None => sessions,
+    };
+    let sessions = Arc::new(sessions);
     sessions.adopt().await;
     sessions.login().hold(
         me,
         store.clone(),
-        sessions::claude::default_location(
-            std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
-            std::env::var_os("HOME"),
-        ),
+        match &seams.user_home {
+            Some(home) => sessions::claude::default_location(None, Some(home.clone().into())),
+            None => sessions::claude::default_location(
+                std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
+                std::env::var_os("HOME"),
+            ),
+        },
     );
 
-    let dialer = KeyedDialer::new(Arc::new(WsDialer { port }), keys.clone());
-    let peers = peers(me, store.clone(), Arc::new(dialer), port);
+    let dialer = seams
+        .dialer
+        .unwrap_or_else(|| Arc::new(KeyedDialer::new(Arc::new(WsDialer { port }), keys.clone())));
+    let peers = peers(me, store.clone(), dialer, port);
     peers.serve_terminals(terminals.clone());
     let fetcher = Arc::new(crate::skills::fetch::Fetcher::new(
         me,
@@ -478,7 +552,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let sign_ins = crate::accounts::SignIns::new(
         me,
         &home,
-        vec!["claude".into()],
+        seams.sign_in.unwrap_or_else(|| vec!["claude".into()]),
         store.clone(),
         terminals.clone(),
         coordinator.clone(),
@@ -494,7 +568,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         terminals.clone(),
         workspaces.clone(),
         sessions.clone(),
-        host_names(),
+        seams.host_names.unwrap_or_else(host_names),
     );
     api.secrets = Some(secrets.clone());
     let relay = Arc::new(crate::factory::vims::relay::Relay::new(
@@ -573,7 +647,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_limit_routes = api::machine_limits::router(coordinator.clone(), store.clone());
     let machine_remove_routes = api::machine_remove::router(me, coordinator.clone(), store.clone());
     // Fired once after an install's `202` has left, by the route or by a carried call's link.
-    let stop = Stop::sigterm();
+    let stop = seams.stop.unwrap_or_else(Stop::sigterm);
     peers.stop_after_calls(stop.clone());
     let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
@@ -603,7 +677,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         }),
     });
     let sign_in_routes = api::accounts::sign_in_bare(sign_ins);
-    let app = api::app(
+    let ui = api::app(
         api,
         api::AppParts {
             attention: attention_routes,
@@ -624,9 +698,11 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             sign_ins: sign_in_routes,
             shares: share_routes,
         },
-    )
-    .merge(sessions.router())
-    .merge(join::peer_router(peers.clone(), keys.clone()));
+    );
+    let app = ui
+        .clone()
+        .merge(sessions.router())
+        .merge(join::peer_router(peers.clone(), keys.clone()));
 
     let refusals = crate::workspaces::tidy::ArchiveRefusals::default();
     let services: Vec<(&'static str, BoxFuture<'static, ()>)> = vec![
@@ -645,7 +721,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 store.clone(),
                 me,
                 home.clone(),
-                refusals.clone(),
+                Arc::new(refusals.clone()),
             )),
         ),
         ("usage recording", Box::pin(usage::run(store.clone()))),
@@ -686,7 +762,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 home.clone(),
                 leases,
                 fetcher.clone(),
-                gateway_reader,
+                gateway_reader.clone(),
                 factory_lessons,
                 relay.clone(),
             )),
@@ -732,6 +808,8 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         coordinator,
         api: placing,
         sessions,
+        ui,
+        gateway: gateway_reader,
         app,
         services,
     })
@@ -1436,11 +1514,15 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("secrets.json");
             let secrets = secrets::Kept::new(Arc::new(secrets::FileSecrets::new(path.clone())));
-            assert_eq!(sessions::url_from(None, Some(&secrets)).unwrap(), None);
+            assert_eq!(
+                crate::gateway::url_from(None, Some(&secrets)).unwrap(),
+                None
+            );
             std::fs::write(&path, "not json").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-            let url = sessions::url_now(None, Some(&secrets)).map(|url| url.map(|(url, _)| url));
+            let url =
+                crate::gateway::url_now(None, Some(&secrets)).map(|url| url.map(|(url, _)| url));
             assert_eq!(
                 start_said(url, Ok(None)).map(|(level, _)| level),
                 Some(tracing::Level::INFO)
@@ -1463,6 +1545,7 @@ mod tests {
                 claude_json: home.join(".claude.json"),
                 gateway_url: None,
                 clock: clock::system(),
+                seams: Seams::default(),
             })
             .await
             .unwrap()
@@ -1482,6 +1565,7 @@ mod tests {
                 claude_json: home.join(".claude.json"),
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 clock: clock::system(),
+                seams: Seams::default(),
             })
             .await
             .unwrap();
@@ -1608,6 +1692,34 @@ mod tests {
                     std::env::var_os("HOME"),
                 )
             );
+        }
+    }
+
+    mod log_bound {
+        use std::fs::{self, File};
+
+        use super::super::*;
+
+        #[test]
+        fn the_open_file_is_the_log_until_the_log_is_renamed() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("foundryd.log");
+            let open = File::create(&log).unwrap();
+
+            assert!(writes_to(&open, &log));
+
+            fs::rename(&log, dir.path().join("foundryd.log.1")).unwrap();
+            File::create(&log).unwrap();
+
+            assert!(!writes_to(&open, &log));
+        }
+
+        #[test]
+        fn a_missing_log_is_not_the_open_file() {
+            let dir = tempfile::tempdir().unwrap();
+            let open = File::create(dir.path().join("other")).unwrap();
+
+            assert!(!writes_to(&open, &dir.path().join("foundryd.log")));
         }
     }
 }

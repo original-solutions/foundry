@@ -1,8 +1,8 @@
 //! The factory: the `Factory` handle and its service, run by the acting coordinator for each
 //! project whose lease it holds.
 //!
-//! [`Factory::run`] is the daemon's service. While this machine acts as coordinator and speaks
-//! protocol 5 ([`FACTORY_SINCE`]), each project whose factory is on gets two tasks of its own:
+//! [`Factory::run`] is the daemon's service. While this machine acts as coordinator, each project
+//! whose factory is on gets two tasks of its own:
 //!
 //! - its lease task, which ticks the project's [`Lease`] every [`LEASE_TICK`] on a blocking
 //!   thread, given the highest generation of the project's statuses and run events (a tick
@@ -92,7 +92,6 @@ use foundry_proto::factory::{
     ActingAs, FactorySettings, HostKind, HostOptions, HostRun, HostRunBody, ProjectHost,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
 use foundry_proto::settings::SharedSettings;
 
 use crate::api::Api;
@@ -185,33 +184,21 @@ pub fn github_repo(url: &str) -> Option<String> {
 }
 
 /// The projects whose repo is on GitHub and whose factory is on with a login, or whose host is
-/// on with a login and whose factory is off (built on its host). A repo that more than one of
-/// them names is watched from none of them: the lease is one ref of the repo, and two passes over
-/// the same runs would claim the same issues twice. A project whose factory and host switches are
-/// both on is watched from none, as the factory builds it on neither. The service writes each of
-/// them a status that says so.
+/// on with a login and whose factory is off. A repo that more than one of them names is watched
+/// from none of them: the lease is one ref of the repo, and two passes over the same runs would
+/// claim the same issues twice. The service writes each of them a status that says so.
 pub fn watched(settings: &SharedSettings) -> Vec<Watched> {
     watched_and_left_out(settings).0
 }
 
-/// [`watched`], with the projects left out, each with why the factory is idle for it: both
-/// switches on ([`both_on_reason`]), a switch on with no valid login ([`no_login_reason`]), a
-/// repo not on GitHub, or a repo another project names, naming those projects. A project with
-/// both switches on still counts toward another sharing its repo, which is left out as shared.
+/// [`watched`], with the projects left out, each with why the factory is idle for it: a switch
+/// on with no valid login ([`no_login_reason`]), a repo not on GitHub, or a repo another project
+/// names, naming those projects.
 fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<ProjectId, String>) {
     let mut found = Vec::new();
-    // The projects that count toward sharing a repo, each with the repo it names in lower case:
-    // those watched, and those with both switches on.
     let mut naming: Vec<(ProjectId, String)> = Vec::new();
     let mut reasons = BTreeMap::new();
     for project in &settings.projects {
-        if let Some(reason) = both_on_reason(settings, project.id) {
-            if let Some(repo) = github_repo(&project.repo) {
-                naming.push((project.id, repo.to_ascii_lowercase()));
-            }
-            reasons.insert(project.id, reason);
-            continue;
-        }
         let factory = settings.project_factory.get(&project.id);
         let logins: Vec<String> = factory
             .map(|factory| {
@@ -228,23 +215,22 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             .map(|factory| factory.arbiter.clone())
             .unwrap_or_default();
         let fleet_on = factory_on && !logins.is_empty();
-        // A project whose host is on and whose factory is off is built on its host, as the
-        // host's login. Both on was left out above.
         let host_on = settings
             .project_host
             .get(&project.id)
             .filter(|host| host.on);
         let (logins, host) = if fleet_on {
             (logins, None)
+        } else if factory_on {
+            reasons.insert(
+                project.id,
+                no_login_reason("its fleet switch (factory:<project>)"),
+            );
+            continue;
         } else if let Some(host) = host_on.filter(|host| crate::secrets::is_login(&host.login)) {
             (vec![host.login.clone()], Some(host.clone()))
         } else {
-            if factory_on {
-                reasons.insert(
-                    project.id,
-                    no_login_reason("its fleet switch (factory:<project>)"),
-                );
-            } else if let Some(host) = host_on {
+            if let Some(host) = host_on {
                 let switch = format!("its {} switch (host:<project>)", host.kind());
                 reasons.insert(project.id, no_login_reason(&switch));
             }
@@ -293,23 +279,6 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
         }
     }
     (alone, reasons)
-}
-
-/// Why the factory is idle for `project`, when its `factory:<project>` switch and its host's
-/// `host:<project>` switch are both on: the factory builds it on neither. `None` otherwise. The
-/// watch and the attention list both read it.
-pub fn both_on_reason(settings: &SharedSettings, project: ProjectId) -> Option<String> {
-    let on = settings.project_factory.get(&project)?.on;
-    let host = settings.project_host.get(&project).filter(|host| host.on)?;
-    on.then(|| both_switches_reason(host.kind()))
-}
-
-/// Why the factory is idle for a project whose fleet switch and `kind` switch are both on.
-fn both_switches_reason(kind: HostKind) -> String {
-    format!(
-        "both its fleet switch (factory:<project>) and its {kind} switch (host:<project>) are \
-         on, so the factory builds it on neither; turn one of them off"
-    )
 }
 
 fn no_login_reason(switch: &str) -> String {
@@ -606,11 +575,7 @@ impl<H: Host> Factory<H> {
         let granting = Arc::new(AtomicBool::new(false));
         loop {
             let looked = self.clock.now();
-            let acting = if PROTOCOL >= FACTORY_SINCE {
-                self.host.acting().await
-            } else {
-                Some(false)
-            };
+            let acting = self.host.acting().await;
             match acting {
                 Some(true) if !granting.swap(true, Ordering::SeqCst) => {
                     let (host, now) = (self.host.clone(), self.clock.now());
@@ -962,9 +927,7 @@ async fn wait(clock: &dyn Clock, from: Duration, span: Duration) {
 struct EventGenerations {
     highest: u64,
     read_once: bool,
-    writers: BTreeSet<MachineId>,
     marks: BTreeMap<MachineId, u64>,
-    unread: BTreeSet<(foundry_proto::factory::RunId, MachineId)>,
 }
 
 impl EventGenerations {
@@ -974,13 +937,7 @@ impl EventGenerations {
     }
 
     fn reached(&self, store: &Mutex<Store>) -> Result<BTreeMap<MachineId, u64>, StoreError> {
-        let mut reached = BTreeMap::new();
-        for &writer in &self.writers {
-            if let Some(version) = lock(store).highest_factory_version(writer)? {
-                reached.insert(writer, version);
-            }
-        }
-        Ok(reached)
+        lock(store).factory_versions()
     }
 
     fn read_after(
@@ -989,54 +946,32 @@ impl EventGenerations {
         repo: &str,
         began: Result<BTreeMap<MachineId, u64>, StoreError>,
     ) -> Result<u64, StoreError> {
+        let reached = began?;
         let mut failed = None;
-        let reached = began.unwrap_or_else(|error| {
-            failed = Some(error);
-            BTreeMap::new()
-        });
-        let runs = lock(store).runs_of(repo)?;
-        let mut every_writer_listed = true;
-        let mut unread = BTreeSet::new();
-        for run in runs {
-            let writers = lock(store).run_writers(&run);
-            let writers = match writers {
-                Ok(writers) => writers,
+        for (writer, version) in reached {
+            let above = self.marks.get(&writer).copied().unwrap_or(0);
+            let rows = match lock(store).run_event_generations_by(repo, writer, above) {
+                Ok(rows) => rows,
                 Err(error) => {
                     failed.get_or_insert(error);
-                    every_writer_listed = false;
                     continue;
                 }
             };
-            for writer in writers {
-                self.writers.insert(writer);
-                let key = (run.clone(), writer);
-                let above = if self.unread.contains(&key) {
-                    None
-                } else {
-                    self.marks.get(&writer).copied()
-                };
-                let events = lock(store).run_events_by(&run, writer, above);
-                match events {
-                    Ok(events) => {
-                        for (_, event) in events {
-                            self.highest = self.highest.max(event.generation);
-                        }
-                    }
+            let mut lowest_unread = None;
+            for (row_version, row) in rows {
+                match row {
+                    Ok(generation) => self.highest = self.highest.max(generation),
                     Err(error) => {
                         failed.get_or_insert(error);
-                        unread.insert(key);
+                        lowest_unread.get_or_insert(row_version);
                     }
                 }
             }
-        }
-        if every_writer_listed {
-            for (writer, version) in reached {
-                let mark = self.marks.entry(writer).or_default();
-                *mark = (*mark).max(version);
-            }
-            self.unread = unread;
-        } else {
-            self.unread.extend(unread);
+            let mark = match lowest_unread {
+                Some(unread) => unread.saturating_sub(1).max(above),
+                None => version,
+            };
+            self.marks.insert(writer, mark);
         }
         match failed {
             Some(error) => Err(error),
@@ -1229,7 +1164,7 @@ fn one_pass<H: Host>(
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let fleet_worker = shared.host.worker();
-    let mut project = run_project(&*shared.host, watched);
+    let mut project = run_project(&*shared.host, watched, &settings);
     // A pass reads which unfinished runs were claimed at a host and the project's host runs from
     // the store first, the lock let go before Vims is called: the store's lock is the whole
     // daemon's. A project with a run on a host then reads Vims once, and its worker calls it.
@@ -1246,7 +1181,7 @@ fn one_pass<H: Host>(
         };
         (claimed, store.host_runs(&watched.repo))
     };
-    let needs_runs = watched.host.is_some() || claimed.values().any(Option::is_some);
+    let needs_runs = project.claims_on().is_some() || claimed.values().any(Option::is_some);
     let runs = match read {
         Ok(runs) => runs,
         Err(error) if !needs_runs => {
@@ -1275,7 +1210,7 @@ fn one_pass<H: Host>(
         HostRunBody::Vims(vims) => !vims.workspaces.is_empty(),
     });
     let host_settings = watched.host.as_ref().or_else(|| {
-        (!project.finishing.is_empty() || left)
+        (!project.finishing.is_empty() || left || project.overflow.is_some())
             .then(|| settings.project_host.get(&watched.project))
             .flatten()
     });
@@ -1433,7 +1368,11 @@ fn vims_room(
 
 /// The project of a pass of `watched`: its repo, and who the factory is there, its login and
 /// the bot of the GitHub App `host` holds for the repo's owner ([`Host::bot`]).
-fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProject {
+fn run_project<H: Host + ?Sized>(
+    host: &H,
+    watched: &Watched,
+    settings: &SharedSettings,
+) -> runs::RunProject {
     let owner = watched
         .repo
         .split_once('/')
@@ -1441,12 +1380,17 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
     runs::RunProject {
         id: watched.project,
         repo: watched.repo.clone(),
-        login: watched.login.clone(),
+        fleet_login: watched.login.clone(),
         logins: watched.logins.clone(),
         bot: host.bot(owner),
         host: watched.host.as_ref().map(ProjectHost::kind),
         finishing: BTreeMap::new(),
         host_login: watched.host_login.clone(),
+        overflow: settings
+            .project_host
+            .get(&watched.project)
+            .filter(|host| host.on && watched.host.is_none())
+            .map(ProjectHost::kind),
     }
 }
 
@@ -1486,13 +1430,12 @@ fn not_begun<H: Host>(
 ) {
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
-    let project = run_project(&*shared.host, watched);
+    let (project, settings) = not_begun_project(&*shared.host, watched, &shared.store);
     let fleet = worker::StoreView::default();
     let view = HostedView {
         fleet: &fleet,
         host: None,
     };
-    let settings = SharedSettings::default();
     let world = pass::World {
         arbiter: &watched.arbiter,
         credential,
@@ -1512,6 +1455,21 @@ fn not_begun<H: Host>(
         zone: pressure::zone(),
     };
     pass::fail(&world, memo, error);
+}
+
+fn not_begun_project<H: Host + ?Sized>(
+    host: &H,
+    watched: &Watched,
+    store: &Mutex<Store>,
+) -> (runs::RunProject, SharedSettings) {
+    let settings = lock(store).settings().unwrap_or_else(|error| {
+        tracing::warn!(
+            project = %watched.project,
+            "factory: a pass that did not begin read no settings, so it does not overflow: {error}"
+        );
+        SharedSettings::default()
+    });
+    (run_project(host, watched, &settings), settings)
 }
 
 /// The worker of a pass that did not begin: it is never called, and every call would fail.
@@ -2060,9 +2018,8 @@ mod tests {
         }
     }
 
-    /// Both switches on is built neither on the fleet nor on the host (#359's rule).
     #[test]
-    fn a_project_with_both_its_factory_and_its_host_on_is_watched_at_neither() {
+    fn a_project_with_both_its_factory_and_its_host_on_is_watched_on_the_fleet() {
         let mut settings = settings_of("https://github.com/o/one");
         settings.project_host.insert(project(1), vims_host("tom"));
         settings.project_factory.insert(
@@ -2073,8 +2030,18 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(watched(&settings), vec![]);
-        assert!(both_on_reason(&settings, project(1)).is_some());
+        assert_eq!(
+            watched(&settings),
+            vec![Watched {
+                project: project(1),
+                repo: "o/one".into(),
+                login: "fleet".into(),
+                logins: vec!["fleet".into()],
+                host: None,
+                host_login: Some("tom".into()),
+                arbiter: String::new(),
+            }]
+        );
     }
 
     #[test]
@@ -2107,14 +2074,17 @@ mod tests {
         };
         let host = fake_host();
         assert_eq!(
-            run_project(&*host, &watched).host,
+            run_project(&*host, &watched, &SharedSettings::default()).host,
             Some(foundry_proto::factory::HostKind::Vims)
         );
         let fleet = Watched {
             host: None,
             ..watched
         };
-        assert_eq!(run_project(&*host, &fleet).host, None);
+        assert_eq!(
+            run_project(&*host, &fleet, &SharedSettings::default()).host,
+            None
+        );
     }
 
     mod each_run_as_its_own_hosts_login {
@@ -2170,10 +2140,11 @@ mod tests {
 
         #[test]
         fn a_passs_project_carries_the_hosts_login() {
-            let found = watched(&fleet_on_and_host_off("tom"));
+            let settings = fleet_on_and_host_off("tom");
+            let found = watched(&settings);
             let host = fake_host();
-            let project = run_project(&*host, &found[0]);
-            assert_eq!(project.login, "fleet");
+            let project = run_project(&*host, &found[0], &settings);
+            assert_eq!(project.fleet_login, "fleet");
             assert_eq!(project.host_login.as_deref(), Some("tom"));
         }
 
@@ -3395,23 +3366,27 @@ mod tests {
             .unwrap()
             .insert("foundry".into(), "not-the-owner[bot]".into());
         assert_eq!(
-            run_project(&*host, &watched),
+            run_project(&*host, &watched, &SharedSettings::default()),
             runs::RunProject {
                 id: watched.project,
                 repo: "original-solutions/foundry".into(),
-                login: "tomkaczocha".into(),
+                fleet_login: "tomkaczocha".into(),
                 logins: vec!["tomkaczocha".into()],
                 bot: Some("original-solutions-foundry[bot]".into()),
                 host: None,
                 finishing: BTreeMap::new(),
                 host_login: None,
+                overflow: None,
             }
         );
         let elsewhere = Watched {
             repo: "acme/foundry".into(),
             ..watched
         };
-        assert_eq!(run_project(&*host, &elsewhere).bot, None);
+        assert_eq!(
+            run_project(&*host, &elsewhere, &SharedSettings::default()).bot,
+            None
+        );
     }
 
     #[test]
@@ -4082,8 +4057,6 @@ mod tests {
         assert!(!third.idle.unwrap_or_default().contains("neither"));
     }
 
-    /// Project 2 of `settings_with(&[(1, LOGIN), (2, "b-bot")])` with its host switch on too, and
-    /// project 1 naming its repo when `shared`.
     fn project_two_on_both_switches(shared: bool) -> SharedSettings {
         let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
         if shared {
@@ -4103,96 +4076,150 @@ mod tests {
         settings
     }
 
-    #[test]
-    fn a_project_with_both_switches_on_is_told_so_whatever_its_logins() {
-        let mut settings = project_two_on_both_switches(false);
-        let reason = both_on_reason(&settings, project(2)).expect("both on");
-        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
-            assert!(reason.contains(words), "{words} in {reason}");
+    mod overflow {
+        use super::*;
+
+        #[test]
+        fn a_project_with_both_switches_on_is_watched_on_the_fleet_with_its_vims_login() {
+            let mut settings = project_two_on_both_switches(false);
+            let (watched, left_out) = watched_and_left_out(&settings);
+            let two = watched
+                .iter()
+                .find(|w| w.project == project(2))
+                .expect("project 2 is watched");
+            assert_eq!(two.login, "b-bot");
+            assert_eq!(two.host, None);
+            assert_eq!(two.host_login.as_deref(), Some("tomkaczocha"));
+            assert!(!left_out.contains_key(&project(2)), "{left_out:?}");
+            settings
+                .project_factory
+                .get_mut(&project(2))
+                .unwrap()
+                .logins
+                .clear();
+            let (watched, left_out) = watched_and_left_out(&settings);
+            assert_eq!(
+                watched.iter().map(|w| w.project).collect::<Vec<_>>(),
+                [project(1)]
+            );
+            assert_eq!(
+                left_out.get(&project(2)),
+                Some(&no_login_reason("its fleet switch (factory:<project>)")),
+                "{left_out:?}"
+            );
+            settings.project_factory.get_mut(&project(2)).unwrap().on = false;
+            let two = watched_and_left_out(&settings)
+                .0
+                .into_iter()
+                .find(|w| w.project == project(2))
+                .expect("only its host on is watched");
+            assert_eq!(two.login, "tomkaczocha");
+            assert!(two.host.is_some());
         }
-        assert_eq!(both_on_reason(&settings, project(1)), None);
-        let (watched, left_out) = watched_and_left_out(&settings);
-        assert_eq!(
-            watched.iter().map(|w| w.project).collect::<Vec<_>>(),
-            [project(1)]
-        );
-        assert_eq!(left_out.get(&project(2)), Some(&reason));
-        settings
-            .project_factory
-            .get_mut(&project(2))
-            .unwrap()
-            .logins
-            .clear();
-        assert!(watched_and_left_out(&settings).1.contains_key(&project(2)));
-        // With only one switch on, it is left out for neither.
-        settings.project_host.get_mut(&project(2)).unwrap().on = false;
-        assert_eq!(both_on_reason(&settings, project(2)), None);
-        let (watched, left_out) = watched_and_left_out(&settings);
-        assert_eq!(watched.len(), 1);
-        assert_eq!(
-            left_out.get(&project(2)),
-            Some(&no_login_reason("its fleet switch (factory:<project>)")),
-            "{left_out:?}"
-        );
-        settings.project_host.get_mut(&project(2)).unwrap().on = true;
-        settings.project_factory.get_mut(&project(2)).unwrap().on = false;
-        assert_eq!(both_on_reason(&settings, project(2)), None);
-    }
 
-    #[test]
-    fn a_project_with_both_switches_on_still_counts_toward_sharing_its_repo() {
-        let settings = project_two_on_both_switches(true);
-        let (watched, left_out) = watched_and_left_out(&settings);
-        // Project 1 stays left out as shared, naming project 2; project 2 is told both-on.
-        assert!(watched.is_empty(), "{watched:?}");
-        assert!(left_out[&project(1)].contains("p2"), "{left_out:?}");
-        assert!(left_out[&project(1)].contains("also named"), "{left_out:?}");
-        assert_eq!(
-            left_out.get(&project(2)),
-            both_on_reason(&settings, project(2)).as_ref()
-        );
-    }
+        #[test]
+        fn a_flip_of_a_fleet_projects_vims_switch_is_no_changed_project_the_service_restarts() {
+            let on = project_two_on_both_switches(false);
+            let mut off = on.clone();
+            off.project_host.get_mut(&project(2)).unwrap().on = false;
+            assert_eq!(watched(&on), watched(&off));
+        }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_project_with_both_switches_on_gets_no_pass_and_a_status_naming_the_rule() {
-        let (_dir, store) = open_store();
-        store
-            .lock()
-            .unwrap()
-            .apply_settings(project_two_on_both_switches(false))
-            .unwrap();
-        let host = fake_host();
-        for login in [LOGIN, "b-bot"] {
-            host.trackers
+        #[test]
+        fn a_project_with_both_switches_on_overflows_in_every_pass_it_runs() {
+            let settings = project_two_on_both_switches(false);
+            let (watched, _) = watched_and_left_out(&settings);
+            let two = watched
+                .iter()
+                .find(|w| w.project == project(2))
+                .expect("project 2 is watched");
+            let made = run_project(&*fake_host(), two, &settings);
+            assert_eq!(made.host, None);
+            assert_eq!(made.overflow, Some(foundry_proto::factory::HostKind::Vims));
+            assert!(
+                made.identity()
+                    .logins
+                    .iter()
+                    .any(|login| login == "tomkaczocha"),
+                "{:?}",
+                made.identity()
+            );
+            let one = watched
+                .iter()
+                .find(|w| w.project == project(1))
+                .expect("project 1 is watched");
+            assert_eq!(run_project(&*fake_host(), one, &settings).overflow, None);
+            let mut off = settings.clone();
+            off.project_host.get_mut(&project(2)).unwrap().on = false;
+            assert_eq!(run_project(&*fake_host(), two, &off).overflow, None);
+        }
+
+        #[test]
+        fn a_pass_that_has_not_begun_overflows_from_the_one_settings_read_its_world_shares() {
+            let (_dir, store) = open_store();
+            let settings = project_two_on_both_switches(false);
+            store
                 .lock()
                 .unwrap()
-                .insert(login.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+                .apply_settings(settings.clone())
+                .unwrap();
+            let (watched, _) = watched_and_left_out(&settings);
+            let two = watched
+                .iter()
+                .find(|w| w.project == project(2))
+                .expect("project 2 is watched");
+            let (made, read) = not_begun_project(&*fake_host(), two, &store);
+            assert_eq!(made.overflow, Some(foundry_proto::factory::HostKind::Vims));
+            assert!(
+                made.identity()
+                    .logins
+                    .iter()
+                    .any(|login| login == "tomkaczocha"),
+                "{:?}",
+                made.identity()
+            );
+            assert_eq!(
+                read.project_host.get(&project(2)),
+                settings.project_host.get(&project(2))
+            );
         }
-        let clock = Arc::new(FakeClock::new());
-        let freshness = Arc::new(Freshness::new(clock.clone()));
-        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
-        let running = tokio::spawn(service.serve());
-        let (store2, host2) = (store.clone(), host.clone());
-        let said = tokio::task::spawn_blocking(move || {
-            let both = came(|| {
-                status_of(&store2, project(1)).is_some() && status_of(&store2, project(2)).is_some()
-            });
-            (both, host2.made.lock().unwrap().len())
-        })
-        .await
-        .unwrap();
-        running.abort();
-        assert!(said.0, "each project has a status");
-        assert_eq!(said.1, 1, "only project 1 has a lease");
-        let status = status_of(&store, project(2)).unwrap();
-        assert!(!status.holds, "{status:?}");
-        assert_eq!(status.pass, 0, "{status:?}");
-        assert_eq!(status.not_holding, None, "{status:?}");
-        let idle = status.idle.unwrap_or_default();
-        assert!(idle.contains("factory:<project>"), "{idle}");
-        assert!(idle.contains("host:<project>"), "{idle}");
-        let one = status_of(&store, project(1)).unwrap();
-        assert!(!one.idle.unwrap_or_default().contains("neither"));
+
+        #[test]
+        fn a_project_with_both_switches_on_shares_its_repo_as_any_watched_project() {
+            let settings = project_two_on_both_switches(true);
+            let (watched, left_out) = watched_and_left_out(&settings);
+            assert!(watched.is_empty(), "{watched:?}");
+            assert!(left_out[&project(1)].contains("p2"), "{left_out:?}");
+            assert!(left_out[&project(2)].contains("p1"), "{left_out:?}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_project_with_both_switches_on_gets_its_own_lease_and_pass() {
+            let (_dir, store) = open_store();
+            store
+                .lock()
+                .unwrap()
+                .apply_settings(project_two_on_both_switches(false))
+                .unwrap();
+            let host = fake_host();
+            for login in [LOGIN, "b-bot"] {
+                host.trackers
+                    .lock()
+                    .unwrap()
+                    .insert(login.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            }
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let host2 = host.clone();
+            let both =
+                tokio::task::spawn_blocking(move || came(|| host2.made.lock().unwrap().len() == 2))
+                    .await
+                    .unwrap();
+            running.abort();
+            assert!(both, "each project has a lease");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4789,8 +4816,8 @@ mod tests {
         }
 
         #[test]
-        fn a_run_whose_events_could_not_be_read_is_read_again_in_full_while_its_writers_mark_rises()
-        {
+        fn a_writer_with_a_run_event_that_cannot_be_read_is_marked_just_below_it_and_its_other_events_still_count()
+         {
             let (dir, store) = open_store();
             let db = dir.path().join("foundry.db");
             a_run_event_at(&store, 3, 7);
@@ -4798,16 +4825,16 @@ mod tests {
             generations.read(&store, "rawphp/softfac").unwrap();
             a_run_event_at(&store, 4, 12);
             a_run_event_at(&store, 5, 9);
-            unreadable_run_event_by(&db, me(), 4, stored_by(&store, me()) + 1);
-            assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert_eq!(generations.highest, 9);
-            assert_eq!(generations.marks.get(&me()), Some(&stored_by(&store, me())));
-            assert_eq!(generations.unread, BTreeSet::from([(run(4), me())]));
+            let unreadable = stored_by(&store, me()) + 1;
+            unreadable_run_event_by(&db, me(), 4, unreadable);
+            for _ in 0..3 {
+                assert!(generations.read(&store, "rawphp/softfac").is_err());
+                assert_eq!(generations.highest, 12);
+                assert_eq!(generations.marks.get(&me()), Some(&(unreadable - 1)));
+            }
             without_unreadable_rows(&db);
             assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 12);
-            assert!(generations.unread.is_empty());
+            assert_eq!(generations.marks.get(&me()), Some(&stored_by(&store, me())));
         }
 
         #[test]
@@ -4828,40 +4855,14 @@ mod tests {
         }
 
         #[test]
-        fn no_mark_rises_while_the_writers_of_a_run_cannot_be_listed() {
-            let (dir, store) = open_store();
-            let db = dir.path().join("foundry.db");
-            a_run_event_at(&store, 5, 5);
-            let mut generations = EventGenerations::default();
-            generations.read(&store, "rawphp/softfac").unwrap();
-            a_run_event_at(&store, 3, 7);
-            rusqlite::Connection::open(&db)
-                .unwrap()
-                .execute(
-                    "INSERT INTO factory_records (kind, id, owner, version, record) \
-                     VALUES ('run_event', ?1, ?2, 1, ?3)",
-                    rusqlite::params![
-                        format!("{}/!bad/1", run(3)),
-                        me().to_string(),
-                        r#"{"kind":"run_event","later":true}"#
-                    ],
-                )
-                .unwrap();
-            assert!(generations.read(&store, "rawphp/softfac").is_err());
-            assert!(generations.marks.is_empty());
-            without_unreadable_rows(&db);
-            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 7);
-        }
-
-        #[test]
-        fn a_repo_with_no_runs_takes_no_marks_from_the_writers_of_other_repos() {
+        fn a_repo_with_no_runs_reads_no_run_event_rows_of_other_repos() {
             let (_dir, store) = open_store();
             a_run_event_at(&store, 3, 7);
             let mut generations = EventGenerations::default();
             assert_eq!(generations.read(&store, "rawphp/other").unwrap(), 0);
+            let before = Store::run_rows_read();
             assert_eq!(generations.read(&store, "rawphp/other").unwrap(), 0);
-            assert!(generations.writers.is_empty());
-            assert!(generations.marks.is_empty());
+            assert_eq!(Store::run_rows_read(), before);
         }
 
         fn a_machine_that_takes_runs(store: &Arc<Mutex<Store>>) {
@@ -5224,6 +5225,221 @@ mod tests {
             settings.projects[1].repo = "https://gitlab.com/rawphp/softfac2".into();
             let (_, left_out) = watched_and_left_out(&settings);
             assert!(left_out.is_empty(), "{left_out:?}");
+        }
+    }
+
+    mod lease_tick_reads {
+        use foundry_proto::factory::RunId;
+
+        use super::*;
+        use crate::factory::ledger::events::{Cause, CauseStep, Event};
+
+        fn a_run_event_of(store: &Arc<Mutex<Store>>, repo: &str, issue: u64, generation: u64) {
+            let run = RunId::new(repo, issue, 1).unwrap();
+            ledger::Ledger::new(
+                store.clone(),
+                me(),
+                generation,
+                Arc::new(|t: &str| t.to_owned()),
+            )
+            .write(
+                &run,
+                &Event::StepChanged {
+                    step: "a step".into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn a_tick_with_nothing_new_hands_back_no_run_event_row_however_many_runs_the_repo_has() {
+            let (_dir, store) = open_store();
+            for issue in 1..=50 {
+                a_run_event_of(&store, "rawphp/softfac", issue, issue + 3);
+            }
+            let mut generations = EventGenerations::default();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 53);
+            let before = Store::run_rows_read();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 53);
+            assert_eq!(Store::run_rows_read(), before);
+        }
+
+        #[test]
+        fn a_run_event_of_a_repo_whose_keys_fall_inside_the_repos_range_does_not_raise_its_generation()
+         {
+            let (_dir, store) = open_store();
+            a_run_event_of(&store, "rawphp/softfac", 3, 7);
+            a_run_event_of(&store, "rawphp/softfac__x", 4, 20);
+            let mut generations = EventGenerations::default();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 7);
+            a_run_event_of(&store, "rawphp/softfac__x", 5, 30);
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 7);
+        }
+
+        fn other() -> MachineId {
+            MachineId(uuid::Uuid::from_u128(0x2))
+        }
+
+        fn third() -> MachineId {
+            MachineId(uuid::Uuid::from_u128(0x3))
+        }
+
+        fn a_run_event_by(
+            store: &Arc<Mutex<Store>>,
+            writer: MachineId,
+            version: u64,
+            issue: u64,
+            generation: u64,
+        ) {
+            ledger::testing::put(
+                store,
+                writer,
+                version,
+                &RunId::new("rawphp/softfac", issue, 1).unwrap(),
+                generation,
+                1_000,
+                "step_changed",
+                serde_json::json!({"step": "a step"}),
+                None,
+            );
+        }
+
+        fn an_unreadable_run_event_by(
+            db: &std::path::Path,
+            writer: MachineId,
+            issue: u64,
+            version: u64,
+        ) {
+            rusqlite::Connection::open(db)
+                .unwrap()
+                .execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record) \
+                     VALUES ('run_event', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        format!(
+                            "{}/{writer}/{version}",
+                            RunId::new("rawphp/softfac", issue, 1).unwrap()
+                        ),
+                        writer.to_string(),
+                        i64::try_from(version).unwrap(),
+                        r#"{"kind":"run_event","later":true}"#
+                    ],
+                )
+                .unwrap();
+        }
+
+        fn stored_by(store: &Arc<Mutex<Store>>, writer: MachineId) -> u64 {
+            store
+                .lock()
+                .unwrap()
+                .highest_factory_version(writer)
+                .unwrap()
+                .unwrap()
+        }
+
+        fn without_unreadable_rows(db: &std::path::Path) {
+            rusqlite::Connection::open(db)
+                .unwrap()
+                .execute(
+                    "DELETE FROM factory_records WHERE record LIKE '%\"later\":true%'",
+                    [],
+                )
+                .unwrap();
+        }
+
+        #[test]
+        fn a_writer_with_a_run_event_that_cannot_be_read_keeps_its_mark_while_another_writers_mark_rises()
+         {
+            let (dir, store) = open_store();
+            let db = dir.path().join("foundry.db");
+            a_run_event_of(&store, "rawphp/softfac", 3, 7);
+            a_run_event_by(&store, other(), 1, 4, 8);
+            a_run_event_by(&store, third(), 1, 8, 6);
+            let mut generations = EventGenerations::default();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 8);
+            assert_eq!(generations.marks.get(&other()), Some(&1));
+            an_unreadable_run_event_by(&db, other(), 5, 2);
+            a_run_event_by(&store, other(), 3, 6, 15);
+            a_run_event_of(&store, "rawphp/softfac", 7, 11);
+            a_run_event_by(&store, third(), 2, 9, 12);
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(generations.marks.get(&other()), Some(&(2 - 1)));
+            assert_eq!(generations.marks.get(&me()), Some(&stored_by(&store, me())));
+            assert_eq!(generations.marks.get(&third()), Some(&2));
+            assert_eq!(generations.highest, 15);
+            without_unreadable_rows(&db);
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 15);
+            assert_eq!(generations.marks.get(&other()), Some(&3));
+        }
+
+        #[test]
+        fn a_writer_with_a_run_event_that_cannot_be_read_hands_back_only_that_row_on_the_next_tick()
+        {
+            let (dir, store) = open_store();
+            let db = dir.path().join("foundry.db");
+            for issue in 1..=50 {
+                a_run_event_of(&store, "rawphp/softfac", issue, issue + 3);
+            }
+            an_unreadable_run_event_by(&db, me(), 51, stored_by(&store, me()) + 1);
+            let mut generations = EventGenerations::default();
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            let before = Store::run_rows_read();
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(Store::run_rows_read() - before, 1);
+        }
+
+        fn repaired_with_generation(
+            db: &std::path::Path,
+            writer: MachineId,
+            from: u64,
+            version: u64,
+            generation: u64,
+        ) {
+            let conn = rusqlite::Connection::open(db).unwrap();
+            let json: String = conn
+                .query_row(
+                    "SELECT record FROM factory_records WHERE owner = ?1 AND version = ?2",
+                    rusqlite::params![writer.to_string(), i64::try_from(from).unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut record: FactoryRecord = serde_json::from_str(&json).unwrap();
+            record.version = version;
+            let FactoryBody::RunEvent(event) = &mut record.body else {
+                panic!("not a run event: {json}");
+            };
+            event.generation = generation;
+            conn.execute(
+                "UPDATE factory_records SET record = ?1 WHERE owner = ?2 AND version = ?3",
+                rusqlite::params![
+                    serde_json::to_string(&record).unwrap(),
+                    writer.to_string(),
+                    i64::try_from(version).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn a_writer_with_two_run_events_that_cannot_be_read_is_marked_just_below_the_lower_one() {
+            let (dir, store) = open_store();
+            let db = dir.path().join("foundry.db");
+            a_run_event_by(&store, other(), 1, 4, 8);
+            an_unreadable_run_event_by(&db, other(), 5, 2);
+            a_run_event_by(&store, other(), 3, 6, 9);
+            an_unreadable_run_event_by(&db, other(), 7, 4);
+            let mut generations = EventGenerations::default();
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(generations.highest, 9);
+            assert_eq!(generations.marks.get(&other()), Some(&(2 - 1)));
+            repaired_with_generation(&db, other(), 1, 2, 20);
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(generations.highest, 20);
+            assert_eq!(generations.marks.get(&other()), Some(&(4 - 1)));
+            without_unreadable_rows(&db);
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 20);
+            assert_eq!(generations.marks.get(&other()), Some(&3));
         }
     }
 

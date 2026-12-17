@@ -11,7 +11,7 @@
 //! other's, which is two sides of a split each editing the setting. A conflict leaves a
 //! "setting overwritten" item, itself a setting, holding both values. One exception: a machine
 //! removed from the machine list stays removed, so its removal holds over any later entry for
-//! it, and a removed machine is never listed again ([`crate::join::is_removed`]).
+//! it, and a removed machine is never listed again ([`SharedSettings::is_removed`]).
 //!
 //! An edit is sent under an [`EditId`] its sender picks, and the acting machine answers it with
 //! an [`Outcome`]: numbered, with its stamp, or refused. The sender keeps the edit until the
@@ -36,48 +36,21 @@
 //! of a project its store holds a live workspace of, with [`CoordinatorError::Conflict`], which
 //! [`may_refuse`] governs as any refusal. It refuses an entry for a machine its copy shows
 //! removed the same way. Two sides of a split each number their own edits, so
-//! neither check holds across a split. An edit with no id, from a machine before
-//! [`ANSWERS_SINCE`], is numbered unchecked: nobody answers it, so a refusal would drop it unseen.
-//!
-//! The host rules keep a project from being half on the fleet and half on a host. Its
-//! `factory:<project>` and `host:<project>` switches are never both turned on, in either order.
-//! A host setting is taken only for a project whose repo is on GitHub, and the project's login
-//! is never edited: turning the host on writes it from the fleet's setting. A host is turned on
-//! only when every machine in the machine list speaks [`HOST_GATES_SINCE`] or later, the
-//! template is not blank, the project has no run that has not ended (while the host was off,
-//! every run was a fleet run), this machine holds the login's token, and the host itself, asked
-//! with the store's lock released, names the login for the repo's owner and has the templates
-//! ([`crate::factory::vims::rules`] for Vims). It is turned off, or given other templates, only
-//! when the project has no run that has not ended (a run waiting on a pull request or stuck
-//! included) and no workspace is still to be removed from it. A project is removed, or has its
-//! repo changed, only while its host switch is off and no workspace is still to be removed from
-//! its host. The calls to the host for a turn-on end within [`ASK_LIMIT`], else the turn-on is
-//! refused. Each refusal is a fixed phrase that names the rule and no setting value.
+//! neither check holds across a split. An edit with no id is numbered unchecked: nobody answers
+//! it, so a refusal would drop it unseen.
 //!
 //! [`Coordinator`] runs this on a machine. Record links hand it every copy of the settings a
 //! peer sends and every edit forwarded to this machine ([`crate::sync::Peers::coordinate`]).
 //! A machine that comes to act numbers nothing until it has taken a copy from every other
-//! machine it can reach, except one linked only in a protocol that carries no settings, so a
-//! returning machine catches up before it edits; an edit that reaches it before then waits,
-//! at most [`OFFLINE_AFTER`].
+//! machine it can reach, so a returning machine catches up before it edits; an edit that
+//! reaches it before then waits, at most [`OFFLINE_AFTER`].
 //!
-//! Factory settings ([`SettingKey::is_factory`]) are numbered like any setting, but a machine
-//! before [`FACTORY_SINCE`](foundry_proto::messages::FACTORY_SINCE) cannot read them. Links send such a peer the copy without them
-//! ([`SharedSettings::for_protocol`]), and a copy it sends back leaves the ones held here as
-//! they are ([`keep_family`]). Such a peer passes `seen` on without the factory edits it
-//! counts, so whether one side of a split had seen the other's edit of a factory setting is
-//! read from the factory edits each copy includes ([`merge::family_seen`]). An edit of a
-//! factory setting is not sent to an acting machine whose last copy came on a link in an older
-//! protocol: this machine's own fails with [`CoordinatorError::Older`], and a forwarded one is
-//! refused, both naming the protocol. Until the first copy on a link in another protocol is
-//! taken, the old one decides ([`Coordinator::uncarried`]).
-//!
-//! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) the
-//! same way: its copy has none ([`SharedSettings::for_protocol`]), a copy it sends back leaves
-//! the ones held here as they are ([`keep_family`]), whether a side had seen the other's edit of
-//! one is read from the host edits each copy includes (`merge::family_seen`), since such a
-//! machine passes `seen` and the factory `seen` on, and an edit of one is not sent to an acting
-//! machine whose last copy came on a link in an older protocol.
+//! Host settings ([`SettingKey::is_host`]) are numbered like any setting, but a machine before
+//! [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) cannot read them: its copy has none
+//! ([`SharedSettings::for_protocol`]), a copy it sends back leaves the ones held here as they are
+//! ([`keep_family`]), whether a side had seen the other's edit of one is read from the host edits
+//! each copy includes (`merge::family_seen`), and an edit of one is not sent to an acting machine
+//! whose last copy came on a link in an older protocol ([`Coordinator::uncarried`]).
 //!
 //! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from [`SCHEDULES_SINCE`]:
 //! [`keep_family`], `merge::family_seen` and a refusal to pass an edit of one to an
@@ -90,43 +63,44 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{
-    HostKind, HostOptions, HostRun, HostSettings, IdentityKey, PoolMode, Power, ProjectHost,
-    Provider, UnendedRun,
-};
+use foundry_proto::factory::{HostRun, IdentityKey, PoolMode, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
-use foundry_proto::messages::{
-    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULES_SINCE, SKILLS_SINCE,
-};
 #[cfg(test)]
-use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
+use foundry_proto::messages::{
+    HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, OVERFLOW_SINCE, SCHEDULES_SINCE,
+    SKILLS_SINCE,
+};
+use foundry_proto::messages::{POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, ReAddId, Returned,
-    Schedule, SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
+    Edit, EditId, Family, Machine, Outcome, ReAddId, Returned, SettingKey, SettingValue,
+    SharedSettings, Stamp, StampKey,
 };
+#[cfg(test)]
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
-use crate::factory::ledger::events::names::FINISHED;
-use crate::factory::ledger::list::{self, RunInfo};
-use crate::factory::lifecycle::State;
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
 use crate::factory::vims::relay::keys::{WorkspaceStep, create_key_of, workspace_key};
 use crate::factory::vims::relay::manual::{refusal_state, taken};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
-use crate::factory::{ActingCoordinator, Answering, github_repo};
+use crate::factory::{ActingCoordinator, Answering};
 use crate::lock::lock;
 use crate::store::{Store, StoreError};
 use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
 pub(crate) use crate::workspaces::fold;
 use futures::future::BoxFuture;
 
+mod edit_rules;
 mod merge;
 
+pub use edit_rules::LESSON_ROLLOUT;
+use edit_rules::{
+    breaks, changes_pool, held_back_for_pool, held_back_for_relay, held_pool, passed_on_refusal_of,
+    relay_refusal, template_of, turns_relay_on,
+};
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
 use merge::{Value, known, put, vouch, with_copy};
@@ -162,10 +136,9 @@ const ASK_LIMIT: Duration = Duration::from_secs(10);
 pub enum CoordinatorError {
     #[error("no link to {0}, the acting coordinator, is open, so the edit was not sent")]
     NotLinked(MachineId),
-    /// The acting machine's link speaks a protocol older than the edit needs: one before
-    /// [`ANSWERS_SINCE`] answers no edit, and one before a [`Family`]'s [`Family::since`] carries
-    /// no setting of that family (factory, host, schedule, skill, lesson or account), which are the only
-    /// edits [`ANSWERS_SINCE`] or later refuses this way.
+    /// The acting machine's link speaks a protocol older than the edit needs: one before a
+    /// [`Family`]'s [`Family::since`] carries no setting of that family (factory, host, schedule,
+    /// skill, lesson or account).
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
     /// The edit was refused. `field` is the key of the field of the edited setting it names,
@@ -201,38 +174,32 @@ pub enum CoordinatorError {
 /// Why an acting machine that speaks `speaks` was not sent an edit, for
 /// [`CoordinatorError::Older`].
 fn older(speaks: u16) -> String {
-    if speaks < ANSWERS_SINCE {
-        "which does not answer edits, so the edit was not sent".to_owned()
-    } else {
-        let mut missing: Vec<Family> = Family::ALL
-            .into_iter()
-            .filter(|family| family.since() > speaks)
-            .collect();
-        if missing.is_empty() {
-            missing.extend(Family::ALL.last());
-        }
-        let names: Vec<String> = missing.iter().map(|f| f.name().to_owned()).collect();
-        let whens: Vec<String> = missing
-            .iter()
-            .enumerate()
-            .map(|(at, family)| {
-                let since = family.since();
-                let noun = older_noun(*family);
-                if at == 0 {
-                    format!(
-                        "{noun} can be edited once the acting coordinator speaks protocol {since}"
-                    )
-                } else {
-                    format!("{noun} once it speaks protocol {since}")
-                }
-            })
-            .collect();
-        format!(
-            "which does not carry {} settings, so the edit was not sent; {}",
-            listed(&names, "or"),
-            listed(&whens, "and")
-        )
+    let mut missing: Vec<Family> = Family::ALL
+        .into_iter()
+        .filter(|family| family.since() > speaks)
+        .collect();
+    if missing.is_empty() {
+        missing.extend(Family::ALL.last());
     }
+    let names: Vec<String> = missing.iter().map(|f| f.name().to_owned()).collect();
+    let whens: Vec<String> = missing
+        .iter()
+        .enumerate()
+        .map(|(at, family)| {
+            let since = family.since();
+            let noun = older_noun(*family);
+            if at == 0 {
+                format!("{noun} can be edited once the acting coordinator speaks protocol {since}")
+            } else {
+                format!("{noun} once it speaks protocol {since}")
+            }
+        })
+        .collect();
+    format!(
+        "which does not carry {} settings, so the edit was not sent; {}",
+        listed(&names, "or"),
+        listed(&whens, "and")
+    )
 }
 
 fn older_noun(family: Family) -> &'static str {
@@ -300,10 +267,9 @@ pub struct Coordinator {
     /// settings, so a copy counted here is always in the settings read with it.
     taken: Arc<Mutex<BTreeMap<MachineId, Instant>>>,
     /// The protocol of the link each machine's last copy of the settings came on, kept until its
-    /// next copy. A machine is never heard from on a link that carries settings before its copy
-    /// is taken, so this holds every reachable machine but one linked only before
-    /// [`foundry_proto::messages::EDITS_SINCE`]; while a machine links again in another
-    /// protocol, it holds the old one until the first copy on the new link.
+    /// next copy. A machine is never heard from on a link before its copy is taken, so this holds
+    /// every reachable machine; while a machine links again in another protocol, it holds the old
+    /// one until the first copy on the new link.
     speaks: Mutex<BTreeMap<MachineId, u16>>,
     /// When this machine started. Until every listed machine's copy is in, or
     /// [`OFFLINE_AFTER`] has passed, its own copy may be an old one.
@@ -595,8 +561,8 @@ impl Coordinator {
     /// answered under it: numbered, or refused with a fixed reason that names no setting value.
     /// A refusal is final for its id: an edit sent again under it is refused again, for
     /// [`KEEP_FORWARDED`]. An edit sent again by the same machine while its first copy is queued
-    /// or running is dropped: that copy answers. An edit from a machine before [`ANSWERS_SINCE`]
-    /// has no id: it is passed on as it came, or numbered here, and never answered.
+    /// or running is dropped: that copy answers. An edit with no id is passed on as it came, or
+    /// numbered here, and never answered.
     pub(crate) fn take_edit(self: Arc<Self>, peer: MachineId, id: Option<EditId>, edit: Edit) {
         let arrived = Instant::now();
         let Some(queued) = Queued::new(&self, peer, id) else {
@@ -967,10 +933,8 @@ impl Coordinator {
         })
     }
 
-    /// Passes on, or numbers here, an edit a peer forwarded with no id, as `queued`, because it
-    /// came from a machine before [`ANSWERS_SINCE`]. Nobody answers it, so this ends once the
-    /// edit is sent on a link that speaks [`foundry_proto::messages::EDITS_SINCE`] or later, or
-    /// numbered, and never sends it again. It differs from [`Coordinator::run_edit`] only in
+    /// Passes on, or numbers here, an edit a peer forwarded with no id, as `queued`. Nobody
+    /// answers it, so this ends once the edit is sent or numbered, and never sends it again. It differs from [`Coordinator::run_edit`] only in
     /// that: it has no id to look up or be answered under, so nothing here can be refused.
     async fn pass_on(
         &self,
@@ -1203,23 +1167,12 @@ impl Coordinator {
         .await
     }
 
-    /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] (factory, host,
-    /// schedule, skill, lesson or account) and `acting` is older than that family's
-    /// [`Family::since`], which such a machine cannot read: the edit is not sent to it. `None`
-    /// when the edit may go, as a plain setting may on any link that answers edits.
-    ///
-    /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
-    /// [`crate::sync::Peers::send_edit`] will choose, which checks only [`ANSWERS_SINCE`]. So in
-    /// the moment after `acting` links again in another protocol, before its first copy on the
-    /// new link is taken, a factory edit can be refused for a link now on protocol 5, or sent on
-    /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
+    /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] it cannot read,
+    /// being older than [`Family::since`]: the edit is not sent to it. `None` when it may go, as a
+    /// plain setting may on any link. This is the protocol of `acting`'s last copy, not of the link
+    /// `send_edit` picks, so until its first copy on a new link is taken, the old one decides.
     fn uncarried(&self, acting: MachineId, edit: &Edit, held: PoolMode) -> Option<u16> {
-        // A plain setting needs only a link that answers edits, which `send_edit` checks; a
-        // factory, host, schedule, skill, lesson or account setting needs its first protocol.
         let needs = edit.key().setting().since();
-        if needs <= ANSWERS_SINCE {
-            return None;
-        }
         let needs = if turns_relay_on(edit) {
             needs.max(RELAY_TURNS_SINCE)
         } else {
@@ -1267,12 +1220,9 @@ impl Coordinator {
     /// Whether this machine holds what it needs to number: a copy from every other machine it
     /// can reach, and, in its first [`OFFLINE_AFTER`], from every machine `held` lists, so a
     /// machine that has just started and hears from no one yet does not number on an old copy.
-    /// A machine linked only in a protocol older than edits sends no copy, so none is needed
-    /// from it.
     fn caught_up(&self, held: &SharedSettings, online: &BTreeSet<MachineId>) -> bool {
-        let older = self.peers.older();
         let taken = lock(&self.taken);
-        let has = |id: &MachineId| *id == self.me || taken.contains_key(id) || older.contains(id);
+        let has = |id: &MachineId| *id == self.me || taken.contains_key(id);
         let reachable = online.iter().all(has);
         let listed = held.machines.iter().all(|m| has(&m.id));
         reachable && (listed || self.started.elapsed() >= OFFLINE_AFTER)
@@ -1564,843 +1514,6 @@ fn kept(store: &Mutex<Store>) -> BTreeMap<MachineId, u16> {
     }
 }
 
-/// The project rule `edit` breaks in `held` and the workspaces `store` holds, as a fixed phrase
-/// that names no setting value, or the edit to number. A project for an id `held` does not hold
-/// breaks it when another project has its name, compared trimmed and in any case. Removing a
-/// project breaks it while a live workspace in `store`, from any machine, was made from it, while
-/// its host switch is on and while a workspace of it is still to be removed from a host. An entry
-/// for a machine `held` shows removed breaks the rule that a removal is one-way.
-///
-/// The host rules keep a project from being half on the fleet and half on a host
-/// ([`project_host`], [`host_refusal`]): the switches `factory:<project>` and `host:<project>`
-/// are never both turned on, a host is turned on only when it is safe to, and not turned off, or
-/// given other templates, while its runs have not ended or a workspace is left on it.
-fn breaks(
-    store: &Store,
-    held: &SharedSettings,
-    edit: &Edit,
-    facts: &Facts,
-) -> Result<Verdict, StoreError> {
-    if let Edit::SetProjectHost { project, host } = edit {
-        return project_host(store, held, *project, host, facts);
-    }
-    if let Some(verdict) = schedule_verdict(held, edit, facts) {
-        return Ok(verdict);
-    }
-    if let Some(verdict) = skill_verdict(held, edit, facts) {
-        return Ok(verdict);
-    }
-    if let Some(verdict) = lesson_verdict(held, edit, facts) {
-        return Ok(verdict);
-    }
-    if let Some(verdict) = account_verdict(held, edit) {
-        return Ok(verdict);
-    }
-    if let Some(verdict) = relay_verdict(held, edit, facts) {
-        return Ok(verdict);
-    }
-    if let Some(refusal) = listing_refusal(store, held, edit)? {
-        return Ok(Verdict::Breaks(refusal));
-    }
-    Ok(match host_refusal(store, held, edit)? {
-        Some(refusal) => Verdict::Breaks(refusal),
-        None => Verdict::Holds(edit.clone()),
-    })
-}
-
-fn relay_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
-    let Edit::SetHost {
-        settings: HostSettings::Vims(new),
-    } = edit
-    else {
-        return None;
-    };
-    if !new.relay || rules::relay(held) {
-        return None;
-    }
-    let (machine, speaks) = held.behind(facts.me, &facts.protocols, RELAY_TURNS_SINCE)?;
-    let why = match speaks {
-        Some(speaks) => format!(
-            "cannot turn relay on while machine {machine} speaks protocol {speaks}, below \
-             {RELAY_TURNS_SINCE}"
-        ),
-        None => {
-            format!("cannot turn relay on while the protocol of machine {machine} is not known")
-        }
-    };
-    Some(Verdict::Breaks(Refusal::of(why, Some(field::RELAY))))
-}
-
-fn listing_refusal(
-    store: &Store,
-    held: &SharedSettings,
-    edit: &Edit,
-) -> Result<Option<Refusal>, StoreError> {
-    let Edit::SetMachine { machine, protocol } = edit else {
-        return Ok(None);
-    };
-    if held.machines.iter().any(|m| m.id == machine.id)
-        || crate::join::is_removed(held, machine.id)
-        || protocol.is_some_and(|speaks| speaks >= RELAY_TURNS_SINCE)
-        || !relay_floor(store, held)?
-    {
-        return Ok(None);
-    }
-    Ok(Some(Refusal::of(
-        below_relay_floor(&machine.name, *protocol),
-        None,
-    )))
-}
-
-pub(crate) fn below_relay_floor(name: &str, protocol: Option<u16>) -> String {
-    let speaks = protocol.map_or_else(|| "no protocol".to_owned(), |p| format!("protocol {p}"));
-    format!(
-        "{name:?} speaks {speaks}, below {RELAY_TURNS_SINCE}, so it is not listed while \
-         host:vims.relay is on or a relay run has not ended; update it to this build, then run \
-         the command again"
-    )
-}
-
-pub(crate) fn relay_floor(store: &Store, held: &SharedSettings) -> Result<bool, StoreError> {
-    if rules::relay(held) {
-        return Ok(true);
-    }
-    for project in &held.projects {
-        let Some(repo) = github_repo(&project.repo) else {
-            continue;
-        };
-        for run in store.runs_of(&repo)? {
-            if store.run_has_event(&run, FINISHED)? {
-                continue;
-            }
-            if !crate::factory::runs::turn_mode(&store.run_events(&run)?).is_headless() {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
-fn turns_relay_on(edit: &Edit) -> bool {
-    matches!(
-        edit,
-        Edit::SetHost {
-            settings: HostSettings::Vims(vims)
-        } if vims.relay
-    )
-}
-
-fn held_back_for_relay(edit: &Edit, speaks: u16) -> bool {
-    turns_relay_on(edit) && speaks >= edit.key().setting().since()
-}
-
-fn held_pool(held: &SharedSettings) -> PoolMode {
-    held.factory
-        .as_ref()
-        .map_or(PoolMode::Ignore, |factory| factory.pool)
-}
-
-fn changes_pool(edit: &Edit, held: PoolMode) -> bool {
-    matches!(edit, Edit::SetFactory { settings } if settings.pool != held)
-}
-
-fn held_back_for_pool(edit: &Edit, speaks: u16, held: PoolMode) -> bool {
-    changes_pool(edit, held) && speaks >= edit.key().setting().since()
-}
-
-fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16, held: PoolMode) -> String {
-    let setting = edit.key();
-    if held_back_for_pool(edit, speaks, held) {
-        return format!(
-            "cannot pass the pool setting on to {acting}, the acting coordinator, which speaks \
-             protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
-        );
-    }
-    if held_back_for_relay(edit, speaks) {
-        return format!(
-            "cannot pass relay on to {acting}, the acting coordinator, which speaks protocol \
-             {speaks}: relay needs protocol {RELAY_TURNS_SINCE}"
-        );
-    }
-    passed_on_refusal(setting.setting(), acting, speaks)
-}
-
-/// What the rules for scheduled tasks make of `edit`, `None` when it is not an edit of one. An
-/// accepted create, pause or fired edit is rewritten to a [`Edit::CreateSchedule`] carrying the
-/// whole value, so [`Edit::value`] always has it. Every refusal is a fixed phrase that names no
-/// value.
-fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
-    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
-    let holds = |schedule: Schedule| Some(Verdict::Holds(Edit::CreateSchedule { schedule }));
-    match edit {
-        Edit::CreateSchedule { schedule } => {
-            if !held.projects.iter().any(|p| p.id == schedule.project) {
-                return breaks("cannot create a schedule for a project this copy does not hold");
-            }
-            if held.schedules.contains_key(&schedule.id)
-                || held
-                    .stamps
-                    .contains_key(&StampKey::Setting(SettingKey::Schedule(schedule.id)))
-            {
-                return breaks("holds a schedule with that id, or held one that was removed");
-            }
-            let name = fold(&schedule.name);
-            if held
-                .schedules
-                .values()
-                .any(|other| other.project == schedule.project && fold(&other.name) == name)
-            {
-                return breaks("holds another schedule of that project with that name");
-            }
-            if let Some((machine, speaks)) =
-                held.behind(facts.me, &facts.protocols, SCHEDULES_SINCE)
-            {
-                return breaks(&match speaks {
-                    Some(speaks) => format!(
-                        "cannot create a schedule while machine {machine} speaks protocol \
-                         {speaks}, below {SCHEDULES_SINCE}"
-                    ),
-                    None => format!(
-                        "cannot create a schedule while the protocol of machine {machine} is \
-                         not known"
-                    ),
-                });
-            }
-            holds(Schedule {
-                armed: EpochMs(facts.now),
-                fired: None,
-                paused: false,
-                ..schedule.clone()
-            })
-        }
-        Edit::PauseSchedule { id, paused } => {
-            let Some(held) = held.schedules.get(id) else {
-                return breaks("holds no schedule with that id");
-            };
-            // A resume skips the slots that passed while it was paused.
-            let armed = if held.paused && !paused {
-                EpochMs(facts.now)
-            } else {
-                held.armed
-            };
-            holds(Schedule {
-                paused: *paused,
-                armed,
-                ..held.clone()
-            })
-        }
-        // The refusals are exactly #584's Fired list. No bound on a future slot: the only sender,
-        // #586's firing loop, sends `latest_due(s, now)`, a slot at or before its clock's now.
-        Edit::ScheduleFired { id, slot } => {
-            let Some(schedule) = held.schedules.get(id) else {
-                return breaks("holds no schedule with that id");
-            };
-            if schedule.paused {
-                return breaks("holds that schedule paused");
-            }
-            if !held.projects.iter().any(|p| p.id == schedule.project) {
-                return breaks("holds no project for that schedule");
-            }
-            if schedule.fired.is_some_and(|fired| fired >= *slot) {
-                return breaks("holds that slot, or a later one, as fired");
-            }
-            if *slot <= schedule.armed {
-                return breaks("that slot is not after the schedule was armed");
-            }
-            holds(Schedule {
-                fired: Some(*slot),
-                ..schedule.clone()
-            })
-        }
-        Edit::RemoveSchedule { id } => Some(if held.schedules.contains_key(id) {
-            Verdict::Holds(edit.clone())
-        } else {
-            Verdict::Breaks(Refusal::of("holds no schedule with that id", None))
-        }),
-        _ => None,
-    }
-}
-
-fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
-    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
-    match edit {
-        Edit::PutSkill { skill } => {
-            if let Some(why) = skill.refusal() {
-                return breaks(why);
-            }
-            let replaced = held.skill_named(&skill.name);
-            if let Some(replaced) = replaced {
-                return Some(Verdict::Holds(Edit::PutSkill {
-                    skill: Skill {
-                        id: replaced.id,
-                        ..skill.clone()
-                    },
-                }));
-            }
-            if held.skills.contains_key(&skill.id)
-                || held
-                    .stamps
-                    .contains_key(&StampKey::Setting(SettingKey::Skill(skill.id)))
-            {
-                return breaks("holds a skill with that id, or held one that was removed");
-            }
-            if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, SKILLS_SINCE) {
-                return breaks(&match speaks {
-                    Some(speaks) => format!(
-                        "cannot create a skill while machine {machine} speaks protocol \
-                         {speaks}, below {SKILLS_SINCE}"
-                    ),
-                    None => format!(
-                        "cannot create a skill while the protocol of machine {machine} is not \
-                         known"
-                    ),
-                });
-            }
-            Some(Verdict::Holds(edit.clone()))
-        }
-        Edit::RemoveSkill { id } => Some(if held.skills.contains_key(id) {
-            Verdict::Holds(edit.clone())
-        } else {
-            Verdict::Breaks(Refusal::of("holds no skill with that id", None))
-        }),
-        _ => None,
-    }
-}
-
-fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
-    if !edit.key().setting().is_account() {
-        return None;
-    }
-    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, Some("account"))));
-    let provider = match edit {
-        Edit::SetAccountOrder { provider, .. }
-        | Edit::AppendAccount { provider, .. }
-        | Edit::SetDisabledAccounts { provider, .. }
-        | Edit::DisableAccount { provider, .. }
-        | Edit::SetRemovedAccounts { provider, .. }
-        | Edit::RemoveAccount { provider, .. } => *provider,
-        Edit::SetAccountDefaults { defaults } => {
-            defaults.known_provider().unwrap_or(Provider::Unknown)
-        }
-        _ => return None,
-    };
-    if provider == Provider::Unknown {
-        return breaks("names a provider this build does not know");
-    }
-    let accounts = held.accounts.providers.get(&provider);
-    let changed = |held: Option<&BTreeSet<IdentityKey>>, identity: &IdentityKey, on: bool| {
-        let mut set = held.cloned().unwrap_or_default();
-        if on {
-            set.insert(identity.clone());
-        } else {
-            set.remove(identity);
-        }
-        set
-    };
-    match edit {
-        Edit::SetAccountOrder { order, .. } => {
-            let distinct: BTreeSet<&IdentityKey> = order.iter().collect();
-            if distinct.len() != order.len() {
-                return breaks("the order lists an account more than once");
-            }
-            Some(Verdict::Holds(edit.clone()))
-        }
-        Edit::AppendAccount { identity, .. } => {
-            let mut order = accounts.map(|held| held.order.clone()).unwrap_or_default();
-            if !order.contains(identity) {
-                order.push(identity.clone());
-            }
-            Some(Verdict::Holds(Edit::SetAccountOrder { provider, order }))
-        }
-        Edit::DisableAccount {
-            identity, disabled, ..
-        } => Some(Verdict::Holds(Edit::SetDisabledAccounts {
-            provider,
-            disabled: changed(accounts.map(|held| &held.disabled), identity, *disabled),
-        })),
-        Edit::RemoveAccount {
-            identity,
-            removed,
-            re_add,
-            ..
-        } => {
-            let held_removed = accounts.map(|held| &held.removed);
-            let re_added_since = *removed
-                && re_add.is_some()
-                && accounts
-                    .and_then(|held| held.returned.get(identity))
-                    .is_some_and(|returned| {
-                        returned.re_add != *re_add && known(held, provider, returned)
-                    });
-            if re_added_since {
-                return Some(Verdict::Holds(Edit::SetRemovedAccounts {
-                    provider,
-                    removed: held_removed.cloned().unwrap_or_default(),
-                }));
-            }
-            let in_removed = held_removed.is_some_and(|set| set.contains(identity));
-            let removed_after = changed(held_removed, identity, *removed);
-            let held_disabled = accounts.map(|held| &held.disabled);
-            let disabled = (held_disabled.is_some_and(|set| set.contains(identity))
-                && (*removed || in_removed))
-                .then(|| changed(held_disabled, identity, false));
-            let returned = (!*removed).then(|| (identity.clone(), *re_add));
-            if disabled.is_none() && returned.is_none() {
-                return Some(Verdict::Holds(Edit::SetRemovedAccounts {
-                    provider,
-                    removed: removed_after,
-                }));
-            }
-            Some(Verdict::Removes {
-                provider,
-                removed: removed_after,
-                disabled,
-                returned,
-            })
-        }
-        Edit::SetAccountDefaults { defaults } => {
-            if defaults.model.trim().is_empty() || defaults.effort.trim().is_empty() {
-                return breaks("the defaults name no model or no effort");
-            }
-            Some(Verdict::Holds(edit.clone()))
-        }
-        _ => Some(Verdict::Holds(edit.clone())),
-    }
-}
-
-pub const LESSON_ROLLOUT: &str = "cannot add a lesson while";
-
-fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
-    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, Some("lesson"))));
-    match edit {
-        Edit::AddLesson { lesson } => {
-            if held.lessons.contains_key(&lesson.id)
-                || held
-                    .stamps
-                    .contains_key(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
-            {
-                return breaks("holds a lesson with that id, or held one that was removed");
-            }
-            if held.skill_named(&lesson.skill).is_none() {
-                return breaks("holds no skill with that name to add a lesson to");
-            }
-            let text = lesson.text.trim();
-            if text.is_empty() || text.len() > LESSON_MAX_BYTES {
-                return breaks(&format!("the lesson is not 1 to {LESSON_MAX_BYTES} bytes"));
-            }
-            let held_for_skill = held
-                .lessons
-                .values()
-                .filter(|other| other.skill == lesson.skill)
-                .count();
-            if held_for_skill >= LESSONS_PER_SKILL {
-                return breaks(&format!(
-                    "the skill already holds {LESSONS_PER_SKILL} lessons"
-                ));
-            }
-            if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, LESSONS_SINCE)
-            {
-                return breaks(&match speaks {
-                    Some(speaks) => format!(
-                        "{LESSON_ROLLOUT} machine {machine} speaks protocol {speaks}, below \
-                         {LESSONS_SINCE}"
-                    ),
-                    None => {
-                        format!("{LESSON_ROLLOUT} the protocol of machine {machine} is not known")
-                    }
-                });
-            }
-            Some(Verdict::Holds(Edit::AddLesson {
-                lesson: Lesson {
-                    text: text.to_owned(),
-                    exported: false,
-                    ..lesson.clone()
-                },
-            }))
-        }
-        Edit::ExportLesson { id } => Some(match held.lessons.get(id) {
-            Some(lesson) => Verdict::Holds(Edit::AddLesson {
-                lesson: Lesson {
-                    exported: true,
-                    ..lesson.clone()
-                },
-            }),
-            None => Verdict::Breaks(Refusal::of("holds no lesson with that id", Some("lesson"))),
-        }),
-        Edit::RemoveLesson { id } => Some(if held.lessons.contains_key(id) {
-            Verdict::Holds(edit.clone())
-        } else {
-            Verdict::Breaks(Refusal::of("holds no lesson with that id", Some("lesson")))
-        }),
-        _ => None,
-    }
-}
-
-/// The rule `edit` breaks that is not a rule of one project's host setting ([`project_host`]). Of
-/// these only the fleet switch of a project's factory (`on`) names a field.
-fn host_refusal(
-    store: &Store,
-    held: &SharedSettings,
-    edit: &Edit,
-) -> Result<Option<Refusal>, StoreError> {
-    if let Edit::SetProjectFactory { project, factory } = edit
-        && factory.on
-        && !held.project_factory.get(project).is_some_and(|f| f.on)
-    {
-        return Ok(held
-            .project_host
-            .get(project)
-            .filter(|host| host.on)
-            .map(|host| {
-                Refusal::of(
-                    format!(
-                        "cannot turn the fleet switch (factory:<project>) on while the {} switch \
-                         (host:<project>) is on",
-                        host.kind()
-                    ),
-                    Some(field::ON),
-                )
-            }));
-    }
-    let why = match edit {
-        Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
-            .project_named(&project.name)
-            .map(|_| "holds another project with that name".to_owned()),
-        Edit::SetProject { project } => {
-            let prev = held.projects.iter().find(|p| p.id == project.id);
-            match prev.filter(|prev| repo_key(&prev.repo) != repo_key(&project.repo)) {
-                Some(_) => keeps_repo(store, held, project.id)?,
-                None => None,
-            }
-        }
-        Edit::RemoveProject { id } => {
-            if !holding(store, *id)?.is_empty() {
-                Some("holds a live workspace made from that project".to_owned())
-            } else if let Some(host) = held.project_host.get(id).filter(|host| host.on) {
-                Some(format!(
-                    "cannot remove a project while its {} switch is on",
-                    host.kind()
-                ))
-            } else if left_on_host(store, held, *id)? {
-                Some(still_to_remove(
-                    "remove a project",
-                    held.project_host.get(id),
-                ))
-            } else {
-                None
-            }
-        }
-        Edit::SetMachine { machine, .. } if crate::join::is_removed(held, machine.id) => {
-            Some("holds that machine removed from the machine list".to_owned())
-        }
-        _ => None,
-    };
-    Ok(why.map(|why| Refusal::of(why, None)))
-}
-
-/// The reason a project may not `action` while a workspace of it is still to be removed from its
-/// host. `host` is the project's host setting, which names the kind when there is one.
-fn still_to_remove(action: &str, host: Option<&ProjectHost>) -> String {
-    let from = host.map_or_else(|| "its host".to_owned(), |host| host.kind().to_string());
-    format!("cannot {action} while a workspace of the project is still to be removed from {from}")
-}
-
-/// The repo at `url` as runs and owners fold it: `owner/name` in lower case for a GitHub clone
-/// URL in any spelling, else the URL trimmed and in lower case.
-fn repo_key(url: &str) -> String {
-    github_repo(url).map_or_else(
-        || url.trim().to_ascii_lowercase(),
-        |repo| repo.to_ascii_lowercase(),
-    )
-}
-
-/// The reason the repo of `project` may not change, when it may not: its host switch is on, or a
-/// workspace of it is still to be removed. A host built a workspace from the repo, and its runs
-/// are read by it.
-fn keeps_repo(
-    store: &Store,
-    held: &SharedSettings,
-    project: ProjectId,
-) -> Result<Option<String>, StoreError> {
-    let host = held.project_host.get(&project);
-    if let Some(host) = host.filter(|host| host.on) {
-        return Ok(Some(format!(
-            "cannot change a project's repo while its {} switch is on",
-            host.kind()
-        )));
-    }
-    Ok(left_on_host(store, held, project)?
-        .then(|| still_to_remove("change a project's repo", host)))
-}
-
-/// Whether the project has a run that has not ended: one with no `finished` event, which a run
-/// that waits on a pull request or is stuck has not. Read of the repo, `url` its clone URL.
-fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
-    let Some(repo) = github_repo(url) else {
-        return Ok(false);
-    };
-    for run in store.runs_of(&repo)? {
-        if !store.run_has_event(&run, FINISHED)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn unended_runs(store: &Store, url: &str) -> Result<Vec<UnendedRun>, StoreError> {
-    let Some(repo) = github_repo(url) else {
-        return Ok(Vec::new());
-    };
-    Ok(unended_of(list::runs_in(store, &repo)?))
-}
-
-fn unended_of(runs: Vec<RunInfo>) -> Vec<UnendedRun> {
-    let mut unended: Vec<UnendedRun> = runs
-        .into_iter()
-        .map(|run| UnendedRun {
-            step: if run.unreadable {
-                "unreadable"
-            } else {
-                run.state.map_or("claimed", State::name)
-            }
-            .to_owned(),
-            run: run.id,
-        })
-        .collect();
-    unended.sort_by_key(|run| run.run.issue());
-    unended
-}
-
-fn not_ended(kind: HostKind, runs: &[UnendedRun]) -> String {
-    let named = runs
-        .iter()
-        .map(|run| format!("#{} ({})", run.run.issue(), run.step))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("cannot turn {kind} on while the project has fleet runs that have not ended: {named}")
-}
-
-/// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
-/// its repo still holds one, since the records keep a workspace until the host has said it has
-/// gone (P2c, "Workspaces left behind"), or the lease holder says so, in the statuses that hold
-/// the lease at the highest generation among those that hold it. The records answer even when
-/// the newest status was written by a pass that could not read the host.
-fn left_on_host(
-    store: &Store,
-    held: &SharedSettings,
-    project: ProjectId,
-) -> Result<bool, StoreError> {
-    let repo = held
-        .projects
-        .iter()
-        .find(|p| p.id == project)
-        .and_then(|p| github_repo(&p.repo));
-    if let Some(repo) = repo {
-        let held_one = store.host_runs(&repo)?.iter().any(|host| {
-            let foundry_proto::factory::HostRunBody::Vims(vims) = &host.body;
-            !vims.workspaces.is_empty()
-        });
-        if held_one {
-            return Ok(true);
-        }
-    }
-    let statuses = store.statuses(project)?;
-    let newest = statuses
-        .iter()
-        .filter(|(_, status)| status.holds)
-        .map(|(_, status)| status.generation)
-        .max();
-    Ok(newest.is_some_and(|newest| {
-        statuses.iter().any(|(_, status)| {
-            status.holds && status.generation == newest && !status.to_remove.is_empty()
-        })
-    }))
-}
-
-/// The verdict on setting one project's host setting to `new`, against `held` and `store`.
-///
-/// A host's repo, and login, rules come first, then those of turning on, and Vims is asked last.
-/// Vims is asked at turn-on, about the login and the templates, and when the edit leaves Vims on
-/// with other templates, about the templates only: the login is checked at turn-on alone. The
-/// edit that holds carries the login the coordinator writes: at turn-on, the one the fleet names;
-/// otherwise the one the project had.
-fn project_host(
-    store: &Store,
-    held: &SharedSettings,
-    project: ProjectId,
-    new: &ProjectHost,
-    facts: &Facts,
-) -> Result<Verdict, StoreError> {
-    let breaks =
-        |why: String, field: Option<&'static str>| Ok(Verdict::Breaks(Refusal::of(why, field)));
-    let kind = new.kind();
-    let Some(entry) = held.projects.iter().find(|p| p.id == project) else {
-        return breaks("holds no project for that host setting".to_owned(), None);
-    };
-    // Vims is the only host: a second `HostOptions` variant stops this compiling, and that is
-    // where the per-host rules split.
-    let HostOptions::Vims(options) = &new.options;
-    let Some(repo) = github_repo(&entry.repo) else {
-        return breaks(rules::NOT_ON_GITHUB.to_owned(), None);
-    };
-    let prev = held.project_host.get(&project);
-    let was_on = prev.is_some_and(|prev| prev.on);
-    let turning_on = new.on && !was_on;
-    let fleet_login = rules::fleet_login(held).trim().to_owned();
-    let written = if turning_on {
-        fleet_login.clone()
-    } else {
-        prev.map(|prev| prev.login.clone()).unwrap_or_default()
-    };
-    let given = new.login.trim();
-    // A turn-on may carry the login the project already has, as an edit that echoes the stored
-    // setting does; the fleet's is written all the same.
-    let stored = prev.map_or("", |prev| prev.login.trim());
-    let echoes = turning_on && !stored.is_empty() && given.eq_ignore_ascii_case(stored);
-    if !given.is_empty() && !given.eq_ignore_ascii_case(&written) && !echoes {
-        return breaks(rules::LOGIN_EDITED.to_owned(), Some(field::LOGIN));
-    }
-    if new.on && options.template().is_none() {
-        return breaks(
-            format!("cannot have {kind} on with a blank template"),
-            Some(field::TEMPLATE),
-        );
-    }
-    // The templates are changed when Vims was on and the edit leaves it on with other ones.
-    let changed = new.on
-        && prev.filter(|prev| prev.on).is_some_and(|prev| {
-            let HostOptions::Vims(before) = &prev.options;
-            options.template() != before.template()
-                || options.gate_template() != before.gate_template()
-        });
-    if let Some(prev) = prev.filter(|prev| prev.on)
-        && (!new.on || changed)
-    {
-        // The field the edit changes: the switch it turns off, else the gate template, else the
-        // template.
-        let HostOptions::Vims(before) = &prev.options;
-        let changes = if !new.on {
-            field::ON
-        } else if options.gate_template() != before.gate_template() {
-            field::GATE_TEMPLATE
-        } else {
-            field::TEMPLATE
-        };
-        if run_not_ended(store, &entry.repo)? {
-            return breaks(
-                format!(
-                    "cannot turn {kind} off or change its templates while the project has a run \
-                     that has not ended"
-                ),
-                Some(changes),
-            );
-        }
-        if left_on_host(store, held, project)? {
-            return breaks(
-                still_to_remove(
-                    &format!("turn {kind} off or change its templates"),
-                    Some(prev),
-                ),
-                Some(changes),
-            );
-        }
-    }
-    let mut number = new.clone();
-    number.login = written.clone();
-    // Only a turn-on, or other templates for a host that stays on, are asked of the host.
-    if !turning_on && !changed {
-        return Ok(Verdict::Holds(Edit::SetProjectHost {
-            project,
-            host: number,
-        }));
-    }
-    if turning_on && held.project_factory.get(&project).is_some_and(|f| f.on) {
-        return breaks(
-            format!("cannot turn {kind} on while the fleet switch (factory:<project>) is on"),
-            Some(field::FACTORY),
-        );
-    }
-    let dashed = |name: Option<&str>| name.is_some_and(|name| name.starts_with('-'));
-    if dashed(options.template()) || dashed(options.gate_template()) {
-        return breaks(
-            rules::template_dash(rules::lead(turning_on)),
-            Some(rules::dashed_field(options.gate_template())),
-        );
-    }
-    if turning_on {
-        if fleet_login.is_empty() {
-            return breaks(rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN));
-        }
-        if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, HOST_GATES_SINCE) {
-            return breaks(
-                match speaks {
-                    Some(speaks) => format!(
-                        "cannot turn {kind} on while machine {machine} speaks protocol {speaks}, \
-                         below {HOST_GATES_SINCE}"
-                    ),
-                    None => format!(
-                        "cannot turn {kind} on while the protocol of machine {machine} is not \
-                         known"
-                    ),
-                },
-                Some(field::ON),
-            );
-        }
-        let unended = unended_runs(store, &entry.repo)?;
-        if !unended.is_empty() {
-            let mut refusal = Refusal::of(not_ended(kind, &unended), Some(field::ON));
-            refusal.runs = unended;
-            return Ok(Verdict::Breaks(refusal));
-        }
-        let holds_token = store.held(facts.me)?.is_some_and(|held| {
-            held.logins
-                .iter()
-                .any(|login| login.eq_ignore_ascii_case(&fleet_login))
-        });
-        if !holds_token {
-            return breaks(rules::NO_TOKEN.to_owned(), Some(field::LOGIN));
-        }
-    }
-    let ask = VimsAsk {
-        repo,
-        login: turning_on.then_some(written),
-        template: options.template().unwrap_or_default().to_owned(),
-        gate_template: options.gate_template().map(str::to_owned),
-    };
-    Ok(match &facts.vims {
-        Some((asked, answer)) if *asked == ask => match answer {
-            Ok(()) => Verdict::Holds(Edit::SetProjectHost {
-                project,
-                host: number,
-            }),
-            Err(refusal) => Verdict::Breaks(refusal.clone()),
-        },
-        _ => Verdict::Ask(ask),
-    })
-}
-
-fn template_of(
-    settings: &SharedSettings,
-    repo: &str,
-    role: foundry_proto::factory::WorkspaceRole,
-) -> Option<String> {
-    let project = settings.projects.iter().find(|p| {
-        crate::factory::github_repo(&p.repo).is_some_and(|named| named.eq_ignore_ascii_case(repo))
-            || p.repo.eq_ignore_ascii_case(repo)
-    })?;
-    let ProjectHost {
-        options: HostOptions::Vims(options),
-        ..
-    } = settings.project_host.get(&project.id)?;
-    let gate = matches!(role, foundry_proto::factory::WorkspaceRole::Gate(_));
-    let name = if gate {
-        options.gate_template().or(options.template())
-    } else {
-        options.template()
-    };
-    name.map(str::to_owned)
-}
-
 /// The live workspaces in `store`, from any machine, made from `project`: the one rule for
 /// which workspaces keep a project from being removed. The route that serves a remove and the
 /// acting machine's check ([`breaks`]) both read it.
@@ -2458,6 +1571,31 @@ fn next(
         Next::Send(acting)
     } else {
         Next::Wait
+    }
+}
+
+impl crate::lister::Listing for Coordinator {
+    fn relay_refusal(
+        &self,
+        store: &Store,
+        held: &SharedSettings,
+        name: &str,
+        protocol: Option<u16>,
+    ) -> Result<Option<String>, StoreError> {
+        relay_refusal(store, held, name, protocol)
+    }
+
+    fn set_machine(
+        &self,
+        machine: Machine,
+        protocol: Option<u16>,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.edit(Edit::SetMachine { machine, protocol })
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
     }
 }
 
@@ -2827,66 +1965,6 @@ mod tests {
         assert_eq!(item.lost, Some(SettingValue::Factory(lost)));
     }
 
-    #[test]
-    fn a_copy_from_before_factory_settings_takes_them_back_whole_and_merges_to_the_held_copy() {
-        use foundry_proto::factory::{FactorySettings, ProjectFactory};
-
-        let project = ProjectId(uuid::Uuid::from_u128(7));
-        let fleet = |max_runs| FactorySettings {
-            max_runs,
-            ..FactorySettings::default()
-        };
-        // A split over the fleet's factory settings leaves an item, then a project's factory
-        // setting is set and a (stale) item about it dismissed, which leaves a stamp alone.
-        let a = numbered(&base(), &Edit::SetFactory { settings: fleet(4) }, id(A));
-        let b = numbered(&base(), &Edit::SetFactory { settings: fleet(6) }, id(B));
-        let held = merged(&a, &b);
-        let held = numbered(
-            &held,
-            &Edit::SetProjectFactory {
-                project,
-                factory: ProjectFactory {
-                    on: true,
-                    logins: vec!["rawphp".into()],
-                    paused: false,
-                    ..Default::default()
-                },
-            },
-            id(A),
-        );
-        let held = numbered(
-            &held,
-            &Edit::Dismiss {
-                setting: SettingKey::ProjectFactory(project),
-            },
-            id(A),
-        );
-        assert!(held.overwritten.contains_key(&SettingKey::Factory));
-        assert!(
-            held.stamps
-                .contains_key(&StampKey::Overwritten(SettingKey::ProjectFactory(project)))
-        );
-
-        // The copy a protocol 4 machine sends back holds none of it.
-        let mut copy = held.for_protocol(FACTORY_SINCE - 1);
-        assert_ne!(copy, held);
-        keep_family(&held, &mut copy, Family::Factory);
-        assert_eq!(copy, held);
-        assert_eq!(merge(&held, &copy), held, "the number rises");
-
-        // A copy with an edit of its own brings the edit and keeps the factory part.
-        let mut theirs = numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(4);
-        keep_family(&held, &mut theirs, Family::Factory);
-        let out = merge(&held, &theirs);
-        assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
-        assert_eq!(out.factory, held.factory);
-        assert_eq!(out.project_factory, held.project_factory);
-        assert_eq!(out.overwritten, held.overwritten);
-        for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_factory()) {
-            assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
-        }
-    }
-
     // --- the factory `seen` ---
 
     fn factory_settings(max_runs: u32) -> foundry_proto::factory::FactorySettings {
@@ -2904,11 +1982,6 @@ mod tests {
 
     fn factory_value(max_runs: u32) -> SettingValue {
         SettingValue::Factory(factory_settings(max_runs))
-    }
-
-    /// `held` after it takes `copy` from a machine on protocol 4.
-    fn took_from_protocol_4(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
-        with_copy(held, FACTORY_SINCE - 1, copy.clone())
     }
 
     #[test]
@@ -2968,31 +2041,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_copy_from_protocol_4_never_raises_the_factory_seen() {
-        let held = numbered(&base(), &set_factory(5), id(A));
-        assert_eq!(*held.factory_seen, [(id(A), 2)].into());
-        // The older machine numbered edits of its own, and its copy carries a factory `seen`
-        // it cannot have: neither raises the one held.
-        let mut theirs = numbered(&held.for_protocol(4), &set_project(9, "nine"), id(B));
-        *theirs.factory_seen = [(id(A), 40), (id(B), 40)].into();
-        theirs.seen.insert(id(9), 30);
-
-        let out = took_from_protocol_4(&held, &theirs);
-
-        assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
-        assert_eq!(out.seen, [(id(A), 2), (id(B), 3), (id(9), 30)].into());
-        assert_eq!(out.factory_seen, held.factory_seen);
-        // Its copy as it holds it, with no factory `seen`, keeps it as held too.
-        let plain = numbered(&held.for_protocol(4), &set_project(9, "nine"), id(B));
-        assert_eq!(
-            took_from_protocol_4(&held, &plain).factory_seen,
-            held.factory_seen
-        );
-    }
-
     #[tokio::test]
-    async fn taking_a_copy_raises_the_factory_seen_only_from_a_peer_on_protocol_5() {
+    async fn taking_a_copy_from_a_peer_at_the_floor_raises_the_factory_seen() {
         let (_dir, coordinator) = alone();
         let held = numbered(&base(), &set_factory(5), id(A));
         lock(&coordinator.store)
@@ -3002,27 +2052,19 @@ mod tests {
         theirs.factory_seen.insert(id(9), 40);
 
         coordinator
-            .take_settings(id(B), FACTORY_SINCE - 1, theirs.clone())
+            .take_settings(id(B), MIN_PROTOCOL, theirs)
             .await
             .unwrap();
         let after = lock(&coordinator.store).settings().unwrap();
         assert_eq!(project_named(&after, 9).as_deref(), Some("nine"));
-        assert_eq!(after.factory_seen, held.factory_seen, "from protocol 4");
-
-        // From protocol 5 the same copy raises it, though nothing else in it is new.
-        coordinator
-            .take_settings(id(B), FACTORY_SINCE, theirs)
-            .await
-            .unwrap();
-        let after = lock(&coordinator.store).settings().unwrap();
         assert_eq!(*after.factory_seen, [(id(A), 2), (id(9), 40)].into());
     }
 
     #[test]
     fn a_factory_key_is_judged_by_the_factory_seen_and_every_other_key_by_seen() {
         // Each side holds its own edit of a project and of the fleet's factory settings, and a
-        // `seen` that covers the other side's edits, as a protocol 4 machine passes it on. Only
-        // the factory `seen` says neither side holds the other's factory edit.
+        // `seen` that covers the other side's edits. Only the factory `seen` says neither side
+        // holds the other's factory edit.
         let side = |by: u128, name: &str, max_runs: u32| {
             let mut side = numbered(&base(), &set_project(7, name), id(by));
             side = numbered(&side, &set_factory(max_runs), id(by));
@@ -3053,51 +2095,6 @@ mod tests {
         let mut covered = b.clone();
         covered.factory_seen.insert(id(A), 3);
         assert!(merged(&a, &covered).overwritten.is_empty());
-    }
-
-    #[test]
-    fn a_split_factory_edit_relayed_by_a_protocol_4_machine_raises_an_item_on_meeting() {
-        // `a` and `c` are split from each other and each edits the fleet's factory settings;
-        // `b`, on protocol 4, reaches both and passes each one's copy to the other.
-        let a = numbered(&base(), &set_factory(4), id(A));
-        let c = numbered(&base(), &set_factory(6), id(9));
-        let b = merge(&a.for_protocol(4), &c.for_protocol(4));
-        let a = took_from_protocol_4(&a, &b);
-        let c = took_from_protocol_4(&c, &b);
-        // `seen` now covers the other side's edit on both sides; neither holds it.
-        assert_eq!(a.seen, c.seen);
-        assert_eq!(a.factory, Some(factory_settings(4)));
-        assert_eq!(c.factory, Some(factory_settings(6)));
-
-        let out = merged(&a, &c);
-
-        assert_eq!(out.factory, Some(factory_settings(4)));
-        assert_eq!(
-            out.overwritten,
-            [(
-                SettingKey::Factory,
-                Overwritten {
-                    kept: Some(factory_value(4)),
-                    lost: Some(factory_value(6)),
-                    lost_stamp: Stamp { seq: 2, by: id(9) },
-                }
-            )]
-            .into()
-        );
-    }
-
-    #[test]
-    fn copies_passed_between_a_protocol_4_and_a_protocol_5_machine_keep_their_number() {
-        let held = numbered(&base(), &set_factory(5), id(A));
-        let held = numbered(&held, &set_project(7, "p"), id(A));
-        let mut older = held.for_protocol(4);
-        let mut newer = held.clone();
-        for exchange in 0..20 {
-            older = merge(&older, &newer.for_protocol(4)).for_protocol(4);
-            newer = took_from_protocol_4(&newer, &older);
-            assert_eq!(newer, held, "exchange {exchange}");
-            assert_eq!(older.seq, held.seq, "exchange {exchange}");
-        }
     }
 
     /// A copy as the build before the factory `seen` stored it: the fleet's factory settings
@@ -3156,42 +2153,6 @@ mod tests {
     }
 
     #[test]
-    fn a_protocol_4_relay_after_the_update_cannot_hide_a_split_between_copies_stored_before_it() {
-        // Machines A and C hold the copy stored before this build, and are split; a protocol 4
-        // machine reaches both. A sets the factory settings to 5 and C to 6.
-        let c_id = id(3);
-        let shows_both = |out: &SharedSettings| {
-            let item = &out.overwritten[&SettingKey::Factory];
-            let kept = out.factory.clone().expect("one side holds");
-            let lost = if kept == factory_settings(5) { 6 } else { 5 };
-            assert_eq!(item.kept, Some(SettingValue::Factory(kept)));
-            assert_eq!(item.lost, Some(factory_value(lost)));
-        };
-        let (held, _) = stored_held_and_behind();
-        let a = numbered(&held, &set_factory(5), id(A));
-        // The relay passes A's `seen` to C before C edits.
-        let relay = merge(&a.for_protocol(4), &held.for_protocol(4));
-        let c = took_from_protocol_4(&held, &relay);
-        assert!(c.seen[&id(A)] >= 4, "{:?}", c.seen);
-        assert_eq!(*c.factory_seen, [(id(8), 2), (id(9), 3)].into());
-        let c = numbered(&c, &set_factory(6), c_id);
-        // And C's back to A.
-        let relay = merge(&relay, &c.for_protocol(4));
-        let a = took_from_protocol_4(&a, &relay);
-        assert_eq!(a.factory, Some(factory_settings(5)));
-        shows_both(&merged(&a, &c));
-
-        // The same when both edit before the relay passes anything on.
-        let a = numbered(&held, &set_factory(5), id(A));
-        let c = numbered(&held, &set_factory(6), c_id);
-        let relay = merge(&a.for_protocol(4), &c.for_protocol(4));
-        shows_both(&merged(
-            &took_from_protocol_4(&a, &relay),
-            &took_from_protocol_4(&c, &relay),
-        ));
-    }
-
-    #[test]
     fn a_copy_counts_the_factory_edit_of_each_factory_stamp_it_holds() {
         let project = ProjectId(uuid::Uuid::from_u128(7));
         let mut copy = numbered(&base(), &set_factory(4), id(A));
@@ -3214,7 +2175,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_passed_between_this_build_and_a_protocol_5_build_without_the_factory_seen_settle() {
+    fn copies_passed_between_this_build_and_an_older_build_without_the_factory_seen_settle() {
         let held = numbered(&base(), &set_factory(5), id(A));
         let held = numbered(&held, &set_project(7, "p"), id(A));
         let mut newer = held.clone();
@@ -3223,7 +2184,7 @@ mod tests {
             // The older build reads each copy without the factory `seen`, and sends it back so.
             let mut older = newer.clone();
             older.factory_seen.clear();
-            let out = with_copy(&newer, FACTORY_SINCE, older);
+            let out = with_copy(&newer, MIN_PROTOCOL, older);
             // A store takes a copy only under a higher number.
             if out.seq > newer.seq {
                 newer = out;
@@ -3245,7 +2206,7 @@ mod tests {
         // `seen` counts the edit it replaced.
         let mut older = numbered(&held, &set_factory(8), id(B));
         older.factory_seen.clear();
-        let out = with_copy(&held, FACTORY_SINCE, older.clone());
+        let out = with_copy(&held, MIN_PROTOCOL, older.clone());
         assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
         assert_eq!(out.factory, Some(factory_settings(8)));
         assert_eq!(*out.factory_seen, [(id(A), 3), (id(B), 4)].into());
@@ -3406,14 +2367,6 @@ mod tests {
         for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_host()) {
             assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
         }
-        // And a copy from before factory settings leaves both as they are.
-        let mut oldest = numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(4);
-        oldest.seq += 1;
-        let out = with_copy(&held, FACTORY_SINCE - 1, oldest);
-        assert_eq!(project_named(&out, 10).as_deref(), Some("ten"));
-        assert_eq!(out.host, held.host);
-        assert_eq!(out.factory, held.factory);
-        assert_eq!(out.host_seen, held.host_seen);
     }
 
     #[tokio::test]
@@ -3533,12 +2486,7 @@ mod tests {
     fn a_host_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_8() {
         let (_dir, coordinator) = alone();
         let dismiss = Edit::Dismiss { setting: VIMS };
-        for (speaks, host, factory) in [
-            (4, Some(4), Some(4)),
-            (5, Some(5), None),
-            (7, Some(7), None),
-            (8, None, None),
-        ] {
+        for (speaks, host, factory) in [(7, Some(7), None), (8, None, None)] {
             lock(&coordinator.speaks).insert(id(B), speaks);
             for edit in [set_host(4), set_project_host(7, "portal"), dismiss.clone()] {
                 assert_eq!(
@@ -3566,12 +2514,6 @@ mod tests {
         assert!(text.contains("protocol 7"), "{text}");
         assert!(text.contains("host setting"), "{text}");
         assert!(text.contains(&format!("protocol {HOSTS_SINCE}")), "{text}");
-        let text = CoordinatorError::Older { acting, speaks: 4 }.to_string();
-        assert!(text.contains("factory"), "{text}");
-        assert!(
-            text.contains(&format!("protocol {FACTORY_SINCE}")),
-            "{text}"
-        );
     }
 
     mod settings_family {
@@ -3581,19 +2523,7 @@ mod tests {
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::ACCOUNTS_SINCE;
             assert_eq!(
-                older(ANSWERS_SINCE),
-                format!(
-                    "which does not carry factory, host, schedule, skill, lesson or account \
-                     settings, so the edit was not sent; a factory setting can be edited once the \
-                     acting coordinator speaks protocol {FACTORY_SINCE}, a host setting once it \
-                     speaks protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a lesson \
-                     once it speaks protocol {LESSONS_SINCE} and an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}"
-                )
-            );
-            assert_eq!(
-                older(FACTORY_SINCE),
+                older(MIN_PROTOCOL),
                 format!(
                     "which does not carry host, schedule, skill, lesson or account settings, so \
                      the edit was not sent; a host setting can be edited once the acting \
@@ -3638,10 +2568,6 @@ mod tests {
                      setting can be edited once the acting coordinator speaks protocol \
                      {ACCOUNTS_SINCE}"
                 )
-            );
-            assert_eq!(
-                older(ANSWERS_SINCE - 1),
-                "which does not answer edits, so the edit was not sent"
             );
         }
 
@@ -3692,10 +2618,10 @@ mod tests {
         fn a_forwarded_edit_is_refused_with_its_family_s_name_and_protocol() {
             let acting = id(B);
             assert_eq!(
-                passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, FACTORY_SINCE),
+                passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, MIN_PROTOCOL),
                 format!(
                     "cannot pass a host setting on to {acting}, the acting coordinator, which \
-                     speaks protocol {FACTORY_SINCE}: host settings need protocol {HOSTS_SINCE}"
+                     speaks protocol {MIN_PROTOCOL}: host settings need protocol {HOSTS_SINCE}"
                 )
             );
         }
@@ -4138,7 +3064,7 @@ mod tests {
         let out = merged(&removed, &on_c);
 
         assert!(!lists(&out, C), "the removed machine is listed again");
-        assert!(crate::join::is_removed(&out, id(C)));
+        assert!(out.is_removed(id(C)));
     }
 
     #[test]
@@ -4174,7 +3100,7 @@ mod tests {
         // D meets a machine that holds the removal: C is removed on both, in either order, and
         // merging every copy in any grouping gives the same result.
         let out = merged(&on_d, &removed);
-        assert!(!lists(&out, C) && crate::join::is_removed(&out, id(C)));
+        assert!(!lists(&out, C) && out.is_removed(id(C)));
         let other_grouping = merged(&merged(&removed, &on_c), &on_d);
         assert_eq!(out.machines, other_grouping.machines);
         assert_eq!(out.stamps, other_grouping.stamps);
@@ -4591,7 +3517,10 @@ mod tests {
             }),
             CoordinatorError::NoAnswer { acting },
             CoordinatorError::NotLinked(acting),
-            CoordinatorError::Older { acting, speaks: 3 },
+            CoordinatorError::Older {
+                acting,
+                speaks: MIN_PROTOCOL,
+            },
             CoordinatorError::Unwritable(unwritable),
             CoordinatorError::Unsettled {
                 from: MachineId::random(),
@@ -4990,10 +3919,7 @@ mod tests {
             matches!(again, Err(Unnumbered::Breaks(_))),
             "a removed machine was listed again"
         );
-        assert!(crate::join::is_removed(
-            &coordinator.held().await.unwrap(),
-            c
-        ));
+        assert!(coordinator.held().await.unwrap().is_removed(c));
     }
 
     #[tokio::test]
@@ -5204,6 +4130,13 @@ mod tests {
         };
         held.host
             .insert(HostKind::Vims, HostSettings::Vims(fleet_vims()));
+        held.project_factory.insert(
+            portal().id,
+            ProjectFactory {
+                logins: vec!["tomkaczocha".into()],
+                ..ProjectFactory::default()
+            },
+        );
         change(&mut held);
         lock(&coordinator.store).apply_settings(held).unwrap();
         held_for(&coordinator, &["tomkaczocha"]);
@@ -5388,7 +4321,7 @@ mod tests {
     #[tokio::test]
     async fn a_turn_on_that_passes_every_rule_is_numbered_with_the_fleet_login_written() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
+        lock(&h.coordinator.speaks).insert(id(5), OVERFLOW_SINCE);
         linked(&h.vims, "tomkaczocha");
         run_event(&h, 3, "finished");
         numbered_ok(&h, &turn_on("portal")).await;
@@ -5399,8 +4332,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_on_is_numbered_with_a_listed_machine_on_protocol_11_or_above() {
-        for speaks in [HOST_GATES_SINCE, HOST_GATES_SINCE + 1] {
+    async fn a_turn_on_is_numbered_with_a_listed_machine_on_overflow_since_or_above() {
+        for speaks in [OVERFLOW_SINCE, OVERFLOW_SINCE + 1] {
             let h = hosted(|held| held.machines = vec![machine(5)]);
             lock(&h.coordinator.speaks).insert(id(5), speaks);
             linked(&h.vims, "tomkaczocha");
@@ -5419,6 +4352,13 @@ mod tests {
                     login: "robot".into(),
                     ..fleet_vims()
                 }),
+            );
+            held.project_factory.insert(
+                portal().id,
+                ProjectFactory {
+                    logins: vec!["robot".into()],
+                    ..ProjectFactory::default()
+                },
             );
         });
         held_for(&h.coordinator, &["robot"]);
@@ -5509,11 +4449,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_listed_machines_open_link_in_protocol_11_lets_a_turn_on_go_on_over_an_older_copy() {
+    async fn a_listed_machines_open_link_in_overflow_since_lets_a_turn_on_go_on_over_an_older_copy()
+    {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 10, but its open link speaks 11.
         lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
-        let _link = link_from(&h, 5, HOST_GATES_SINCE).await;
+        let _link = link_from(&h, 5, OVERFLOW_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         numbered_ok(&h, &turn_on("portal")).await;
         assert!(stored_host(&h).await.unwrap().on);
@@ -5544,7 +4484,7 @@ mod tests {
             held.machines = vec![machine(5)];
             held.projects[0].repo = "https://github.com/Acme/widget".into();
         });
-        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
+        lock(&h.coordinator.speaks).insert(id(5), OVERFLOW_SINCE);
         h.vims.on(
             "github",
             Reply::ok(real::github(&[("Acme", "tomkaczocha")])),
@@ -5608,17 +4548,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_on_is_refused_while_the_project_has_a_fleet_run_that_has_not_ended() {
+    async fn turning_vims_on_is_numbered_while_the_project_has_a_fleet_run_that_has_not_ended() {
         let h = hosted(|_| {});
         run_event(&h, 3, "step_changed");
         run_event(&h, 4, "finished");
-        let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("on"));
-        assert!(
-            why.contains("fleet runs that have not ended: #3 ("),
-            "{why}"
-        );
-        assert!(h.vims.calls().is_empty());
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &turn_on("portal")).await;
+        assert!(stored_host(&h).await.unwrap().on);
     }
 
     #[tokio::test]
@@ -5810,6 +4746,13 @@ mod tests {
         held.project_host.clear();
         held.host
             .insert(HostKind::Vims, HostSettings::Vims(fleet_vims()));
+        held.project_factory.insert(
+            portal().id,
+            ProjectFactory {
+                logins: vec!["tomkaczocha".into()],
+                ..ProjectFactory::default()
+            },
+        );
         lock(&coordinator.store).apply_settings(held).unwrap();
         held_for(&coordinator, &["tomkaczocha"]);
         match coordinator
@@ -5871,22 +4814,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_off_or_changing_a_template_is_refused_while_a_run_has_not_ended() {
+    async fn turning_vims_off_is_refused_while_a_run_has_not_ended() {
         let h = hosted(on_already);
         run_event(&h, 3, "pr_opened");
-        let gate = Edit::SetProjectHost {
-            project: portal().id,
-            host: host(true, "portal", "gate", "tomkaczocha"),
-        };
-        for (edit, named) in [
-            (host_edit(false, "portal", ""), "on"),
-            (host_edit(true, "other", ""), "template"),
-            (gate, "gate_template"),
-        ] {
-            let (why, field) = refusal(&h, &edit).await;
-            assert_eq!(field, Some(named));
-            assert!(why.contains("a run that has not ended"), "{why}");
-        }
+        let (why, field) = refusal(&h, &host_edit(false, "portal", "")).await;
+        assert_eq!(field, Some("on"));
+        assert!(why.contains("a run that has not ended"), "{why}");
         assert!(h.vims.calls().is_empty());
     }
 
@@ -5965,21 +4898,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_fleet_switch_cannot_be_turned_on_while_the_vims_switch_is_on() {
+    async fn the_fleet_switch_is_turned_on_while_the_vims_switch_is_on_with_the_vims_login_alone() {
         let h = hosted(on_already);
-        let edit = Edit::SetProjectFactory {
+        let with = |logins: &[&str]| Edit::SetProjectFactory {
             project: portal().id,
             factory: ProjectFactory {
                 on: true,
-                logins: vec!["tomkaczocha".into()],
+                logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                 ..ProjectFactory::default()
             },
         };
-        let (why, field) = refusal(&h, &edit).await;
-        assert_eq!(field, Some("on"));
-        assert!(why.contains("factory:<project>"), "{why}");
-        assert!(why.contains("host:<project>"), "{why}");
-        // Turning it off, or leaving it off, is not refused.
+        let (why, field) = refusal(&h, &with(&["someone"])).await;
+        assert_eq!(field, Some("logins"));
+        assert!(why.contains("host:vims.login alone"), "{why}");
+        numbered_ok(&h, &with(&["tomkaczocha"])).await;
         let off = Edit::SetProjectFactory {
             project: portal().id,
             factory: ProjectFactory::default(),
@@ -5988,13 +4920,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_vims_switch_cannot_be_turned_on_while_the_fleet_switch_is_on() {
+    async fn the_vims_switch_is_turned_on_while_the_fleet_switch_is_on() {
         let h = hosted(fleet_on);
-        let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("factory"));
-        assert!(why.contains("factory:<project>"), "{why}");
-        assert!(why.contains("fleet switch"), "{why}");
-        assert!(h.vims.calls().is_empty());
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &turn_on("portal")).await;
+        assert!(stored_host(&h).await.unwrap().on);
     }
 
     #[tokio::test]
@@ -6273,7 +5203,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fleet_switch_turned_on_while_vims_is_asked_refuses_the_turn_on() {
+    async fn factory_logins_changed_while_vims_is_asked_refuse_the_turn_on() {
         use crate::factory::vims::rules::testing::Hooked;
         let h = hosted_over(
             |_| {},
@@ -6285,6 +5215,9 @@ mod tests {
                         let mut store = lock(&store);
                         let mut held = store.settings().unwrap();
                         fleet_on(&mut held);
+                        if let Some(factory) = held.project_factory.get_mut(&portal().id) {
+                            factory.logins = vec!["someone".into()];
+                        }
                         held.seq += 1;
                         store.apply_settings(held).unwrap();
                     }),
@@ -6292,8 +5225,8 @@ mod tests {
             },
         );
         let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("factory"));
-        assert!(why.contains("fleet switch (factory:<project>)"), "{why}");
+        assert_eq!(field, Some("on"));
+        assert_eq!(why, rules::LOGINS_NOT_ALONE);
         assert!(stored_host(&h).await.is_none());
     }
 
@@ -7742,7 +6675,8 @@ mod tests {
                 assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
             }
             // And a copy from before hosts leaves schedules and hosts as they are.
-            let mut oldest = numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(5);
+            let mut oldest =
+                numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(HOSTS_SINCE - 1);
             oldest.seq += 1;
             let out = with_copy(&held, HOSTS_SINCE - 1, oldest);
             assert_eq!(project_named(&out, 10).as_deref(), Some("ten"));
@@ -7879,11 +6813,6 @@ mod tests {
             assert!(text.contains("protocol 8"), "{text}");
             let host = passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, 7);
             assert!(host.contains("host settings need protocol 8"), "{host}");
-            let factory = passed_on_refusal(&SettingKey::Factory, acting, 4);
-            assert!(
-                factory.contains("factory settings need protocol 5"),
-                "{factory}"
-            );
         }
 
         #[test]
@@ -7915,19 +6844,25 @@ mod tests {
         }
     }
 
-    mod fleet_runs_named {
+    mod overflow {
+        use foundry_proto::messages::OVERFLOW_SINCE;
+
         use super::*;
 
-        fn stepped(h: &Hosted, issue: u64, to: &str) {
-            recorded(
-                h,
-                issue,
-                "state_changed",
-                serde_json::json!({"from": "ready", "to": to}),
-            );
-        }
+        const ALONE: &str =
+            "cannot overflow to vims while factory:<project>.logins is not host:vims.login alone";
+        const LOGINS_CHANGED: &str = "cannot change factory:<project>.logins from host:vims.login \
+                                      alone while overflow to vims is on";
+        const TEMPLATES_WHILE_RUN: &str =
+            "cannot change vims's templates while the project has a vims run that has not ended";
+        const FACTORY_OFF_WHILE_RUN: &str =
+            "cannot turn the factory off while the project has a vims run that has not ended";
+        const REMOVE_WHILE_RUN: &str =
+            "cannot remove a project while it has a vims run that has not ended";
+        const P2C_OFF: &str = "cannot turn vims off or change its templates while the project \
+                               has a run that has not ended";
 
-        fn recorded(h: &Hosted, issue: u64, event: &str, data: serde_json::Value) {
+        fn event(h: &Hosted, issue: u64, event: &str, data: serde_json::Value) {
             let me = h.coordinator.me;
             let mut store = lock(&h.coordinator.store);
             let version = store.own_next_factory_version().unwrap();
@@ -7951,94 +6886,649 @@ mod tests {
                 .unwrap();
         }
 
-        #[tokio::test]
-        async fn a_refused_turn_on_names_each_unended_run_by_issue_and_step_in_issue_order() {
-            let h = hosted(|_| {});
-            stepped(&h, 2340, "building");
-            stepped(&h, 915, "building");
-            stepped(&h, 915, "pr-open");
-            stepped(&h, 1200, "building");
-            run_event(&h, 1200, "finished");
-            let (why, field) = refusal(&h, &turn_on("portal")).await;
-            assert_eq!(
-                why,
-                "cannot turn vims on while the project has fleet runs that have not ended: #915 (pr-open), #2340 (building)"
+        fn rewrite(h: &Hosted, change: impl FnOnce(&mut SharedSettings)) {
+            let mut held = lock(&h.coordinator.store).settings().unwrap();
+            held.seq += 1;
+            change(&mut held);
+            lock(&h.coordinator.store).apply_settings(held).unwrap();
+        }
+
+        fn vims_run(h: &Hosted, issue: u64) {
+            event(h, issue, "claimed", serde_json::json!({"machine": "vims"}));
+        }
+
+        fn fleet_run(h: &Hosted, issue: u64) {
+            event(
+                h,
+                issue,
+                "claimed",
+                serde_json::json!({"machine": id(5).to_string()}),
             );
-            assert_eq!(field, Some("on"));
+        }
+
+        fn factory(on: bool, paused: bool, logins: &[&str]) -> ProjectFactory {
+            ProjectFactory {
+                on,
+                paused,
+                logins: logins.iter().map(|l| (*l).to_owned()).collect(),
+                ..ProjectFactory::default()
+            }
+        }
+
+        fn factory_edit(on: bool, paused: bool, logins: &[&str]) -> Edit {
+            Edit::SetProjectFactory {
+                project: portal().id,
+                factory: factory(on, paused, logins),
+            }
+        }
+
+        fn factory_held(held: &mut SharedSettings, on: bool, logins: &[&str]) {
+            held.project_factory
+                .insert(portal().id, factory(on, false, logins));
+        }
+
+        fn host_with(on: bool, template: &str, gate: &str) -> Edit {
+            Edit::SetProjectHost {
+                project: portal().id,
+                host: host(on, template, gate, ""),
+            }
+        }
+
+        fn off_already(held: &mut SharedSettings) {
+            held.project_host
+                .insert(portal().id, host(false, "portal", "", "tomkaczocha"));
+        }
+
+        fn speaks(h: &Hosted, protocol: Option<u16>) {
+            let mut speaks = lock(&h.coordinator.speaks);
+            match protocol {
+                Some(protocol) => speaks.insert(id(5), protocol),
+                None => speaks.remove(&id(5)),
+            };
+        }
+
+        const STEPS: usize = 10;
+
+        fn broken_from(first: usize, factory_on: bool) -> (Hosted, Edit) {
+            let broken = |step: usize| step >= first;
+            let h = hosted(|held| {
+                held.machines = vec![machine(5)];
+                if broken(1) {
+                    held.projects[0].repo = "/srv/git/p".into();
+                }
+                if broken(5) {
+                    held.host
+                        .insert(HostKind::Vims, HostSettings::Vims(VimsSettings::default()));
+                }
+                let logins: &[&str] = if broken(6) {
+                    &["someone"]
+                } else {
+                    &["tomkaczocha"]
+                };
+                factory_held(held, factory_on, logins);
+            });
+            speaks(
+                &h,
+                Some(if broken(7) {
+                    HOST_GATES_SINCE - 1
+                } else if broken(8) {
+                    OVERFLOW_SINCE - 1
+                } else {
+                    OVERFLOW_SINCE
+                }),
+            );
+            if broken(9) {
+                held_for(&h.coordinator, &["someone"]);
+            }
+            linked(&h.vims, if broken(10) { "someone" } else { "tomkaczocha" });
+            let template = if broken(3) { "" } else { "portal" };
+            let gate = if broken(4) { "-g" } else { "" };
+            let login = if broken(2) { "someone" } else { "" };
+            let edit = Edit::SetProjectHost {
+                project: portal().id,
+                host: host(true, template, gate, login),
+            };
+            (h, edit)
+        }
+
+        fn expected(step: usize) -> (String, Option<&'static str>) {
+            match step {
+                1 => (rules::NOT_ON_GITHUB.to_owned(), None),
+                2 => (rules::LOGIN_EDITED.to_owned(), Some(field::LOGIN)),
+                3 => (
+                    "cannot have vims on with a blank template".to_owned(),
+                    Some(field::TEMPLATE),
+                ),
+                4 => (
+                    "cannot turn vims on: a template name starts with `-`".to_owned(),
+                    Some(field::GATE_TEMPLATE),
+                ),
+                5 => (rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN)),
+                6 => (ALONE.to_owned(), Some(field::ON)),
+                7 => (
+                    format!(
+                        "cannot turn vims on while machine {} speaks protocol {}, below {}",
+                        id(5),
+                        HOST_GATES_SINCE - 1,
+                        HOST_GATES_SINCE
+                    ),
+                    Some(field::ON),
+                ),
+                8 => (
+                    format!(
+                        "cannot overflow to vims while machine {} speaks protocol {}, below {}",
+                        id(5),
+                        OVERFLOW_SINCE - 1,
+                        OVERFLOW_SINCE
+                    ),
+                    Some(field::ON),
+                ),
+                9 => (rules::NO_TOKEN.to_owned(), Some(field::LOGIN)),
+                _ => unreachable!(),
+            }
+        }
+
+        async fn each_step_refuses_in_order(factory_on: bool) {
+            for step in 1..STEPS {
+                let (h, edit) = broken_from(step, factory_on);
+                assert_eq!(
+                    refusal(&h, &edit).await,
+                    expected(step),
+                    "step {step}, factory on: {factory_on}"
+                );
+                assert!(h.vims.calls().is_empty(), "step {step}");
+                assert_eq!(stored_host(&h).await, None, "step {step}");
+            }
+            let (h, edit) = broken_from(STEPS, factory_on);
+            let (_, field) = refusal(&h, &edit).await;
+            assert_eq!(field, Some(field::LOGIN));
+            assert!(!h.vims.calls().is_empty());
+            let (h, edit) = broken_from(STEPS + 1, factory_on);
+            numbered_ok(&h, &edit).await;
+            let stored = stored_host(&h).await.unwrap();
+            assert!(stored.on);
+            assert_eq!(stored.login, "tomkaczocha");
+        }
+
+        #[tokio::test]
+        async fn each_turn_on_step_refuses_with_its_text_and_field_in_order_with_the_factory_on() {
+            each_step_refuses_in_order(true).await;
+        }
+
+        #[tokio::test]
+        async fn each_turn_on_step_refuses_with_its_text_and_field_in_order_with_the_factory_off() {
+            each_step_refuses_in_order(false).await;
+        }
+
+        #[tokio::test]
+        async fn a_turn_on_is_refused_at_the_host_gates_step_for_a_machine_whose_protocol_is_not_known()
+         {
+            let (h, edit) = broken_from(STEPS + 1, true);
+            speaks(&h, None);
+            assert_eq!(
+                refusal(&h, &edit).await,
+                (
+                    format!(
+                        "cannot turn vims on while the protocol of machine {} is not known",
+                        id(5)
+                    ),
+                    Some(field::ON)
+                )
+            );
+        }
+
+        #[test]
+        fn the_overflow_step_names_a_machine_below_it_and_one_whose_protocol_is_not_known() {
+            assert_eq!(
+                rules::overflow_behind(id(5), Some(OVERFLOW_SINCE - 1)),
+                format!(
+                    "cannot overflow to vims while machine {} speaks protocol {}, below {}",
+                    id(5),
+                    OVERFLOW_SINCE - 1,
+                    OVERFLOW_SINCE
+                )
+            );
+            assert_eq!(
+                rules::overflow_behind(id(5), None),
+                format!(
+                    "cannot overflow to vims while the protocol of machine {} is not known",
+                    id(5)
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn the_login_rule_compares_without_case_and_refuses_two_logins() {
+            let (h, edit) = broken_from(STEPS + 1, true);
+            rewrite(&h, |held| {
+                factory_held(held, true, &["tomkaczocha", "someone"])
+            });
+            assert_eq!(
+                refusal(&h, &edit).await,
+                (ALONE.to_owned(), Some(field::ON))
+            );
+
+            let (h, edit) = broken_from(STEPS + 1, true);
+            rewrite(&h, |held| factory_held(held, true, &["TomKaczocha"]));
+            numbered_ok(&h, &edit).await;
+        }
+
+        #[tokio::test]
+        async fn a_turn_on_is_refused_by_the_login_rule_when_the_project_has_no_factory_setting() {
+            let (h, edit) = broken_from(STEPS + 1, true);
+            rewrite(&h, |held| held.project_factory.clear());
+            assert_eq!(
+                refusal(&h, &edit).await,
+                (ALONE.to_owned(), Some(field::ON))
+            );
+        }
+
+        #[tokio::test]
+        async fn vims_turns_on_with_the_factory_on_and_a_fleet_run_not_ended() {
+            let (h, edit) = broken_from(STEPS + 1, true);
+            fleet_run(&h, 3);
+            event(
+                &h,
+                3,
+                "state_changed",
+                serde_json::json!({"from": "ready", "to": "building"}),
+            );
+            numbered_ok(&h, &edit).await;
+            let held = h.coordinator.held().await.unwrap();
+            assert!(held.project_host[&portal().id].on);
+            assert!(held.project_factory[&portal().id].on);
+        }
+
+        #[tokio::test]
+        async fn the_factory_turns_on_while_vims_is_on_with_its_logins_the_vims_login_alone() {
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, false, &["tomkaczocha"]);
+            });
+            numbered_ok(&h, &factory_edit(true, false, &["tomkaczocha"])).await;
+            let h = hosted(on_already);
+            numbered_ok(&h, &factory_edit(true, false, &["TomKaczocha"])).await;
+            assert!(h.coordinator.held().await.unwrap().project_factory[&portal().id].on);
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_on_with_another_login_while_vims_is_on_is_refused() {
+            for logins in [&["someone"][..], &["tomkaczocha", "someone"][..]] {
+                let h = hosted(on_already);
+                assert_eq!(
+                    refusal(&h, &factory_edit(true, false, logins)).await,
+                    (LOGINS_CHANGED.to_owned(), Some(field::LOGINS)),
+                    "{logins:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_logins_edit_that_breaks_the_rule_is_refused_while_vims_is_on() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            assert_eq!(
+                refusal(&h, &factory_edit(true, false, &["someone"])).await,
+                (LOGINS_CHANGED.to_owned(), Some(field::LOGINS))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_logins_edit_that_breaks_the_rule_is_allowed_while_vims_is_off() {
+            let h = hosted(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            numbered_ok(&h, &factory_edit(true, false, &["someone"])).await;
+            let h = hosted(fleet_on);
+            numbered_ok(&h, &factory_edit(true, false, &["someone"])).await;
+        }
+
+        #[tokio::test]
+        async fn an_edit_that_leaves_the_factory_off_is_not_judged_by_the_login_rule() {
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, false, &["tomkaczocha"]);
+            });
+            numbered_ok(&h, &factory_edit(false, false, &["someone"])).await;
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            numbered_ok(&h, &factory_edit(false, false, &["someone"])).await;
+        }
+
+        #[tokio::test]
+        async fn an_edit_of_the_pause_alone_is_allowed_while_vims_is_on() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            numbered_ok(&h, &factory_edit(true, true, &["tomkaczocha"])).await;
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, true, &["someone"]);
+            });
+            numbered_ok(&h, &factory_edit(true, true, &["someone"])).await;
+        }
+
+        #[tokio::test]
+        async fn an_edit_of_the_vims_login_is_not_refused_for_the_login_rule() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            let edit = Edit::SetHost {
+                settings: HostSettings::Vims(VimsSettings {
+                    login: "someone".into(),
+                    ..VimsSettings::default()
+                }),
+            };
+            numbered_ok(&h, &edit).await;
+        }
+
+        #[tokio::test]
+        async fn vims_turned_off_while_the_factory_is_on_is_allowed_with_a_vims_run_not_ended() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            vims_run(&h, 9);
+            store_to_remove(&h, true, 1);
+            numbered_ok(&h, &host_with(false, "portal", "")).await;
+            assert!(!stored_host(&h).await.unwrap().on);
+        }
+
+        #[tokio::test]
+        async fn vims_turned_off_while_the_factory_is_off_is_refused_with_p2cs_text() {
+            for factory_on in [None, Some(false)] {
+                for run in [vims_run, fleet_run] {
+                    let h = hosted(|held| {
+                        on_already(held);
+                        if let Some(on) = factory_on {
+                            factory_held(held, on, &["tomkaczocha"]);
+                        }
+                    });
+                    run(&h, 9);
+                    assert_eq!(
+                        refusal(&h, &host_with(false, "portal", "")).await,
+                        (P2C_OFF.to_owned(), Some(field::ON))
+                    );
+                }
+                let h = hosted(|held| {
+                    on_already(held);
+                    if let Some(on) = factory_on {
+                        factory_held(held, on, &["tomkaczocha"]);
+                    }
+                });
+                store_to_remove(&h, true, 1);
+                assert_eq!(
+                    refusal(&h, &host_with(false, "portal", "")).await,
+                    (
+                        "cannot turn vims off or change its templates while a workspace of \
+                         the project is still to be removed from vims"
+                            .to_owned(),
+                        Some(field::ON)
+                    )
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_template_change_is_refused_with_a_vims_run_not_ended_with_the_switch_on() {
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            vims_run(&h, 9);
+            assert_eq!(
+                refusal(&h, &host_with(true, "other", "")).await,
+                (TEMPLATES_WHILE_RUN.to_owned(), Some(field::TEMPLATE))
+            );
+            assert_eq!(
+                refusal(&h, &host_with(true, "portal", "gate")).await,
+                (TEMPLATES_WHILE_RUN.to_owned(), Some(field::GATE_TEMPLATE))
+            );
             assert!(h.vims.calls().is_empty());
         }
 
         #[tokio::test]
-        async fn an_event_that_is_not_a_state_change_does_not_move_the_named_step() {
-            let h = hosted(|_| {});
-            stepped(&h, 5, "building");
-            recorded(
-                &h,
-                5,
-                "step_changed",
-                serde_json::json!({"step": "gate", "to": "pr-open"}),
-            );
-            let (why, _) = refusal(&h, &turn_on("portal")).await;
-            assert_eq!(
-                why,
-                "cannot turn vims on while the project has fleet runs that have not ended: #5 (building)"
-            );
-        }
-
-        #[tokio::test]
-        async fn a_run_whose_last_state_this_build_does_not_know_is_named_as_the_factory_view_names_it()
-         {
-            let h = hosted(|_| {});
-            stepped(&h, 5, "building");
-            stepped(&h, 5, "parked");
-            let (why, _) = refusal(&h, &turn_on("portal")).await;
-            assert_eq!(
-                why,
-                "cannot turn vims on while the project has fleet runs that have not ended: #5 (claimed)"
-            );
-        }
-
-        fn listed(issue: u64, state: Option<State>, unreadable: bool) -> RunInfo {
-            RunInfo {
-                id: RunId::new("Trilogy-Care/portal", issue, 1).unwrap(),
-                state,
-                unreadable,
-                confirmed: false,
-                session: false,
-                pr_reported: false,
-                base: None,
+        async fn a_template_change_is_refused_with_a_vims_run_not_ended_with_the_switch_off() {
+            for factory_on in [true, false] {
+                let h = hosted(|held| {
+                    off_already(held);
+                    factory_held(held, factory_on, &["tomkaczocha"]);
+                });
+                vims_run(&h, 9);
+                event(
+                    &h,
+                    9,
+                    "state_changed",
+                    serde_json::json!({"from": "building", "to": "pr-open"}),
+                );
+                assert_eq!(
+                    refusal(&h, &host_with(false, "other", "")).await,
+                    (TEMPLATES_WHILE_RUN.to_owned(), Some(field::TEMPLATE))
+                );
+                assert_eq!(
+                    refusal(&h, &host_with(false, "portal", "gate")).await,
+                    (TEMPLATES_WHILE_RUN.to_owned(), Some(field::GATE_TEMPLATE))
+                );
             }
         }
 
-        #[test]
-        fn an_unreadable_run_is_named_unreadable_in_its_issue_order() {
-            let runs = unended_of(vec![
-                listed(915, Some(State::PrOpen), false),
-                listed(2340, None, false),
-                listed(3, None, true),
-            ]);
-            let steps: Vec<(u64, &str)> = runs
-                .iter()
-                .map(|run| (run.run.issue(), run.step.as_str()))
-                .collect();
+        #[tokio::test]
+        async fn a_template_change_is_refused_with_a_vims_workspace_still_to_be_removed() {
+            let h = hosted(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            store_to_remove(&h, true, 1);
             assert_eq!(
-                steps,
-                [(3, "unreadable"), (915, "pr-open"), (2340, "claimed")]
-            );
-            assert_eq!(
-                not_ended(HostKind::Vims, &runs),
-                "cannot turn vims on while the project has fleet runs that have not ended: #3 (unreadable), #915 (pr-open), #2340 (claimed)"
+                refusal(&h, &host_with(false, "other", "")).await,
+                (
+                    "cannot change its templates while a workspace of the project is still to \
+                     be removed from vims"
+                        .to_owned(),
+                    Some(field::TEMPLATE)
+                )
             );
         }
 
         #[tokio::test]
-        async fn a_run_with_no_step_yet_is_named_as_claimed() {
-            let h = hosted(|_| {});
-            run_event(&h, 3, "step_changed");
-            let (why, _) = refusal(&h, &turn_on("portal")).await;
+        async fn a_template_change_is_allowed_with_only_fleet_runs() {
+            let h = hosted(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            fleet_run(&h, 3);
+            numbered_ok(&h, &host_with(false, "other", "")).await;
+
+            let h = hosted(|held| {
+                on_already(held);
+                fleet_on(held);
+            });
+            fleet_run(&h, 3);
+            h.vims.on("templates show", good_template());
+            h.vims.on("templates show", good_template());
+            numbered_ok(&h, &host_with(true, "portal", "portal")).await;
+        }
+
+        #[tokio::test]
+        async fn a_vims_run_finished_does_not_refuse_a_template_change() {
+            let h = hosted(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            vims_run(&h, 9);
+            event(&h, 9, "finished", serde_json::json!({}));
+            numbered_ok(&h, &host_with(false, "other", "")).await;
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_off_while_vims_is_off_is_refused_with_a_vims_run_not_ended() {
+            for host in [None, Some(off_already as fn(&mut SharedSettings))] {
+                let h = hosted(|held| {
+                    fleet_on(held);
+                    if let Some(host) = host {
+                        host(held);
+                    }
+                });
+                vims_run(&h, 9);
+                assert_eq!(
+                    refusal(&h, &factory_edit(false, false, &["tomkaczocha"])).await,
+                    (FACTORY_OFF_WHILE_RUN.to_owned(), Some(field::ON))
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_off_while_vims_is_off_is_refused_with_a_vims_workspace_still_to_be_removed()
+         {
+            let h = hosted(|held| {
+                fleet_on(held);
+                off_already(held);
+            });
+            store_to_remove(&h, true, 1);
             assert_eq!(
-                why,
-                "cannot turn vims on while the project has fleet runs that have not ended: #3 (claimed)"
+                refusal(&h, &factory_edit(false, false, &["tomkaczocha"])).await,
+                (
+                    "cannot turn the factory off while a workspace of the project is still to \
+                     be removed from vims"
+                        .to_owned(),
+                    Some(field::ON)
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_off_while_vims_is_off_is_allowed_with_only_fleet_runs() {
+            let h = hosted(|held| {
+                fleet_on(held);
+                off_already(held);
+            });
+            fleet_run(&h, 3);
+            numbered_ok(&h, &factory_edit(false, false, &["tomkaczocha"])).await;
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_that_leaves_it_off_is_not_judged_as_turning_it_off() {
+            let h = hosted(|held| factory_held(held, false, &["tomkaczocha"]));
+            vims_run(&h, 9);
+            numbered_ok(&h, &factory_edit(false, false, &["tomkaczocha"])).await;
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_off_while_vims_is_on_is_allowed() {
+            let h = hosted(|held| {
+                fleet_on(held);
+                on_already(held);
+            });
+            vims_run(&h, 9);
+            numbered_ok(&h, &factory_edit(false, false, &["tomkaczocha"])).await;
+        }
+
+        #[tokio::test]
+        async fn removing_a_project_is_refused_while_its_vims_switch_is_on() {
+            let h = hosted(on_already);
+            assert_eq!(
+                refused(&h, &Edit::RemoveProject { id: portal().id }).await,
+                "cannot remove a project while its vims switch is on"
+            );
+        }
+
+        #[tokio::test]
+        async fn removing_a_project_is_refused_while_a_workspace_of_it_is_still_to_be_removed() {
+            let h = hosted(off_already);
+            store_to_remove(&h, true, 1);
+            assert_eq!(
+                refused(&h, &Edit::RemoveProject { id: portal().id }).await,
+                "cannot remove a project while a workspace of the project is still to be \
+                 removed from vims"
+            );
+        }
+
+        #[tokio::test]
+        async fn removing_a_project_with_both_switches_off_is_refused_with_a_vims_run_not_ended() {
+            for step in [None, Some("pr-open"), Some("stuck")] {
+                let h = hosted(|held| {
+                    off_already(held);
+                    factory_held(held, false, &["tomkaczocha"]);
+                });
+                vims_run(&h, 9);
+                if let Some(step) = step {
+                    event(
+                        &h,
+                        9,
+                        "state_changed",
+                        serde_json::json!({"from": "building", "to": step}),
+                    );
+                }
+                assert_eq!(
+                    refusal(&h, &Edit::RemoveProject { id: portal().id }).await,
+                    (REMOVE_WHILE_RUN.to_owned(), None),
+                    "{step:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn removing_a_project_with_only_the_factory_on_is_allowed_with_a_fleet_run_not_ended()
+        {
+            let h = hosted(|held| {
+                fleet_on(held);
+                off_already(held);
+            });
+            fleet_run(&h, 3);
+            numbered_ok(&h, &Edit::RemoveProject { id: portal().id }).await;
+        }
+
+        #[tokio::test]
+        async fn the_factory_turned_on_from_off_with_its_stored_logins_is_refused_while_vims_is_on()
+        {
+            let h = hosted(|held| {
+                on_already(held);
+                factory_held(held, false, &["someone"]);
+            });
+            assert_eq!(
+                refusal(&h, &factory_edit(true, false, &["someone"])).await,
+                (LOGINS_CHANGED.to_owned(), Some(field::LOGINS))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_vims_run_known_only_by_its_host_run_record_refuses_each_vims_run_check() {
+            let claimed_without_machine = |held: fn(&mut SharedSettings)| {
+                let h = hosted(held);
+                event(&h, 9, "claimed", serde_json::json!({}));
+                store_host_run(&h, 0);
+                h
+            };
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                factory_held(held, false, &["tomkaczocha"]);
+            });
+            assert_eq!(
+                refusal(&h, &Edit::RemoveProject { id: portal().id }).await,
+                (REMOVE_WHILE_RUN.to_owned(), None)
+            );
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            assert_eq!(
+                refusal(&h, &host_with(false, "other", "")).await,
+                (TEMPLATES_WHILE_RUN.to_owned(), Some(field::TEMPLATE))
+            );
+            let h = claimed_without_machine(|held| {
+                off_already(held);
+                fleet_on(held);
+            });
+            assert_eq!(
+                refusal(&h, &factory_edit(false, false, &["tomkaczocha"])).await,
+                (FACTORY_OFF_WHILE_RUN.to_owned(), Some(field::ON))
             );
         }
     }
@@ -8149,10 +7639,10 @@ mod tests {
                 "{why}"
             );
             let plain =
-                passed_on_refusal_of(&relay(false), id(B), FACTORY_SINCE, Default::default());
+                passed_on_refusal_of(&relay(false), id(B), MIN_PROTOCOL, Default::default());
             assert_eq!(
                 plain,
-                passed_on_refusal(&SettingKey::Host(HostKind::Vims), id(B), FACTORY_SINCE)
+                passed_on_refusal(&SettingKey::Host(HostKind::Vims), id(B), MIN_PROTOCOL)
             );
         }
 
@@ -8178,13 +7668,8 @@ mod tests {
                 "{reason}"
             );
             assert_eq!(named.as_deref(), Some(field::RELAY));
-            let plain = coordinator.held_back(
-                &relay(false),
-                id(B),
-                FACTORY_SINCE,
-                true,
-                Default::default(),
-            );
+            let plain =
+                coordinator.held_back(&relay(false), id(B), MIN_PROTOCOL, true, Default::default());
             let CoordinatorError::Refused {
                 reason,
                 field: named,
@@ -8196,7 +7681,7 @@ mod tests {
                 reason.ends_with(&passed_on_refusal(
                     &SettingKey::Host(HostKind::Vims),
                     id(B),
-                    FACTORY_SINCE
+                    MIN_PROTOCOL
                 )),
                 "{reason}"
             );
@@ -8229,23 +7714,18 @@ mod tests {
             let plain = coordinator.held_back(
                 &relay(false),
                 id(B),
-                FACTORY_SINCE,
+                MIN_PROTOCOL,
                 false,
                 Default::default(),
             );
             assert!(
-                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                 "{plain:?}"
             );
-            let behind_hosts = coordinator.held_back(
-                &relay(true),
-                id(B),
-                FACTORY_SINCE,
-                false,
-                Default::default(),
-            );
+            let behind_hosts =
+                coordinator.held_back(&relay(true), id(B), MIN_PROTOCOL, false, Default::default());
             assert!(
-                matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == FACTORY_SINCE),
+                matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == MIN_PROTOCOL),
                 "{behind_hosts:?}"
             );
         }
@@ -8363,14 +7843,14 @@ mod tests {
                 (with_pool(PoolMode::Ignore, 3), PoolMode::Ignore),
                 (with_pool(PoolMode::DeferBulk, 9), PoolMode::DeferBulk),
             ] {
-                let plain = coordinator.held_back(&edit, id(B), FACTORY_SINCE, false, held);
+                let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, held);
                 assert!(
-                    matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
+                    matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                     "{plain:?}"
                 );
                 assert_eq!(
-                    passed_on_refusal_of(&edit, id(B), FACTORY_SINCE, held),
-                    passed_on_refusal(&SettingKey::Factory, id(B), FACTORY_SINCE)
+                    passed_on_refusal_of(&edit, id(B), MIN_PROTOCOL, held),
+                    passed_on_refusal(&SettingKey::Factory, id(B), MIN_PROTOCOL)
                 );
             }
         }
@@ -11103,7 +10583,7 @@ mod tests {
         #[test]
         fn an_acting_machine_too_old_for_accounts_says_so_and_names_accounts_since() {
             let acting = id(B);
-            for speaks in [ANSWERS_SINCE, 12, LESSONS_SINCE_FOR_TEST, BEFORE_ACCOUNTS] {
+            for speaks in [MIN_PROTOCOL, 12, LESSONS_SINCE_FOR_TEST, BEFORE_ACCOUNTS] {
                 let text = CoordinatorError::Older { acting, speaks }.to_string();
                 assert!(text.contains(&format!("protocol {speaks}")), "{text}");
                 assert!(text.contains("account"), "{speaks}: {text}");

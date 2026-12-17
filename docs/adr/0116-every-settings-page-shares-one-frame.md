@@ -1,4 +1,4 @@
-# 115. Every Settings page shares one frame
+# 116. Every Settings page shares one frame
 
 Status: accepted, 2026-12-16
 

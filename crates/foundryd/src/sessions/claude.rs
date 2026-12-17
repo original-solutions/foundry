@@ -1029,7 +1029,7 @@ impl Login {
     pub fn new(claude: Vec<String>, gateway_url: Option<String>) -> Self {
         Self {
             claude,
-            install: super::gateway_url(gateway_url),
+            install: crate::gateway::gateway_url(gateway_url),
             secrets: OnceLock::new(),
             every: LOGIN_EVERY,
             began: AtomicU64::new(0),
@@ -1050,7 +1050,8 @@ impl Login {
             return true;
         };
         matches!(
-            tokio::task::spawn_blocking(move || super::url_now(None, Some(&*secrets))).await,
+            tokio::task::spawn_blocking(move || crate::gateway::url_now(None, Some(&*secrets)))
+                .await,
             Ok(Ok(None))
         )
     }

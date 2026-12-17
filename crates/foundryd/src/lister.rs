@@ -6,22 +6,36 @@
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
-use foundry_proto::messages::RELAY_TURNS_SINCE;
-use foundry_proto::settings::{Edit, Machine};
+use foundry_proto::settings::{Machine, SharedSettings};
+use futures::future::BoxFuture;
 
-use crate::coordinator::{Coordinator, below_relay_floor, relay_floor};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::sync::on_store;
+
+pub trait Listing: Send + Sync + 'static {
+    fn relay_refusal(
+        &self,
+        store: &Store,
+        held: &SharedSettings,
+        name: &str,
+        protocol: Option<u16>,
+    ) -> Result<Option<String>, StoreError>;
+    fn set_machine(
+        &self,
+        machine: Machine,
+        protocol: Option<u16>,
+    ) -> BoxFuture<'_, Result<(), String>>;
+}
 
 /// Lists a machine that used a code the add route made, for the join route.
 #[derive(Clone)]
 pub struct Lister {
-    coordinator: Arc<Coordinator>,
+    coordinator: Arc<dyn Listing>,
     store: Arc<Mutex<Store>>,
 }
 
 impl Lister {
-    pub fn new(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Self {
+    pub fn new(coordinator: Arc<dyn Listing>, store: Arc<Mutex<Store>>) -> Self {
         Self { coordinator, store }
     }
 
@@ -38,18 +52,18 @@ impl Lister {
         if held.machines.iter().any(|m| m.id == id) {
             return Ok(());
         }
-        if protocol.is_none_or(|speaks| speaks < RELAY_TURNS_SINCE) {
-            let floor = {
-                let held = held.clone();
-                on_store(&self.store, move |store| relay_floor(store, &held))
-                    .await
-                    .map_err(|error| format!("the factory records could not be read: {error}"))?
-            };
-            if floor {
-                let why = below_relay_floor(&machine.name, protocol);
-                tracing::warn!("machine {id} used a code to join, but {why}");
-                return Err(why);
-            }
+        let refusal = {
+            let (held, coordinator, name) =
+                (held.clone(), self.coordinator.clone(), machine.name.clone());
+            on_store(&self.store, move |store| {
+                coordinator.relay_refusal(store, &held, &name, protocol)
+            })
+            .await
+            .map_err(|error| format!("the factory records could not be read: {error}"))?
+        };
+        if let Some(why) = refusal {
+            tracing::warn!("machine {id} used a code to join, but {why}");
+            return Err(why);
         }
         let wanted = machine.name.trim().to_lowercase();
         let address = machine.address.trim();
@@ -80,19 +94,14 @@ impl Lister {
             tracing::warn!("machine {id} used a code to join, but {why}");
             return Err(why);
         }
-        match self
-            .coordinator
-            .edit(Edit::SetMachine { machine, protocol })
+        self.coordinator
+            .set_machine(machine, protocol)
             .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) => {
+            .inspect_err(|error| {
                 tracing::warn!(
                     "machine {id} used a code to join, but it could not be listed: {error}"
                 );
-                Err(error.to_string())
-            }
-        }
+            })
     }
 }
 
@@ -497,6 +506,22 @@ mod tests {
                 "{why}"
             );
             assert_eq!(listed.held(joining.id), None);
+        }
+
+        #[tokio::test]
+        async fn a_current_machine_is_added_while_the_factory_records_cannot_be_read() {
+            let listed = Listed::with(&[], with_portal);
+            rusqlite::Connection::open(listed._data.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch("DROP TABLE factory_records")
+                .unwrap();
+            let joining = joining();
+            listed
+                .lister
+                .list(joining.clone(), Some(RELAY_TURNS_SINCE))
+                .await
+                .unwrap();
+            assert!(listed.held(joining.id).is_some());
         }
     }
 

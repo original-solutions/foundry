@@ -466,7 +466,7 @@ impl FactoryBody {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
-                crate::messages::FACTORY_SINCE
+                crate::messages::MIN_PROTOCOL
             }
         }
     }
@@ -1210,6 +1210,115 @@ pub struct RunOnHost {
     pub workspaces: Vec<OnHost>,
 }
 
+macro_rules! stuck_codes {
+    ($($variant:ident => $text:literal,)+) => {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum StuckCode {
+            $($variant,)+
+            Other(String),
+        }
+
+        impl StuckCode {
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $(Self::$variant => $text,)+
+                    Self::Other(code) => code,
+                }
+            }
+        }
+
+        impl From<&str> for StuckCode {
+            fn from(code: &str) -> Self {
+                match code {
+                    $($text => Self::$variant,)+
+                    other => Self::Other(other.to_owned()),
+                }
+            }
+        }
+    };
+}
+
+stuck_codes! {
+    ReviewRoundsSpent => "review-rounds-spent",
+    ReviewNoProgress => "review-no-progress",
+    GateNoChange => "gate-no-change",
+    GateRetriesUsedUp => "gate-retries-used-up",
+    ChecksRetriesUsedUp => "checks-retries-used-up",
+    HeadKeptMoving => "head-kept-moving",
+    ReviewNoChange => "review-no-change",
+    ReviewFileChanged => "review-file-changed",
+    ReviewStateChanged => "review-state-changed",
+    ReviewHandedOff => "review-handed-off",
+    ReviewCouldNotRun => "review-could-not-run",
+    ArbiterRuledAgain => "arbiter-ruled-again",
+    ArbiterCouldNotRule => "arbiter-could-not-rule",
+    ArbiterUnsure => "arbiter-unsure",
+    GateSessionWrote => "gate-session-wrote",
+    GateSessionWaited => "gate-session-waited",
+    ThreadGone => "thread-gone",
+    SessionEndedBadly => "session-ended-badly",
+    MachineUnreachable => "machine-unreachable",
+    ResumeApprovalUnconfirmed => "resume-approval-unconfirmed",
+    TurnUnreadable => "turn-unreadable",
+    SessionFailedAtLaunch => "session-failed-at-launch",
+    GateFailureUnsent => "gate-failure-unsent",
+    ResumeSetupFailed => "resume-setup-failed",
+    ResumeLaunchFailed => "resume-launch-failed",
+    FeedbackSetupFailed => "feedback-setup-failed",
+    FeedbackLaunchFailed => "feedback-launch-failed",
+    LaunchFailed => "launch-failed",
+    SetupFailed => "setup-failed",
+    SessionWaiting => "session-waiting",
+    TurnRefused => "turn-refused",
+    SessionStuck => "session-stuck",
+    SessionWrongAccount => "session-wrong-account",
+    SessionGone => "session-gone",
+    SessionEnded => "session-ended",
+    SessionApiError => "session-api-error",
+    TimeLimit => "time-limit",
+    StopRequested => "stop-requested",
+    LabelRemoved => "label-removed",
+    AssigneeChanged => "assignee-changed",
+    StuckResumed => "stuck-resumed",
+    TextChangedBeforeStart => "text-changed-before-start",
+    TextChangedDuringBuild => "text-changed-during-build",
+    EditsUnverifiable => "edits-unverifiable",
+    ApprovalUnconfirmed => "approval-unconfirmed",
+    PrNotBound => "pr-not-bound",
+    GateCouldNotRun => "gate-could-not-run",
+    ChecksTimedOut => "checks-timed-out",
+    BuildArchiveFailed => "build-archive-failed",
+    GateArchiveFailed => "gate-archive-failed",
+    GateEndRefused => "gate-end-refused",
+}
+
+impl fmt::Display for StuckCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<String> for StuckCode {
+    fn from(code: String) -> Self {
+        match Self::from(code.as_str()) {
+            Self::Other(_) => Self::Other(code),
+            known => known,
+        }
+    }
+}
+
+impl Serialize for StuckCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for StuckCode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::from)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct HeldUp {
@@ -1239,6 +1348,9 @@ pub struct HeldUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub code: Option<StuckCode>,
 }
 
 mod last_session {
@@ -2015,6 +2127,7 @@ pub(crate) mod tests {
             }],
             held_up: vec![
                 HeldUp {
+                    code: None,
                     run: other.clone(),
                     kind: HeldUpKind::Stuck,
                     reason: "the gate failed".into(),
@@ -2028,6 +2141,7 @@ pub(crate) mod tests {
                     title: None,
                 },
                 HeldUp {
+                    code: None,
                     run: id.clone(),
                     kind: HeldUpKind::NeedsInfo,
                     reason: "1. Which login?".into(),
@@ -2564,7 +2678,7 @@ pub(crate) mod tests {
         }
 
         const RUN_KEYS: &[&str] = &["claimed_at", "built_at", "gate_at"];
-        const HELD_KEYS: &[&str] = &["held_since", "title"];
+        const HELD_KEYS: &[&str] = &["held_since", "title", "code"];
         const STATUS_KEYS: &[&str] = &["typical_minutes"];
 
         fn has_none_of(value: &serde_json::Value, keys: &[&str]) -> bool {
@@ -2585,6 +2699,7 @@ pub(crate) mod tests {
             HeldUp {
                 held_since: None,
                 title: None,
+                code: None,
                 ..status().held_up[0].clone()
             }
         }
@@ -2627,6 +2742,23 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_held_run_with_its_stuck_code_set_round_trips_as_the_code_text() {
+            for code in [
+                StuckCode::TimeLimit,
+                StuckCode::SessionWaiting,
+                StuckCode::Other("no-such-code".into()),
+            ] {
+                let held = HeldUp {
+                    code: Some(code.clone()),
+                    ..bare_held()
+                };
+                assert_round_trip(&held);
+                let json = serde_json::to_value(&held).unwrap();
+                assert_eq!(json["code"], code.as_str(), "{json}");
+            }
+        }
+
+        #[test]
         fn a_status_with_its_typical_minutes_set_round_trips() {
             let status = FactoryStatus {
                 typical_minutes: Some(53),
@@ -2658,12 +2790,14 @@ pub(crate) mod tests {
 
             let read: HeldUp = serde_json::from_str(TODAYS_HELD).unwrap();
             assert_eq!((read.held_since, read.title), (None, None));
+            assert_eq!(read.code, None);
             assert_eq!(read.reason, "no");
 
             let read: FactoryStatus = serde_json::from_str(&todays_status()).unwrap();
             assert_eq!(read.typical_minutes, None);
             assert_eq!(read.runs[0].claimed_at, None);
             assert_eq!(read.held_up[0].held_since, None);
+            assert_eq!(read.held_up[0].code, None);
         }
 
         #[test]
@@ -3110,6 +3244,7 @@ pub(crate) mod tests {
 
     fn held_up(session: Option<SessionId>, machine: Option<Target>) -> HeldUp {
         HeldUp {
+            code: None,
             run: new_run("o/r", 1, 1),
             kind: HeldUpKind::Stuck,
             reason: "r".into(),
@@ -3549,7 +3684,7 @@ pub(crate) mod tests {
 
     #[test]
     fn each_factory_record_needs_the_protocol_that_first_carries_it() {
-        use crate::messages::{FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE};
+        use crate::messages::{HOST_SESSIONS_SINCE, HOSTS_SINCE, MIN_PROTOCOL};
         for record in records() {
             let needs = match record.body {
                 FactoryBody::HostRun(_) => HOSTS_SINCE,
@@ -3557,7 +3692,7 @@ pub(crate) mod tests {
                     HOST_SESSIONS_SINCE
                 }
                 FactoryBody::Account(_) => crate::messages::ACCOUNTS_SINCE,
-                _ => FACTORY_SINCE,
+                _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
         }

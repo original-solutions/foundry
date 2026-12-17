@@ -77,7 +77,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
-    ManualWorkspace, NotHolding, RunId, SessionTask, Target,
+    ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -851,7 +851,7 @@ fn factory_items(
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },
-                    run_stuck_todo(&held.reason),
+                    run_stuck_todo(held.code.as_ref(), &held.reason),
                 ),
                 HeldUpKind::NeedsInfo => (
                     Kind::RunNeedsInfo,
@@ -972,29 +972,39 @@ fn issue(run: &RunId) -> String {
     format!("{}#{}", run.repo(), run.issue())
 }
 
-/// What to do about a run that stopped for `reason`, read before [`redact`]: a time limit leaves
-/// a branch the next attempt continues from while the issue text is unedited, and a session that
-/// waited for a person is answered on the issue, since the stuck path has ended it and the
-/// factory's comment may carry no question. Issues #398 and #417 give each text word for word.
-fn run_stuck_todo(reason: &str) -> &'static str {
-    if reason.starts_with(TIME_LIMIT) {
-        "Check how far the run's branch got. To continue from it, move the issue to \
-         factory:ready without editing the issue text"
-    } else if reason.starts_with(MODEL_REQUEST_FAILED) {
-        "Read the API error in the factory's last comment on the issue. Once its cause has \
-         cleared, move the issue to factory:ready without editing the issue text to continue \
-         from the run's branch"
-    } else if reason.starts_with(SESSION_WAITING) {
-        "Read the factory's last comment on the issue, answer it there or fix the cause, then \
-         move the issue out of factory:stuck"
-    } else {
-        "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
-         factory:stuck"
+fn run_stuck_todo(code: Option<&StuckCode>, reason: &str) -> &'static str {
+    let code = code.cloned().or_else(|| {
+        [
+            (TIME_LIMIT, StuckCode::TimeLimit),
+            (MODEL_REQUEST_FAILED, StuckCode::SessionApiError),
+            (SESSION_WAITING, StuckCode::SessionWaiting),
+        ]
+        .into_iter()
+        .find(|(opening, _)| reason.starts_with(opening))
+        .map(|(_, code)| code)
+    });
+    match code {
+        Some(StuckCode::TimeLimit) => {
+            "Check how far the run's branch got. To continue from it, move the issue to \
+             factory:ready without editing the issue text"
+        }
+        Some(StuckCode::SessionApiError) => {
+            "Read the API error in the factory's last comment on the issue. Once its cause has \
+             cleared, move the issue to factory:ready without editing the issue text to continue \
+             from the run's branch"
+        }
+        Some(StuckCode::SessionWaiting) => {
+            "Read the factory's last comment on the issue, answer it there or fix the cause, then \
+             move the issue out of factory:stuck"
+        }
+        _ => {
+            "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
+             factory:stuck"
+        }
     }
 }
 
-/// The "factory idle" item of `project`, when it stands: for the two switches of its fleet and
-/// its host both being on, else for a reason the believed status gives, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
+/// The "factory idle" item of `project`, when it stands: for a reason the believed status gives, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
 /// its holder (`quiet`).
 fn idle(
     fleet: &Fleet,
@@ -1009,15 +1019,6 @@ fn idle(
         item.project = Some(project);
         Some(item)
     };
-    // A project the factory builds on neither host nor fleet is idle at once, whatever its
-    // status says: the reason is in the settings, not in a status that may not be written.
-    if let Some(reason) = crate::factory::both_on_reason(&fleet.settings, project) {
-        return item(
-            acting,
-            format!("The factory of {name} is idle: {}", redact(&reason)),
-            "Turn one of the two switches off".to_owned(),
-        );
-    }
     if let Some((writer, status)) = believed {
         if let Some(reason) = status
             .idle
@@ -3414,6 +3415,7 @@ mod tests {
     /// A held-up run of `issue` the factory says can be retried.
     fn held_up(issue: u64, kind: HeldUpKind, reason: &str) -> HeldUp {
         HeldUp {
+            code: None,
             run: run(issue),
             kind,
             reason: reason.into(),
@@ -3632,6 +3634,102 @@ mod tests {
             stuck_todo("the gate failed: the run passed its time limit"),
             todo
         );
+    }
+
+    mod stuck_code {
+        use foundry_proto::factory::StuckCode;
+
+        use super::*;
+        use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT};
+        use crate::factory::runs::building::SESSION_WAITING;
+
+        const TIME_LIMIT_TODO: &str = "Check how far the run's branch got. To continue from it, \
+                                       move the issue to factory:ready without editing the issue \
+                                       text";
+        const WAITING_TODO: &str = "Read the factory's last comment on the issue, answer it there \
+                                    or fix the cause, then move the issue out of factory:stuck";
+        const MODEL_REQUEST_TODO: &str = "Read the API error in the factory's last comment on the \
+                                          issue. Once its cause has cleared, move the issue to \
+                                          factory:ready without editing the issue text to \
+                                          continue from the run's branch";
+        const OTHER_TODO: &str = "Read the factory's last comment on the issue, fix the cause, \
+                                  then move the issue out of factory:stuck";
+
+        fn coded_todo(code: Option<StuckCode>, reason: &str) -> String {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.held_up.push(HeldUp {
+                code,
+                ..held_up(12, HeldUpKind::Stuck, reason)
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::RunStuck);
+            assert_eq!(items.len(), 1, "{items:?}");
+            items[0].todo.clone()
+        }
+
+        #[test]
+        fn the_time_limit_code_says_to_continue_from_the_branch_whatever_the_reason_says() {
+            for reason in ["the run was stopped", SESSION_WAITING, MODEL_REQUEST_FAILED] {
+                assert_eq!(
+                    coded_todo(Some(StuckCode::TimeLimit), reason),
+                    TIME_LIMIT_TODO,
+                    "{reason}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_waiting_code_says_to_read_the_last_comment_and_answer_it_whatever_the_reason_says() {
+            for reason in [
+                "the session asked a question",
+                TIME_LIMIT,
+                MODEL_REQUEST_FAILED,
+            ] {
+                assert_eq!(
+                    coded_todo(Some(StuckCode::SessionWaiting), reason),
+                    WAITING_TODO,
+                    "{reason}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_model_request_code_says_to_clear_its_cause_and_continue_whatever_the_reason_says() {
+            for reason in ["the model said no", TIME_LIMIT, SESSION_WAITING] {
+                assert_eq!(
+                    coded_todo(Some(StuckCode::SessionApiError), reason),
+                    MODEL_REQUEST_TODO,
+                    "{reason}"
+                );
+            }
+        }
+
+        #[test]
+        fn any_other_code_says_to_read_the_last_comment_whatever_the_reason_says() {
+            for code in [
+                StuckCode::SessionGone,
+                StuckCode::GateSessionWaited,
+                StuckCode::Other("time-limit-ish".into()),
+            ] {
+                for reason in [TIME_LIMIT, SESSION_WAITING, MODEL_REQUEST_FAILED] {
+                    assert_eq!(
+                        coded_todo(Some(code.clone()), reason),
+                        OTHER_TODO,
+                        "{code} {reason}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_status_without_a_code_falls_back_to_the_opening_words_of_the_reason() {
+            assert_eq!(coded_todo(None, TIME_LIMIT), TIME_LIMIT_TODO);
+            assert_eq!(coded_todo(None, SESSION_WAITING), WAITING_TODO);
+            assert_eq!(coded_todo(None, MODEL_REQUEST_FAILED), MODEL_REQUEST_TODO);
+            assert_eq!(coded_todo(None, "the gate failed 3 times"), OTHER_TODO);
+        }
     }
 
     #[test]
@@ -3881,7 +3979,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_with_both_switches_on_raises_factory_idle_at_once_naming_the_reason() {
+    fn a_project_with_both_switches_on_raises_no_factory_idle_of_its_own() {
         let mut world = World::new();
         let project = world.factory_project(true);
         world.settings.project_host.insert(
@@ -3895,17 +3993,38 @@ mod tests {
                 ),
             },
         );
-        // No status yet, and the one the factory writes for it does not hold the lease.
-        let items = world.of(Kind::FactoryIdle);
-        assert_eq!(items.len(), 1, "{items:?}");
-        assert_eq!(items[0].id, format!("factory_idle:{project}"));
-        assert_eq!(items[0].machine, world.me);
-        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
-            assert!(items[0].what.contains(words), "{words}: {}", items[0].what);
-        }
-        // Turning the host off clears it.
-        world.settings.project_host.get_mut(&project).unwrap().on = false;
         assert!(world.of(Kind::FactoryIdle).is_empty());
+    }
+
+    mod why_a_ready_issue_waits_on_both_hosts {
+        use super::*;
+
+        #[test]
+        fn a_project_with_both_switches_on_raises_factory_idle_naming_vims_from_its_status() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            world.settings.project_host.insert(
+                project,
+                foundry_proto::factory::ProjectHost {
+                    on: true,
+                    paused: false,
+                    login: String::new(),
+                    options: foundry_proto::factory::HostOptions::Vims(
+                        foundry_proto::factory::VimsOptions::default(),
+                    ),
+                },
+            );
+            let mut status = holding(project, 3, 7);
+            status.idle = Some("Vims has not answered for 3 passes".into());
+            world.status(world.peer, status);
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0].what.contains("Vims has not answered for 3 passes"),
+                "{}",
+                items[0].what
+            );
+        }
     }
 
     #[test]

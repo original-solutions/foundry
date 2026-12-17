@@ -1,14 +1,11 @@
-//! Factory records on protocol 5 links.
+//! Factory records on links.
 //!
-//! A link whose two ends speak [`FACTORY_SINCE`] or later carries factory records beside P1's,
-//! under the same rules and on a cursor of their own. Each hello names the highest factory version
+//! A link carries factory records beside P1's, under the same rules and on a cursor of their own. Each hello names the highest factory version
 //! it holds per owner (`factory_versions`), of its own the newest the link carries. Past the hellos
 //! each end sends the factory records it owns above the version the other holds, then keeps sending
 //! its own as they are written. A machine sends only factory records it owns, and takes one only
 //! from its owner and only when newer, so one relayed by anyone else is
-//! refused. A link in an older protocol carries no factory record either way: nothing is sent on it
-//! and anything that arrives on it is dropped. A machine that updates later says hello on 5 holding
-//! none, and is sent every one.
+//! refused.
 //!
 //! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`] or a
 //! `host_session` from [`HOST_SESSIONS_SINCE`] ([`FactoryBody::since`]), goes only on a link in
@@ -42,7 +39,7 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ACCOUNTS_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -66,11 +63,6 @@ use crate::store::{Store, StoreError};
 /// buffer comes on top of that.
 pub const FACTORY_BATCH_BYTES: usize = 256 << 10;
 
-/// Whether a link in protocol `speak` carries factory records.
-pub(super) fn carried(speak: u16) -> bool {
-    speak >= FACTORY_SINCE
-}
-
 pub(super) fn is_message(text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text)
         .is_ok_and(|message| message["type"] == "factory_records")
@@ -78,13 +70,9 @@ pub(super) fn is_message(text: &str) -> bool {
 
 pub(super) async fn versions(
     inner: &Inner,
-    speak: u16,
     carries: u16,
     ask_all_of: Option<MachineId>,
 ) -> BTreeMap<MachineId, u64> {
-    if !carried(speak) {
-        return BTreeMap::new();
-    }
     match on_store(&inner.store, |store| store.factory_versions()).await {
         Ok(mut versions) => {
             if let Some(peer) = ask_all_of {
@@ -265,8 +253,7 @@ pub(super) enum Sent {
 /// when the link's queue was empty as the round began (`room`), so a long catch-up leaves room
 /// for the link's settings, its check of the machine list and P1's records, and none of them
 /// waits behind more than one factory message. It says [`Sent::More`] while more wait, so the
-/// round comes again once the queue is empty. Nothing goes on a link that carries no factory
-/// record, and nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
+/// round comes again once the queue is empty. Nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
 /// of a kind the link's protocol does not carry ([`FactoryBody::since`]) is not sent, and the
 /// cursor moves past it, so a batch of only such records sends no message.
 ///
@@ -280,9 +267,6 @@ pub(super) async fn send_own(
     cursor: &mut Cursor,
     room: bool,
 ) -> Sent {
-    if !carried(speak) {
-        return Sent::Done;
-    }
     if !room {
         return if cursor.more || !cursor.pending.is_empty() {
             Sent::More
@@ -414,19 +398,13 @@ const TAKE_CHUNK: usize = 250;
 /// closing link drops still tells of every status it stored. A status refused or stale tells
 /// it nothing, so only a status that is stored counts as word from its holder.
 ///
-/// A link in a protocol before [`FACTORY_SINCE`] carries no factory record, so one that
-/// arrives on it is dropped, and a record of a kind the link's protocol does not carry
-/// ([`FactoryBody::since`]) is dropped the same way.
+/// A record of a kind the link's protocol does not carry ([`FactoryBody::since`]) is dropped.
 pub(super) async fn take<R: ToStore + Send + 'static>(
     inner: &Inner,
     peer: MachineId,
     speak: u16,
     records: Vec<R>,
 ) -> Result<(), String> {
-    if !carried(speak) {
-        tracing::debug!("sync: {peer} sent factory records on a protocol {speak} link; dropped");
-        return Ok(());
-    }
     let mut kept = Vec::with_capacity(records.len());
     for record in records {
         let body = &record.record().body;
@@ -562,7 +540,7 @@ mod tests {
 
     use foundry_proto::factory::{FactoryBody, ProjectFactory, RunEvent, RunId};
     use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
-    use foundry_proto::messages::HOSTS_SINCE;
+    use foundry_proto::messages::{HOSTS_SINCE, MIN_PROTOCOL};
     use foundry_proto::settings::{Machine, Project};
     use futures::future::BoxFuture;
 
@@ -603,7 +581,7 @@ mod tests {
 
         let taking = {
             let peers = peers.clone();
-            tokio::spawn(async move { take(&peers.inner, peer, FACTORY_SINCE, records).await })
+            tokio::spawn(async move { take(&peers.inner, peer, MIN_PROTOCOL, records).await })
         };
         // Cancel the take, as a link that ends drops it, once it has stored a record and while
         // it waits on the store.
@@ -669,7 +647,7 @@ mod tests {
         let mut changes = peers.factory_changes();
         changes.borrow_and_update();
 
-        take(&peers.inner, peer, FACTORY_SINCE, records)
+        take(&peers.inner, peer, MIN_PROTOCOL, records)
             .await
             .unwrap();
 
@@ -701,7 +679,7 @@ mod tests {
         let mut changes = peers.factory_changes();
         changes.borrow_and_update();
 
-        let taken = take(&peers.inner, peer, FACTORY_SINCE, records).await;
+        let taken = take(&peers.inner, peer, MIN_PROTOCOL, records).await;
 
         assert!(taken.is_err(), "a record that cannot be stored was taken");
         let stored = u64::try_from(bad).unwrap();
@@ -814,7 +792,7 @@ mod tests {
         take(
             &heard.peers.inner,
             peer,
-            FACTORY_SINCE,
+            MIN_PROTOCOL,
             vec![heard.status(peer, 1, 1)],
         )
         .await
@@ -836,7 +814,7 @@ mod tests {
         take(
             &heard.peers.inner,
             peer,
-            FACTORY_SINCE,
+            MIN_PROTOCOL,
             vec![heard.status(other, 1, 1)],
         )
         .await
@@ -847,7 +825,7 @@ mod tests {
         take(
             &heard.peers.inner,
             peer,
-            FACTORY_SINCE,
+            MIN_PROTOCOL,
             vec![heard.status(peer, 3, 1)],
         )
         .await
@@ -857,7 +835,7 @@ mod tests {
         take(
             &heard.peers.inner,
             peer,
-            FACTORY_SINCE,
+            MIN_PROTOCOL,
             vec![heard.status(peer, 3, 2)],
         )
         .await
@@ -885,7 +863,7 @@ mod tests {
         let taken = take(
             &heard.peers.inner,
             peer,
-            FACTORY_SINCE,
+            MIN_PROTOCOL,
             vec![heard.status(peer, 1, 1), unstorable, after],
         )
         .await;
@@ -918,7 +896,7 @@ mod tests {
         take(
             &heard.peers.inner,
             peer,
-            FACTORY_SINCE,
+            MIN_PROTOCOL,
             vec![
                 own(1),
                 heard.status(other, 2, 1),
@@ -937,24 +915,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_status_taken_on_a_link_that_carries_no_factory_record_tells_freshness_nothing() {
-        let heard = Heard::new();
-        let peer = MachineId::random();
-        heard.clock.advance(5 * MINUTE);
-
-        take(
-            &heard.peers.inner,
-            peer,
-            FACTORY_SINCE - 1,
-            vec![heard.status(peer, 1, 1)],
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(heard.freshness.since_holding(heard.project), 5 * MINUTE);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_status_a_take_stored_before_it_was_dropped_still_tells_freshness() {
         use std::future::Future as _;
         use std::task::{Context, Poll, Waker};
@@ -968,7 +928,7 @@ mod tests {
         let mut taking = Box::pin(take(
             &heard.peers.inner,
             peer,
-            FACTORY_SINCE,
+            MIN_PROTOCOL,
             vec![heard.status(peer, 1, 1)],
         ));
         let mut cx = Context::from_waker(Waker::noop());
@@ -1003,9 +963,9 @@ mod tests {
     }
 
     fn fitting(records: &[FactoryRecord], budget: usize) -> usize {
-        let (count, text) = encode_fitting(FACTORY_SINCE, records, budget).unwrap();
+        let (count, text) = encode_fitting(MIN_PROTOCOL, records, budget).unwrap();
         let expected = PeerMessage::FactoryRecords {
-            protocol: FACTORY_SINCE,
+            protocol: MIN_PROTOCOL,
             records: records[..count].to_vec(),
         };
         assert_eq!(
@@ -1018,7 +978,7 @@ mod tests {
                 protocol,
                 records: sent,
             } => {
-                assert_eq!(protocol, FACTORY_SINCE);
+                assert_eq!(protocol, MIN_PROTOCOL);
                 assert_eq!(sent, records[..count]);
             }
             other => panic!("encoded as {other:?}"),
@@ -1107,7 +1067,7 @@ mod tests {
         let n = fitting(&records, FACTORY_BATCH_BYTES);
         assert!(n > 1 && n < records.len(), "{n} of them in one message");
         let message = PeerMessage::FactoryRecords {
-            protocol: FACTORY_SINCE,
+            protocol: MIN_PROTOCOL,
             records: records[..n].to_vec(),
         };
         let size = serde_json::to_vec(&message).unwrap().len();
@@ -1182,7 +1142,7 @@ mod tests {
     async fn a_link_before_protocol_8_is_sent_every_factory_record_but_host_run_records() {
         let (_data, peers) =
             holding_own(vec![event(1, 10), host_run(2), event(3, 10), host_run(4)]);
-        for speak in [FACTORY_SINCE, HOSTS_SINCE - 1] {
+        for speak in [MIN_PROTOCOL, HOSTS_SINCE - 1] {
             assert_eq!(
                 sent_to(&peers, speak).await,
                 (vec![1, 3], 4),
@@ -1354,9 +1314,9 @@ mod tests {
                 (HOST_SESSIONS_SINCE - 1, 2),
                 (HOSTS_SINCE, 2),
                 (HOSTS_SINCE - 1, 1),
-                (FACTORY_SINCE, 1),
+                (MIN_PROTOCOL, 1),
             ] {
-                let named = versions(&peers.inner, speak, speak, None).await;
+                let named = versions(&peers.inner, speak, None).await;
                 assert_eq!(
                     named,
                     BTreeMap::from([(me, own), (other, 7)]),
@@ -1371,17 +1331,12 @@ mod tests {
             let (_data, peers) = mine(vec![host_session(1), host_workspace(2)]);
             let me = peers.inner.me;
             assert!(
-                versions(
-                    &peers.inner,
-                    HOST_SESSIONS_SINCE - 1,
-                    HOST_SESSIONS_SINCE - 1,
-                    None
-                )
-                .await
-                .is_empty()
+                versions(&peers.inner, HOST_SESSIONS_SINCE - 1, None)
+                    .await
+                    .is_empty()
             );
             assert_eq!(
-                versions(&peers.inner, HOST_SESSIONS_SINCE, HOST_SESSIONS_SINCE, None).await,
+                versions(&peers.inner, HOST_SESSIONS_SINCE, None).await,
                 BTreeMap::from([(me, 2)])
             );
         }
@@ -1418,7 +1373,7 @@ mod tests {
             for body in &samples {
                 kinds.insert(body.kind());
                 let held = HELD_BACK.contains(&(body.kind(), body.since()));
-                assert_eq!(held, body.since() > FACTORY_SINCE, "{}", body.kind());
+                assert_eq!(held, body.since() > MIN_PROTOCOL, "{}", body.kind());
                 if held {
                     assert_eq!(owed(body.since()), Some(body.since()), "{}", body.kind());
                 }
@@ -1429,7 +1384,7 @@ mod tests {
                 HELD_BACK.len(),
                 samples
                     .iter()
-                    .filter(|body| body.since() > FACTORY_SINCE)
+                    .filter(|body| body.since() > MIN_PROTOCOL)
                     .count()
             );
             assert_eq!(owed(HOSTS_SINCE - 1), None);

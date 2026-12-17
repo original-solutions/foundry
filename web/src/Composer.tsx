@@ -510,7 +510,7 @@ export function Composer({
           </p>
         )}
       </form>
-      <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />
+      <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} hosts={settings?.project_host} vimsLogin={settings?.host?.vims?.login} />
     </>
   );
 }

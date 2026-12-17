@@ -375,12 +375,12 @@ export function FlowCard({
             {title}
           </h3>
           {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
-            <p data-ready-reason className="text-xs leading-[17px] text-(--flow-muted)">
+            <p data-ready-reason className="text-xs leading-[17px] break-words text-(--flow-muted)">
               {card.ready.reason}
             </p>
           )}
           {need && (
-            <p data-reason className={`text-xs leading-[17px] ${TONE[need.tone]}`}>
+            <p data-reason className={`text-xs leading-[17px] break-words ${TONE[need.tone]}`}>
               {need.reason}
             </p>
           )}

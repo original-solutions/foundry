@@ -124,6 +124,7 @@ async fn relay_on(h: &Harness) {
             HostKind::Vims,
             HostSettings::Vims(VimsSettings {
                 relay: true,
+                login: LOGIN.into(),
                 ..VimsSettings::default()
             }),
         );

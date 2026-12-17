@@ -7,6 +7,7 @@ use foundry_proto::settings::{
 
 use crate::api::files::MAX_FILE;
 use crate::factory::pass::NO_SLOT;
+use crate::machine::SAMPLE_EVERY;
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
@@ -14,7 +15,7 @@ use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
 fn build() -> String {
-    let constants: [(&str, u64); 10] = [
+    let constants: [(&str, u64); 11] = [
         (
             "SCROLLBACK_LINES",
             foundry_holder::scrollback::MAX_LINES as u64,
@@ -28,6 +29,7 @@ fn build() -> String {
         ("SKILL_DESCRIPTION_MAX_CHARS", SKILL_DESCRIPTION_MAX as u64),
         ("USTAR_NAME_BYTES", NAME_FIELD as u64),
         ("USTAR_PREFIX_BYTES", PREFIX_FIELD as u64),
+        ("EVENTS_SILENT_SECONDS", (SAMPLE_EVERY * 4).as_secs()),
     ];
     let mut text = String::new();
     for (name, value) in constants {
@@ -141,6 +143,16 @@ fn the_run_slot_wait_reason_reaches_the_web_as_the_pass_words_it() {
     assert!(
         text.lines()
             .any(|l| l == "export const NO_RUN_SLOT = \"no run slot is free\";"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_events_silence_window_reaches_the_web_as_four_sample_periods() {
+    let text = build();
+    assert!(
+        text.lines()
+            .any(|l| l == "export const EVENTS_SILENT_SECONDS = 20;"),
         "{text}"
     );
 }

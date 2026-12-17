@@ -1,0 +1,584 @@
+use super::*;
+
+mod a_gate_that_waits_on_its_host {
+    use super::*;
+
+    const PAUSING: &str = "the build workspace's pause is under way";
+    const NO_ROOM: &str =
+        "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4";
+
+    fn requested() -> (Rig, RunId) {
+        let (rig, run, _hub) = built();
+        rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
+        (rig, run)
+    }
+
+    fn spent_no_retry(rig: &Rig, run: &RunId) -> bool {
+        !has_step(rig, run, "gate-could-not-run ") && !has_step(rig, run, "gate-left ")
+    }
+
+    #[test]
+    fn a_gate_is_not_made_while_the_build_workspaces_pause_is_under_way() {
+        let (rig, run) = requested();
+        rig.worker
+            .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+        assert_eq!(
+            go(&rig, &run),
+            GateStep::Waiting {
+                reason: PAUSING.into()
+            }
+        );
+        assert_eq!(creates(&rig), 0);
+        assert!(
+            rig.worker.rooms().is_empty(),
+            "the room is asked after the pause"
+        );
+        assert!(spent_no_retry(&rig, &run));
+    }
+
+    #[test]
+    fn a_gate_waits_for_room_and_spends_no_gate_retry() {
+        let (rig, run) = requested();
+        rig.worker.on_room(Err(NO_ROOM.into()));
+        assert_eq!(
+            go(&rig, &run),
+            GateStep::Waiting {
+                reason: NO_ROOM.into()
+            }
+        );
+        assert_eq!(creates(&rig), 0);
+        assert_eq!(rig.worker.rooms(), [true]);
+        assert_eq!(rig.worker.gate_rooms(), [(run.clone(), 1)]);
+        assert!(spent_no_retry(&rig, &run));
+        let _ = try_go(&rig, &run);
+        assert_eq!(creates(&rig), 1);
+    }
+
+    #[test]
+    fn a_gate_is_made_only_on_a_pass_that_has_seen_the_pause_finish() {
+        let (rig, run) = requested();
+        rig.worker
+            .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+        assert!(matches!(go(&rig, &run), GateStep::Waiting { .. }));
+        assert_eq!(creates(&rig), 0);
+        let _ = try_go(&rig, &run);
+        assert_eq!(creates(&rig), 1);
+        let rests = host_calls(&rig)
+            .into_iter()
+            .filter(|call| matches!(call, HostCall::Rest { .. }))
+            .count();
+        assert_eq!(rests, 2);
+    }
+
+    #[test]
+    fn a_gate_on_a_machine_asks_the_host_for_no_room() {
+        let (mut rig, run, _hub) = built();
+        place(&mut rig, &run, 1, 1);
+        assert!(rig.worker.rooms().is_empty());
+    }
+
+    #[test]
+    fn a_gate_that_waited_takes_a_gate_slot_when_it_is_made_and_waits_for_one() {
+        let (rig, run) = requested();
+        let mut none_free = Slots {
+            runs_free: 0,
+            gates_free: 0,
+        };
+        assert_eq!(
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut none_free,
+                &crate::factory::placing::Alone
+            )
+            .unwrap(),
+            GateStep::Waiting {
+                reason: NO_GATE_SLOT.into()
+            }
+        );
+        assert_eq!(creates(&rig), 0);
+        assert!(spent_no_retry(&rig, &run));
+        let mut one_free = open_slots();
+        let _ = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut one_free,
+            &crate::factory::placing::Alone,
+        );
+        assert_eq!(creates(&rig), 1);
+        assert_eq!(one_free.gates_free, 0, "the gate took the slot");
+    }
+
+    #[test]
+    fn a_gate_at_a_host_waiting_for_a_slot_joins_the_gate_queue_as_a_slot_waiter() {
+        let (rig, run) = requested();
+        let mut none_free = Slots {
+            runs_free: 0,
+            gates_free: 0,
+        };
+        let _ = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut none_free,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        assert!(has_step(&rig, &run, "gate-queued 1 gate "));
+    }
+
+    #[test]
+    fn a_gate_at_a_host_placed_this_pass_that_waits_gives_its_slot_back() {
+        let (rig, run) = requested();
+        rig.worker.on_room(Err(NO_ROOM.into()));
+        let ctx = rig.ctx();
+        let events = rig.events(&run);
+        let seen = read_progress(&events);
+        let gate = Gate {
+            ctx: &ctx,
+            run: &run,
+            shared: &shared(),
+            room: &crate::factory::placing::Alone,
+            issue: run.issue(),
+            pr: seen.last_pr.clone().unwrap().pr,
+            url: seen.last_pr.unwrap().url,
+            session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            read: None,
+        };
+        let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
+        let mut slots = Slots {
+            runs_free: 0,
+            gates_free: 0,
+        };
+        assert!(matches!(
+            gate.read_gate(req, &mut slots, true).unwrap(),
+            GateStep::Waiting { .. }
+        ));
+        assert_eq!(slots.gates_free, 1, "the slot is given back");
+        assert_eq!(creates(&rig), 0);
+    }
+
+    #[test]
+    fn a_gate_at_a_host_placed_this_pass_that_waits_on_its_pause_gives_its_slot_back() {
+        let (rig, run) = requested();
+        rig.worker
+            .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+        let ctx = rig.ctx();
+        let events = rig.events(&run);
+        let seen = read_progress(&events);
+        let gate = Gate {
+            ctx: &ctx,
+            run: &run,
+            shared: &shared(),
+            room: &crate::factory::placing::Alone,
+            issue: run.issue(),
+            pr: seen.last_pr.clone().unwrap().pr,
+            url: seen.last_pr.unwrap().url,
+            session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            read: None,
+        };
+        let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
+        let mut slots = Slots {
+            runs_free: 0,
+            gates_free: 0,
+        };
+        assert_eq!(
+            gate.read_gate(req, &mut slots, true).unwrap(),
+            GateStep::Waiting {
+                reason: PAUSING.into()
+            }
+        );
+        assert_eq!(slots.gates_free, 1, "the slot is given back");
+        assert!(rig.worker.gate_rooms().is_empty(), "no room is asked");
+        assert_eq!(creates(&rig), 0);
+    }
+
+    #[test]
+    fn a_gate_at_a_host_holds_a_gate_slot_only_once_it_is_made() {
+        let (rig, run) = requested();
+        assert!(gate_running(&rig.events(&run)));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
+        assert!(gate_holds_slot(&rig.events(&run)));
+        let (rig, run, _hub) = built();
+        rig.step(
+            &run,
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} {}", machine()),
+        );
+        assert!(gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_gate_that_waits_is_not_a_step_that_ends_a_stuck_path() {
+        let waiting = GateStep::Waiting {
+            reason: NO_ROOM.into(),
+        };
+        assert!(matches!(stuck_path_end(waiting), Err(RunError::Invalid(_))));
+    }
+}
+
+mod a_busy_fleet_makes_the_gate_wait {
+    use super::gate_session_in_ci::{gate_machine, gsession, on};
+    use super::*;
+    use foundry_proto::messages::{CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
+
+    fn fleet(
+        held: MachineHeld,
+        sessions: u32,
+        load: f64,
+        free_disk: u64,
+        online: bool,
+    ) -> FleetViewBuilder {
+        let view = StoreView::builder()
+            .online(builder())
+            .sample(sample(machine(), sessions).with(|s| {
+                s.load_per_core = load;
+                s.free_data_volume = Bytes(free_disk);
+            }))
+            .held(machine(), held)
+            .speaks(machine(), REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            });
+        if online { view.online(machine()) } else { view }
+    }
+
+    const ROOM: u64 = 100_000_000_000;
+
+    fn busy(rig: &mut Rig) {
+        rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true).build();
+    }
+
+    fn roomy(rig: &mut Rig) {
+        rig.view = fleet(gate_machine(), 0, 0.1, ROOM, true).build();
+    }
+
+    fn without_review_gate() -> MachineHeld {
+        MachineHeld {
+            review: false,
+            ..gate_machine()
+        }
+    }
+
+    fn waits(step: GateStep, text: &str) -> String {
+        match step {
+            GateStep::Waiting { reason } => {
+                let placed = format!("waiting for room, 1 of 1 in the gate queue; {text}");
+                assert!(reason.starts_with(&placed), "{reason}");
+                reason
+            }
+            other => panic!("expected Waiting, got {other:?}"),
+        }
+    }
+
+    fn nothing_was_counted_or_placed(rig: &Rig, run: &RunId) {
+        assert!(!has_step(rig, run, "gate-could-not-run "));
+        assert!(!has_step(rig, run, "gate-waiting "));
+        assert!(!has_step(rig, run, "gate-session-requested"));
+        assert!(!has_step(rig, run, "gate-requested"));
+        assert_eq!(creates(rig), 0);
+        assert!(starts(rig).is_empty());
+    }
+
+    fn could_not_run_failures(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.steps(run)
+            .iter()
+            .filter(|step| step.starts_with("gate-could-not-run "))
+            .map(|step| step.split_whitespace().nth(3).unwrap().to_owned())
+            .collect()
+    }
+
+    fn starts(rig: &Rig) -> Vec<Call> {
+        calls(rig)
+            .into_iter()
+            .filter(|call| matches!(call, Call::StartGateSession { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn every_machine_at_its_load_limit_makes_the_gate_wait_and_gives_the_slot_back() {
+        let (mut rig, run, _hub) = on();
+        busy(&mut rig);
+        let mut slots = open_slots();
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        let reason = waits(step, "no machine can take the gate: ");
+        assert!(reason.contains("load 1.5 over limit 1.0"), "{reason}");
+        assert_eq!(slots.gates_free, 1);
+        nothing_was_counted_or_placed(&rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 1);
+    }
+
+    #[test]
+    fn a_machine_at_its_session_limit_still_takes_the_gate_session() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(gate_machine(), 4, 0.1, ROOM, true).build();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(has_step(&rig, &run, "gate-session-requested 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-queued "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    #[test]
+    fn a_waiting_gate_is_waiting_not_backing_off() {
+        let (mut rig, run, _hub) = on();
+        busy(&mut rig);
+        for _ in 0..12 {
+            let step = go(&rig, &run);
+            assert!(!matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+        }
+        nothing_was_counted_or_placed(&rig, &run);
+    }
+
+    #[test]
+    fn a_machine_without_review_gate_beside_one_at_its_load_limit_makes_it_wait() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true)
+            .sample(sample(builder(), 0))
+            .held(builder(), without_review_gate())
+            .speaks(builder(), CREATE_LOGIN_SINCE)
+            .build();
+        let reason = waits(go(&rig, &run), "no machine can take the gate: ");
+        assert!(reason.contains("no review-gate"), "{reason}");
+        assert!(reason.contains("load 1.5 over limit 1.0"), "{reason}");
+        nothing_was_counted_or_placed(&rig, &run);
+    }
+
+    #[test]
+    fn a_machine_at_its_load_limit_beside_an_offline_one_makes_the_gate_wait() {
+        let (mut rig, run, _hub) = on();
+        let away = MachineId::random();
+        rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true)
+            .sample(sample(away, 0))
+            .held(away, gate_machine())
+            .speaks(away, CREATE_LOGIN_SINCE)
+            .build();
+        let mut settings = shared();
+        settings
+            .limits
+            .insert(away, settings.limits[&machine()].clone());
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &settings,
+            &mut open_slots(),
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        let reason = waits(step, "no machine can take the gate: ");
+        assert!(reason.contains("load 1.5 over limit 1.0"), "{reason}");
+        nothing_was_counted_or_placed(&rig, &run);
+    }
+
+    #[test]
+    fn every_machine_without_review_gate_could_not_run_as_before() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(without_review_gate(), 4, 0.1, ROOM, true).build();
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+    }
+
+    #[test]
+    fn the_only_review_gate_machine_paused_could_not_run_as_before() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(gate_machine(), 0, 0.1, ROOM, true).build();
+        let mut settings = shared();
+        settings.limits.get_mut(&machine()).unwrap().max_sessions = 0;
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &settings,
+            &mut open_slots(),
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+    }
+
+    #[test]
+    fn the_only_qualifying_machine_over_its_disk_limit_could_not_run_as_before() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(gate_machine(), 0, 0.1, 1_000, true).build();
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+    }
+
+    #[test]
+    fn a_machine_at_its_session_limit_and_over_disk_could_not_run_as_before() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(gate_machine(), 4, 0.1, 1_000, true).build();
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+    }
+
+    #[test]
+    fn the_only_qualifying_machine_offline_could_not_run_as_before() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(gate_machine(), 4, 0.1, ROOM, false).build();
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+    }
+
+    #[test]
+    fn after_a_busy_wait_the_next_pass_with_room_places_the_gate_as_attempt_1_k_1() {
+        let (mut rig, run, _hub) = on();
+        busy(&mut rig);
+        waits(go(&rig, &run), "no machine can take the gate: ");
+        waits(go(&rig, &run), "no machine can take the gate: ");
+        roomy(&mut rig);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(has_step(&rig, &run, "gate-session-requested 1 1 "));
+        assert_eq!(creates(&rig), 1);
+        assert_eq!(starts(&rig).len(), 1);
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    #[test]
+    fn a_busy_wait_neither_resets_nor_adds_to_the_could_not_run_failures_recorded() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(without_review_gate(), 0, 0.1, ROOM, true).build();
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+        busy(&mut rig);
+        let mut step = go(&rig, &run);
+        for _ in 0..4 {
+            if !matches!(step, GateStep::BackingOff { .. }) {
+                break;
+            }
+            step = go(&rig, &run);
+        }
+        waits(step, "no machine can take the gate: ");
+        let waited = step_count(&rig, &run, "gate-waiting ");
+        for _ in 0..6 {
+            waits(go(&rig, &run), "no machine can take the gate: ");
+        }
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+        assert_eq!(step_count(&rig, &run, "gate-waiting "), waited);
+        rig.view = fleet(without_review_gate(), 0, 0.1, ROOM, true).build();
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 2);
+        assert_eq!(could_not_run_failures(&rig, &run), vec!["1", "2"]);
+    }
+
+    fn local_fleet(load: f64, online: bool) -> StoreView {
+        let view = StoreView::builder()
+            .online(builder())
+            .sample(sample(machine(), 0).with(|s| s.load_per_core = load))
+            .held(
+                machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            });
+        if online { view.online(machine()) } else { view }.build()
+    }
+
+    #[test]
+    fn a_local_gate_waits_when_every_machine_is_over_its_load_limit() {
+        let (mut rig, run, _hub) = built();
+        rig.view = local_fleet(2.0, true);
+        let mut slots = open_slots();
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        let reason = waits(step, "no machine can take the gate: ");
+        assert!(reason.contains("load 2.0 over limit 1.0"), "{reason}");
+        assert_eq!(slots.gates_free, 1);
+        nothing_was_counted_or_placed(&rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 gate "), 1);
+        rig.view = local_fleet(0.1, true);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut open_slots(),
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        assert!(has_step(&rig, &run, "gate-requested 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    #[test]
+    fn a_local_gate_busy_wait_keeps_its_could_not_run_failures() {
+        let (mut rig, run, _hub) = built();
+        rig.view = local_fleet(0.1, false);
+        let local = |rig: &Rig| {
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut open_slots(),
+                &crate::factory::placing::Alone,
+            )
+            .unwrap()
+        };
+        assert!(matches!(local(&rig), GateStep::BackingOff { .. }));
+        assert_eq!(could_not_run_failures(&rig, &run), vec!["1"]);
+        rig.view = local_fleet(2.0, true);
+        let mut step = local(&rig);
+        for _ in 0..4 {
+            if !matches!(step, GateStep::BackingOff { .. }) {
+                break;
+            }
+            step = local(&rig);
+        }
+        waits(step, "no machine can take the gate: ");
+        for _ in 0..4 {
+            waits(local(&rig), "no machine can take the gate: ");
+        }
+        assert_eq!(could_not_run_failures(&rig, &run), vec!["1"]);
+        rig.view = local_fleet(0.1, true);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(local(&rig), GateStep::Running);
+        assert!(has_step(&rig, &run, "gate-requested 1 2 "));
+        assert_eq!(could_not_run_failures(&rig, &run), vec!["1"]);
+    }
+}

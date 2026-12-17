@@ -7,14 +7,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::factory::vims::relay::ending;
-use crate::placement::Want;
+use crate::placement::{Created, Refusal, Started, Want};
 use crate::secrets::redact;
 use crate::sessions::{StartChoice, Unsettled};
 use crate::sync::call::CallError;
-use crate::workspaces::{Restored, WorkspaceError};
+use crate::workspaces::{Checkout, PrHead, Restored, Setup, WorkspaceError};
 
 use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
 
@@ -48,7 +49,8 @@ impl<'de> Deserialize<'de> for Pick {
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
     project: ProjectId,
-    base: String,
+    #[serde(default)]
+    base: Option<String>,
     name: String,
     #[serde(default)]
     machine: Option<Pick>,
@@ -56,6 +58,8 @@ pub(super) struct Create {
     model: Option<String>,
     #[serde(default)]
     prompt: Option<String>,
+    #[serde(default)]
+    pr: Option<u64>,
 }
 
 pub(super) fn unprocessable(message: String) -> ApiError {
@@ -78,6 +82,29 @@ pub(super) async fn create_workspace(
 ) -> Result<Response, ApiError> {
     let carried = headers.contains_key(crate::sync::call::CARRIED);
     let takes_session = matches!(create.machine, Some(Pick::Choose | Pick::Vims));
+    if takes_session && create.pr.is_some() {
+        return Err(unprocessable_field(
+            "a create that names a pull request picks this machine or a named one, not \
+             \"choose\" or \"vims\""
+                .to_owned(),
+            "machine",
+        ));
+    }
+    if let (Some(pr), Some(_)) = (create.pr, &create.base) {
+        return Err(unprocessable_field(
+            format!(
+                "a create that names pull request #{pr} opens on its branch, so it names no base"
+            ),
+            "base",
+        ));
+    }
+    if create.pr.is_none() && create.base.is_none() {
+        return Err(unprocessable_field(
+            "a create names the base its new branch starts from, unless it names a pull request"
+                .to_owned(),
+            "base",
+        ));
+    }
     if !takes_session && (create.model.is_some() || create.prompt.is_some()) {
         return Err(unprocessable(
             "only a create with \"machine\": \"choose\" or \"vims\" takes a model and a \
@@ -108,7 +135,13 @@ pub(super) async fn create_workspace(
     } else {
         api.placements.warning(&api, me).await?
     };
-    let (status, mut made) = create_here(&api, create.project, &create.base, &create.name).await?;
+    let (status, _, mut made) = match create.pr {
+        Some(pr) => create_on_pull_request(&api, create.project, pr, &create.name).await?,
+        None => {
+            let base = create.base.as_deref().unwrap_or_default();
+            create_here(&api, create.project, base, &create.name).await?
+        }
+    };
     made.warning = warning;
     Ok((status, Json(made)).into_response())
 }
@@ -139,10 +172,87 @@ async fn create_here(
     project: ProjectId,
     base: &str,
     name: &str,
-) -> Result<(StatusCode, Made), ApiError> {
-    match api.workspaces.create(project, base, name).await {
+) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
+    made(api.workspaces.create(project, base, name).await)
+}
+
+async fn create_on_pull_request(
+    api: &Api,
+    project: ProjectId,
+    pr: u64,
+    name: &str,
+) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
+    let settings = on_store(&api.store, |store| store.settings()).await?;
+    let repo = settings
+        .projects
+        .iter()
+        .find(|p| p.id == project)
+        .map(|p| p.repo.clone())
+        .ok_or(WorkspaceError::UnknownProject(project))?;
+    let Some(github) = crate::factory::github_repo(&repo) else {
+        return Err(unprocessable(format!(
+            "pull request #{pr} cannot be opened: this project's repository is not on GitHub"
+        )));
+    };
+    let branch = match api.workspaces.pull_request_head(&github, pr).await {
+        PrHead::Branch(branch) => branch,
+        PrHead::Missing => {
+            return Err(unprocessable(format!(
+                "pull request #{pr} was not found in {github}"
+            )));
+        }
+        PrHead::Fork => {
+            return Err(unprocessable(format!(
+                "pull request #{pr} comes from a fork, and a workspace opens only on a branch \
+                 of {github}"
+            )));
+        }
+        PrHead::Merged => return Err(ended(pr, "merged")),
+        PrHead::Closed => return Err(ended(pr, "closed")),
+        PrHead::Unread => {
+            return Err(ApiError::Rejected(
+                StatusCode::BAD_GATEWAY,
+                format!("pull request #{pr} could not be read from GitHub"),
+            ));
+        }
+    };
+    let only_here = api.workspaces.commits_only_here(project, &branch).await?;
+    if !only_here.commits.is_empty() {
+        let more = match only_here.more {
+            0 => String::new(),
+            more => format!(", and {more} more"),
+        };
+        return Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            format!(
+                "pull request #{pr} opens on branch {branch}, and this machine's branch {branch} \
+                 holds commits no remote has: {}{more}. Push them or delete the branch, then \
+                 open the pull request again",
+                only_here.commits.join("; ")
+            ),
+        ));
+    }
+    let checkout = Checkout::Branch { name: branch };
+    made(
+        api.workspaces
+            .create_with(project, name, checkout, Setup::Own, None)
+            .await,
+    )
+}
+
+fn ended(pr: u64, how: &str) -> ApiError {
+    unprocessable(format!(
+        "pull request #{pr} is {how}, so there is no open branch to open"
+    ))
+}
+
+fn made(
+    created: Result<WorkspaceId, WorkspaceError>,
+) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
+    match created {
         Ok(id) => Ok((
             StatusCode::CREATED,
+            id,
             Made {
                 id: id.to_string(),
                 error: None,
@@ -157,6 +267,7 @@ async fn create_here(
             tracing::warn!("api: {message}");
             Ok((
                 StatusCode::CREATED,
+                workspace,
                 Made {
                     id: workspace.to_string(),
                     error: Some(message),
@@ -193,7 +304,7 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
     let queue = Arc::clone(&api.placements);
     let start = crate::factory::vims::relay::manual::Start {
         project: create.project,
-        base: create.base,
+        base: create.base.unwrap_or_default(),
         name: create.name,
         model,
         prompt: create.prompt,
@@ -259,7 +370,10 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     }
     let placements = Arc::clone(&api.placements);
     match placements
-        .create(api, create.project, &create.base, &create.name)
+        .create(api, |machine| {
+            let base = create.base.as_deref().unwrap_or_default();
+            create_on(api, machine, create.project, base, &create.name).boxed()
+        })
         .await?
     {
         Ok(sent) => {
@@ -286,7 +400,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
         Err(reasons) => {
             let want = Want {
                 project: create.project,
-                base: create.base,
+                base: create.base.unwrap_or_default(),
                 name: create.name,
                 model,
                 prompt: create.prompt,
@@ -297,7 +411,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     }
 }
 
-pub(crate) async fn create_on(
+async fn create_on(
     api: &Api,
     machine: MachineId,
     project: ProjectId,
@@ -306,13 +420,48 @@ pub(crate) async fn create_on(
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
     if machine == api.peers.me() {
         return Ok(match create_here(api, project, base, name).await {
-            Ok((status, made)) => (status, serde_json::json!(made)),
+            Ok((status, _, made)) => (status, serde_json::json!(made)),
             Err(e) => read(e.into_response()).await,
         });
     }
-    let body =
-        serde_json::json!({"project": project, "base": base, "name": name, "machine": machine});
+    send_create(api, machine, project, base, name).await
+}
+
+pub(crate) async fn make_on(
+    api: &Api,
+    machine: MachineId,
+    project: ProjectId,
+    base: &str,
+    name: &str,
+) -> Result<Created, CallError> {
+    if machine == api.peers.me() {
+        return Ok(match create_here(api, project, base, name).await {
+            Ok((_, workspace, _)) => Created::Made(workspace),
+            Err(e) => Created::Refused(e.refusal()),
+        });
+    }
+    let (status, answer) = send_create(api, machine, project, base, name).await?;
+    Ok(read_created(status, &answer))
+}
+
+async fn send_create(
+    api: &Api,
+    machine: MachineId,
+    project: ProjectId,
+    base: &str,
+    name: &str,
+) -> Result<(StatusCode, serde_json::Value), CallError> {
+    let body = create_body(project, base, name, machine);
     call_on(api, machine, "/api/workspaces", &body).await
+}
+
+fn create_body(
+    project: ProjectId,
+    base: &str,
+    name: &str,
+    machine: MachineId,
+) -> serde_json::Value {
+    serde_json::json!({"project": project, "base": base, "name": name, "machine": machine})
 }
 
 pub(crate) async fn start_on(
@@ -321,7 +470,7 @@ pub(crate) async fn start_on(
     workspace: WorkspaceId,
     model: &str,
     prompt: Option<&str>,
-) -> Result<(StatusCode, serde_json::Value), CallError> {
+) -> Result<Started, CallError> {
     if machine == api.peers.me() {
         let started = start_here(
             api,
@@ -330,20 +479,46 @@ pub(crate) async fn start_on(
             prompt.map(str::to_owned),
             StartChoice::default(),
         );
-        return Ok(match started.await {
-            Ok(session) => (
-                StatusCode::CREATED,
-                serde_json::json!({ "id": session.to_string() }),
-            ),
-            Err(e) => read(e.into_response()).await,
-        });
+        return Ok(started.await.map(|_| ()).map_err(|e| e.refusal()));
     }
     let path = format!("/api/workspaces/{workspace}/sessions");
     let body = match prompt {
         Some(prompt) => serde_json::json!({"model": model, "prompt": prompt}),
         None => serde_json::json!({"model": model}),
     };
-    call_on(api, machine, &path, &body).await
+    let (status, answer) = call_on(api, machine, &path, &body).await?;
+    Ok(read_started(status, &answer))
+}
+
+fn read_created(status: StatusCode, body: &serde_json::Value) -> Created {
+    if status != StatusCode::CREATED {
+        return Created::Refused(read_refusal(body));
+    }
+    body.get("id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| id.parse().ok())
+        .map_or(Created::Unread, |id| Created::Made(WorkspaceId(id)))
+}
+
+fn read_started(status: StatusCode, body: &serde_json::Value) -> Started {
+    if status == StatusCode::CREATED {
+        Ok(())
+    } else {
+        Err(read_refusal(body))
+    }
+}
+
+pub(super) fn read_refusal(body: &serde_json::Value) -> Refusal {
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    Refusal {
+        error: text("error"),
+        reason: text("reason"),
+        field: text("field"),
+    }
 }
 
 async fn call_on(
@@ -1001,5 +1176,105 @@ mod session_ending {
             assert!(answer.get("uncommitted").is_none(), "{answer}");
         }
         assert!(!served.manual(plan.workspace).removal_asked);
+    }
+}
+
+#[cfg(test)]
+mod typed_answers {
+    use serde_json::json;
+
+    use super::*;
+    use crate::placement::{Created, Refusal};
+
+    #[test]
+    fn a_peers_201_with_a_workspace_id_is_made_with_that_id() {
+        let id = WorkspaceId::random();
+        let made = read_created(StatusCode::CREATED, &json!({ "id": id.to_string() }));
+        assert!(matches!(made, Created::Made(made) if made == id));
+        let made = read_created(
+            StatusCode::CREATED,
+            &json!({ "id": id.to_string(), "error": "setup did not start" }),
+        );
+        assert!(matches!(made, Created::Made(made) if made == id));
+    }
+
+    #[test]
+    fn a_peers_201_whose_id_cannot_be_read_is_unread() {
+        for body in [
+            json!({ "id": "not-an-id" }),
+            json!({ "id": 7 }),
+            json!({}),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                matches!(read_created(StatusCode::CREATED, &body), Created::Unread),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_peers_other_status_is_refused_with_each_string_field_it_wrote() {
+        let refused = read_created(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({ "error": "no", "reason": "account_failed", "field": "model", "later": 1 }),
+        );
+        let Created::Refused(refusal) = refused else {
+            panic!("a 503 was not a refusal");
+        };
+        assert_eq!(
+            refusal,
+            Refusal {
+                error: Some("no".into()),
+                reason: Some("account_failed".into()),
+                field: Some("model".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_field_of_another_type_is_dropped_and_keeps_the_sentence() {
+        assert_eq!(
+            read_refusal(&json!({ "error": "no", "reason": 3, "field": ["model"] })),
+            Refusal {
+                error: Some("no".into()),
+                ..Refusal::default()
+            }
+        );
+        assert_eq!(read_refusal(&json!("no")), Refusal::default());
+        assert_eq!(read_refusal(&serde_json::Value::Null), Refusal::default());
+    }
+
+    #[test]
+    fn a_peers_201_start_is_started_whatever_its_body_and_another_status_is_refused() {
+        assert_eq!(
+            read_started(StatusCode::CREATED, &json!({ "id": 1 })),
+            Ok(())
+        );
+        assert_eq!(
+            read_started(StatusCode::CREATED, &serde_json::Value::Null),
+            Ok(())
+        );
+        assert_eq!(
+            read_started(
+                StatusCode::CONFLICT,
+                &json!({ "error": "busy", "reason": "may_have_run" })
+            ),
+            Err(Refusal {
+                error: Some("busy".into()),
+                reason: Some("may_have_run".into()),
+                field: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_create_sent_to_a_peer_carries_the_project_base_name_and_machine() {
+        let project = ProjectId::random();
+        let machine = MachineId::random();
+        assert_eq!(
+            create_body(project, "main", "fix", machine),
+            json!({ "project": project, "base": "main", "name": "fix", "machine": machine })
+        );
     }
 }

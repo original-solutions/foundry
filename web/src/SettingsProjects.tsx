@@ -12,33 +12,30 @@ import { machineName, type MachineView } from "./fleet";
 import type { ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
-import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
+import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard } from "./ReviewBar";
+import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 
 type Values = Record<string, boolean | string>;
-type Edits = Partial<Values>;
 
 const keyOn = (id: string) => `${id}:on`;
 const keyLogins = (id: string) => `${id}:logins`;
-const keyPaused = (id: string) => `${id}:paused`;
 const keyPriority = (id: string) => `${id}:priority`;
 const keyArbiter = (id: string) => `${id}:arbiter`;
 const keyVims = (id: string) => `${id}:vims`;
-const keyVPause = (id: string) => `${id}:vpause`;
 const keyTemplate = (id: string) => `${id}:template`;
 const keyGate = (id: string) => `${id}:gate`;
 
-const hostRefusalKey: Record<Exclude<HostField, "login">, (id: string) => string> = { gate: keyGate, template: keyTemplate, fleet: keyOn, vims: keyVims, paused: keyVPause };
+const hostRefusalKey: Record<Exclude<HostField, "login">, (id: string) => string> = { gate: keyGate, template: keyTemplate, fleet: keyOn, vims: keyVims, paused: keyVims };
 
 interface ProjectRefusal extends Refusal {
   vimsLogin?: true;
   runs?: UnendedRun[];
 }
 
-const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id), keyArbiter(id)];
-const hostKeys = (id: string) => [keyVims(id), keyVPause(id), keyTemplate(id), keyGate(id)];
+const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyArbiter(id)];
+const hostKeys = (id: string) => [keyVims(id), keyTemplate(id), keyGate(id)];
 
 interface HostView {
   on: boolean;
@@ -50,8 +47,7 @@ interface HostView {
 const hostView = (h: ProjectHost | undefined): HostView => ({ on: h?.on === true, paused: h?.paused === true, login: h?.login ?? "", template: h?.template ?? "", gate_template: h?.gate_template ?? "" });
 
 const HELP = {
-  factory: "Build this project's labelled issues.",
-  claims: "Stop this project from claiming new issues. Runs already going carry on.",
+  factory: "Build this project's labelled issues. Off stops new claims. Runs already going carry on.",
   priority: "A free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.",
   logins:
     "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
@@ -73,11 +69,11 @@ const PRIORITIES: { value: Priority; label: string }[] = [
 ];
 
 function flat(id: string, f: ProjectFactory): Values {
-  return { [keyOn(id)]: f.on, [keyLogins(id)]: showLogins(f.logins), [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal", [keyArbiter(id)]: f.arbiter ?? "" };
+  return { [keyOn(id)]: factoryReads(f), [keyLogins(id)]: showLogins(f.logins), [keyPriority(id)]: f.priority ?? "normal", [keyArbiter(id)]: f.arbiter ?? "" };
 }
 
 function flatHost(id: string, h: HostView): Values {
-  return { [keyVims(id)]: h.on, [keyVPause(id)]: h.paused, [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
+  return { [keyVims(id)]: overflowReads(h) || (h.on ? "paused" : false), [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
 }
 
 function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
@@ -86,24 +82,16 @@ function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
     { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
     { key: keyLogins(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyArbiter(p.id), label: `${p.name} arbiter`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
-    { key: keyPaused(p.id), label: `${p.name} pause claims`, show: onOff },
     { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
     ...(vimsIds.has(p.id)
       ? [
-          { key: keyVims(p.id), label: `${p.name} vims`, show: onOff },
-          { key: keyVPause(p.id), label: `${p.name} vims pause claims`, show: onOff },
+          { key: keyVims(p.id), label: `${p.name} overflow to vims`, show: (v: boolean | string) => (v === "paused" ? "paused" : onOff(v)) },
           { key: keyTemplate(p.id), label: `${p.name} vims template`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
           { key: keyGate(p.id), label: `${p.name} vims gate template`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
         ]
       : []),
   ]);
 }
-
-const without = (from: Edits, keys: string[]): Edits => {
-  const out = { ...from };
-  for (const key of keys) delete out[key];
-  return out;
-};
 
 function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] }) {
   return ids.map((id, i) => (
@@ -122,8 +110,7 @@ const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a
 
 type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; pr?: string; number?: number };
 
-const DRAIN_GUIDANCE =
-  "These runs end only while this project's Factory is on. In one save, set this project's Pause claims to Paused and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims on Paused. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, set Pause claims back to Claiming.";
+const DRAIN_GUIDANCE = "A machine in the fleet runs an older Foundry, which cannot build one project on machines and Vims at once. Update every machine, then save again.";
 
 function unendedRuns(runs: UnendedRun[], status: FactoryStatus | undefined, name: (id: string) => string): Unended[] {
   return runs.map((run): Unended => {
@@ -235,8 +222,6 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
 function Blocks({ projects, context, state, machines }: { projects: Project[]; context: Record<string, ProjectFactory> | undefined; state: PageProps["state"]; machines: MachineView[] }) {
   const client = useQueryClient();
   const id = useId();
-  const [draft, setDraft] = useState<{ edits: Edits; from: Edits }>({ edits: {}, from: {} });
-  const { edits, from } = draft;
   const [refused, setRefused] = useState<Record<string, ProjectRefusal>>({});
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
@@ -269,34 +254,46 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     const savedHost = hostOf(p.id);
     if (saved && savedHost) Object.assign(now, flatHost(p.id, savedHost));
   }
-  const values = { ...now, ...edits } as Values;
   const loginsKeys = new Set(projects.map((p) => keyLogins(p.id)));
+  const vimsKeys = new Set(projects.map((p) => keyVims(p.id)));
   const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (loginsKeys.has(k) ? showLogins(parseLogins(x)) : x.trim()) : x]));
+  const draft = useReviewDraft(
+    now,
+    (a, b) => diff(a, b, fields),
+    (key, value) => value !== undefined && ((vimsKeys.has(key) && value === false && now[key] === "paused") || diff(trimmed(now), trimmed({ ...now, [key]: value }), fields).length === 0),
+  );
+  const { edits, moved, look, send } = draft;
+  const values: Values = { ...draft.values };
+  for (const p of projects) {
+    const saved = savedOf(p.id);
+    if (!saved || keyVims(p.id) in edits) continue;
+    if (pausedHostBlocks(hostOf(p.id), saved, { on: values[keyOn(p.id)] === true || saved.on, logins: parseLogins(String(values[keyLogins(p.id)])) }, state.settings.host?.vims?.login)) values[keyVims(p.id)] = false;
+  }
   const changes = diff(trimmed(now), trimmed(values), fields);
-  const moved = new Set(diff({ ...now, ...from } as Values, now, fields).map((c) => c.key));
   const stale = changes.map((c) => c.key).filter((key) => moved.has(key));
   useLeaveGuard(changes.length > 0);
 
   const set = (projectId: string, key: string, value: boolean | string) => {
     setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
-    const same = diff(trimmed(now), trimmed({ ...now, [key]: value }), fields).length === 0;
-    setDraft((d) => (same ? { edits: without(d.edits, [key]), from: without(d.from, [key]) } : { edits: { ...d.edits, [key]: value }, from: { ...d.from, [key]: now[key] } }));
+    draft.set({ [key]: value });
   };
 
   const discard = () => {
-    setDraft({ edits: {}, from: {} });
+    draft.discard();
     setRefused({});
   };
-
-  const look = () => setDraft((d) => ({ ...d, from: { ...d.from, ...Object.fromEntries(stale.map((key) => [key, now[key]])) } }));
 
   const save = async (): Promise<Refusal[]> => {
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
+    const land = send(changed.flatMap((p) => [...factoryKeys(p.id), ...hostKeys(p.id)]).filter((key) => key in sent));
     type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
       const factoryChanged = touched(factoryKeys(p.id));
+      const storedFactory = savedOf(p.id) ?? FACTORY_OFF;
+      const storedHost = hostOf(p.id) ?? hostView(undefined);
+      const vimsEdited = touched([keyVims(p.id)]);
       const hostChanged = touched(hostKeys(p.id));
       const outcome: Outcome = {};
       const sendFactory = async (): Promise<boolean> => {
@@ -304,8 +301,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           outcome.factory = await saveProjectFactory(
             p.id,
             {
-              on: Boolean(values[keyOn(p.id)]),
-              paused: Boolean(values[keyPaused(p.id)]),
+              ...(touched([keyOn(p.id)]) ? factorySwitch(storedFactory, values[keyOn(p.id)] === true) : { on: storedFactory.on, paused: storedFactory.paused }),
               logins: parseLogins(String(values[keyLogins(p.id)])),
               ...(changes.some((c) => c.key === keyArbiter(p.id)) ? { arbiter: String(values[keyArbiter(p.id)]).trim() } : {}),
             },
@@ -317,7 +313,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         } catch (e) {
           const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
           const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = field ? { logins: keyLogins, on: keyOn, paused: keyPaused, priority: keyPriority, arbiter: keyArbiter }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, arbiter: keyArbiter }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
           return false;
         }
@@ -325,7 +321,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       const sendHost = async (): Promise<boolean> => {
         try {
           const answer = hostView(
-            await saveProjectHost(p.id, { on: Boolean(values[keyVims(p.id)]), paused: Boolean(values[keyVPause(p.id)]), template: String(values[keyTemplate(p.id)]), gate_template: String(values[keyGate(p.id)]) }),
+            await saveProjectHost(p.id, { ...(vimsEdited ? overflowSwitch(values[keyVims(p.id)] === true) : { on: storedHost.on, paused: storedHost.paused }), template: String(values[keyTemplate(p.id)]), gate_template: String(values[keyGate(p.id)]) }),
           );
           outcome.host = { ...answer, login: answer.login || (hostOf(p.id)?.login ?? "") };
           return true;
@@ -336,9 +332,8 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           return false;
         }
       };
-      const vimsOff = hostChanged && now[keyVims(p.id)] === true && values[keyVims(p.id)] === false;
       const steps = [factoryChanged && sendFactory, hostChanged && sendHost].filter((step): step is () => Promise<boolean> => step !== false);
-      if (vimsOff) steps.reverse();
+      if (vimsEdited && values[keyVims(p.id)] === false) steps.reverse();
       for (const step of steps) if (!(await step())) break;
       return outcome;
     };
@@ -347,7 +342,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     const nextRefused: Record<string, ProjectRefusal> = {};
     const kept: Record<string, ProjectFactory> = {};
     const keptHost: Record<string, HostView> = {};
-    let gone: Edits = {};
+    const landed: Values = {};
     results.forEach((result, i) => {
       const p = changed[i];
       if (result.refusal) {
@@ -356,32 +351,18 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       }
       if (result.factory) {
         kept[p.id] = result.factory;
-        gone = { ...gone, ...Object.fromEntries(factoryKeys(p.id).filter((key) => key in sent).map((key) => [key, sent[key]])) };
+        Object.assign(landed, flat(p.id, result.factory));
       }
       if (result.host) {
         keptHost[p.id] = result.host;
-        gone = { ...gone, ...Object.fromEntries(hostKeys(p.id).filter((key) => key in sent).map((key) => [key, sent[key]])) };
+        Object.assign(landed, flatHost(p.id, result.host));
       }
     });
     setAnsweredHost((a) => ({ ...a, ...Object.fromEntries(Object.entries(keptHost).map(([pid, value]) => [pid, { value, seq: state.settings.seq }])) }));
     const prior = answered;
     setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(prior[pid], value, context?.[pid] ?? FACTORY_OFF)])) }));
     setRefused((r) => ({ ...r, ...nextRefused }));
-    setDraft((d) => {
-      const nextEdits = { ...d.edits };
-      const nextFrom = { ...d.from };
-      for (const key of Object.keys(gone)) {
-        if (nextEdits[key] === gone[key]) {
-          delete nextEdits[key];
-          delete nextFrom[key];
-        } else {
-          const owner = key.slice(0, key.lastIndexOf(":"));
-          const landed = { ...(kept[owner] && flat(owner, kept[owner])), ...(keptHost[owner] && flatHost(owner, keptHost[owner])) };
-          if (key in landed) nextFrom[key] = landed[key];
-        }
-      }
-      return { edits: nextEdits, from: nextFrom };
-    });
+    land(landed);
     if (Object.keys(kept).length > 0) void client.invalidateQueries({ queryKey: factoryKey });
     return refusals;
   };
@@ -404,7 +385,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 <col className="w-9" />
                 <col />
                 <col className="w-24" />
-                <col className="w-26" />
                 <col className="w-24" />
                 <col />
                 <col />
@@ -418,9 +398,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                   </th>
                   <th scope="col" title={HELP.factory} className={headCell}>
                     Factory
-                  </th>
-                  <th scope="col" title={HELP.claims} className={headCell}>
-                    Claims
                   </th>
                   <th scope="col" title={HELP.priority} className={headCell}>
                     Priority
@@ -468,8 +445,10 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 };
                 const forced = hostKeys(p.id).some((key) => isChanged(key) || isStale(key)) || note?.vimsLogin === true || (note?.key !== undefined && hostKeys(p.id).includes(note.key));
                 const isOpen = forced || open.has(p.id);
-                const paused = Boolean(values[keyPaused(p.id)]);
                 const on = Boolean(values[keyOn(p.id)]);
+                const overflow = values[keyVims(p.id)] === true;
+                const finishing = overflow ? 0 : (status?.runs?.filter((r) => r.host?.kind === "vims").length ?? 0);
+                const idle = status?.idle;
                 return (
                   <tbody key={p.id} id={`project-${p.id}`} aria-label={p.name} className="border-b border-neutral-800 last:border-b-0">
                     <tr
@@ -516,20 +495,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                             </button>,
                           )}
                           {cell(
-                            keyPaused(p.id),
-                            <button
-                              id={`${id}-${p.id}-paused`}
-                              type="button"
-                              role="switch"
-                              aria-checked={paused}
-                              aria-label={`Pause claims for ${p.name}`}
-                              onClick={() => set(p.id, keyPaused(p.id), !paused)}
-                              className={`${pill} ${paused ? "border-amber-400/50 bg-amber-400/10 text-amber-200" : "border-neutral-600 text-neutral-300"}`}
-                            >
-                              {paused ? "Paused" : "Claiming"}
-                            </button>,
-                          )}
-                          {cell(
                             keyPriority(p.id),
                             <select
                               id={`${id}-${p.id}-priority`}
@@ -573,7 +538,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                           )}
                         </>
                       ) : (
-                        <td colSpan={5} className="px-3 py-2.5 align-top text-xs text-neutral-500">
+                        <td colSpan={4} className="px-3 py-2.5 align-top text-xs text-neutral-500">
                           The factory setting shows once the daemon&apos;s settings arrive.
                         </td>
                       )}
@@ -593,42 +558,37 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     {isOpen && <ChildRows status={status} machines={machines} name={nameOf} />}
                     {isOpen && saved && savedHost && (
                       <tr className="bg-neutral-900/70">
-                        <td colSpan={8} className="px-3 pb-3">
+                        <td colSpan={7} className="px-3 pb-3">
                           <div data-testid="vims-block" className="mt-1 border-t border-neutral-800 pt-3">
                             <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Vims</h4>
-                                <Row label="Host" help="Where this project's runs build, read from the two switches: the fleet's, and Vims's.">
-                                  <span data-testid="host" className="text-sm text-neutral-100">
-                                    {projectHost(saved.on, savedHost.on)}
-                                  </span>
-                                  {saved.on && savedHost.on && (
-                                    <p className="mt-1 text-xs text-amber-300">
-                                      {state.factory?.[p.id]?.idle ? `Idle: ${state.factory[p.id].idle}` : "Both switches are on, so the project is idle until one is turned off. Turn one off."}
-                                    </p>
-                                  )}
-                                </Row>
-                                <Row label="Vims" help="Build this project's labelled issues on Vims. The fleet switch above must be off." htmlFor={`${id}-${p.id}-vims`} changed={isChanged(keyVims(p.id))} stale={isStale(keyVims(p.id))} note={<>{noteFor(keyVims(p.id))}{listRuns && <UnendedRuns runs={unended} />}</>}>
-                                  <button
-                                    id={`${id}-${p.id}-vims`}
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={Boolean(values[keyVims(p.id)])}
-                                    aria-label={`Vims for ${p.name}`}
-                                    onClick={() => set(p.id, keyVims(p.id), !values[keyVims(p.id)])}
-                                    className={`${button} ${values[keyVims(p.id)] ? "border-emerald-400/50 text-emerald-200" : ""}`}
-                                  >
-                                    {values[keyVims(p.id)] ? "Vims on" : "Vims off"}
-                                  </button>
-                                </Row>
-                                <Row label="Vims pause claims" help="Stop this project from claiming new issues on Vims. Runs already going carry on." htmlFor={`${id}-${p.id}-vpause`} changed={isChanged(keyVPause(p.id))} stale={isStale(keyVPause(p.id))} note={noteFor(keyVPause(p.id))}>
-                                  <input
-                                    id={`${id}-${p.id}-vpause`}
-                                    type="checkbox"
-                                    aria-label={`Vims pause claims for ${p.name}`}
-                                    checked={Boolean(values[keyVPause(p.id)])}
-                                    onChange={(e) => set(p.id, keyVPause(p.id), e.target.checked)}
-                                  />
-                                </Row>
-                                <Row label="Vims template" help="The Vims template a run's workspace is made from. Turning Vims on needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={noteFor(keyTemplate(p.id))}>
+                            {idle && <p className="mt-2 text-xs text-amber-300">{`Idle: ${idle}`}</p>}
+                            <Row
+                              label="Overflow to Vims"
+                              help="When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on."
+                              htmlFor={`${id}-${p.id}-vims`}
+                              changed={isChanged(keyVims(p.id))}
+                              stale={isStale(keyVims(p.id))}
+                              note={
+                                <>
+                                  {finishing > 0 && <p className="mt-1 text-xs text-neutral-400">{finishing === 1 ? "1 run still finishing on Vims" : `${finishing} runs still finishing on Vims`}</p>}
+                                  {noteFor(keyVims(p.id))}
+                                  {listRuns && <UnendedRuns runs={unended} />}
+                                </>
+                              }
+                            >
+                              <button
+                                id={`${id}-${p.id}-vims`}
+                                type="button"
+                                role="switch"
+                                aria-checked={overflow}
+                                aria-label={`Overflow to Vims for ${p.name}`}
+                                onClick={() => set(p.id, keyVims(p.id), !overflow)}
+                                className={`${pill} ${overflow ? "border-emerald-400/50 bg-emerald-400/10 text-emerald-200" : "border-neutral-600 text-neutral-400"}`}
+                              >
+                                {overflow ? "On" : "Off"}
+                              </button>
+                            </Row>
+                                <Row label="Vims template" help="The Vims template a run's workspace is made from. Overflow to Vims needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={noteFor(keyTemplate(p.id))}>
                                   <input
                                     id={`${id}-${p.id}-template`}
                                     aria-label={`Vims template for ${p.name}`}
@@ -650,11 +610,16 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                                     className={`${field} font-mono`}
                                   />
                                 </Row>
-                                <Row label="Vims login" help="The login Vims runs act as, written when Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-red-400">{note.message}</p>}>
-                                  <span data-testid="vims-login" className="font-mono text-sm text-neutral-300">
-                                    {savedHost.login}
-                                  </span>
-                                  {savedHost.login === "" && <span className="text-xs text-neutral-500">written when Vims is turned on</span>}
+                                <Row label="Vims login" help="The login Vims runs act as, written when Overflow to Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-red-400">{note.message}</p>}>
+                                  {savedHost.login === "" ? (
+                                    <span data-testid="vims-login" className="text-xs text-neutral-500">
+                                      written when Overflow to Vims is turned on
+                                    </span>
+                                  ) : (
+                                    <span data-testid="vims-login" className="font-mono text-sm text-neutral-300">
+                                      {savedHost.login}
+                                    </span>
+                                  )}
                                 </Row>
                           </div>
                         </td>
@@ -662,7 +627,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     )}
                     {isOpen && onGithub(p.repo) && (
                       <tr className="bg-neutral-900/70">
-                        <td colSpan={8} className="px-3 pb-3">
+                        <td colSpan={7} className="px-3 pb-3">
                           <FactoryConfigBlock project={p} />
                         </td>
                       </tr>
@@ -860,7 +825,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
     return (
       <tr data-child="" className={childRow}>
         <td />
-        <td colSpan={7} className={`${treeCell} text-neutral-500`}>
+        <td colSpan={6} className={`${treeCell} text-neutral-500`}>
           {empty}
         </td>
       </tr>
@@ -884,7 +849,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
             </td>
             <td className={`${childCell} text-sky-300`}>{run.step}</td>
             <td className={childCell}>{run.minutes_used} min</td>
-            <td colSpan={2} className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
+            <td className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
             <td className={`${childCell} text-right`}>
               <RunWorkspace run={run} machines={machines}>
                 ↗
@@ -904,7 +869,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
             <td className={`${childCell} truncate font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
             <td className={`${childCell} ${stuck ? "text-red-400" : "text-amber-300"}`}>{stuck ? "stuck" : "needs info"}</td>
             <td className={childCell} />
-            <td colSpan={2} className={childCell}>
+            <td className={childCell}>
               <div className="flex min-w-0 items-center gap-2">
                 {item.pr_url && number !== undefined && <PrLink url={item.pr_url} number={number} />}
                 <span title={item.reason} className="min-w-0 truncate text-neutral-400">

@@ -50,17 +50,16 @@ The settings every project's factory runs with: **Pause claims**, **When the mod
 
 ## Projects
 
-**Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. The page is a table with one row per project: its name with its repo under it, then its factory settings under the headers **Factory**, **Claims**, **Priority**, **GitHub logins** and **Arbiter**. Hover over a header to read what its setting does. The settings are:
+**Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. The page is a table with one row per project: its name with its repo under it, then its factory settings under the headers **Factory**, **Priority**, **GitHub logins** and **Arbiter**. Hover over a header to read what its setting does. The settings are:
 
-- **Factory**. A switch that reads **Off** or **On**. With it on, the factory builds the project's labelled issues.
+- **Factory**. A switch that reads **Off** or **On**. With it on, the factory builds the project's labelled issues. Turning it off stops the project from claiming new issues, and runs already going carry on. There is no separate pause.
 - **GitHub logins**. The logins the project's claims and pull requests act as, in order, separated by commas or spaces. The first one the coordinator holds a token for acts, and the others stand in when it holds none for the earlier ones. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. Leave it blank when you turn the factory on, and the factory takes the coordinator's default login.
 - **Arbiter**. The GitHub login that rules on a review finding a build session disputes, and settles the ones it finds wrong, blank for none. It must not be one of the project's GitHub logins, or the coordinator's default login when the project takes it: saving one is refused beside the field. The fleet needs its token, set with `foundryd secret set github:<login>`. The field only names the login: the arbiter is on for the project once the repo's `.dw/config.yml` on its default branch sets `factory.arbiter: true`. With the key on and the field blank, the project's runs stop on a config error that says so.
-- **Pause claims**, under **Claims**. A switch that reads **Claiming**, or **Paused** in amber. **Paused** stops the project from claiming new issues. Runs already going carry on.
 - **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A project that never set one is Normal. A machine on an older Foundry that relays or saves a project's setting puts its priority back to Normal, so set it again once every machine is updated.
 
-![Settings → Projects with docs-site's factory switched on and the logins docs-bot and ops-bot typed, waiting in the bar at the foot as 2 changes](images/settings-projects.png)
+![Settings → Projects with docs-site's factory switched on and the logins docs-bot and ops-bot typed, its open row showing the Vims block with Overflow to Vims off, waiting in the bar at the foot as 2 changes](images/settings-projects.png)
 
-The first four wait in the bar at the foot until you save them, such as `2 changes · docs-site factory off → on · docs-site logins (none) → docs-bot, ops-bot`. Save sends each project you changed. If Foundry refuses one, the reason shows beside its field and the change stays in the bar. [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says what a project needs first.
+These wait in the bar at the foot until you save them, such as `2 changes · docs-site factory off → on · docs-site logins (none) → docs-bot, ops-bot`. Save sends each project you changed. If Foundry refuses one, the reason shows beside its field and the change stays in the bar. [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says what a project needs first.
 
 While a project's factory is on, a line under its logins says, for each login, which machines hold a token for it. When every machine Foundry knows holds the login, the line is short, such as `held on 3/3 machines`, and hovering it shows the login. It turns amber when none of those machines is online. Otherwise the line names the machines, such as `docs-bot · held on studio`. It can also name machines the login is `not on`, and machines it is `unknown on` because they have not said. Click a machine's name to open its page, where you can add the token. When not every machine holds the login and no online machine reports holding it, the line turns amber and reads `No online machine reports holding this login.`
 
@@ -68,13 +67,14 @@ Click a project's row, or the chevron at its left, to open it. An open row lists
 
 A project whose repo is on GitHub also has a **Vims** block, shown in its open row under its runs. A Vims field that is changed, refused or changed elsewhere keeps the row open, and its chevron does nothing until that clears. See [Integrations](#integrations). The block holds:
 
-- **Host**. Where the project's runs build, read from the two switches: `none`, `fleet`, `Vims` or `both`. With `both`, the project is idle until you turn one off, and the row says so.
-- **Vims**. A switch that reads **Vims off** or **Vims on**. With it on, the factory builds the project's labelled issues on Vims. The fleet switch above must be off. Turning Vims on is refused while a fleet run of the project has not ended. The refusal names those runs, and the row lists each with its issue, step, machine and pull request, and gives the steps to end them with the fleet switch back on and **Pause claims** on **Paused**.
-- **Vims pause claims**. Stops the project from claiming new issues on Vims. Runs already going carry on.
-- **Vims template** and **Vims gate template**. The Vims templates a run's workspace and its gate are made from. Turning Vims on needs a template.
-- **Vims login**. The login Vims runs act as. You do not edit it here. Foundry writes it from the Vims integration's login when Vims is turned on.
+- **Idle**. When the factory leaves the project idle, an amber line at the top of the block reads `Idle:` and the reason, such as only **Overflow to Vims** being on while **Factory** is off.
+- **Overflow to Vims**. A switch that reads **Off** or **On**. With it and **Factory** on, each claim goes to a fleet machine when one has room, and to Vims when no machine has room and Vims has. A run stays on the host it started on. With **Factory** off, it is kept and claims nothing. Turning it off while runs of the project are on Vims is allowed: each finishes on Vims, and while they do the switch reads `1 run still finishing on Vims`, or the count of them. If Foundry refuses to turn it on, the reason shows under the switch.
+- **Vims template** and **Vims gate template**. The Vims templates a run's workspace and its gate are made from. **Overflow to Vims** needs a template.
+- **Vims login**. The login Vims runs act as. You do not edit it here. Foundry writes it from the Vims integration's login when **Overflow to Vims** is turned on.
 
-These four rows wait in the bar too. [Machines](machines.md#vims-pool) shows the pool once a project is on.
+A Vims host that is on and paused reads **Off**. When a logins change or turning **Factory** on would have Foundry refuse the factory change while that host is on, the bar lists the host as `<name> overflow to vims paused → off`, and Save turns it off first. A project whose only login is the Vims integration's login needs no such turn-off.
+
+These wait in the bar too. [Machines](machines.md#vims-pool) shows the pool once a project is on.
 
 **Remove** is in the `…` menu at the end of a project's row. Press Escape or click elsewhere to close the menu. **Remove** asks first. Click **Remove from every machine** to confirm, or **Cancel**. Foundry refuses while a live workspace made from the project exists, and says why beside the project.
 

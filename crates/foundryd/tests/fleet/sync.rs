@@ -1049,8 +1049,7 @@ async fn three_daemons_converge_on_a_run_event() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_peer_on_protocol_4_receives_no_factory_record_and_on_5_with_empty_factory_versions_receives_every_one()
- {
+async fn a_peer_with_no_factory_version_in_its_hello_receives_every_factory_record() {
     let old = MachineId::random();
     let fleet = Fleet::start_with(1, &[old]);
     let a = &fleet.daemons[0];
@@ -1061,35 +1060,6 @@ async fn a_peer_on_protocol_4_receives_no_factory_record_and_on_5_with_empty_fac
         .map(|event| write_factory(a, run_event(&run, event)))
         .collect();
 
-    // On protocol 4: the P1 catch-up as before, in protocol 4, and nothing factory.
-    let mut conn = raw_link(&a.peers);
-    send(&conn, &hello(4, old)).await;
-    let messages = messages_for(&mut conn, Duration::from_secs(10)).await;
-    let mut p1 = Vec::new();
-    for message in &messages {
-        assert_eq!(message["protocol"], 4, "{message}");
-        if message["type"] == "hello" {
-            assert!(
-                message["factory_versions"]
-                    .as_object()
-                    .is_none_or(|held| held.is_empty()),
-                "a protocol 4 peer was told factory versions: {message}"
-            );
-        }
-        assert!(
-            message["type"] == "hello" || message["type"] == "records",
-            "a protocol 4 peer was sent {message}"
-        );
-        if message["type"] == "records" {
-            let records: Vec<AnyRecord> =
-                serde_json::from_value(message["records"].clone()).unwrap();
-            p1.extend(records.iter().map(AnyRecord::version));
-        }
-    }
-    assert_eq!(p1, [1, 2, 3, 4], "the P1 catch-up changed");
-    drop(conn);
-
-    // The peer updates, and says hello on 5 holding every P1 record and no factory record.
     let mut conn = raw_link(&a.peers);
     send(
         &conn,
@@ -1191,74 +1161,6 @@ async fn a_factory_record_from_a_machine_that_is_not_its_owner_is_refused() {
         lock(&a.store).factory_versions().unwrap(),
         BTreeMap::from([(liar, 1)])
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_peer_on_protocol_4_that_sends_factory_records_has_none_taken() {
-    let old = MachineId::random();
-    let fleet = Fleet::start_with(1, &[old]);
-    let a = &fleet.daemons[0];
-    let run = RunId::new("original-solutions/foundry", 132, 1).unwrap();
-
-    let mut conn = raw_link(&a.peers);
-    send(&conn, &hello(4, old)).await;
-    next(&mut conn).await.expect("a hello back");
-    send(
-        &conn,
-        &PeerMessage::FactoryRecords {
-            protocol: 4,
-            records: vec![FactoryRecord {
-                owner: old,
-                version: 1,
-                body: run_event(&run, "claimed"),
-            }],
-        },
-    )
-    .await;
-    // The link goes on taking the peer's P1 records: nothing on it was refused.
-    let ids = Ids::random();
-    send(
-        &conn,
-        &PeerMessage::Records {
-            protocol: 4,
-            records: vec![workspace(ids.workspace, false)(old, 1)],
-        },
-    )
-    .await;
-    assert!(keep_talking(&mut conn, Duration::from_secs(3)).await);
-    assert!(lock(&a.store).factory_versions().unwrap().is_empty());
-    assert!(a.peers.online().contains(&old));
-    let is_it = |record: &AnyRecord| matches!(record, AnyRecord::Workspace(w) if w.body.id == ids.workspace);
-    assert!(
-        a.held(is_it).is_some(),
-        "the P1 record after them was not taken"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_peer_on_protocol_4_that_sends_a_factory_message_this_build_cannot_read_has_its_link_kept()
- {
-    let old = MachineId::random();
-    let fleet = Fleet::start_with(1, &[old]);
-    let a = &fleet.daemons[0];
-
-    let mut conn = raw_link(&a.peers);
-    send(&conn, &hello(4, old)).await;
-    next(&mut conn).await.expect("a hello back");
-    let unreadable = serde_json::json!({
-        "type": "factory_records",
-        "protocol": 4,
-        "records": [{ "kind": "lease_note" }],
-    });
-    conn.send.send(unreadable.to_string()).await.unwrap();
-
-    // A link that carries no factory record drops it as it drops one it can read, so nothing
-    // on it was refused and it does not end to ask again.
-    assert!(
-        keep_talking(&mut conn, RETRY_REFUSED * 2).await,
-        "the link stays open"
-    );
-    assert!(a.peers.online().contains(&old));
 }
 
 #[tokio::test(start_paused = true)]

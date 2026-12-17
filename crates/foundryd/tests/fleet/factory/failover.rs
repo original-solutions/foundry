@@ -416,7 +416,11 @@ impl Rig {
             let (machine, part) = rig_machine(&h, i, token, vims.clone()).await;
             // The harness's own start of the machine stops as it is dropped.
             h._machines[i] = machine;
-            write_held(&h.fleet.daemons[i], token, options.skills.contains(&i));
+            write_held(
+                &h.fleet.daemons[i],
+                token,
+                options.skills.contains(&i) && options.vims.is_none(),
+            );
             parts.push(part);
         }
         let foreign: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1866,10 +1870,10 @@ fn factory_records_in(messages: &[Value]) -> BTreeSet<(MachineId, FactoryKey)> {
 }
 
 #[test]
-fn a_peer_on_protocol_4_receives_no_factory_record_then_updates_and_receives_them_all() {
+fn a_machine_new_to_the_fleet_receives_every_factory_record_from_its_owners() {
     isolated(
         module_path!(),
-        "a_peer_on_protocol_4_receives_no_factory_record_then_updates_and_receives_them_all",
+        "a_machine_new_to_the_fleet_receives_every_factory_record_from_its_owners",
         || async {
             let rig = Rig::start(RigOptions::default()).await;
             rig.h.github.pull(101, "fac/12-1", 12);
@@ -1932,35 +1936,6 @@ fn a_peer_on_protocol_4_receives_no_factory_record_then_updates_and_receives_the
                 assert!(kinds.contains(kind), "machine 1 holds a {kind}: {kinds:?}");
             }
 
-            // On protocol 4 it gets P1's records from every machine and no factory record.
-            for i in 0..3 {
-                let mut conn = raw_link(&rig, i, old, 4).await;
-                let messages = listen(&mut conn, 4, Duration::from_secs(5), |_| false).await;
-                assert!(
-                    messages.iter().any(|m| m["type"] == "hello"),
-                    "machine {i} answers the hello: {messages:?}"
-                );
-                let p1: usize = messages
-                    .iter()
-                    .filter(|m| m["type"] == "records")
-                    .map(|m| m["records"].as_array().map_or(0, Vec::len))
-                    .sum();
-                assert!(p1 > 0, "machine {i} sends P1's records on protocol 4");
-                for message in &messages {
-                    let text = message.to_string();
-                    assert!(
-                        message["type"] != "factory_records"
-                            && !text.contains("run_event")
-                            && !text.contains("factory_status"),
-                        "machine {i} sent a factory record to a peer on protocol 4: {text}"
-                    );
-                }
-                drop(conn);
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-
-            // Updated, the same machine gets every machine's own factory records, which are
-            // every factory record the fleet holds.
             let fleet: BTreeSet<_> = (0..3).flat_map(|i| held(&rig, i)).collect();
             let mut got = BTreeSet::new();
             for i in 0..3 {

@@ -9,7 +9,6 @@ use axum::Router;
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::api;
-use crate::join;
 use crate::store::Store;
 use crate::tailscale::{AskError, Entry, tailscale_ips};
 
@@ -90,7 +89,7 @@ pub async fn list_unless_removed(
 ) {
     let settings = crate::sync::on_store(store, |store| store.settings()).await;
     if let Ok(settings) = &settings
-        && join::is_removed(settings, me)
+        && settings.is_removed(me)
     {
         if !*warned {
             tracing::warn!(

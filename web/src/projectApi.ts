@@ -26,7 +26,19 @@ export function parseLogins(text: string): string[] {
 
 export const showLogins = (logins: string[]): string => logins.join(", ");
 
-export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => login === b[i]);
+type Switch = { on: boolean; paused: boolean };
+
+export const factoryReads = (f: Switch): boolean => f.on && !f.paused;
+
+export const factorySwitch = (f: Switch, turnOn: boolean): Switch => (turnOn ? { on: true, paused: false } : { on: f.on, paused: true });
+
+export const overflowReads = (h: Switch): boolean => h.on && !h.paused;
+
+export const overflowSwitch = (turnOn: boolean): Switch => ({ on: turnOn, paused: false });
+
+const loginKey = (login: string) => login.trim().toLowerCase();
+
+export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => loginKey(login) === loginKey(b[i]));
 
 export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority, heldArbiter?: string): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
@@ -61,15 +73,28 @@ export function factoryRefusalField(field: string | undefined): FactoryField | u
   }
 }
 
-export type Host = "fleet" | "Vims" | "none" | "both";
-
-export function projectHost(fleetOn: boolean, vimsOn: boolean): Host {
-  if (fleetOn && vimsOn) return "both";
-  return fleetOn ? "fleet" : vimsOn ? "Vims" : "none";
-}
-
 export async function saveProjectHost(id: string, edit: ProjectHostEdit): Promise<ProjectHost> {
   return setProjectHost(id, { ...edit, template: edit.template.trim(), gate_template: edit.gate_template.trim() });
+}
+
+type Claims = { on: boolean; logins: string[] };
+
+const vimsLoginAlone = (logins: string[], vimsLogin: string | undefined) =>
+  vimsLogin !== undefined && loginKey(vimsLogin) !== "" && sameLogins(logins, [vimsLogin]);
+
+export const pausedHostBlocks = (host: Switch | undefined, stored: Claims, next: Claims, vimsLogin?: string): boolean =>
+  host !== undefined &&
+  host.on &&
+  !overflowReads(host) &&
+  next.on &&
+  !vimsLoginAlone(next.logins, vimsLogin) &&
+  !(stored.on && sameLogins(stored.logins, next.logins));
+
+export const pausedHostOff = (host: { template: string; gate_template: string }): ProjectHostEdit => ({ ...overflowSwitch(false), template: host.template, gate_template: host.gate_template });
+
+export async function saveFactoryPastHost(id: string, host: ProjectHost | undefined, stored: Claims, next: FactoryEdit, held?: Priority, heldArbiter?: string, vimsLogin?: string): Promise<ProjectFactory> {
+  if (host && pausedHostBlocks(host, stored, next, vimsLogin)) await saveProjectHost(id, pausedHostOff(host));
+  return saveProjectFactory(id, next, undefined, held, heldArbiter);
 }
 
 export type HostField = "gate" | "template" | "fleet" | "login" | "vims" | "paused";

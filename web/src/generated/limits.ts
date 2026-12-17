@@ -8,6 +8,7 @@ export const SKILL_MAX_FILES = 2000;
 export const SKILL_DESCRIPTION_MAX_CHARS = 1024;
 export const USTAR_NAME_BYTES = 100;
 export const USTAR_PREFIX_BYTES = 155;
+export const EVENTS_SILENT_SECONDS = 20;
 export const SKILL_NAME_PATTERN = "^[a-z0-9][a-z0-9-]{0,63}$";
 export const LOGIN_PATTERN = "^[\\-0-9A-Z_a-z]{1,39}$";
 export const LOGIN_RULE = "letters, digits, - and _, at most 39 characters";
