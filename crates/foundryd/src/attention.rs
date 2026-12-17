@@ -3888,6 +3888,37 @@ mod tests {
         assert!(world.of(Kind::FactoryIdle).is_empty());
     }
 
+    mod why_a_ready_issue_waits_on_both_hosts {
+        use super::*;
+
+        #[test]
+        fn a_project_with_both_switches_on_raises_factory_idle_naming_vims_from_its_status() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            world.settings.project_host.insert(
+                project,
+                foundry_proto::factory::ProjectHost {
+                    on: true,
+                    paused: false,
+                    login: String::new(),
+                    options: foundry_proto::factory::HostOptions::Vims(
+                        foundry_proto::factory::VimsOptions::default(),
+                    ),
+                },
+            );
+            let mut status = holding(project, 3, 7);
+            status.idle = Some("Vims has not answered for 3 passes".into());
+            world.status(world.peer, status);
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0].what.contains("Vims has not answered for 3 passes"),
+                "{}",
+                items[0].what
+            );
+        }
+    }
+
     #[test]
     fn the_reason_going_clears_factory_idle() {
         let mut world = World::new();
