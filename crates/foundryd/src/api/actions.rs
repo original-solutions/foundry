@@ -90,6 +90,14 @@ pub(super) async fn create_workspace(
             "machine",
         ));
     }
+    if let (Some(pr), Some(_)) = (create.pr, &create.base) {
+        return Err(unprocessable_field(
+            format!(
+                "a create that names pull request #{pr} opens on its branch, so it names no base"
+            ),
+            "base",
+        ));
+    }
     if create.pr.is_none() && create.base.is_none() {
         return Err(unprocessable_field(
             "a create names the base its new branch starts from, unless it names a pull request"
