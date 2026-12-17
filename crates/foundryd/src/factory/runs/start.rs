@@ -35,8 +35,8 @@
 
 use super::progress::{Seen, build_name, read_progress, step_text};
 use super::round::{
-    FirstSend, SetupEnd, create_workspace, factory_session, send_first, setup_end, start_first,
-    stuck_step, untouched,
+    FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
+    start_first, stuck_step, untouched,
 };
 use super::stuck::StuckCode;
 use super::{
@@ -1493,10 +1493,7 @@ fn build(
     // person's session there is no launch of ours) for a launch that may have gone out:
     // adopted, never started twice.
     if let Some(session) = factory_session(ctx, workspace) {
-        let model = seen
-            .launch_model
-            .clone()
-            .unwrap_or_else(|| ctx.settings.fleet.model.clone());
+        let model = model_of(ctx, seen);
         record_launched(
             ctx,
             run,
@@ -1662,11 +1659,7 @@ fn start_session(
     let workspace = record.body.id;
     let login = ctx.acting_login(&at.seen);
     let message = launch_message(ctx, run, base, resumed, login);
-    let model = at
-        .seen
-        .launch_model
-        .clone()
-        .unwrap_or_else(|| ctx.settings.fleet.model.clone());
+    let model = model_of(ctx, &at.seen);
     // Written once per run before the first call, so a start that fails on our side is known to
     // have been sent.
     ctx.held()?;
