@@ -62,11 +62,13 @@ pub(super) enum QuietArchive {
 #[derive(Clone, Default)]
 pub struct ArchiveRefusals(Arc<Mutex<Vec<ArchiveRefused>>>);
 
-impl ArchiveRefusals {
-    pub fn latest(&self) -> Vec<ArchiveRefused> {
+impl crate::machine::Refusals for ArchiveRefusals {
+    fn latest(&self) -> Vec<ArchiveRefused> {
         super::lock(&self.0).clone()
     }
+}
 
+impl ArchiveRefusals {
     fn replace(&self, refused: Vec<ArchiveRefused>) {
         *super::lock(&self.0) = refused;
     }
