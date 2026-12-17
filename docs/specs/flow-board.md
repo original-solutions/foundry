@@ -10,8 +10,8 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Reference for the test (HTML) |
 |------|-------------------|----------------------------|-------------------------------|
-| Pipeline | `Flow · Pipeline v1 (dark)` | `flow-board/pipeline-v1.png` | `flow-board/pipeline-v1.html` |
-| Card peek | `Flow · Card peek v2 (dark)` | `flow-board/peek-v2.png` | `flow-board/peek-v2.html` |
+| Pipeline | `Flow · Pipeline v2 (dark)` | `flow-board/pipeline-v2.png` | `flow-board/pipeline-v2.html` |
+| Card peek | `Flow · Card peek v3 (dark)` | `flow-board/peek-v3.png` | `flow-board/peek-v3.html` |
 
 Both are 1440 × 1420. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
@@ -25,12 +25,10 @@ Five more frames show the board on a phone. They are 390 wide and are looks only
 | Phone, filter | `Flow · Mobile, filter (dark)` | `flow-board/mobile-filter-v1.png` | `flow-board/mobile-filter-v1.html` |
 | Phone, filter on | `Flow · Mobile, filter on (dark)` | `flow-board/mobile-filter-on-v1.png` | `flow-board/mobile-filter-on-v1.html` |
 
-The two phone filter frames above and the three desktop frames below draw the always-visible filter control. Nothing reads them yet: the pixel test still compares `pipeline-v1` and `peek-v2`, and #1474 builds the control and moves the comparison.
+The two phone filter frames draw the filter row on a phone, with the filter off and on. One more desktop frame is a look only, like them: it draws the filter row with both halves on, the chosen names and `Clear`. No test compares the app against it.
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
 |------|-------------------|----------------------------|---------------|
-| Pipeline, filter control | `Flow · Pipeline v2 (dark)` | `flow-board/pipeline-v2.png` | `flow-board/pipeline-v2.html` |
-| Card peek, filter control | `Flow · Card peek v3 (dark)` | `flow-board/peek-v3.png` | `flow-board/peek-v3.html` |
 | Pipeline, filter on | `Flow · Pipeline v2, filter on (dark)` | `flow-board/pipeline-filter-on-v2.png` | `flow-board/pipeline-filter-on-v2.html` |
 
 Strokes and sizes in the .pen. A stroke on some sides of a box only (the `Top Bar`'s and `Fleet Strip`'s bottom lines, the column headers' rules, the cards' session rules) is set to inside. pen.dev exports a centred one as `box-sizing: content-box` without taking off the box's padding, which made the `Top Bar` 1488 px wide and the `Fleet Strip` 76 px tall. An inside one exports as a `border-box` border, which still adds its width to a box whose height fits its content. So the `Fleet Strip` has a fixed height of 48 px, and the HTML's column headers and card session blocks are 1 px taller than the PNG draws them. A stroke on every side stays centred, since the export draws it as an outline that takes no room. The `Needs you Column` has a fixed width of 267.2 px: the export gives each column `flex: 1 1 0`, and Chrome adds that column's padding on top of its share. Keep these settings when a frame changes, so a re-export keeps the sizes the frames show.
@@ -41,7 +39,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 
 ## Done when
 
-1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v1.html`. The same page with the `#2406` card's peek open matches the render of `peek-v2.html`. "Matches" is defined under Pixel test.
+1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v2.html`. The same page with the `#2406` card's peek open matches the render of `peek-v3.html`. "Matches" is defined under Pixel test.
 2. Each card lands in the column the rules below give it. Unit tests on the placement function prove this, and they cover every boundary named under Columns.
 3. Every card that has terminals shows one row per terminal.
 4. Selecting a card opens its peek, and the peek shows that workspace's live terminal.
@@ -81,7 +79,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 
 ## Layout
 
-From top to bottom, as in `pipeline-v1.png`:
+From top to bottom, as in `pipeline-v2.png`:
 
 1. **Top bar** (56 px).
    - Left: the `Foundry` mark, then the links `Flow` (`/`), `Machines` (`/machines`) and `Settings` (`/settings`). On the Flow page, `Flow` draws no badge and is named `Flow, N need you` (`Flow, 1 needs you` for one) through `aria-label` when something needs you, where N is the Need you column's card count. Off the Flow page it carries today's attention badge. The reference shows the state with nothing extra, since its count is drawn on the board.
@@ -98,7 +96,8 @@ From top to bottom, as in `pipeline-v1.png`:
      - `model pool {words}{suffix}` when a project reports its pool `spent` (or else `no_accounts`), in the words and suffix of Settings · Factory's model pool line. The suffix is left out until the factory's pool mode is known.
    - On the right, one group per machine in the fleet's machine order. A group shows the machine's short name and one bar for each run on that machine that holds a run slot, filled `flow-accent`.
    - A machine with no such runs shows its name and nothing else. A machine the factory may not use (`MachineHeld`, or a run limit of 0) shows `paused` in `flow-dim`. An offline machine shows `offline` in `flow-dim`. A project on Vims adds a `vims` group counted the same way.
-3. **Board**. Five columns of equal width, 14 px apart.
+3. **Filter row**. Region `Filter`, with the project select, the machine select and, while a filter is on, `Clear` (`## Filter`, rule 9).
+4. **Board**. Five columns of equal width, 14 px apart.
    - Each column has a header: a dot and a label in spaced capitals, then a large count and one qualifier, then a rule.
    - Cards stack under the header, 8 px apart.
    - A column shows at most its list limit: Need you all, Up next 5, Building 6, Gate all, Ready for merge all. After that comes a dashed `More` row (`{n} more ready · {m} blocked`, `{n} more building`) that expands the column in place.
@@ -293,7 +292,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
 
 ## Filter
 
-The board can be narrowed to one project, one machine, or both. The filter adds nothing to the page while it is off: the things already on screen that name a project or a machine are the way in.
+The board can be narrowed to one project, one machine, or both. The Filter row above the columns is always there to set it, and the things already on screen that name a project or a machine are other ways in.
 
 1. **State**. The filter is at most one project id and at most one machine id. It is kept in `localStorage` under the key `foundry.flow.filter`, through the helpers in `web/src/storage.ts`, and survives a reload and a visit to another page. It is not in the URL, because the `Flow` link is a plain link to `/`. Every part of the page that shows or sets the filter (the board, the Slots strip, the chips, the row and the palette) changes at once when it changes, with no reload.
 2. **Unknown ids**. Once the fleet state is synced, a stored project id that is not in `settings.projects`, or a stored machine id that is not among the fleet's machines, is removed from storage and that half of the filter is off. The board never shows an empty filtered view for an id that no longer exists.
@@ -305,11 +304,12 @@ The board can be narrowed to one project, one machine, or both. The filter adds 
 6. **Project chip**. On a card in a column, the project chip is a button named `Filter by <project name>` with `aria-pressed`. Pressing it sets the project half to that project, and pressing it while that project is chosen turns the project half off. Pressing it does not select the card, open its peek or open its issue. In the peek the chip is not a button.
 7. **Machine in the Slots strip**. Each machine's listitem in list `Machines` holds a button named `Filter by <machine name>` (the machine's full name) with `aria-pressed`, wrapping what the item shows. Pressing it sets the machine half to that machine, and pressing it while that machine is chosen turns the machine half off. The `vims` item is not a button. A paused or offline machine is a button like any other. On a phone the strip's machine list is hidden, so the palette is the phone's way to choose a machine.
 8. **Looks**. With the filter off, the chip button and the machine button render exactly as the plain chip and listitem would: same size, font, colour, padding and position, with no border, underline or background change. A pressed machine button shows its name in `flow-text` instead of `flow-dim`. A pressed chip looks as it does unpressed. Both show `cursor: pointer` on hover and the board's usual focus ring on keyboard focus only.
-9. **The row**. While either half is on, region `Filter` sits directly above the columns grid at every width, inside the same side padding. It reads `Showing <project name>`, `Showing <machine name>`, or `Showing <project name> · <machine name>` (project first), in Inter 12 `flow-muted` with the names in `flow-text`, followed by button `Clear`, which turns both halves off. `Clear` is 12 px `flow-muted` text with an underline on hover. The region is not rendered while both halves are off, and it stays when the filter hides every card. It is not rendered on the launchpad.
+9. **The row**. Region `Filter` sits directly above the columns grid at every width, inside the same side padding, whenever the columns are rendered, with the filter on or off. It is not rendered on the launchpad or in the phone's Blocked view, and it stays when the filter hides every card. It holds two native `<select>`s and, while either half is on, button `Clear`, directly after the second select, which turns both halves off. No `Showing …` text is rendered.
+   - **The selects.** `Filter by project` offers `All projects`, then every project in Settings order by name. `Filter by machine` offers `All machines`, then every machine in the Slots strip's order by full name, with no `vims` option. Choosing an option sets that half through the helpers in `web/src/flow/filter.ts`, and choosing `All …` turns that half off. Each select shows the stored choice, so a change made from a chip, the Slots strip, the palette or another tab shows in it at once, and a choice made in it shows in those at once.
+   - **Looks, desktop.** At `md` and wider the row and its closed selects match `pipeline-v2.html`: each select is 160 px wide whatever its options, with the frame's fill, border, radius, font and colour and lucide `chevron-down` at its right. A select has `appearance: none` and `color-scheme: dark`. `All …` is `flow-muted`; a chosen name is `flow-text` and truncates with an ellipsis, as `pipeline-filter-on-v2.html` draws it. `Clear` is 12 px `flow-muted` text with an underline on hover, as drawn there. Keyboard focus shows the board's usual focus ring.
+   - **Looks, phone.** Below `md` the row follows `## Phone`, rule 12.
 10. **Palette**. `useCommands` adds, in group `Do`, one command `Filter Flow: <project name>` per project in Settings order and one `Filter Flow: <machine name>` per machine in the Slots strip's order. Running one sets that half and navigates to `/`. Running the one that is already chosen turns that half off. While either half is on there is also `Clear Flow filter`, which turns both off. The command for the chosen project or machine shows the hint `On`.
 11. **A card opened from the palette**. A `card` search param naming a card the filter hides turns both halves off and then selects that card.
-
-There is no always-visible filter control yet. This section, with its opening rule that the filter adds nothing to the page while it is off, describes the board until #1474 builds the control that the filter frames in `## Targets` draw. Until then, with the filter off, the desktop board looks as it did before the filter, so `## Pixel test` is unchanged.
 
 ## Daemon changes
 
@@ -404,6 +404,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 9. **Need you actions.** Each action button in a Need you card is 40 px tall, and the primary one (`data-primary`) grows to fill the row.
 10. **Selection.** The J and K keys skip blocked Up next cards, which the phone board does not draw; their order is otherwise unchanged (rule 4). When the `card` search param asks for a blocked Up next card, the Blocked view opens and no card is selected; when it asks for any other card, the Blocked view closes if it is open and that card is selected. While the Blocked view is open, J, K, Space and Enter do nothing. At `md` and wider both behave as `## Selecting a card and the peek` states.
 11. **Copy links.** The copy buttons after a card head's links (`## Cards`, Head) always show on a coarse pointer, at any width, and each is 40 × 40 px with its glyph at 14 px. A head whose items fit on one line stays as tall as on a fine pointer. One that does not fit wraps onto more lines rather than overflowing the card: each link keeps its copy button beside it unless the pair alone is wider than the head, the lines sit far enough apart that the 40 px boxes do not overlap, and the gate badge shrinks and truncates before it wraps.
+12. **Filter row.** Region `Filter` (`## Filter`, rule 9) sits directly under navigation `Stages` and matches `mobile-filter-v1.html`: the two selects side by side, each half the row, 44 px tall, with 16 px text. While a filter is on it matches `mobile-filter-on-v1.html`: `Clear` sits at the right of the same row and the selects share the rest. No test compares the phone with these frames.
 
 ## Pixel test
 
@@ -420,7 +421,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - Scrollbars are hidden by a test-only stylesheet.
 - The terminal renders through xterm's DOM renderer. `--disable-webgl` is already set.
   - The fixture's terminal bytes are exactly the reference's 4 lines, joined with `\r\n` and with no trailing newline.
-  - The bytes follow `peek-v2.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
+  - The bytes follow `peek-v3.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
   - They start with `ESC[?25l` to hide the cursor, because xterm's inactive-cursor outline is not covered by `caret: "hide"`.
   - The dim and ok lines use 24-bit SGR for `#6B717B` and `#6FD39B`.
   - The test asserts that a `.xterm-rows > div` is 18 px tall.
@@ -439,11 +440,11 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - The references' bar fills and ages are drawn from the fixture by this spec's rules: each Progress fill is `minutes_used / typical_minutes` of its 243.2 px track, to the nearest 0.1 %, and each meta age is the run's `minutes_used`.
 - The terminal bytes for `#2406`'s claude session, as Determinism sets them out.
 
-**Reference render.** In the same browser and context, the test loads `pipeline-v1.html` and `peek-v2.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
+**Reference render.** In the same browser and context, the test loads `pipeline-v2.html` and `peek-v3.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
 
 **References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds. The `Peek Drawer`'s `box-shadow` is removed for these two shots only, since it darkens the board left of the drawer. At most N pixels may differ, the same N as Match below, so every comparison in the spec holds one bound. The two references agree with 0 differing pixels today.
 
-**Match.** The test writes each reference render to the snapshot path (a `snapshotPathTemplate` under `web/test-results/flow-visual/`, never committed), then calls `expect(page).toHaveScreenshot(name, { threshold: 0.1, maxDiffPixels: N })` on the app. N is 8: half the diff pixel count of the smallest negative control below, which is 16, capped at 150. As a second check, the whitespace-normalised lines of `document.body.innerText` on the app equal those of the reference page. The text check treats an empty `input` or `textarea` as its `placeholder` text, at that element's place in the DOM, and normalises nothing else. The comparison also checks both images are exactly 1440 × 1420 and fails with the sizes when they are not. On a mismatch, the actual image, the reference and the diff are written under `web/test-results/`, which CI already uploads on failure.
+**Match.** The test writes each reference render to the snapshot path (a `snapshotPathTemplate` under `web/test-results/flow-visual/`, never committed), then calls `expect(page).toHaveScreenshot(name, { threshold: 0.1, maxDiffPixels: N })` on the app. N is 8: half the diff pixel count of the smallest negative control below, which is 16, capped at 150. As a second check, the whitespace-normalised lines of `document.body.innerText` on the app equal those of the reference page. The text check treats an empty `input` or `textarea` as its `placeholder` text, and a `select` as the text of its chosen option, each at that element's place in the DOM, and normalises nothing else. The comparison also checks both images are exactly 1440 × 1420 and fails with the sizes when they are not. On a mismatch, the actual image, the reference and the diff are written under `web/test-results/`, which CI already uploads on failure.
 
 **Negative controls.** The same spec has four more cases. Each changes one thing on the rendered app and asserts that the comparison fails:
 - `--flow-border` set to the value of `--flow-accent`;
