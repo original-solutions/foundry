@@ -1299,7 +1299,7 @@ fn place_round(
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
     let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
-        return placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
+        return placing::place_run(ctx.view, shared, &ctx.project.fleet_login, reserved);
     };
     if !ctx.view.online(Target::Host(kind)) {
         return Err(vec![format!("host {kind} does not answer")]);
@@ -8134,7 +8134,7 @@ mod tests {
              {
                 let mut world = vims_world();
                 world.rig.project.host = None;
-                world.rig.project.login = "edited".into();
+                world.rig.project.fleet_login = "edited".into();
                 world.rig.project.logins = vec!["edited".into()];
                 world.rig.project.host_login = Some(HOST_LOGIN.into());
                 world.rig.worker.takes_hosts();
@@ -8160,7 +8160,7 @@ mod tests {
              {
                 let mut world = vims_world();
                 world.rig.project.host = None;
-                world.rig.project.login = "edited".into();
+                world.rig.project.fleet_login = "edited".into();
                 world.rig.project.logins = vec!["edited".into()];
                 world.rig.project.host_login = Some(HOST_LOGIN.into());
                 world.rig.worker.takes_hosts();

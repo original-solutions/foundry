@@ -471,7 +471,7 @@ impl Arbiter<'_, '_> {
             attempt,
             need: placing::Need::Arbiter,
             room: has_room,
-            login: &self.ctx.project.login,
+            login: &self.ctx.project.fleet_login,
             since,
             now: self.ctx.ledger.now_ms(),
         });
@@ -572,7 +572,7 @@ impl Arbiter<'_, '_> {
         let target = match room.place(
             self.ctx.view,
             shared,
-            &self.ctx.project.login,
+            &self.ctx.project.fleet_login,
             placing::Need::Arbiter,
             self.run,
             &gate::arbiter_name(self.run, k),
@@ -640,7 +640,7 @@ impl Arbiter<'_, '_> {
                 .view
                 .protocol(target)
                 .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
-                .then(|| self.ctx.project.login.clone()),
+                .then(|| self.ctx.project.fleet_login.clone()),
         };
         let workspace = match self.ctx.create(target, request) {
             Ok(workspace) => workspace,
