@@ -14,11 +14,10 @@ import { button, dangerButton, field, inlineField, Modal, primaryButton } from "
 import { integrationOf, onGithub } from "./integrations";
 import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard } from "./ReviewBar";
+import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { changeMark, Page, Row, type PageProps } from "./SettingsRow";
 
 type Values = Record<string, boolean | string>;
-type Edits = Partial<Values>;
 
 const keyOn = (id: string) => `${id}:on`;
 const keyLogins = (id: string) => `${id}:logins`;
@@ -93,12 +92,6 @@ function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
       : []),
   ]);
 }
-
-const without = (from: Edits, keys: string[]): Edits => {
-  const out = { ...from };
-  for (const key of keys) delete out[key];
-  return out;
-};
 
 function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] }) {
   return ids.map((id, i) => (
@@ -229,8 +222,6 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
 function Blocks({ projects, context, state, machines }: { projects: Project[]; context: Record<string, ProjectFactory> | undefined; state: PageProps["state"]; machines: MachineView[] }) {
   const client = useQueryClient();
   const id = useId();
-  const [draft, setDraft] = useState<{ edits: Edits; from: Edits }>({ edits: {}, from: {} });
-  const { edits, from } = draft;
   const [refused, setRefused] = useState<Record<string, ProjectRefusal>>({});
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
@@ -263,35 +254,39 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     const savedHost = hostOf(p.id);
     if (saved && savedHost) Object.assign(now, flatHost(p.id, savedHost));
   }
-  const values = { ...now, ...edits } as Values;
+  const loginsKeys = new Set(projects.map((p) => keyLogins(p.id)));
+  const vimsKeys = new Set(projects.map((p) => keyVims(p.id)));
+  const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (loginsKeys.has(k) ? showLogins(parseLogins(x)) : x.trim()) : x]));
+  const draft = useReviewDraft(
+    now,
+    (a, b) => diff(a, b, fields),
+    (key, value) => value !== undefined && ((vimsKeys.has(key) && value === false && now[key] === "paused") || diff(trimmed(now), trimmed({ ...now, [key]: value }), fields).length === 0),
+  );
+  const { edits, moved, look, send } = draft;
+  const values: Values = { ...draft.values };
   for (const p of projects) {
     const saved = savedOf(p.id);
     if (!saved || keyVims(p.id) in edits) continue;
     if (pausedHostBlocks(hostOf(p.id), saved, { on: values[keyOn(p.id)] === true || saved.on, logins: parseLogins(String(values[keyLogins(p.id)])) }, state.settings.host?.vims?.login)) values[keyVims(p.id)] = false;
   }
-  const loginsKeys = new Set(projects.map((p) => keyLogins(p.id)));
-  const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (loginsKeys.has(k) ? showLogins(parseLogins(x)) : x.trim()) : x]));
   const changes = diff(trimmed(now), trimmed(values), fields);
-  const moved = new Set(diff({ ...now, ...from } as Values, now, fields).map((c) => c.key));
   const stale = changes.map((c) => c.key).filter((key) => moved.has(key));
   useLeaveGuard(changes.length > 0);
 
   const set = (projectId: string, key: string, value: boolean | string) => {
     setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
-    const same = (key === keyVims(projectId) && value === false && now[key] === "paused") || diff(trimmed(now), trimmed({ ...now, [key]: value }), fields).length === 0;
-    setDraft((d) => (same ? { edits: without(d.edits, [key]), from: without(d.from, [key]) } : { edits: { ...d.edits, [key]: value }, from: { ...d.from, [key]: now[key] } }));
+    draft.set({ [key]: value });
   };
 
   const discard = () => {
-    setDraft({ edits: {}, from: {} });
+    draft.discard();
     setRefused({});
   };
-
-  const look = () => setDraft((d) => ({ ...d, from: { ...d.from, ...Object.fromEntries(stale.map((key) => [key, now[key]])) } }));
 
   const save = async (): Promise<Refusal[]> => {
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
+    const land = send(changed.flatMap((p) => [...factoryKeys(p.id), ...hostKeys(p.id)]).filter((key) => key in sent));
     type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
@@ -347,7 +342,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     const nextRefused: Record<string, ProjectRefusal> = {};
     const kept: Record<string, ProjectFactory> = {};
     const keptHost: Record<string, HostView> = {};
-    let gone: Edits = {};
+    const landed: Values = {};
     results.forEach((result, i) => {
       const p = changed[i];
       if (result.refusal) {
@@ -356,32 +351,18 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       }
       if (result.factory) {
         kept[p.id] = result.factory;
-        gone = { ...gone, ...Object.fromEntries(factoryKeys(p.id).filter((key) => key in sent).map((key) => [key, sent[key]])) };
+        Object.assign(landed, flat(p.id, result.factory));
       }
       if (result.host) {
         keptHost[p.id] = result.host;
-        gone = { ...gone, ...Object.fromEntries(hostKeys(p.id).filter((key) => key in sent).map((key) => [key, sent[key]])) };
+        Object.assign(landed, flatHost(p.id, result.host));
       }
     });
     setAnsweredHost((a) => ({ ...a, ...Object.fromEntries(Object.entries(keptHost).map(([pid, value]) => [pid, { value, seq: state.settings.seq }])) }));
     const prior = answered;
     setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(prior[pid], value, context?.[pid] ?? FACTORY_OFF)])) }));
     setRefused((r) => ({ ...r, ...nextRefused }));
-    setDraft((d) => {
-      const nextEdits = { ...d.edits };
-      const nextFrom = { ...d.from };
-      for (const key of Object.keys(gone)) {
-        if (nextEdits[key] === gone[key]) {
-          delete nextEdits[key];
-          delete nextFrom[key];
-        } else {
-          const owner = key.slice(0, key.lastIndexOf(":"));
-          const landed = { ...(kept[owner] && flat(owner, kept[owner])), ...(keptHost[owner] && flatHost(owner, keptHost[owner])) };
-          if (key in landed) nextFrom[key] = landed[key];
-        }
-      }
-      return { edits: nextEdits, from: nextFrom };
-    });
+    land(landed);
     if (Object.keys(kept).length > 0) void client.invalidateQueries({ queryKey: factoryKey });
     return refusals;
   };
