@@ -884,8 +884,12 @@ mod owner {
             "feedback.rs still defines run_base"
         );
         assert!(
-            defines("start.rs", "run_base"),
-            "start.rs lost its own run_base"
+            !defines("start.rs", "run_base"),
+            "start.rs still defines run_base"
+        );
+        assert!(
+            defines("start.rs", "issue_base"),
+            "start.rs does not define issue_base"
         );
         assert!(
             defines("round.rs", "stuck_step"),
@@ -936,6 +940,54 @@ mod owner {
                 1,
                 "resume.rs keeps only the claim move's"
             );
+        }
+    }
+
+    mod first_launch {
+        use super::{defines, source};
+
+        const SHARED: [&str; 6] = [
+            "create_workspace",
+            "setup_end",
+            "factory_session",
+            "start_first",
+            "untouched",
+            "send_first",
+        ];
+
+        fn count(file: &str, text: &str) -> usize {
+            let whole = source(file);
+            let code = whole.split("#[cfg(test)]").next().unwrap_or_default();
+            code.matches(text).count()
+        }
+
+        #[test]
+        fn the_shared_launch_parts_are_defined_in_round_only() {
+            for name in SHARED {
+                assert!(defines("round.rs", name), "{name} is not in round.rs");
+                assert!(!defines("start.rs", name), "start.rs still defines {name}");
+            }
+        }
+
+        #[test]
+        fn the_first_launch_creates_starts_and_resends_through_round() {
+            for text in [
+                "ctx.create(",
+                "ctx.start_session(",
+                "ctx.send(",
+                ".session_of(",
+                "turn.prompts == FIRST_PROMPT_COUNT",
+                "turn_mode: super::turn_mode(events)",
+            ] {
+                assert_eq!(count("start.rs", text), 0, "start.rs has {text}");
+                assert_eq!(count("round.rs", text), 1, "round.rs has {text}");
+            }
+        }
+
+        #[test]
+        fn the_setup_tail_is_read_in_round_and_again_only_for_a_recorded_decision() {
+            assert_eq!(count("start.rs", "ctx.tail("), 1, "start.rs");
+            assert_eq!(count("round.rs", "ctx.tail("), 1, "round.rs");
         }
     }
 
