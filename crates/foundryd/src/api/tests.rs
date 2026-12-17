@@ -3264,6 +3264,69 @@ fn fill_params(path: &str) -> String {
     out
 }
 
+mod built_rig {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_rig_answers_a_route_from_every_part_the_app_merges() {
+        let daemon = Daemon::new(TURN).await;
+        let me = daemon.me;
+        let routes = [
+            ("GET", "/api/attention".to_owned()),
+            ("POST", "/api/projects".to_owned()),
+            ("GET", "/api/schedules".to_owned()),
+            ("POST", "/api/skills".to_owned()),
+            ("GET", "/api/lessons".to_owned()),
+            ("POST", format!("/api/machines/{me}/rename")),
+            ("POST", "/api/join".to_owned()),
+            ("POST", "/api/machines/add".to_owned()),
+            ("POST", format!("/api/machines/{me}/limits")),
+            ("POST", format!("/api/machines/{me}/remove")),
+            ("POST", format!("/api/machines/{me}/update")),
+            ("POST", format!("/api/machines/{me}/secrets")),
+            ("POST", "/api/machines/priority".to_owned()),
+            ("POST", "/api/accounts/order".to_owned()),
+            ("GET", "/api/factory".to_owned()),
+            ("POST", format!("/api/machines/{me}/accounts/sign-in")),
+            ("POST", "/share".to_owned()),
+        ];
+        for (method, path) in &routes {
+            let reply = daemon.call(method, path, None).await;
+            assert!(
+                reply.status != 404 && reply.status != 405,
+                "{method} {path} answered {}: {}",
+                reply.status,
+                reply.body
+            );
+        }
+
+        let search = daemon
+            .call(
+                "POST",
+                "/api/issues/search",
+                Some(serde_json::json!({"q": ""})),
+            )
+            .await;
+        assert_eq!(search.status, 422, "{}", search.body);
+        assert!(
+            search.body.contains("say what to search for"),
+            "{}",
+            search.body
+        );
+
+        let host = daemon.host();
+        let foreign = daemon
+            .raw(
+                "GET",
+                "/api/state",
+                &[("Host", host.as_str()), ("Origin", "http://evil.example")],
+                None,
+            )
+            .await;
+        assert_eq!(foreign.status, 403, "{}", foreign.body);
+    }
+}
+
 async fn ui_router(
     me: MachineId,
     api: Api,
