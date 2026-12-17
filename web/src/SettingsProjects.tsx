@@ -16,6 +16,7 @@ import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefus
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
+import { Switch } from "./Switch";
 
 type Values = Record<string, boolean | string>;
 
@@ -57,7 +58,6 @@ const HELP = {
 const PRIORITY_LINE = "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.";
 
 const headCell = "px-3 py-2 font-medium";
-const pill = "rounded-full border px-2.5 py-0.5 text-xs";
 const childRow = "bg-neutral-950 text-xs text-neutral-300";
 const childCell = "px-3 py-1.5 align-top";
 const treeCell = "border-l border-neutral-700 py-1.5 pr-3 pl-4 align-top";
@@ -482,17 +482,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         <>
                           {cell(
                             keyOn(p.id),
-                            <button
-                              id={`${id}-${p.id}-on`}
-                              type="button"
-                              role="switch"
-                              aria-checked={on}
-                              aria-label={`Factory for ${p.name}`}
-                              onClick={() => set(p.id, keyOn(p.id), !on)}
-                              className={`${pill} ${on ? "border-emerald-400/50 bg-emerald-400/10 text-emerald-200" : "border-neutral-600 text-neutral-400"}`}
-                            >
-                              {on ? "On" : "Off"}
-                            </button>,
+                            <Switch id={`${id}-${p.id}-on`} label={`Factory for ${p.name}`} checked={on} onChange={(next) => set(p.id, keyOn(p.id), next)} />,
                           )}
                           {cell(
                             keyPriority(p.id),
@@ -576,17 +566,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                                 </>
                               }
                             >
-                              <button
-                                id={`${id}-${p.id}-vims`}
-                                type="button"
-                                role="switch"
-                                aria-checked={overflow}
-                                aria-label={`Overflow to Vims for ${p.name}`}
-                                onClick={() => set(p.id, keyVims(p.id), !overflow)}
-                                className={`${pill} ${overflow ? "border-emerald-400/50 bg-emerald-400/10 text-emerald-200" : "border-neutral-600 text-neutral-400"}`}
-                              >
-                                {overflow ? "On" : "Off"}
-                              </button>
+                              <Switch id={`${id}-${p.id}-vims`} label={`Overflow to Vims for ${p.name}`} checked={overflow} onChange={(next) => set(p.id, keyVims(p.id), next)} />
                             </Row>
                                 <Row label="Vims template" help="The Vims template a run's workspace is made from. Overflow to Vims needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={noteFor(keyTemplate(p.id))}>
                                   <input

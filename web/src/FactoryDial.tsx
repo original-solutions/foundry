@@ -1,23 +1,11 @@
 import { everyWords, numberIn, slotBars, stepped, type Bar } from "./dial";
+import { Switch } from "./Switch";
 
 
 export function ClaimSwitch({ id, paused, onChange }: { id: string; paused: boolean; onChange: (paused: boolean) => void }) {
   return (
     <span className="inline-flex items-center gap-3">
-      <span className="relative inline-flex">
-        <input
-          id={id}
-          type="checkbox"
-          role="switch"
-          checked={paused}
-          onChange={(e) => onChange(e.target.checked)}
-          className="peer h-7 w-12 cursor-pointer appearance-none rounded-full border border-(--set-border) bg-(--set-raised) transition-colors checked:border-(--set-warn)/60 checked:bg-(--set-warn)/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent) max-sm:h-8 max-sm:w-14 motion-reduce:transition-none"
-        />
-        <span
-          aria-hidden
-          className="pointer-events-none absolute top-1 left-1 size-5 rounded-full bg-(--set-muted) shadow-sm transition-transform duration-200 ease-out peer-checked:translate-x-5 peer-checked:bg-(--set-warn) max-sm:size-6 max-sm:peer-checked:translate-x-6 motion-reduce:transition-none"
-        />
-      </span>
+      <Switch id={id} label="Pause claims" checked={paused} tone="warn" onChange={onChange} />
       <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${paused ? "text-(--set-warn)" : "text-(--set-text)"}`}>
         {!paused && <span aria-hidden className="size-1.5 rounded-full bg-(--set-ok)" />}
         {paused ? "Paused" : "Claiming"}
