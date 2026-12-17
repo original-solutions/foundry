@@ -280,7 +280,7 @@ describe("Projects", () => {
     expect(within(dialog()).queryByRole("alert")).toBeNull();
   });
 
-  it("shows each row's factory switch, login and pause as the context holds them, and sends the whole value on a change", async () => {
+  it("shows each row's factory switch and login as the context holds them, and sends the whole value on a change", async () => {
     const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" } }));
     await renderApp(
       <FactoryContext.Provider value={{ p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } }}>
@@ -292,9 +292,56 @@ describe("Projects", () => {
     expect((within(first).getByLabelText("GitHub logins for demo") as HTMLInputElement).value).toBe("bot");
     expect(within(row("foundry")).getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
 
-    fireEvent.click(within(first).getByLabelText("Pause claims for demo"));
+    fireEvent.click(within(first).getByRole("switch", { name: "Factory for demo" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toEqual({ url: "/api/projects/p1/factory", method: "POST", body: { on: true, paused: true, logins: ["bot"] } });
+  });
+
+  it("reads a project that is on and paused as off, has no Pause claims checkbox and no Overflow to Vims switch, and saves its logins with on and paused left as they are", async () => {
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: true, priority: "normal" } }));
+    await renderApp(
+      <FactoryContext.Provider value={{ p1: { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" } }}>
+        <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} />
+      </FactoryContext.Provider>,
+    );
+    const first = row("demo");
+    const toggle = within(first).getByRole("switch", { name: "Factory for demo" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(toggle.textContent).toBe("Factory off");
+    expect(within(dialog()).queryByLabelText("Pause claims for demo")).toBeNull();
+    expect(within(dialog()).queryByRole("checkbox")).toBeNull();
+    expect(within(dialog()).queryByRole("switch", { name: /Overflow to Vims/ })).toBeNull();
+    fireEvent.change(within(first).getByLabelText("GitHub logins for demo"), { target: { value: "ops" } });
+    fireEvent.click(within(first).getByRole("button", { name: "Save logins" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ url: "/api/projects/p1/factory", method: "POST", body: { on: true, paused: true, logins: ["ops"] } });
+  });
+
+  it("passes each project's Vims host to its row, so a host stored on and paused is turned off before changed logins are saved", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { host: { ...host, on: false, paused: false } }), json(200, { factory: { on: true, logins: ["ops", "bot"], login: "ops", paused: false, priority: "normal" } }));
+    await renderApp(
+      <FactoryContext.Provider value={{ p2: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }}>
+        <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} hosts={{ p2: host }} />
+      </FactoryContext.Provider>,
+    );
+    fireEvent.change(within(row("foundry")).getByLabelText("GitHub logins for foundry"), { target: { value: "ops, bot" } });
+    fireEvent.click(within(row("foundry")).getByRole("button", { name: "Save logins" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
+  });
+
+  it("passes the fleet's Vims login to each row, so turning a project on with that login alone leaves its paused host as stored", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }));
+    await renderApp(
+      <FactoryContext.Provider value={{ p2: { on: false, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }}>
+        <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} hosts={{ p2: host }} vimsLogin="ops" />
+      </FactoryContext.Provider>,
+    );
+    fireEvent.click(within(row("foundry")).getByRole("switch", { name: "Factory for foundry" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
   });
 
   it("offers no factory controls before the settings arrive, so nothing is sent from a guess, and fetches nothing on open", async () => {

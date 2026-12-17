@@ -4,7 +4,7 @@ Status: accepted, 2026-12-01
 
 ## Context
 
-The daemon checks each host switch against the other host's state. `docs/specs/P2c-vims-host.md` refuses turning Vims on while a fleet run has not ended. A save that moves a project from one host to the other only works if the host being turned off lands first.
+This order first served `docs/specs/P2c-vims-host.md`, which refuses turning Vims on while a fleet run has not ended. `docs/specs/P2f-overflow.md` no longer makes that refusal at `OVERFLOW_SINCE`: a fleet run finishes on its machine. The order still matters for a new reason. One save can turn Overflow to Vims off and change `factory:<project>.logins`, and the daemon refuses the logins edit while Overflow to Vims is still on. Such a save only works if the Vims edit lands first.
 
 ## Decision
 

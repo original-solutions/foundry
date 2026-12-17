@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, HIDDEN_BEFORE_FLAG, type ProjectFactory } from "./api";
-import { factoryRefusalField, hostRefusalField, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
+import { factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, parseLogins, pausedHostBlocks, pausedHostOff, sameLogins, saveFactoryPastHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -131,15 +131,6 @@ describe("parseLogins and showLogins", () => {
   });
 });
 
-describe("projectHost", () => {
-  it("reads the host from the fleet switch and the Vims switch", () => {
-    expect(projectHost(true, false)).toBe("fleet");
-    expect(projectHost(false, true)).toBe("Vims");
-    expect(projectHost(false, false)).toBe("none");
-    expect(projectHost(true, true)).toBe("both");
-  });
-});
-
 describe("saveProjectHost", () => {
   it("sends the whole host with the templates trimmed and no login, and gives the host answered", async () => {
     const calls = mockFetch(json(200, { host: { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "t", gate_template: "g" } }));
@@ -202,5 +193,119 @@ describe("a refusal's field", () => {
     expect((unnamed as ApiError).field).toBeUndefined();
     const odd = await saveProjectHost("p1", edit).catch((e: unknown) => e);
     expect((odd as ApiError).field).toBeUndefined();
+  });
+});
+
+describe("the Factory and Overflow to Vims switches", () => {
+  it("reads the Factory switch on only while on and not paused", () => {
+    expect(factoryReads({ on: true, paused: false })).toBe(true);
+    expect(factoryReads({ on: true, paused: true })).toBe(false);
+    expect(factoryReads({ on: false, paused: false })).toBe(false);
+    expect(factoryReads({ on: false, paused: true })).toBe(false);
+  });
+
+  it("turns the Factory switch on as on and not paused, and off as paused with on kept", () => {
+    expect(factorySwitch({ on: false, paused: false }, true)).toEqual({ on: true, paused: false });
+    expect(factorySwitch({ on: true, paused: true }, true)).toEqual({ on: true, paused: false });
+    expect(factorySwitch({ on: true, paused: false }, false)).toEqual({ on: true, paused: true });
+    expect(factorySwitch({ on: false, paused: false }, false)).toEqual({ on: false, paused: true });
+  });
+
+  it("reads Overflow to Vims on only while on and not paused", () => {
+    expect(overflowReads({ on: true, paused: false })).toBe(true);
+    expect(overflowReads({ on: true, paused: true })).toBe(false);
+    expect(overflowReads({ on: false, paused: false })).toBe(false);
+  });
+
+  it("turns Overflow to Vims on as on and not paused, and off as neither", () => {
+    expect(overflowSwitch(true)).toEqual({ on: true, paused: false });
+    expect(overflowSwitch(false)).toEqual({ on: false, paused: false });
+  });
+});
+
+describe("a Vims host stored on and paused", () => {
+  const paused = { on: true, paused: true };
+  const stored = { on: true, logins: ["ops"] };
+
+  it("blocks a factory edit that is on and changes the logins, or turns the factory on, as the daemon's login rule does", () => {
+    expect(pausedHostBlocks(paused, stored, { on: true, logins: ["ops", "bot"] })).toBe(true);
+    expect(pausedHostBlocks(paused, { on: false, logins: ["ops"] }, { on: true, logins: ["ops"] })).toBe(true);
+  });
+
+  it("does not block an edit that keeps the logins, compared trimmed and in any case, or one that leaves the factory off", () => {
+    expect(pausedHostBlocks(paused, stored, { on: true, logins: [" OPS "] })).toBe(false);
+    expect(pausedHostBlocks(paused, stored, { on: false, logins: ["ops", "bot"] })).toBe(false);
+  });
+
+  it("blocks nothing while the host is off, or on and not paused, or not stored", () => {
+    const next = { on: true, logins: ["ops", "bot"] };
+    expect(pausedHostBlocks({ on: false, paused: true }, stored, next)).toBe(false);
+    expect(pausedHostBlocks({ on: false, paused: false }, stored, next)).toBe(false);
+    expect(pausedHostBlocks({ on: true, paused: false }, stored, next)).toBe(false);
+    expect(pausedHostBlocks(undefined, stored, next)).toBe(false);
+  });
+
+  it("is turned off as Overflow to Vims off, with its templates kept", () => {
+    expect(pausedHostOff({ template: "tpl", gate_template: "gate-tpl" })).toEqual({ on: false, paused: false, template: "tpl", gate_template: "gate-tpl" });
+  });
+
+  it("is turned off before a factory edit it would block, and the factory edit is not sent when that is refused", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { host: { ...host, on: false, paused: false } }), json(200, { factory: { on: true, logins: ["ops", "bot"], login: "ops", paused: false, priority: "normal" } }));
+    await saveFactoryPastHost("p2", host, stored, { on: true, paused: false, logins: ["ops", "bot"] });
+    expect(calls.map((c) => [c.url, c.body])).toEqual([
+      ["/api/projects/p2/host", { kind: "vims", on: false, paused: false, template: "tpl", gate_template: "gate-tpl" }],
+      ["/api/projects/p2/factory", { on: true, paused: false, logins: ["ops", "bot"] }],
+    ]);
+    const refused = mockFetch(json(409, { error: "the edit breaks a project rule: a reason", field: "on" }));
+    await expect(saveFactoryPastHost("p2", host, stored, { on: true, paused: false, logins: ["ops", "bot"] })).rejects.toThrow(/a reason/);
+    expect(refused.map((c) => c.url)).toEqual(["/api/projects/p2/host"]);
+  });
+
+  it("is left alone by a factory edit it does not block", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: true, priority: "normal" } }));
+    await saveFactoryPastHost("p2", host, stored, { on: true, paused: true, logins: ["ops"] });
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
+  });
+});
+
+describe("a Vims host stored on and paused, and the factory's logins the Vims login alone", () => {
+  const paused = { on: true, paused: true };
+  const off = { on: false, logins: ["ops"] };
+
+  it("does not block a factory edit whose one login is the fleet's Vims login, compared trimmed and in any case, as the daemon's exemption does", () => {
+    expect(pausedHostBlocks(paused, off, { on: true, logins: [" OPS "] }, "ops")).toBe(false);
+    expect(pausedHostBlocks(paused, { on: true, logins: ["bot"] }, { on: true, logins: ["ops"] }, " Ops ")).toBe(false);
+  });
+
+  it("still blocks when the logins are more than the Vims login, another login, or the fleet has no Vims login", () => {
+    expect(pausedHostBlocks(paused, off, { on: true, logins: ["ops", "bot"] }, "ops")).toBe(true);
+    expect(pausedHostBlocks(paused, off, { on: true, logins: ["bot"] }, "ops")).toBe(true);
+    expect(pausedHostBlocks(paused, off, { on: true, logins: ["ops"] }, "")).toBe(true);
+    expect(pausedHostBlocks(paused, off, { on: true, logins: ["ops"] }, undefined)).toBe(true);
+  });
+
+  it("sends only the factory edit when it turns the factory on with the Vims login alone", async () => {
+    const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }));
+    await saveFactoryPastHost("p2", host, off, { on: true, paused: false, logins: ["ops"] }, undefined, undefined, "ops");
+    expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
+  });
+});
+
+describe("one login comparison, trimmed and in any case, as the daemon's", () => {
+  it("reads logins that differ only in spaces or case as the same, and a changed order or count as changed", () => {
+    expect(sameLogins([" OPS ", "Bot"], ["ops", "bot"])).toBe(true);
+    expect(sameLogins(["ops", "bot"], ["bot", "ops"])).toBe(false);
+    expect(sameLogins(["ops"], ["ops", "bot"])).toBe(false);
+  });
+
+  it("agrees with pausedHostBlocks: logins that differ only in case need no host turned off", () => {
+    const paused = { on: true, paused: true };
+    const stored = { on: true, logins: ["ops"] };
+    const next = { on: true, logins: ["OPS"] };
+    expect(sameLogins(stored.logins, next.logins)).toBe(true);
+    expect(pausedHostBlocks(paused, stored, next)).toBe(false);
   });
 });
