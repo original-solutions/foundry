@@ -12,6 +12,8 @@ use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 pub const PROTOCOL: u16 = OVERFLOW_SINCE;
 
+pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
+
 pub const EDITS_SINCE: u16 = 2;
 
 pub const CALLS_SINCE: u16 = 3;
@@ -395,6 +397,7 @@ mod tests {
     #[test]
     fn calls_are_carried_from_the_protocol_after_edits() {
         assert_eq!(CALLS_SINCE, EDITS_SINCE + 1);
+        const { assert!(EDITS_SINCE <= MIN_PROTOCOL && MIN_PROTOCOL <= PROTOCOL) };
     }
 
     #[test]
@@ -782,7 +785,7 @@ mod tests {
     #[test]
     fn an_edit_without_an_id_is_written_as_the_older_protocols_wrote_it() {
         let edit = PeerMessage::Edit {
-            protocol: CALLS_SINCE,
+            protocol: MIN_PROTOCOL,
             id: None,
             edit: Edit::Dismiss {
                 setting: SettingKey::Priority,

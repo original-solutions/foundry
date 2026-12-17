@@ -1290,6 +1290,126 @@ mod tests {
         assert!(!beat(&send, &open), "a closed queue did not end the link");
     }
 
+    mod protocol_floor {
+        use foundry_proto::messages::MIN_PROTOCOL;
+
+        use super::*;
+
+        struct OneConn(Mutex<Option<Conn>>);
+
+        impl Dialer for OneConn {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+                match self.0.lock().unwrap().take() {
+                    Some(conn) => Box::pin(async move { Ok(conn) }),
+                    None => Box::pin(std::future::pending()),
+                }
+            }
+        }
+
+        fn refusal(protocol: u16) -> String {
+            format!(
+                "it speaks protocol {protocol}, below {MIN_PROTOCOL}, the oldest this build links with: update that machine to this build"
+            )
+        }
+
+        #[tokio::test]
+        async fn a_peer_below_the_floor_that_this_machine_dials_is_refused_after_its_hello_and_the_dial_notes_why()
+         {
+            let (_data, me, store, _) = node();
+            let (ours, mut theirs) = Conn::pair();
+            let peers = Peers::new(me, store, Arc::new(OneConn(Mutex::new(Some(ours)))));
+            let old = Machine {
+                id: MachineId::random(),
+                name: "old".into(),
+                address: "100.64.0.2".into(),
+                key: Hex::default(),
+            };
+            let old_id = old.id;
+            let dialing = tokio::spawn(peers.clone().dial_forever(old));
+
+            let ours_hello = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+            assert!(
+                matches!(
+                    serde_json::from_str(&ours_hello),
+                    Ok(PeerMessage::Hello {
+                        protocol: PROTOCOL,
+                        ..
+                    })
+                ),
+                "the dialing end's hello: {ours_hello}"
+            );
+            theirs
+                .send
+                .send(hello_as(old_id, MIN_PROTOCOL - 1))
+                .await
+                .unwrap();
+            let after = timeout(WAIT, theirs.recv.recv()).await.unwrap();
+            assert_eq!(after, None, "the link sent more after the peer's hello");
+            until("the dial noted no trouble", || {
+                peers.trouble(old_id).is_some()
+            })
+            .await;
+            assert_eq!(
+                peers.trouble(old_id).unwrap().why,
+                refusal(MIN_PROTOCOL - 1)
+            );
+            assert!(
+                !peers.online().contains(&old_id),
+                "the old peer shows online"
+            );
+            dialing.abort();
+        }
+
+        #[tokio::test]
+        async fn a_peer_below_the_floor_that_dials_this_machine_is_sent_nothing_and_its_link_ends()
+        {
+            let (_data, _me, _store, peers) = node();
+            let old_id = MachineId::random();
+            let (ours, mut theirs) = Conn::pair();
+            let accepting = peers.clone();
+            let accept = tokio::spawn(async move { accepting.accept(ours).await });
+            theirs
+                .send
+                .send(hello_as(old_id, MIN_PROTOCOL - 1))
+                .await
+                .unwrap();
+            let sent = timeout(WAIT, theirs.recv.recv()).await.unwrap();
+            assert_eq!(sent, None, "the accepting end sent something");
+            timeout(WAIT, accept).await.unwrap().unwrap();
+            assert_eq!(peers.trouble(old_id), None);
+            assert!(
+                !peers.online().contains(&old_id),
+                "the old peer shows online"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_peer_at_the_floor_is_answered_in_the_floor_protocol() {
+            let (_data, _me, _store, peers) = node();
+            let peer = MachineId::random();
+            let (ours, mut theirs) = Conn::pair();
+            let accepting = peers.clone();
+            let accept = tokio::spawn(async move { accepting.accept(ours).await });
+            theirs
+                .send
+                .send(hello_as(peer, MIN_PROTOCOL))
+                .await
+                .unwrap();
+            let reply = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+            assert!(
+                matches!(
+                    serde_json::from_str(&reply),
+                    Ok(PeerMessage::Hello {
+                        protocol: MIN_PROTOCOL,
+                        ..
+                    })
+                ),
+                "the reply to a hello at the floor: {reply}"
+            );
+            accept.abort();
+        }
+    }
+
     mod arrived_as_sent {
         use foundry_proto::factory::{
             AccountRecord, AccountStatus, FactoryBody, FactoryRecord, IdentityKey, Plan, Provider,
