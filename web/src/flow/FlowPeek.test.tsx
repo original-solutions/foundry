@@ -3,8 +3,9 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Changes, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import type { MachineView, WorkspaceView } from "../fleet";
+import type { MachineView, ShellView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
+import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
@@ -126,8 +127,8 @@ describe("flow peek header", () => {
     const onClose = vi.fn();
     const { drawer } = await peek(runCard({ step: "pr-open", pr_url: "https://github.com/o/r/pull/7" }, "merge", { prUrl: "https://github.com/o/r/pull/7" }), { onClose });
     expect(within(drawer).getByText("AL")).toBeDefined();
-    expect(within(drawer).getByRole("link", { name: "#42" }).getAttribute("href")).toBe("https://github.com/o/r/issues/42");
-    expect(within(drawer).getByRole("link", { name: "PR #7" }).getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+    expect(within(drawer).getAllByRole("link", { name: "#42" })[0].getAttribute("href")).toBe("https://github.com/o/r/issues/42");
+    expect(within(drawer).getAllByRole("link", { name: "PR #7" })[0].getAttribute("href")).toBe("https://github.com/o/r/pull/7");
     expect(within(drawer).getByText("esc")).toBeDefined();
     const title = within(drawer).getByRole("heading", { name: "Fix the login" });
     for (const c of ["font-flow", "text-[20px]", "font-semibold"]) expect(title.className).toContain(c);
@@ -420,7 +421,7 @@ describe("flow peek workspace", () => {
 describe("flow peek manual pull request and empty workspace", () => {
   it("links a manual card's pull request in its header", async () => {
     const { drawer } = await peek(placed({ column: "merge", workspaces: [{ workspace: view({ branch: "fac/1270-1" }), machine: studio }], prUrl: "https://github.com/o/r/pull/1441" }));
-    const pr = within(drawer).getByRole("link", { name: "PR #1441" });
+    const pr = within(drawer).getAllByRole("link", { name: "PR #1441" })[0];
     expect(pr.getAttribute("href")).toBe("https://github.com/o/r/pull/1441");
     expect(pr.className).toContain("text-(--flow-ok)");
   });
@@ -875,5 +876,351 @@ describe("flow refused action forgotten once its card is gone", () => {
     press("Come back");
     expect(within(screen.getByRole("article")).queryByRole("alert")).toBeNull();
     expect((within(screen.getByRole("article")).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("flow peek v2 links, workspace actions and terminal controls", () => {
+  const ISSUE = "https://github.com/o/r/issues/42";
+  const PR = "https://github.com/o/r/pull/7";
+  const running: ShellView = { id: "t2", name: "shell", state: "running", exitCode: null };
+  const exited: ShellView = { id: "t2", name: "shell", state: "exited", exitCode: 0 };
+  const fleetView = (shell: ShellView = running) => view({ sessions: [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1" }], shells: [shell] });
+  const fleet = (workspace: WorkspaceView, machine: MachineView = studio): MachineView => ({ ...machine, workspaces: [workspace] });
+  const on = (machine: MachineView, extra: Partial<Placed> = {}) => placed({ workspaces: [{ workspace: machine.workspaces[0], machine }], ...extra });
+  const ended = (machine: MachineView) => on(machine, { terminals: [sessionRow("working"), shellRow("exited")] });
+
+  let daemon: ReturnType<typeof fakeDaemon>;
+
+  beforeEach(() => {
+    daemon = fakeDaemon({
+      "/api/machine": () => json(200, { id: ME }),
+      "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes),
+      "POST /api/terminals/:id/close": () => new Response(null, { status: 204 }),
+      "POST /api/workspaces/:id/shells": () => json(201, { id: "t5" }),
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(document, "execCommand");
+  });
+
+  async function peekOn(card: Placed, machines: MachineView[]) {
+    const spies = { onOpen: vi.fn(), onSteps: vi.fn(), onChanges: vi.fn(), onNewSession: vi.fn() };
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <TerminalActions onOpen={spies.onOpen} onBeside={() => {}} onSteps={spies.onSteps} onChanges={spies.onChanges} onFind={() => {}} onNewSession={spies.onNewSession}>
+            <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />
+          </TerminalActions>
+        </Shell.Provider>,
+        { connected: true, machines },
+      ),
+      "/",
+    );
+    return { drawer: screen.getByRole("complementary"), ...spies };
+  }
+
+  const workspaceRow = () => screen.getByRole("group", { name: "Workspace actions" });
+  const names = (group: HTMLElement) => [...group.querySelectorAll("a, button")].map((el) => el.textContent);
+  const controls = () => screen.getByRole("group", { name: "Terminal actions" });
+  const expand = (i: number) => fireEvent.click(rows()[i].querySelector("button[aria-expanded]")!);
+  const posted = (url: string) => daemon.reads.some((r) => r.method === "POST" && r.url === url);
+  const stubExec = (impl: (command: string) => boolean) => {
+    const exec = vi.fn(impl);
+    Object.defineProperty(document, "execCommand", { configurable: true, writable: true, value: exec });
+    return exec;
+  };
+
+  it("puts a workspace actions row directly under the Workspace head, with Changes, New session and New shell, then Archive at right", async () => {
+    const machine = fleet(fleetView());
+    await peekOn(on(machine), [machine]);
+    const row = workspaceRow();
+    expect(names(row)).toEqual(["Changes", "New session", "New shell", "Archive"]);
+    expect(row.previousElementSibling?.contains(screen.getByRole("heading", { name: "Workspace" }))).toBe(true);
+    expect(within(row).getByRole("button", { name: "Archive" }).className.split(" ")).toContain("ml-auto");
+    for (const [name, icon] of [["Changes", "file-diff"], ["New session", "plus"], ["New shell", "square-terminal"], ["Archive", "archive"]]) {
+      expect(within(row).getByRole("button", { name }).querySelector(`[data-icon=${icon}]`)).not.toBeNull();
+    }
+  });
+
+  it("runs each workspace button's act: Changes, New session, New shell, and Archive's confirm", async () => {
+    const machine = fleet(fleetView());
+    const { onChanges, onNewSession, onOpen } = await peekOn(on(machine), [machine]);
+    fireEvent.click(within(workspaceRow()).getByRole("button", { name: "Changes" }));
+    expect(onChanges).toHaveBeenCalledWith("w1");
+    fireEvent.click(within(workspaceRow()).getByRole("button", { name: "New session" }));
+    expect(onNewSession).toHaveBeenCalledWith("w1", "login-fix");
+    fireEvent.click(within(workspaceRow()).getByRole("button", { name: "New shell" }));
+    await waitFor(() => expect(onOpen.mock.calls.map(([id]) => id)).toContain("t5"));
+    expect(posted("/api/workspaces/w1/shells")).toBe(true);
+    fireEvent.click(within(workspaceRow()).getByRole("button", { name: "Archive" }));
+    expect(await screen.findByRole("dialog", { name: "Archive login-fix?" })).toBeDefined();
+  });
+
+  it("shows Clear n ended, directly left of Archive in its look, only while the workspace has ended terminals, and clears them", async () => {
+    const machine = fleet(fleetView(exited));
+    await peekOn(ended(machine), [machine]);
+    const row = workspaceRow();
+    expect(names(row)).toEqual(["Changes", "New session", "New shell", "Clear 1 ended", "Archive"]);
+    const clear = within(row).getByRole("button", { name: "Clear 1 ended" });
+    const archive = within(row).getByRole("button", { name: "Archive" });
+    expect(clear.nextElementSibling).toBe(archive);
+    expect(clear.className.split(" ")).toContain("ml-auto");
+    expect(clear.className.split(" ").filter((c) => c !== "ml-auto")).toEqual(archive.className.split(" "));
+    fireEvent.click(clear);
+    await waitFor(() => expect(posted("/api/terminals/t2/close")).toBe(true));
+  });
+
+  it("has no New session or New shell when the menu omits them, for a workspace on a machine that is not online", async () => {
+    const machine = fleet(fleetView(), { ...elsewhere, status: "offline" });
+    await peekOn(on(machine), [machine]);
+    expect(names(workspaceRow())).toEqual(["Changes", "Archive"]);
+  });
+
+  it("has no workspace actions row when the card's workspace is not on the fleet", async () => {
+    await peekOn(placed(), [studio]);
+    expect(screen.queryByRole("group", { name: "Workspace actions" })).toBeNull();
+  });
+
+  it("gives an expanded live session Attach, Steps, Rename and End, End in flow-err opening the end confirm", async () => {
+    const machine = fleet(fleetView());
+    await peekOn(on(machine), [machine]);
+    expect(names(controls())).toEqual(["Attach", "Steps", "Rename", "End"]);
+    expect(within(controls()).getByRole("button", { name: "Steps" }).querySelector("[data-icon=list]")).not.toBeNull();
+    expect(within(controls()).getByRole("button", { name: "Rename" }).querySelector("[data-icon=pencil]")).not.toBeNull();
+    const end = within(controls()).getByRole("button", { name: "End" });
+    expect(end.querySelector("[data-icon=circle-stop]")).not.toBeNull();
+    expect(end.className.split(" ")).toContain("text-(--flow-err)");
+    fireEvent.click(end);
+    expect(await screen.findByRole("dialog", { name: "End claude?" })).toBeDefined();
+  });
+
+  it("runs Steps and Rename on the session", async () => {
+    const machine = fleet(fleetView());
+    const { onSteps, onOpen } = await peekOn(on(machine), [machine]);
+    fireEvent.click(within(controls()).getByRole("button", { name: "Steps" }));
+    expect(onSteps).toHaveBeenCalledWith("t1");
+    fireEvent.click(within(controls()).getByRole("button", { name: "Rename" }));
+    expect(onOpen).toHaveBeenCalledWith("t1");
+  });
+
+  it("gives an expanded live shell Attach and End only, in the same button looks", async () => {
+    const machine = fleet(fleetView());
+    await peekOn(on(machine), [machine]);
+    const steps = within(controls()).getByRole("button", { name: "Steps" }).className;
+    expand(1);
+    expect(names(controls())).toEqual(["Attach", "End"]);
+    expect(within(controls()).getByRole("link", { name: "Attach" }).className.split(" ")).toEqual(expect.arrayContaining(steps.split(" ").filter((c) => !c.startsWith("text-"))));
+  });
+
+  it("gives an expanded ended shell Clear in the plain look, which clears it", async () => {
+    const machine = fleet(fleetView(exited));
+    await peekOn(ended(machine), [machine]);
+    expand(1);
+    expect(names(controls())).toEqual(["Attach", "Clear"]);
+    const clear = within(controls()).getByRole("button", { name: "Clear" });
+    expect(clear.className.split(" ")).toContain("text-(--flow-text)");
+    expect(clear.className).not.toContain("flow-err");
+    fireEvent.click(clear);
+    await waitFor(() => expect(posted("/api/terminals/t2/close")).toBe(true));
+  });
+
+  it("keeps the buttons while gating and puts read-only while the gate runs on its own line under them", async () => {
+    const machine = fleet(fleetView());
+    await peekOn(runCard({ step: "building", gating: true }, "gate", { workspaces: [{ workspace: machine.workspaces[0], machine }] }), [machine]);
+    expect(names(controls())).toEqual(["Attach", "Steps", "Rename", "End"]);
+    const line = within(controls()).getByText("read-only while the gate runs");
+    expect(line.tagName).toBe("P");
+    expect(line.parentElement).toBe(controls());
+    expect(line.previousElementSibling?.contains(within(controls()).getByRole("link", { name: "Attach" }))).toBe(true);
+  });
+
+  it("shows no controls past Attach for a terminal whose workspace is not on the fleet", async () => {
+    await peekOn(placed(), [studio]);
+    expect(names(controls())).toEqual(["Attach"]);
+  });
+
+  it("wraps both button rows below md and makes each button 40 px tall there", async () => {
+    const machine = fleet(fleetView());
+    await peekOn(on(machine), [machine]);
+    const buttonRow = within(controls()).getByRole("link", { name: "Attach" }).parentElement!;
+    for (const row of [workspaceRow(), buttonRow]) {
+      expect(row.className.split(" ")).toContain("flex-wrap");
+      for (const button of row.querySelectorAll("a, button")) expect(button.className.split(" ")).toContain("max-md:h-10");
+    }
+  });
+
+  it("puts an Issue row and a Pull request row above the Changes row, each linking in a new tab with the external-link icon", async () => {
+    const machine = fleet(fleetView());
+    await peekOn(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR, workspaces: [{ workspace: machine.workspaces[0], machine }] }), [machine]);
+    await screen.findByText("+0 −0 · 0 files");
+    const glance = screen.getByText("Changes", { selector: "dt" }).closest("dl")!;
+    expect([...glance.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Issue", "Pull request", "Changes"]);
+    const issue = within(glance).getByRole("link", { name: "#42" });
+    const pr = within(glance).getByRole("link", { name: "PR #7" });
+    expect(issue.getAttribute("href")).toBe(ISSUE);
+    expect(pr.getAttribute("href")).toBe(PR);
+    for (const link of [issue, pr]) {
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.querySelector("[data-icon=external-link]")).not.toBeNull();
+    }
+    expect(issue.className.split(" ")).toContain("text-(--flow-text)");
+    expect(pr.className.split(" ")).toContain("text-(--flow-ok)");
+    for (const name of ["Copy link to #42", "Copy link to PR #7"]) {
+      const copy = within(glance).getByRole("button", { name });
+      expect(copy.textContent).toBe("Copy link");
+      expect(copy.querySelector("[data-icon=copy]")).not.toBeNull();
+    }
+  });
+
+  it("keeps the head's links in the peek with no copy buttons beside them, so each copy button is in a link row", async () => {
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    for (const name of ["Copy link to #42", "Copy link to PR #7"]) expect(screen.getAllByRole("button", { name })).toHaveLength(1);
+    expect(screen.getAllByRole("link", { name: "#42" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Copy link to #42" }).closest("dl")).not.toBeNull();
+  });
+
+  it("shows the link rows without a Changes row, for a workspace on another machine", async () => {
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR, workspaces: [{ workspace: view(), machine: elsewhere }] }));
+    const glance = screen.getByText("Issue", { selector: "dt" }).closest("dl")!;
+    expect([...glance.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Issue", "Pull request"]);
+  });
+
+  it("shows no Issue row for an issue without a URL and no Pull request row for a card without a pull request", async () => {
+    await peek(runCard({ step: "building" }, "building", { issueUrl: undefined }));
+    await screen.findByText("+0 −0 · 0 files");
+    expect(screen.queryByText("Issue", { selector: "dt" })).toBeNull();
+    expect(screen.queryByText("Pull request", { selector: "dt" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Copy link to/ })).toBeNull();
+  });
+
+  it("copies each row's URL and reads Copied in flow-ok for a moment, then Copy link again", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    for (const [name, url] of [["Copy link to #42", ISSUE], ["Copy link to PR #7", PR]]) {
+      const button = screen.getByRole("button", { name });
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      expect(writeText).toHaveBeenLastCalledWith(url);
+      expect(button.textContent).toBe("Copied");
+      expect(within(button).getByText("Copied").className.split(" ")).toContain("text-(--flow-ok)");
+    }
+  });
+
+  it("reads Copied for 1.5 seconds after the last press, then Copy link again", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const button = screen.getByRole("button", { name: "Copy link to #42" });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => vi.advanceTimersByTime(1499));
+    expect(button.textContent).toBe("Copied");
+    act(() => vi.advanceTimersByTime(1));
+    expect(button.textContent).toBe("Copy link");
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => vi.advanceTimersByTime(1000));
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => vi.advanceTimersByTime(1499));
+    expect(button.textContent).toBe("Copied");
+    act(() => vi.advanceTimersByTime(1));
+    expect(button.textContent).toBe("Copy link");
+  });
+
+  it("reads Could not copy for 1.5 seconds, then Copy link again", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    stubExec(() => false);
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const button = screen.getByRole("button", { name: "Copy link to PR #7" });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => vi.advanceTimersByTime(1499));
+    expect(button.textContent).toBe("Could not copy");
+    act(() => vi.advanceTimersByTime(1));
+    expect(button.textContent).toBe("Copy link");
+  });
+
+  it("keeps Copy link at its own height on a phone, outside the two button rows", async () => {
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    for (const name of ["Copy link to #42", "Copy link to PR #7"]) expect(screen.getByRole("button", { name }).className).not.toContain("max-md:h-10");
+  });
+
+  it("draws no icon on Clear n ended or on a terminal's Clear, as the export draws none", async () => {
+    const machine = fleet(fleetView(exited));
+    await peekOn(ended(machine), [machine]);
+    expect(within(workspaceRow()).getByRole("button", { name: "Clear 1 ended" }).querySelector("svg")).toBeNull();
+    expand(1);
+    expect(within(controls()).getByRole("button", { name: "Clear" }).querySelector("svg")).toBeNull();
+  });
+
+  it("shows No workspace on this fleet and no workspace actions row for a card with no workspace", async () => {
+    await peekOn(placed({ workspaces: [], terminals: [], lead: undefined }), [studio]);
+    expect(screen.getByRole("complementary")).toBeDefined();
+    expect(screen.getByText("No workspace on this fleet")).toBeDefined();
+    expect(screen.queryByRole("group", { name: "Workspace actions" })).toBeNull();
+  });
+
+  it("has no workspace actions row for a workspace whose machine is not known", async () => {
+    await peekOn(placed({ workspaces: [{ workspace: view(), machine: undefined }] }), [studio]);
+    expect(rows()).toHaveLength(2);
+    expect(screen.queryByRole("group", { name: "Workspace actions" })).toBeNull();
+  });
+
+  it("reads Could not copy in flow-err when neither the clipboard nor the copy command works", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    const exec = stubExec(() => false);
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    const button = screen.getByRole("button", { name: "Copy link to PR #7" });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(exec).toHaveBeenCalledWith("copy");
+    expect(button.textContent).toBe("Could not copy");
+    expect(within(button).getByText("Could not copy").className.split(" ")).toContain("text-(--flow-err)");
+  });
+
+  describe("review round 1: a shell start in flight, the sweep label and a manual card's pull request row", () => {
+    const shellPosts = () => daemon.reads.filter((r) => r.method === "POST" && r.url === "/api/workspaces/w1/shells");
+
+    it("starts one shell for a double click on New shell, and keeps New shell disabled until the start settles", async () => {
+      let release: (reply: Response) => void = () => {};
+      daemon.answer("POST /api/workspaces/:id/shells", () => new Promise<Response>((resolve) => (release = resolve)));
+      const machine = fleet(fleetView());
+      const { onOpen } = await peekOn(on(machine), [machine]);
+      const button = within(workspaceRow()).getByRole("button", { name: "New shell" });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(button).toHaveProperty("disabled", true));
+      fireEvent.click(button);
+      await waitFor(() => expect(shellPosts()).toHaveLength(1));
+      await act(async () => release(json(201, { id: "t5" })));
+      await waitFor(() => expect(onOpen.mock.calls.map(([id]) => id)).toContain("t5"));
+      await waitFor(() => expect(button).toHaveProperty("disabled", false));
+      expect(shellPosts()).toHaveLength(1);
+    });
+
+    it("reads Clear 2 ended for a workspace with two ended terminals", async () => {
+      const machine = fleet(view({ sessions: [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1" }], shells: [exited, { ...exited, id: "t3" }] }));
+      await peekOn(on(machine), [machine]);
+      expect(names(workspaceRow())).toEqual(["Changes", "New session", "New shell", "Clear 2 ended", "Archive"]);
+    });
+
+    it("gives a manual card with a pull request a Pull request row with its link and Copy link", async () => {
+      const url = "https://github.com/o/r/pull/1441";
+      const { drawer } = await peek(placed({ column: "merge", prUrl: url }));
+      const row = within(drawer).getByText("Pull request", { selector: "dt" }).parentElement!;
+      expect(within(row).getByRole("link", { name: "PR #1441" }).getAttribute("href")).toBe(url);
+      expect(within(row).getByRole("button", { name: "Copy link to PR #1441" }).textContent).toBe("Copy link");
+    });
   });
 });

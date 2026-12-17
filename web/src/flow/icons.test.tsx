@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as icons from "./icons";
 
 const exportsDir = join(import.meta.dirname, "..", "..", "..", "docs", "specs", "flow-board");
-const EXPORTS = ["pipeline-v1.html", "peek-v1.html"];
+const EXPORTS = ["pipeline-v1.html", "peek-v2.html"];
 
 const ICONS: Record<string, keyof typeof icons> = {
   factory: "LucideFactory",
@@ -20,6 +20,18 @@ const ICONS: Record<string, keyof typeof icons> = {
   "maximize-2": "LucideMaximize2",
   square: "LucideSquare",
   "git-merge": "LucideGitMerge",
+  "file-diff": "LucideFileDiff",
+  archive: "LucideArchive",
+  list: "LucideList",
+  pencil: "LucidePencil",
+  "circle-stop": "LucideCircleStop",
+  "external-link": "LucideExternalLink",
+  copy: "LucideCopy",
+};
+
+const SIZED: Record<string, keyof typeof icons> = {
+  "plus 0 0 13 13": "LucidePlus13",
+  "square-terminal 0 0 13 13": "LucideSquareTerminal13",
 };
 
 const PHONE_EXPORTS = ["mobile-quiet-v1.html", "mobile-needs-you-v1.html", "mobile-blocked-v1.html"];
@@ -45,7 +57,8 @@ const drawn = EXPORTS.flatMap((file) =>
   [...new DOMParser().parseFromString(readFileSync(join(exportsDir, file), "utf8"), "text/html").querySelectorAll("svg[data-icon-name]")].map(
     (svg) => {
       const name = svg.getAttribute("data-icon-name") ?? "";
-      return { file, name, svg, resized: RESIZED[`${name} ${svg.getAttribute("viewBox")}`] };
+      const key = `${name} ${svg.getAttribute("viewBox")}`;
+      return { file, name, svg, resized: RESIZED[key], component: SIZED[key] ?? ICONS[name] };
     },
   ),
 );
@@ -72,7 +85,7 @@ function children(svg: Element): string {
 describe("the Flow icons", () => {
   it("are every icon the two exports draw, one component each", () => {
     expect([...new Set(drawn.map((d) => d.name))].sort()).toEqual(Object.keys(ICONS).sort());
-    expect(Object.keys(icons).sort()).toEqual([...new Set([...Object.values(ICONS), ...Object.values(PHONE), ...EXTRA])].sort());
+    expect(Object.keys(icons).sort()).toEqual([...new Set([...Object.values(ICONS), ...Object.values(SIZED), ...Object.values(PHONE), ...EXTRA])].sort());
   });
 
   it("include the lock, both chevrons and the merge the phone exports draw", () => {
@@ -105,9 +118,9 @@ describe("the Flow icons", () => {
     });
   }
 
-  for (const { file, name, svg } of drawn.filter((d) => d.resized === undefined)) {
-    it(`${ICONS[name]} draws ${file}'s ${name} icon`, () => {
-      const Icon = icons[ICONS[name]] as ComponentType<{ className?: string }>;
+  for (const { file, name, svg, component } of drawn.filter((d) => d.resized === undefined)) {
+    it(`${component} draws ${file}'s ${svg.getAttribute("viewBox")} ${name} icon`, () => {
+      const Icon = icons[component] as ComponentType<{ className?: string }>;
       const { container } = render(<Icon className="size-4 flow-icon-probe" />);
       const rendered = container.querySelector("svg");
       expect(rendered).not.toBeNull();

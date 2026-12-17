@@ -53,8 +53,10 @@ function appUrl(): string {
   return url;
 }
 
+const VERSIONS: Record<Frame, string> = { pipeline: "v1", peek: "v2" };
+
 function referenceHtml(frame: Frame): string {
-  const html = readFileSync(path.join(references, `${frame}-v1.html`), "utf8");
+  const html = readFileSync(path.join(references, `${frame}-${VERSIONS[frame]}.html`), "utf8");
   const stripped = html.replace(/<link\s+rel="preconnect"[^>]*>\s*/g, "").replace(/<link\s+href="https:\/\/fonts\.googleapis\.com\/[^>]*>\s*/g, "");
   if (/fonts\.(googleapis|gstatic)\.com/.test(stripped)) throw new Error(`the ${frame} reference still names Google Fonts after stripping its links`);
   return stripped.replace("</head>", `<style>${FONT_FACES}</style></head>`);
@@ -251,7 +253,7 @@ test("a test whose page makes a request the fixture does not answer fails when i
 });
 
 test("the fixture's terminal bytes draw the reference's live tail, line for line and colour for colour", () => {
-  const html = readFileSync(path.join(references, "peek-v1.html"), "utf8");
+  const html = readFileSync(path.join(references, "peek-v2.html"), "utf8");
   const tail = [...html.matchAll(/data-pencil-name="Tail Line"\s+style='[^']*?color: (#[0-9A-Fa-f]{6});[^']*'\s*>\s*([^<]*?)\s*</g)].map(([, color, text]) => ({ color: color.toLowerCase(), text }));
   const css = readFileSync(path.resolve(import.meta.dirname, "../src/flow/flow.css"), "utf8");
   const plain = /--flow-term-text: (#[0-9A-Fa-f]{6});/.exec(css)?.[1].toLowerCase();

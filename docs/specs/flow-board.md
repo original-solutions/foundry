@@ -11,17 +11,9 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Reference for the test (HTML) |
 |------|-------------------|----------------------------|-------------------------------|
 | Pipeline | `Flow · Pipeline v1 (dark)` | `flow-board/pipeline-v1.png` | `flow-board/pipeline-v1.html` |
-| Card peek | `Flow · Card peek v1 (dark)` | `flow-board/peek-v1.png` | `flow-board/peek-v1.html` |
+| Card peek | `Flow · Card peek v2 (dark)` | `flow-board/peek-v2.png` | `flow-board/peek-v2.html` |
 
 Both are 1440 × 1420. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
-
-One more desktop frame is the next peek. It is a look only until #1535 builds it: the pixel test compares the app with `peek-v1` until then, and #1535 moves that comparison to `peek-v2`.
-
-| View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
-|------|-------------------|----------------------------|---------------|
-| Card peek, next | `Flow · Card peek v2 (dark)` | `flow-board/peek-v2.png` | `flow-board/peek-v2.html` |
-
-It is 1440 × 1420 and draws the same fixture as `peek-v1`, with the same board left of the drawer. Its drawer adds a row of workspace actions under the `Workspace` head (`Changes`, `New session`, `New shell`, then `Archive` at the right), the buttons `Steps`, `Rename` and `End` beside `Attach` with `read-only while the gate runs` on its own line under them, and the rows `Issue` and `Pull request` above `Changes`, each a link with a `Copy link` button at the right. The fixture's workspace has no ended session, so the frame draws no `Clear ended` button.
 
 Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
@@ -33,7 +25,7 @@ Five more frames show the board on a phone. They are 390 wide and are looks only
 | Phone, filter | `Flow · Mobile, filter (dark)` | `flow-board/mobile-filter-v1.png` | `flow-board/mobile-filter-v1.html` |
 | Phone, filter on | `Flow · Mobile, filter on (dark)` | `flow-board/mobile-filter-on-v1.png` | `flow-board/mobile-filter-on-v1.html` |
 
-The two phone filter frames above and the three desktop frames below draw the always-visible filter control. Nothing reads them yet: the pixel test still compares `pipeline-v1` and `peek-v1`, and #1474 builds the control and moves the comparison.
+The two phone filter frames above and the three desktop frames below draw the always-visible filter control. Nothing reads them yet: the pixel test still compares `pipeline-v1` and `peek-v2`, and #1474 builds the control and moves the comparison.
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
 |------|-------------------|----------------------------|---------------|
@@ -49,7 +41,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 
 ## Done when
 
-1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v1.html`. The same page with the `#2406` card's peek open matches the render of `peek-v1.html`. "Matches" is defined under Pixel test.
+1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v1.html`. The same page with the `#2406` card's peek open matches the render of `peek-v2.html`. "Matches" is defined under Pixel test.
 2. Each card lands in the column the rules below give it. Unit tests on the placement function prove this, and they cover every boundary named under Columns.
 3. Every card that has terminals shows one row per terminal.
 4. Selecting a card opens its peek, and the peek shows that workspace's live terminal.
@@ -62,7 +54,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 - Web copy matches the references exactly, as AGENTS.md requires.
 - Dark theme only. Light theme and motion are out of scope: the progress sweep, typing reveal, pulsing dots, spinner and transitions. The references are static for this reason, so progress fills, stage lines and dots are solid. Nothing on the page animates, except the activity row's spinner, which turns once per second and stops under `prefers-reduced-motion: reduce`.
 - Fonts are Inter (400, 500, 600) and JetBrains Mono (400, 600). They ship as woff2 files checked in under `web/src/fonts/`, at pinned versions recorded in `web/src/fonts/VERSIONS`. No font CDN: a browser on the tailnet may have no internet. The app and the test's reference render load the same files.
-- Icons are the lucide icons the export names (`factory`, `search`, `plus`, `maximize-2`, `square`, `x`, `terminal`, `square-terminal`, `loader`), drawn with the inline SVG paths the export contains, at its size and stroke width, plus Primer's 16 px `mark-github` octicon (MIT) for the activity row, inlined from its path. No icon package is added.
+- Icons are the lucide icons the export names (`factory`, `search`, `plus`, `maximize-2`, `square`, `x`, `terminal`, `square-terminal`, `loader`, `file-diff`, `archive`, `list`, `pencil`, `circle-stop`, `external-link`, `copy`), drawn with the inline SVG paths the export contains, at its size and stroke width, plus Primer's 16 px `mark-github` octicon (MIT) for the activity row, inlined from its path. No icon package is added.
 - New dev dependencies: none. The test uses Playwright's `toHaveScreenshot`.
 - Colours come from the frames' tokens, which become CSS custom properties named as in the .pen:
 
@@ -269,7 +261,7 @@ Unlike today's lanes, a held run always shows, whether or not one of its session
 
 The peek is a 540 px drawer on the right, over the page, with a `flow-border` left edge and the `flow-shadow` shadow. The board does not move.
 
-1. **Header**. The chip, `#{issue}` (link), `PR #{n}` (link), `esc` and close. Then the title in Inter 20 semibold, then the stage track.
+1. **Header**. The chip, `#{issue}` (link), `PR #{n}` (link), `esc` and close. The header has no copy button; a card keeps its own. Then the title in Inter 20 semibold, then the stage track.
 2. **Stage track** (factory runs only). It reads `Claimed {HH:MM}` → `Built {HH:MM}` → `Gate {HH:MM | now}` → `Merge`. The current Gate stage reads `now` in place of its time.
    - A reached stage has a filled dot: `flow-ok`, or `flow-warn` for the current one. It shows its time in the browser's local time zone.
    - A stage not yet reached has a hollow dot and no time.
@@ -281,18 +273,23 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - The peek of a `run` card in the `merge` column that draws `Merge` on its card shows `Merge` and `Open PR`, from the card's own `MergeActions`, with the same `Merge PR #<n>?` confirm, the same disabled and `Merged` states and the same error line.
    - A held-up run with no workspace on the fleet still reads `No workspace on this fleet` under `Workspace`, below its reason.
    - The peek of a card in any other column shows neither.
-4. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}` (`1 session` for one), where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger. Every row's name is `flow-text`, a shell's included, as the export's peek draws it, and a row has no state dot. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
+4. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}` (`1 session` for one), where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected.
+   - **Workspace actions**. When the card's first workspace is on the fleet, a row of buttons sits under that head: `Changes`, `New session`, `New shell`, then at the right `Clear {n} ended` and `Archive`. Each runs the workspace act of the same name, as the card menu does: `Archive` archives at once when the fleet view is current, nothing runs in the workspace and the factory has let it go, and otherwise asks first in today's archive confirm. `New session` and `New shell` are absent when the workspace's acts leave them out, and `Clear {n} ended` shows only while the workspace has ended terminals. A workspace not on the fleet has no row.
+
+   Then one row per terminal, as on the card but larger. Every row's name is `flow-text`, a shell's included, as the export's peek draws it, and a row has no state dot. A session row's icon is the export's `loader` in `flow-warn`, whatever the session's state. It does not turn.
    - The most urgent row starts expanded, showing today's peek terminal for it and an `Attach` button that opens it. In the peek only, the terminal:
      - uses the bundled JetBrains Mono at 11 px on `flow-term`, with 10 px × 12 px padding;
      - takes its box size from the export's `Live Tail`, with as many rows as the session's visible lines, capped at 12;
      - sets xterm's `lineHeight` to 18.001 divided by xterm's measured character height, rounded up (the 0.001 keeps float rounding from landing on 17), so each row is 18 px (the export's `Tail Line` line height);
      - uses `flow-term-text` as the theme foreground.
 
-     Terminals everywhere else keep today's font and size. While its run gates, it also shows `read-only while the gate runs`.
+     Terminals everywhere else keep today's font and size.
+   - After `Attach` come the terminal's controls: `Steps` and `Rename` for a session (a shell has neither), then `End` in `flow-err` for a live terminal, which opens the end confirm, or a plain `Clear` for an ended one. Each runs the terminal act of the same name. While its run gates, the buttons stay and `read-only while the gate runs` sits on its own line below them.
    - Clicking another row expands that row instead.
    - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows. A workspace with no terminal shows `No terminals in this workspace` and no rows.
-5. **Changes**. `+{added} −{removed} · {files} files` (`1 file` for one), from today's changes read.
-6. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+5. **Links and changes**. Above `Changes`, the row `Issue` shows `#{issue}` in `flow-text` and the row `Pull request` shows `PR #{n}` in `flow-ok`, each when the card has one, whether or not `Changes` shows. Each is a link with the `external-link` icon that opens in a new tab, and a `Copy link` button with the `copy` icon at the right of the row, named `Copy link to #{issue}` or `Copy link to PR #{n}`. The button copies the link the way a card's does, then reads `Copied` in `flow-ok` or `Could not copy` in `flow-err` for 1.5 s. `Changes` reads `+{added} −{removed} · {files} files` (`1 file` for one), from today's changes read.
+6. **Phone**. Below `md`, the workspace actions and the terminal controls wrap onto more lines, and their buttons are 40 px tall.
+7. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
 
 ## Filter
 
@@ -423,7 +420,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - Scrollbars are hidden by a test-only stylesheet.
 - The terminal renders through xterm's DOM renderer. `--disable-webgl` is already set.
   - The fixture's terminal bytes are exactly the reference's 4 lines, joined with `\r\n` and with no trailing newline.
-  - The bytes follow `peek-v1.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
+  - The bytes follow `peek-v2.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
   - They start with `ESC[?25l` to hide the cursor, because xterm's inactive-cursor outline is not covered by `caret: "hide"`.
   - The dim and ok lines use 24-bit SGR for `#6B717B` and `#6FD39B`.
   - The test asserts that a `.xterm-rows > div` is 18 px tall.
@@ -442,7 +439,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - The references' bar fills and ages are drawn from the fixture by this spec's rules: each Progress fill is `minutes_used / typical_minutes` of its 243.2 px track, to the nearest 0.1 %, and each meta age is the run's `minutes_used`.
 - The terminal bytes for `#2406`'s claude session, as Determinism sets them out.
 
-**Reference render.** In the same browser and context, the test loads `pipeline-v1.html` and `peek-v1.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
+**Reference render.** In the same browser and context, the test loads `pipeline-v1.html` and `peek-v2.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
 
 **References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds. The `Peek Drawer`'s `box-shadow` is removed for these two shots only, since it darkens the board left of the drawer. At most N pixels may differ, the same N as Match below, so every comparison in the spec holds one bound. The two references agree with 0 differing pixels today.
 

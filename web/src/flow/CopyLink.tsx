@@ -42,17 +42,21 @@ export async function copyText(text: string, beside?: HTMLElement): Promise<bool
   return (await viaClipboard(text)) || viaTextarea(text, beside);
 }
 
-export function CopyLink({ url, what }: { url: string; what: string }) {
+export function useCopied(url: string): { said: Said | undefined; copy: (event: MouseEvent<HTMLButtonElement>) => void } {
   const [said, setSaid] = useState<Said>();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async (event: MouseEvent<HTMLButtonElement>) => {
-    const button = event.currentTarget;
+  const copy = async (button: HTMLButtonElement) => {
     const done = await copyText(url, button);
     clearTimeout(timer.current);
     setSaid(done ? "copied" : "failed");
     timer.current = setTimeout(() => setSaid(undefined), SAY_MS);
   };
+  return { said, copy: (event) => void copy(event.currentTarget) };
+}
+
+export function CopyLink({ url, what }: { url: string; what: string }) {
+  const { said, copy } = useCopied(url);
   const name = said === "copied" ? `Copied link to ${what}` : said === "failed" ? `Could not copy link to ${what}` : `Copy link to ${what}`;
   const tone = said === "copied" ? " text-(--flow-ok)" : said === "failed" ? " text-(--flow-err)" : "";
   return (
@@ -60,7 +64,7 @@ export function CopyLink({ url, what }: { url: string; what: string }) {
       type="button"
       aria-label={name}
       title={name}
-      onClick={(event) => void copy(event)}
+      onClick={copy}
       className="-my-1 hidden shrink-0 cursor-pointer items-center justify-center rounded p-1 text-(--flow-muted) group-hover/card:inline-flex group-hover/head:inline-flex group-focus-within/head:inline-flex hover:text-(--flow-text) pointer-coarse:-my-[14px] pointer-coarse:inline-flex pointer-coarse:size-10 pointer-coarse:p-0"
     >
       <svg viewBox="0 0 16 16" className={`size-3 pointer-coarse:size-3.5${tone}`} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

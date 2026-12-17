@@ -1,20 +1,39 @@
-import { useQuery } from "@tanstack/react-query";
+import { type MutationFilters, useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useRef, useState } from "react";
-import type { LiveRun, Project } from "../api";
+import { type ComponentType, useRef, useState } from "react";
+import { type LiveRun, type Project, startShell } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
+import { ended } from "../ends";
 import { stepStage } from "../factory";
-import { branchOf } from "../fleet";
+import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { useNow } from "../StepsPanel";
+import { type Act, actsFor, useTerminalActions } from "../TerminalMenu";
 import { TerminalPane } from "../TerminalPane";
 import { usePeekEscape } from "../usePeekEscape";
-import { StopDialog } from "./CardMenu";
+import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
+import { useCopied } from "./CopyLink";
 import { Head, leadOf, liveOf, MergeActions, rowLook, titleOf } from "./FlowCard";
-import { LucideLoader, LucideMaximize2, LucideSquare, LucideSquareTerminal, LucideTerminal, LucideX } from "./icons";
+import {
+  LucideArchive,
+  LucideCircleStop,
+  LucideCopy,
+  LucideExternalLink,
+  LucideFileDiff,
+  LucideList,
+  LucideLoader,
+  LucideMaximize2,
+  LucidePencil,
+  LucidePlus13,
+  LucideSquare,
+  LucideSquareTerminal,
+  LucideSquareTerminal13,
+  LucideTerminal,
+  LucideX,
+} from "./icons";
 import { NeedActions, needOf, TONE } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
@@ -22,6 +41,90 @@ import type { MachineView } from "../fleet";
 const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
 
 const relayed = (card: Placed, workspace: string) => card.terminals.some((t) => t.kind === "session" && t.relay === true && t.workspace === workspace);
+
+const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
+
+const OUTLINE = `${BUTTON} outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`;
+
+const OUTLINED = `${OUTLINE} max-md:h-10`;
+
+const ACT_ICONS: Record<string, { name: string; Icon: ComponentType<{ className?: string }> }> = {
+  changes: { name: "file-diff", Icon: LucideFileDiff },
+  session: { name: "plus", Icon: LucidePlus13 },
+  shell: { name: "square-terminal", Icon: LucideSquareTerminal13 },
+  archive: { name: "archive", Icon: LucideArchive },
+  steps: { name: "list", Icon: LucideList },
+  rename: { name: "pencil", Icon: LucidePencil },
+  end: { name: "circle-stop", Icon: LucideCircleStop },
+};
+
+const SHORT: Record<string, string> = { changes: "Changes", session: "New session", shell: "New shell", archive: "Archive", steps: "Steps", rename: "Rename", end: "End", clear: "Clear" };
+
+const CONTROLS = ["steps", "rename", "end", "clear"];
+
+function ActButton({ act, className, label, disabled }: { act: Act; className?: string; label?: string; disabled?: boolean }) {
+  const icon = ACT_ICONS[act.key];
+  return (
+    <button type="button" onClick={act.run} disabled={disabled} className={[className, OUTLINED, act.danger ? "text-(--flow-err)" : "text-(--flow-text)"].filter(Boolean).join(" ")}>
+      {icon && (
+        <span data-icon={icon.name} aria-hidden className="shrink-0">
+          <icon.Icon className="size-[13px]" />
+        </span>
+      )}
+      {label ?? SHORT[act.key] ?? act.label}
+    </button>
+  );
+}
+
+const startingShellIn = (workspace: string | undefined): MutationFilters => ({
+  predicate: (mutation) => mutation.options.mutationFn === startShell && mutation.state.variables === workspace,
+});
+
+function WorkspaceActions({ card }: { card: Placed }) {
+  const acts = useFleetActs(card);
+  const client = useQueryClient();
+  const workspace = card.workspaces[0]?.workspace;
+  const starting = startingShellIn(workspace?.id);
+  const shelling = useIsMutating(starting) > 0;
+  if (acts.length === 0 || !workspace) return null;
+  const right = acts.findIndex((act) => act.group === "end");
+  const guarded = (act: Act): Act => (act.key === "shell" ? { ...act, run: () => void (client.isMutating(starting) === 0 && act.run()) } : act);
+  return (
+    <div role="group" aria-label="Workspace actions" className="flex flex-wrap items-center gap-2 leading-[normal]">
+      {acts.map((act, i) => (
+        <ActButton
+          key={act.key}
+          act={guarded(act)}
+          className={i === right ? "ml-auto" : undefined}
+          label={act.key === "sweep" ? `Clear ${ended(workspace).length} ended` : undefined}
+          disabled={act.key === "shell" && shelling}
+        />
+      ))}
+    </div>
+  );
+}
+
+function TerminalControls({ id, gating }: { id: string; gating: boolean }) {
+  const at = useTerminalActions();
+  const found = at && locate(at.machines, id);
+  const acts = at && found ? actsFor(id, at, found).filter((act) => CONTROLS.includes(act.key)) : [];
+  return (
+    <div role="group" aria-label="Terminal actions" className="flex flex-col gap-2 px-3 pt-2 pb-2.5 leading-[normal]">
+      <div className="flex flex-wrap items-center gap-2">
+        <Link to="/terminals/$terminalId" params={{ terminalId: id }} className={`${OUTLINED} text-(--flow-text)`}>
+          <span data-icon="terminal" aria-hidden>
+            <LucideTerminal className="size-[13px]" />
+          </span>
+          Attach
+        </Link>
+        {acts.map((act) => (
+          <ActButton key={act.key} act={act} />
+        ))}
+      </div>
+      {gating && <p className="text-[11px] text-(--flow-dim)">read-only while the gate runs</p>}
+    </div>
+  );
+}
 
 const STAGES = ["Claimed", "Built", "Gate", "Merge"] as const;
 
@@ -121,19 +224,7 @@ function TerminalRows({ card, here, gating }: { card: Placed; here: string | und
                   look="flow"
                   readOnly={gating}
                 />
-                <div className="flex items-center gap-2 px-3 py-2 leading-[normal]">
-                  <Link
-                    to="/terminals/$terminalId"
-                    params={{ terminalId: terminal.terminal }}
-                    className="flex h-[30px] items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold text-(--flow-text) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)"
-                  >
-                    <span data-icon="terminal" aria-hidden>
-                      <LucideTerminal className="size-[13px]" />
-                    </span>
-                    Attach
-                  </Link>
-                  {gating && <span className="ml-auto text-[11px] text-(--flow-dim)">read-only while the gate runs</span>}
-                </div>
+                <TerminalControls id={terminal.terminal} gating={gating} />
               </>
             )}
           </li>
@@ -143,16 +234,51 @@ function TerminalRows({ card, here, gating }: { card: Placed; here: string | und
   );
 }
 
-function Changes({ workspace }: { workspace: string }) {
-  const { data } = useQuery({ ...changesQuery(workspace), refetchInterval: pollEvery(GLANCE_EVERY, true), retry: false });
-  if (!data) return null;
-  const sum = totals(data);
+function CopyRow({ url, what }: { url: string; what: string }) {
+  const { said, copy } = useCopied(url);
+  return (
+    <button type="button" aria-label={`Copy link to ${what}`} onClick={copy} className="ml-auto flex shrink-0 cursor-pointer items-center gap-[5px] rounded text-[11px] text-(--flow-muted) hover:text-(--flow-text)">
+      <span data-icon="copy" aria-hidden>
+        <LucideCopy className="size-3" />
+      </span>
+      <span className={said === "copied" ? "text-(--flow-ok)" : said === "failed" ? "text-(--flow-err)" : undefined}>{said === "copied" ? "Copied" : said === "failed" ? "Could not copy" : "Copy link"}</span>
+    </button>
+  );
+}
+
+function LinkRow({ label, url, what, tone }: { label: string; url: string; what: string; tone: string }) {
+  return (
+    <div className="flex items-center gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
+      <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">{label}</dt>
+      <dd className="flex min-w-0 flex-1 items-center gap-3">
+        <a href={url} target="_blank" rel="noreferrer" className={`flex min-w-0 items-center gap-[5px] font-flow-mono text-[11px] hover:underline ${tone}`}>
+          {what}
+          <span data-icon="external-link" aria-hidden className="shrink-0">
+            <LucideExternalLink className="size-[11px]" />
+          </span>
+        </a>
+        <CopyRow url={url} what={what} />
+      </dd>
+    </div>
+  );
+}
+
+function Glance({ card, projects, changes }: { card: Placed; projects: Project[]; changes: string | undefined }) {
+  const { data } = useQuery({ ...changesQuery(changes ?? ""), enabled: changes !== undefined, refetchInterval: pollEvery(GLANCE_EVERY, true), retry: false });
+  const links = cardLinkTargets(card, projects);
+  const sum = changes !== undefined && data ? totals(data) : undefined;
+  if (links.length === 0 && !sum) return null;
   return (
     <dl className="flex w-full flex-col pt-1.5 leading-[normal]">
-      <div className="flex items-start gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
-        <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">Changes</dt>
-        <dd className="font-flow-mono text-[11px] text-(--flow-text)">{`+${sum.added} −${sum.removed} · ${plural(sum.files, "file")}`}</dd>
-      </div>
+      {links.map((link) => (
+        <LinkRow key={link.key} label={link.key === "issue" ? "Issue" : "Pull request"} url={link.url} what={link.what} tone={link.key === "issue" ? "text-(--flow-text)" : "text-(--flow-ok)"} />
+      ))}
+      {sum && (
+        <div className="flex items-start gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
+          <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">Changes</dt>
+          <dd className="font-flow-mono text-[11px] text-(--flow-text)">{`+${sum.added} −${sum.removed} · ${plural(sum.files, "file")}`}</dd>
+        </div>
+      )}
     </dl>
   );
 }
@@ -170,8 +296,6 @@ function NeedPart({ card }: { card: Placed }) {
     </div>
   );
 }
-
-const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
 
 export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
@@ -223,6 +347,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
             </span>
           )}
         </div>
+        <WorkspaceActions card={card} />
         {!first ? (
           <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>
         ) : card.terminals.length === 0 ? (
@@ -230,7 +355,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         ) : (
           <TerminalRows card={card} here={here} gating={live?.gating === true} />
         )}
-        {first && onThis(first.machine, here) && !relayed(card, first.workspace.id) && <Changes workspace={first.workspace.id} />}
+        <Glance card={card} projects={projects} changes={first && onThis(first.machine, here) && !relayed(card, first.workspace.id) ? first.workspace.id : undefined} />
       </div>
       <div className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
         {lead !== undefined && (
@@ -240,7 +365,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
           </Link>
         )}
         {stoppable(card) && (
-          <button type="button" onClick={() => setStopping(true)} className={`${BUTTON} text-(--flow-text) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`}>
+          <button type="button" onClick={() => setStopping(true)} className={`${OUTLINE} text-(--flow-text)`}>
             <LucideSquare className="size-[13px]" />
             Stop
           </button>

@@ -391,10 +391,11 @@ describe("copy link buttons", () => {
     expect(within(card).queryByRole("button", { name: /link to/ })).toBeNull();
   });
 
-  it("gives the peek's head the same buttons", () => {
+  it("keeps the peek's head links and draws no copy buttons there, as the peek's link rows carry them", () => {
     render(<Head card={withPr()} projects={projects} peek />);
-    expect(screen.getByRole("link", { name: "#42" }).nextElementSibling).toBe(screen.getByRole("button", { name: "Copy link to #42" }));
-    expect(screen.getByRole("link", { name: "PR #77" }).nextElementSibling).toBe(screen.getByRole("button", { name: "Copy link to PR #77" }));
+    expect(screen.getByRole("link", { name: "#42" }).getAttribute("href")).toBe("https://github.com/o/r/issues/42");
+    expect(screen.getByRole("link", { name: "PR #77" }).getAttribute("href")).toBe(prUrl);
+    expect(screen.queryByRole("button", { name: /link to/ })).toBeNull();
   });
 
   it("names the head row as the group the buttons show on", () => {
@@ -412,19 +413,16 @@ describe("copy link buttons", () => {
   });
 
   it("keeps each link and its copy button together when the head row wraps, putting the button under its link only when the pair alone is wider than the head", () => {
-    for (const peek of [false, true]) {
-      const { container, unmount } = render(<Head card={withPr()} projects={projects} peek={peek} />);
-      const head = container.querySelector("[class~='group/head']")!;
-      for (const [name, button] of [["#42", "Copy link to #42"], ["PR #77", "Copy link to PR #77"]]) {
-        const link = within(head as HTMLElement).getByRole("link", { name });
-        const pair = link.parentElement!;
-        expect(pair).not.toBe(head);
-        expect(pair.parentElement).toBe(head);
-        expect(pair.children).toHaveLength(2);
-        expect(link.nextElementSibling).toBe(within(head as HTMLElement).getByRole("button", { name: button }));
-        expect(pair.className.split(" ")).toEqual(expect.arrayContaining(["inline-flex", "items-center", peek ? "gap-2" : "gap-1.5", "pointer-coarse:flex-wrap", "pointer-coarse:gap-y-7"]));
-      }
-      unmount();
+    const { container } = render(<Head card={withPr()} projects={projects} />);
+    const head = container.querySelector("[class~='group/head']")!;
+    for (const [name, button] of [["#42", "Copy link to #42"], ["PR #77", "Copy link to PR #77"]]) {
+      const link = within(head as HTMLElement).getByRole("link", { name });
+      const pair = link.parentElement!;
+      expect(pair).not.toBe(head);
+      expect(pair.parentElement).toBe(head);
+      expect(pair.children).toHaveLength(2);
+      expect(link.nextElementSibling).toBe(within(head as HTMLElement).getByRole("button", { name: button }));
+      expect(pair.className.split(" ")).toEqual(expect.arrayContaining(["inline-flex", "items-center", "gap-1.5", "pointer-coarse:flex-wrap", "pointer-coarse:gap-y-7"]));
     }
   });
 

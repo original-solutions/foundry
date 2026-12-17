@@ -230,7 +230,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
             <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
               #{issue.issue}
             </a>
-            <CopyLink url={issue.url} what={`#${issue.issue}`} />
+            {!peek && <CopyLink url={issue.url} what={`#${issue.issue}`} />}
           </span>
         ) : (
           <span className={`font-flow-mono ${size} text-(--flow-muted)`}>#{issue.issue}</span>
@@ -240,7 +240,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
           <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
             PR #{pr}
           </a>
-          <CopyLink url={card.prUrl} what={`PR #${pr}`} />
+          {!peek && <CopyLink url={card.prUrl} what={`PR #${pr}`} />}
         </span>
       )}
       {gate !== undefined && (
