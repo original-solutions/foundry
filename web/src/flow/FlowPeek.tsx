@@ -1,20 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ComponentType, type MouseEvent, useEffect, useRef, useState } from "react";
+import { type ComponentType, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
-import { prNumber, stepStage } from "../factory";
+import { stepStage } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { useNow } from "../StepsPanel";
-import { type Act, actsFor, useTerminalActions, workspaceActs } from "../TerminalMenu";
+import { type Act, actsFor, useTerminalActions } from "../TerminalMenu";
 import { TerminalPane } from "../TerminalPane";
 import { usePeekEscape } from "../usePeekEscape";
-import { StopDialog } from "./CardMenu";
-import { copyText } from "./CopyLink";
+import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
+import { useCopied } from "./CopyLink";
 import { Head, leadOf, liveOf, MergeActions, rowLook, titleOf } from "./FlowCard";
 import {
   LucideArchive,
@@ -34,7 +34,7 @@ import {
   LucideX,
 } from "./icons";
 import { NeedActions, needOf, TONE } from "./NeedYou";
-import { type FlowCard as Placed, type FlowTerminal, issueOf, stoppable } from "./place";
+import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
 const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
@@ -59,33 +59,25 @@ const SHORT: Record<string, string> = { changes: "Changes", session: "New sessio
 
 const CONTROLS = ["steps", "rename", "end", "clear"];
 
-const SAID_FOR = 1500;
-
 const shortLabel = (act: Act) => (act.key === "sweep" ? act.label.slice(0, act.label.indexOf(" ended") + " ended".length) : (SHORT[act.key] ?? act.label));
 
 function ActButton({ act, className }: { act: Act; className?: string }) {
   const icon = ACT_ICONS[act.key];
   return (
     <button type="button" onClick={act.run} className={[className, OUTLINED, act.danger ? "text-(--flow-err)" : "text-(--flow-text)"].filter(Boolean).join(" ")}>
-      <span data-icon={icon?.name} aria-hidden className="shrink-0">
-        {icon ? (
+      {icon && (
+        <span data-icon={icon.name} aria-hidden className="shrink-0">
           <icon.Icon className="size-[13px]" />
-        ) : (
-          <svg viewBox="0 0 16 16" className="size-[13px] text-(--flow-muted)" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-            <path d={act.icon} />
-          </svg>
-        )}
-      </span>
+        </span>
+      )}
       {shortLabel(act)}
     </button>
   );
 }
 
 function WorkspaceActions({ card }: { card: Placed }) {
-  const at = useTerminalActions();
-  const first = card.workspaces[0];
-  if (!at || !first?.machine || !first.machine.workspaces.some((w) => w.id === first.workspace.id)) return null;
-  const acts = workspaceActs(first.workspace, first.machine, at);
+  const acts = useFleetActs(card);
+  if (acts.length === 0) return null;
   const right = acts.findIndex((act) => act.group === "end");
   return (
     <div role="group" aria-label="Workspace actions" className="flex flex-wrap items-center gap-2 leading-[normal]">
@@ -227,22 +219,9 @@ function TerminalRows({ card, here, gating }: { card: Placed; here: string | und
 }
 
 function CopyRow({ url, what }: { url: string; what: string }) {
-  const [said, setSaid] = useState<"copied" | "failed">();
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async (event: MouseEvent<HTMLButtonElement>) => {
-    const done = await copyText(url, event.currentTarget);
-    clearTimeout(timer.current);
-    setSaid(done ? "copied" : "failed");
-    timer.current = setTimeout(() => setSaid(undefined), SAID_FOR);
-  };
+  const { said, copy } = useCopied(url);
   return (
-    <button
-      type="button"
-      aria-label={`Copy link to ${what}`}
-      onClick={(event) => void copy(event)}
-      className="ml-auto flex shrink-0 cursor-pointer items-center gap-[5px] rounded text-[11px] text-(--flow-muted) hover:text-(--flow-text) max-md:h-10"
-    >
+    <button type="button" aria-label={`Copy link to ${what}`} onClick={copy} className="ml-auto flex shrink-0 cursor-pointer items-center gap-[5px] rounded text-[11px] text-(--flow-muted) hover:text-(--flow-text)">
       <span data-icon="copy" aria-hidden>
         <LucideCopy className="size-3" />
       </span>
@@ -270,15 +249,14 @@ function LinkRow({ label, url, what, tone }: { label: string; url: string; what:
 
 function Glance({ card, projects, changes }: { card: Placed; projects: Project[]; changes: string | undefined }) {
   const { data } = useQuery({ ...changesQuery(changes ?? ""), enabled: changes !== undefined, refetchInterval: pollEvery(GLANCE_EVERY, true), retry: false });
-  const linked = card.kind === "run" || card.kind === "manual";
-  const issue = linked ? issueOf(card, projects) : undefined;
-  const pr = linked ? prNumber(card.prUrl) : undefined;
+  const links = cardLinkTargets(card, projects);
   const sum = changes !== undefined && data ? totals(data) : undefined;
-  if (!issue?.url && (pr === undefined || !card.prUrl) && !sum) return null;
+  if (links.length === 0 && !sum) return null;
   return (
     <dl className="flex w-full flex-col pt-1.5 leading-[normal]">
-      {issue?.url && <LinkRow label="Issue" url={issue.url} what={`#${issue.issue}`} tone="text-(--flow-text)" />}
-      {pr !== undefined && card.prUrl && <LinkRow label="Pull request" url={card.prUrl} what={`PR #${pr}`} tone="text-(--flow-ok)" />}
+      {links.map((link) => (
+        <LinkRow key={link.key} label={link.key === "issue" ? "Issue" : "Pull request"} url={link.url} what={link.what} tone={link.key === "issue" ? "text-(--flow-text)" : "text-(--flow-ok)"} />
+      ))}
       {sum && (
         <div className="flex items-start gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
           <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">Changes</dt>

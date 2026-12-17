@@ -901,6 +901,7 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     Reflect.deleteProperty(document, "execCommand");
   });
 
@@ -1107,7 +1108,72 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
       expect(button.textContent).toBe("Copied");
       expect(within(button).getByText("Copied").className.split(" ")).toContain("text-(--flow-ok)");
     }
-    await waitFor(() => expect(screen.getByRole("button", { name: "Copy link to #42" }).textContent).toBe("Copy link"), { timeout: 3000 });
+  });
+
+  it("reads Copied for 1.5 seconds after the last press, then Copy link again", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const button = screen.getByRole("button", { name: "Copy link to #42" });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => vi.advanceTimersByTime(1499));
+    expect(button.textContent).toBe("Copied");
+    act(() => vi.advanceTimersByTime(1));
+    expect(button.textContent).toBe("Copy link");
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => vi.advanceTimersByTime(1000));
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => vi.advanceTimersByTime(1499));
+    expect(button.textContent).toBe("Copied");
+    act(() => vi.advanceTimersByTime(1));
+    expect(button.textContent).toBe("Copy link");
+  });
+
+  it("reads Could not copy for 1.5 seconds, then Copy link again", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    stubExec(() => false);
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const button = screen.getByRole("button", { name: "Copy link to PR #7" });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    act(() => vi.advanceTimersByTime(1499));
+    expect(button.textContent).toBe("Could not copy");
+    act(() => vi.advanceTimersByTime(1));
+    expect(button.textContent).toBe("Copy link");
+  });
+
+  it("keeps Copy link at its own height on a phone, outside the two button rows", async () => {
+    await peek(runCard({ step: "pr-open", pr_url: PR }, "merge", { prUrl: PR }));
+    for (const name of ["Copy link to #42", "Copy link to PR #7"]) expect(screen.getByRole("button", { name }).className).not.toContain("max-md:h-10");
+  });
+
+  it("draws no icon on Clear n ended or on a terminal's Clear, as the export draws none", async () => {
+    const machine = fleet(fleetView(exited));
+    await peekOn(ended(machine), [machine]);
+    expect(within(workspaceRow()).getByRole("button", { name: "Clear 1 ended" }).querySelector("svg")).toBeNull();
+    expand(1);
+    expect(within(controls()).getByRole("button", { name: "Clear" }).querySelector("svg")).toBeNull();
+  });
+
+  it("shows No workspace on this fleet and no workspace actions row for a card with no workspace", async () => {
+    await peekOn(placed({ workspaces: [], terminals: [], lead: undefined }), [studio]);
+    expect(screen.getByRole("complementary")).toBeDefined();
+    expect(screen.getByText("No workspace on this fleet")).toBeDefined();
+    expect(screen.queryByRole("group", { name: "Workspace actions" })).toBeNull();
+  });
+
+  it("has no workspace actions row for a workspace whose machine is not known", async () => {
+    await peekOn(placed({ workspaces: [{ workspace: view(), machine: undefined }] }), [studio]);
+    expect(rows()).toHaveLength(2);
+    expect(screen.queryByRole("group", { name: "Workspace actions" })).toBeNull();
   });
 
   it("reads Could not copy in flow-err when neither the clipboard nor the copy command works", async () => {

@@ -19,18 +19,31 @@ function linkActs(key: string, what: string, url: string): Act[] {
   ];
 }
 
-function cardLinks(card: FlowCard, projects: Project[]): Act[] {
+export type CardLink = { key: "issue" | "pr"; what: string; url: string };
+
+export function cardLinkTargets(card: FlowCard, projects: Project[]): CardLink[] {
   if (card.kind !== "run" && card.kind !== "manual") return [];
   const issue = issueOf(card, projects);
   const pr = prNumber(card.prUrl);
-  return [...(issue?.url ? linkActs("issue", `#${issue.issue}`, issue.url) : []), ...(pr !== undefined && card.prUrl ? linkActs("pr", `PR #${pr}`, card.prUrl) : [])];
+  return [
+    ...(issue?.url ? [{ key: "issue" as const, what: `#${issue.issue}`, url: issue.url }] : []),
+    ...(pr !== undefined && card.prUrl ? [{ key: "pr" as const, what: `PR #${pr}`, url: card.prUrl }] : []),
+  ];
 }
 
-export function useCardActs(card: FlowCard, projects: Project[], onStop: () => void): Act[] {
+function cardLinks(card: FlowCard, projects: Project[]): Act[] {
+  return cardLinkTargets(card, projects).flatMap((link) => linkActs(link.key, link.what, link.url));
+}
+
+export function useFleetActs(card: FlowCard): Act[] {
   const at = useTerminalActions();
   const first = card.workspaces[0];
   const onFleet = first?.machine?.workspaces.some((w) => w.id === first.workspace.id) === true;
-  const shared = at && first?.machine && onFleet ? workspaceActs(first.workspace, first.machine, at) : [];
+  return at && first?.machine && onFleet ? workspaceActs(first.workspace, first.machine, at) : [];
+}
+
+export function useCardActs(card: FlowCard, projects: Project[], onStop: () => void): Act[] {
+  const shared = useFleetActs(card);
   return [
     ...shared.filter((act) => act.group !== "end"),
     ...cardLinks(card, projects),
