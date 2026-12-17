@@ -5,7 +5,7 @@ import type { PullRequest, Shipping } from "./api";
 import { fleet, locate, type FactoryRun, type Located } from "./fleet";
 import type { Glyph } from "./labels";
 import { ShipChip, ShipLine, shipLine } from "./ShipLine";
-import { checksPending } from "./shippingRead";
+import { CHECKS_EVERY, checksPending } from "./shippingRead";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
 
@@ -238,6 +238,23 @@ describe("ShipChip", () => {
     act(() => set({ glyph: "ready", tick: 2 }));
     await screen.findByRole("link", { name: "PR #12" });
     expect(urls).toEqual(["/api/workspaces/w1/pr", "/api/workspaces/w1/pr"]);
+  });
+
+  it("reads again every CHECKS_EVERY while its checks are pending, and not once they settle", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const urls = answer(at({ pushed: true, pr: pr({ checks: "pending" }) }), at({ pushed: true, pr: pr({ checks: "passing" }) }));
+      await renderApp(<ShipChip located={placed()} />);
+      await screen.findByRole("link", { name: "PR #12" });
+      expect(urls).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(CHECKS_EVERY + 100));
+      await waitFor(() => expect(screen.getByRole("link", { name: "PR #12" }).getAttribute("title")).toBe("Fix the login form · Checks pass"));
+      expect(urls).toEqual(["/api/workspaces/w1/pr", "/api/workspaces/w1/pr"]);
+      await act(() => vi.advanceTimersByTimeAsync(CHECKS_EVERY * 3));
+      expect(urls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is not read again once its owner answers 404", async () => {
