@@ -287,6 +287,19 @@ describe("SettingsFactory", () => {
     await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain("sent whole"));
   });
 
+  describe("Pause claims, on the shared switch", () => {
+    it("draws its track with the shared switch, in the warn tone while paused, Claiming or Paused beside it", async () => {
+      await show();
+      const pause = screen.getByRole("switch", { name: "Pause claims" });
+      const track = () => pause.parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
+      expect(track().hasAttribute("data-checked")).toBe(false);
+      fireEvent.click(pause);
+      expect(track().hasAttribute("data-checked")).toBe(true);
+      expect(track().className).toContain("bg-(--set-warn)/20");
+      expect(row("Pause claims").textContent).toContain("Paused");
+    });
+  });
+
   describe("the pool setting", () => {
     const POOL = "When the model pool is spent";
     const select = () => control(POOL) as unknown as HTMLSelectElement;

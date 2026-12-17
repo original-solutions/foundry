@@ -63,7 +63,7 @@ const openRuns = (name: string) => fireEvent.click(within(block(name)).getByRole
 const openAdd = () => fireEvent.click(screen.getByRole("button", { name: "Add project" }));
 const addClosed = () => expect(screen.queryByRole("dialog", { name: "Add project" })).toBeNull();
 const flip = (name: string) => fireEvent.click(within(block(name)).getByRole("switch", { name: `Factory for ${name}` }));
-const reads = (name: string) => within(block(name)).getByRole("switch", { name: `Factory for ${name}` }).getAttribute("aria-checked");
+const reads = (name: string) => String((within(block(name)).getByRole("switch", { name: `Factory for ${name}` }) as HTMLInputElement).checked);
 const posts = <T extends { method: string }>(calls: T[]) => calls.filter((c) => c.method === "POST");
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -76,11 +76,10 @@ describe("SettingsProjects", () => {
     expect(block("foundry").id).toBe("project-p2");
     expect(within(first).getByText("/tmp/demo.git")).toBeDefined();
     expect(within(block("foundry")).getByText("https://github.com/o/foundry.git")).toBeDefined();
-    expect(within(first).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false");
-    expect(within(first).getByRole("switch", { name: "Factory for demo" }).textContent).toBe("Off");
+    expect((within(first).getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(false);
     expect(input("GitHub logins for demo").value).toBe("bot");
     expect(screen.queryByLabelText("Pause claims for demo")).toBeNull();
-    expect(within(block("foundry")).getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
+    expect((within(block("foundry")).getByRole("switch", { name: "Factory for foundry" }) as HTMLInputElement).checked).toBe(false);
     expect(bar()).toBeNull();
   });
 
@@ -141,7 +140,7 @@ describe("SettingsProjects", () => {
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
       expect(bar()).toBeNull();
       expect(input("GitHub logins for foundry").value).toBe("ops");
-      expect(within(block("demo")).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
+      expect((within(block("demo")).getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(true);
     });
 
     it("sends one request per changed project, each the whole object, and the bar leaves", async () => {
@@ -184,7 +183,7 @@ describe("SettingsProjects", () => {
       await waitFor(() => expect(bar()).toBeNull());
       act(() => setGiven({ factory: { ...both, p1: { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } }));
       act(() => setGiven({ factory: both }));
-      expect(within(block("demo")).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
+      expect((within(block("demo")).getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(true);
 
       type("GitHub logins for demo", "x");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
@@ -1040,14 +1039,11 @@ describe("SettingsProjects: Vims", () => {
 
   it("reads On with the host switch on and not paused, and Off with it off or paused", async () => {
     await showVims({ projectHost: { p2: hostOn() } });
-    expect(vimsSwitch().getAttribute("aria-checked")).toBe("true");
-    expect(vimsSwitch().textContent).toBe("On");
+    expect((vimsSwitch() as HTMLInputElement).checked).toBe(true);
     act(() => setGiven({ projectHost: { p2: hostOn({ on: false }) } }));
-    expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
-    expect(vimsSwitch().textContent).toBe("Off");
+    expect((vimsSwitch() as HTMLInputElement).checked).toBe(false);
     act(() => setGiven({ projectHost: { p2: hostOn({ paused: true }) } }));
-    expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
-    expect(vimsSwitch().textContent).toBe("Off");
+    expect((vimsSwitch() as HTMLInputElement).checked).toBe(false);
   });
 
   it("sends on true and paused false when turned on, from off and from on and paused", async () => {
@@ -1085,10 +1081,10 @@ describe("SettingsProjects: Vims", () => {
 
   it("reads a stored host with on false as off, and one with fields absent as off and blank", async () => {
     await showVims({ projectHost: { p2: hostOn({ on: false }) } });
-    expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
+    expect((vimsSwitch() as HTMLInputElement).checked).toBe(false);
     cleanup();
     await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: { kind: "vims", on: false, paused: false, login: "", template: "", gate_template: "" } } });
-    expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
+    expect((vimsSwitch() as HTMLInputElement).checked).toBe(false);
     expect(input("Vims template for foundry").value).toBe("");
     expect(input("Vims gate template for foundry").value).toBe("");
   });
@@ -1193,7 +1189,7 @@ describe("SettingsProjects: Vims", () => {
     it("is turned off before a save that changes the logins, so the login rule does not refuse it", async () => {
       const calls = mockFetch(json(200, { host: hostOn({ on: false, paused: false }) }), json(200, { factory: { on: true, logins: ["ops", "bot"], login: "ops", paused: false } }));
       await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } });
-      expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
+      expect((vimsSwitch() as HTMLInputElement).checked).toBe(false);
       type("GitHub logins for foundry", "ops, bot");
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
@@ -1290,7 +1286,7 @@ describe("SettingsProjects: Vims", () => {
     act(() => setGiven({ factory: { p1: off, p2: fleetOn() } }));
     expect(reads("foundry")).toBe("true");
     expect(input("Vims template for foundry").value).toBe("mine");
-    expect(vimsSwitch().getAttribute("aria-checked")).toBe("true");
+    expect((vimsSwitch() as HTMLInputElement).checked).toBe(true);
     expect(bar()!.textContent).toContain("2 changes");
   });
 
@@ -1304,7 +1300,7 @@ describe("SettingsProjects: Vims", () => {
     flipVims();
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
     await waitFor(() => expect(within(rowOf("Vims template for foundry")).getByText(/blank template/)).toBeDefined());
-    expect(vimsSwitch().getAttribute("aria-checked")).toBe("true");
+    expect((vimsSwitch() as HTMLInputElement).checked).toBe(true);
     expect(bar()!.textContent).toContain("1 change");
   });
 
@@ -1316,8 +1312,8 @@ describe("SettingsProjects: Vims", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
     await waitFor(() => expect(within(rowOf("Factory for foundry")).getByText(/cannot turn the fleet switch off/)).toBeDefined());
     expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
-    expect(vimsSwitch().getAttribute("aria-checked")).toBe("true");
-    expect(vimsBlock().getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
+    expect((vimsSwitch() as HTMLInputElement).checked).toBe(true);
+    expect((vimsBlock().getByRole("switch", { name: "Factory for foundry" }) as HTMLInputElement).checked).toBe(false);
     expect(bar()!.textContent).toContain("2 changes");
   });
 
@@ -1418,6 +1414,35 @@ describe("SettingsProjects: Vims", () => {
     await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn() } });
     expect(vimsBlock().queryByText(/^Idle:/)).toBeNull();
     expect(vimsBlock().queryByText(/Both switches are on/)).toBeNull();
+  });
+});
+
+describe("SettingsProjects: the shared switch", () => {
+  const track = (el: HTMLElement) => el.parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
+
+  it("draws Factory for each project with the shared switch, its track in the --set-* tokens and no On/Off pill", async () => {
+    await show({ factory: { p1: both.p1, p2: off } });
+    const demo = screen.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement;
+    const foundry = screen.getByRole("switch", { name: "Factory for foundry" }) as HTMLInputElement;
+    expect(demo.tagName).toBe("INPUT");
+    expect(track(demo).hasAttribute("data-checked")).toBe(true);
+    expect(track(foundry).hasAttribute("data-checked")).toBe(false);
+    expect(track(demo).className).toContain("--set-");
+    expect(demo.parentElement!.textContent).toBe("");
+    fireEvent.click(foundry);
+    expect(foundry.checked).toBe(true);
+    expect(within(bar()!).getByLabelText("foundry factory").textContent).toContain("off → on");
+  });
+
+  it("draws Overflow to Vims with the shared switch under its name as it is on main", async () => {
+    const hostOn: ProjectHost = { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl" };
+    await show({ factory: { p1: off, p2: off }, vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 }, projectHost: { p2: hostOn } });
+    openRuns("foundry");
+    const overflow = within(block("foundry")).getByRole("switch", { name: "Overflow to Vims for foundry" }) as HTMLInputElement;
+    expect(overflow.tagName).toBe("INPUT");
+    expect(overflow.checked).toBe(true);
+    expect(track(overflow).hasAttribute("data-checked")).toBe(true);
+    expect(within(block("foundry")).getByLabelText("Overflow to Vims")).toBe(overflow);
   });
 });
 
@@ -1680,8 +1705,7 @@ describe("SettingsProjects: the projects table", () => {
     await show({ factory: { ...both, p1: { ...both.p1, paused: true } } });
     expect(screen.queryByRole("switch", { name: "Pause claims for demo" })).toBeNull();
     const demo = screen.getByRole("switch", { name: "Factory for demo" });
-    expect(demo.getAttribute("aria-checked")).toBe("false");
-    expect(demo.textContent).toBe("Off");
+    expect((demo as HTMLInputElement).checked).toBe(false);
     fireEvent.click(demo);
     expect(within(bar()!).getByLabelText("demo factory").textContent).toContain("off → on");
     expect(demo.closest("[data-row]")!.hasAttribute("data-changed")).toBe(true);
@@ -1702,10 +1726,10 @@ describe("SettingsProjects: the projects table", () => {
     );
   });
 
-  it("shows the factory switch reading On or Off", async () => {
+  it("shows the factory switch reading on or off", async () => {
     await show({ factory: { p1: both.p1, p2: off } });
-    expect(screen.getByRole("switch", { name: "Factory for demo" }).textContent).toBe("On");
-    expect(screen.getByRole("switch", { name: "Factory for foundry" }).textContent).toBe("Off");
+    expect((screen.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("switch", { name: "Factory for foundry" }) as HTMLInputElement).checked).toBe(false);
   });
 
   it("starts every row collapsed and opens one on its chevron, its runs then its held-up runs between it and the next project", async () => {
