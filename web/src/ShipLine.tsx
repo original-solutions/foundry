@@ -161,7 +161,8 @@ function ShippingChip({ workspace, glyph, prUrl }: { workspace: string; glyph: G
     refetchInterval: (query) => pollEvery(CHECKS_EVERY, checksPending(query.state.data))(query),
   });
   useRereadOnChange(queryKey, glyph);
-  if (!data || isError) return null;
+  if (isError) return <FactoryPr url={prUrl} />;
+  if (!data) return null;
   const line = data.pr ? shipLine(data) : undefined;
   if (line?.pr)
     return (
