@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { DesktopStatus } from "./AlertsBell";
+import type { When } from "./api";
 import type { FleetState, MachineView } from "./fleet";
 import type { Notify } from "./notify";
 
@@ -8,21 +9,52 @@ export interface PageProps {
   machines: MachineView[];
   here: string | undefined;
   notify: { notify: Notify; desktop: DesktopStatus; onChoose: (change: Partial<Notify>) => void };
+  onSchedule?: (when: When) => void;
 }
 
-export function Page({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  const heading = <h2 className="text-lg font-semibold text-neutral-100">{title}</h2>;
+export const pageAction = "flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-[12px] font-semibold whitespace-nowrap text-(--set-on-accent) hover:brightness-110 disabled:opacity-50 disabled:hover:brightness-100";
+
+export function Page({ title, intro, action, children }: { title: string; intro?: ReactNode; action?: ReactNode; children: ReactNode }) {
+  const id = useId();
   return (
-    <section aria-label={title}>
-      {action ? (
-        <div className="flex items-center justify-between gap-3">
-          {heading}
-          {action}
+    <section aria-labelledby={`${id}-title`} aria-describedby={intro ? `${id}-intro` : undefined}>
+      <header className="flex flex-wrap items-end gap-x-4 gap-y-3">
+        <div className="flex min-w-0 flex-1 basis-64 flex-col gap-1.5">
+          <h2 id={`${id}-title`} className="text-[22px] leading-[normal] font-semibold break-words text-(--set-text)">
+            {title}
+          </h2>
+          {intro && (
+            <p id={`${id}-intro`} className="text-[13px] leading-[18px] text-(--set-muted)">
+              {intro}
+            </p>
+          )}
         </div>
-      ) : (
-        heading
-      )}
-      <div className="mt-3">{children}</div>
+        {action && <div className="flex shrink-0 items-center gap-3">{action}</div>}
+      </header>
+      <div className="mt-6">{children}</div>
+    </section>
+  );
+}
+
+export function Section({ id, title, sub, action, land, className, children }: { id?: string; title: string; sub?: ReactNode; action?: ReactNode; land?: string; className?: string; children: ReactNode }) {
+  const own = useId();
+  const heading = id ?? `${own}-title`;
+  return (
+    <section aria-labelledby={heading} aria-describedby={sub ? `${own}-sub` : undefined} data-land={land} className={className}>
+      <header className="flex flex-wrap items-end gap-x-4 gap-y-2 border-b border-(--set-border) pb-2">
+        <div className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
+          <h3 id={heading} className="text-[13px] leading-[normal] font-semibold text-(--set-text)">
+            {title}
+          </h3>
+          {sub && (
+            <p id={`${own}-sub`} className="text-[12px] leading-[17px] text-(--set-dim)">
+              {sub}
+            </p>
+          )}
+        </div>
+        {action}
+      </header>
+      {children}
     </section>
   );
 }
@@ -41,6 +73,8 @@ export function Row({
   changed = false,
   stale = false,
   note,
+  stacked = false,
+  land,
   children,
 }: {
   label: string;
@@ -49,20 +83,23 @@ export function Row({
   changed?: boolean;
   stale?: boolean;
   note?: ReactNode;
+  stacked?: boolean;
+  land?: string;
   children: ReactNode;
 }) {
   const mark = changeMark({ changed, stale });
+  const columns = stacked ? "gap-y-3" : "gap-y-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]";
   return (
-    <div {...mark.attributes} className={`grid gap-x-8 gap-y-2 border-b border-b-neutral-800 py-3.5 pl-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] ${mark.className}`}>
+    <div {...mark.attributes} data-land={land} className={`grid gap-x-8 border-b border-b-(--set-border) py-3.5 pl-3 ${columns} ${mark.className}`}>
       <div className="min-w-0">
         {htmlFor ? (
-          <label htmlFor={htmlFor} className="block text-sm font-medium text-neutral-200">
+          <label htmlFor={htmlFor} className="block text-[13px] font-medium text-(--set-text)">
             {label}
           </label>
         ) : (
-          <div className="text-sm font-medium text-neutral-200">{label}</div>
+          <div className="text-[13px] font-medium text-(--set-text)">{label}</div>
         )}
-        {help && <p className="mt-0.5 text-xs leading-4 text-neutral-500">{help}</p>}
+        {help && <p className="mt-[3px] text-[12px] leading-[17px] text-(--set-dim)">{help}</p>}
       </div>
       <div className="min-w-0 self-center">
         {children}

@@ -28,6 +28,7 @@ function shell(): ShellValue {
   return {
     openJump: vi.fn(),
     openCreate: vi.fn(),
+    openSchedule: vi.fn(),
     openChanges: vi.fn(),
     openSteps: vi.fn(),
     started: vi.fn(),

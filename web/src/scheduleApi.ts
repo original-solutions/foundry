@@ -41,8 +41,10 @@ export const days: { day: Day; label: string }[] = [
 
 const twoDigits = (n: number) => String(n).padStart(2, "0");
 
+export const clockOf = (hour: number, minute: number) => `${twoDigits(hour)}:${twoDigits(minute)}`;
+
 export function whenText(when: When): string {
-  const at = `${twoDigits(when.hour)}:${twoDigits(when.minute)}`;
+  const at = clockOf(when.hour, when.minute);
   switch (when.every) {
     case "day":
       return `Every day at ${at}`;

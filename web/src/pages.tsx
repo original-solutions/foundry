@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo } from "react";
+import type { When } from "./api";
 import { liveMachines } from "./fleet";
 import { useFleetView, useTelemetry } from "./FleetView";
 import { MachinesPage } from "./Machines";
@@ -9,6 +10,7 @@ import type { History } from "./samples";
 export interface ShellValue {
   openJump: () => void;
   openCreate: (task?: string, machine?: string) => void;
+  openSchedule: (when: When) => void;
   openChanges: (workspace: string, file?: string) => void;
   openSteps: (terminal: string) => void;
   started: (session: string, warning: string | null) => void;
@@ -47,7 +49,7 @@ export function MachinesRoute() {
 
 export function SettingsRoute() {
   const { state, machines, here } = useFleetView();
-  const { notify } = useShell();
+  const { notify, openSchedule } = useShell();
   if (!state.synced) return null;
-  return <SettingsPage notify={notify} machines={machines} here={here} state={state} />;
+  return <SettingsPage notify={notify} machines={machines} here={here} state={state} onSchedule={openSchedule} />;
 }

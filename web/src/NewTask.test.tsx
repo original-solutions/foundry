@@ -458,6 +458,17 @@ describe("NewTask repeat", () => {
     expect(button(dialog, "Start")).toBeDefined();
   });
 
+  it("opens on the repeat it is given, so a schedule picked in Settings arrives with its day and time set", async () => {
+    await renderApp(<Harness repeat={{ every: "week", day: "wed", hour: 14, minute: 15 }} />);
+    const dialog = await show();
+    expect(Array.from(repeat(dialog).selectedOptions).map((o) => o.textContent)).toEqual(["Every week"]);
+    expect((within(dialog).getByLabelText("Day") as HTMLSelectElement).value).toBe("wed");
+    expect((within(dialog).getByLabelText("Time") as HTMLInputElement).value).toBe("14:15");
+    expect(within(dialog).getByText("Runs on any machine with room")).toBeDefined();
+    expect(button(dialog, "Schedule")).toBeDefined();
+    expect(document.activeElement).toBe(taskBox(dialog));
+  });
+
   it("asks for a time on Every day and Weekdays, and for a day as well on Every week, and the start reads Schedule", async () => {
     await renderApp(<Harness />);
     const dialog = await show();

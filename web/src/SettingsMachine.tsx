@@ -1,49 +1,41 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState } from "react";
 import { refusedField } from "./api";
 import type { MachineView } from "./fleet";
+import { useLanding } from "./landing";
 import { MachineGateway } from "./MachineGateway";
 import { MachineKept } from "./MachineKept";
 import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
+import { limitFields, limitKeys, limitTexts } from "./machineLimits";
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
-import { Page, Row, type PageProps } from "./SettingsRow";
+import { Page, Row, Section, type PageProps } from "./SettingsRow";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 
 export function SettingsMachine({ state, machines, here, machineId }: PageProps & { machineId: string }) {
   const machine = machines.find((m) => m.id === machineId);
+  const root = useRef<HTMLDivElement>(null);
+  const spot = useLanding(root, machineId);
   if (!machine)
     return (
-      <Page title={machineId}>
-        <p className="text-sm text-neutral-400">No machine {machineId} in this fleet</p>
-        <Link to="/settings/$category" params={{ category: "machines" }} className="mt-2 inline-block text-sm text-sky-300 hover:underline">
+      <Page title={machineId} intro={`No machine ${machineId} in this fleet`}>
+        <Link to="/settings/$category" params={{ category: "machines" }} className="inline-block text-sm text-sky-300 hover:underline">
           Settings → Machines
         </Link>
       </Page>
     );
   return (
-    <Page title={machine.name}>
-      <div key={machine.id} className="flex flex-col gap-8">
+    <Page title={machine.name} intro={`${machine.name}'s name and limits are fleet settings. Its logins and keys are kept on ${machine.name} itself.`}>
+      <div key={machine.id} ref={root} className="flex flex-col gap-8">
         <Update machine={machine} machines={machines} here={here} />
         <Shared machine={machine} />
         <MachineGateway machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
-        <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
+        <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} login={spot?.login} />
         {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
       </div>
     </Page>
-  );
-}
-
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={id}>
-      <h3 id={id} className="text-sm font-semibold text-neutral-100">
-        {title}
-      </h3>
-      {children}
-    </section>
   );
 }
 
@@ -59,7 +51,7 @@ function Update({ machine, machines, here }: { machine: MachineView; machines: M
   const says = sent?.tag === tag && rowSays(sent, machine);
 
   return (
-    <Section id={id} title="Update">
+    <Section id={id} title="Update" land="update">
       <p className="mt-1 text-sm text-neutral-200">{tag} is ready</p>
       {machine.id === here && (
         <p className="mt-1 text-xs text-amber-300">This machine serves this page: it restarts to install the release, and the page reconnects once it is back. Its terminals keep running.</p>
@@ -76,24 +68,15 @@ function Update({ machine, machines, here }: { machine: MachineView; machines: M
 }
 
 function texts(machine: MachineView) {
-  const l = machine.limits;
-  return {
-    name: machine.name,
-    max_sessions: l ? String(l.max_sessions) : "",
-    max_load_per_core: l ? String(l.max_load_per_core) : "",
-    min_free_disk_gb: l ? String(l.min_free_disk / 1e9) : "",
-  };
+  return { name: machine.name, ...limitTexts(machine.limits) };
 }
 type Texts = ReturnType<typeof texts>;
 type Key = keyof Texts;
-const limitKeys = ["max_sessions", "max_load_per_core", "min_free_disk_gb"] as const;
 
 const blankIsNone = (v: string) => (v.trim() === "" ? "none" : v.trim());
 const defs: (Field<Texts> & { help: string; attrs?: { step: number | string } })[] = [
   { key: "name", label: "Name", help: "How every machine shows it.", show: (v) => v.trim() },
-  { key: "max_sessions", label: "Max sessions", help: "Placement skips this machine while it has this many sessions or more. 0 pauses the machine: placement starts no new runs there.", show: blankIsNone, numeric: true, attrs: { step: 1 } },
-  { key: "max_load_per_core", label: "Max load per core", help: "Placement skips it at this load per core or more.", show: blankIsNone, numeric: true, attrs: { step: "any" } },
-  { key: "min_free_disk_gb", label: "Min free disk (GB)", help: "Placement skips it with less free disk than this.", show: blankIsNone, numeric: true, attrs: { step: "any" } },
+  ...limitFields.map((f) => ({ key: f.key, label: f.label, help: f.help, show: blankIsNone, numeric: true as const, attrs: { step: f.step } })),
 ];
 
 
@@ -204,6 +187,7 @@ function Shared({ machine }: { machine: MachineView }) {
               {def.numeric ? (
                 <input
                   id={control}
+                  data-land={key}
                   type="number"
                   inputMode="decimal"
                   {...def.attrs}
@@ -221,7 +205,7 @@ function Shared({ machine }: { machine: MachineView }) {
         })}
       </div>
       <div className="mt-3 flex justify-end">
-        <button type="button" className={button} disabled={!listed || blank(values)} onClick={() => set({ max_sessions: "", max_load_per_core: "", min_free_disk_gb: "" })}>
+        <button type="button" className={button} disabled={!listed || blank(values)} onClick={() => set(limitTexts(undefined))}>
           Clear limits
         </button>
       </div>

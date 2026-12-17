@@ -1,27 +1,11 @@
 import type { MouseEvent } from "react";
-import { flushSync } from "react-dom";
-import { setTheme, useTheme, type Theme } from "./theme";
+import { revealTheme, useTheme, type Theme } from "./theme";
 
 export function ThemeButton({ className = "" }: { className?: string }) {
   const theme = useTheme();
   const next: Theme = theme === "dark" ? "light" : "dark";
 
-  const flip = (event: MouseEvent<HTMLButtonElement>) => {
-    const swap = () => flushSync(() => setTheme(next));
-    const still = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!document.startViewTransition || still) {
-      swap();
-      return;
-    }
-    const box = event.currentTarget.getBoundingClientRect();
-    const x = box.left + box.width / 2;
-    const y = box.top + box.height / 2;
-    const root = document.documentElement.style;
-    root.setProperty("--reveal-x", `${x}px`);
-    root.setProperty("--reveal-y", `${y}px`);
-    root.setProperty("--reveal-r", `${Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))}px`);
-    document.startViewTransition(swap);
-  };
+  const flip = (event: MouseEvent<HTMLButtonElement>) => revealTheme(next, event.currentTarget);
 
   return (
     <button

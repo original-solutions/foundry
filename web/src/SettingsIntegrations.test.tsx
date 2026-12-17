@@ -20,6 +20,8 @@ function Harness({ start, integration }: { start?: VimsHost; integration?: strin
   const state = { ...emptyState, synced: true, settings: settings({ ...(host && { host: { vims: host } }) }) };
   return <SettingsIntegrations {...pageProps({ state })} integration={integration} />;
 }
+const landOn = (hash: string) => renderApp(<SettingsIntegrations {...pageProps()} integration="vims" />, `/settings/integrations/vims#${hash}`);
+
 const show = (start?: VimsHost, integration: string | null = "vims") => renderApp(<Harness start={start} integration={integration ?? undefined} />);
 const incoming = (host: VimsHost | undefined) => act(() => setHost(host));
 
@@ -124,7 +126,7 @@ describe("SettingsIntegrations", () => {
       expect(await within(row("vCPU limit")).findByText("The vCPU limit must be a whole number, 1 or more, and at most 4,294,967,295")).toBeDefined();
     });
 
-    it("says on each machine whether it holds a Vims token, linking to the machine's page where it is set", async () => {
+    it("says on each machine whether it holds a Vims token, linking to the Vims token field on the machine's page", async () => {
       const machines = [
         { id: "m1", name: "studio", listed: true, status: "online" as const, sample: null, workspaces: [] },
         { id: "m2", name: "laptop", listed: true, status: "online" as const, sample: null, workspaces: [] },
@@ -135,7 +137,7 @@ describe("SettingsIntegrations", () => {
       await renderApp(<SettingsIntegrations {...pageProps({ state, machines })} integration="vims" />);
       const tokens = screen.getByRole("list", { name: "Vims token on each machine" });
       expect(within(tokens).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studioSet", "laptopNot set", "atticunknown"]);
-      expect(within(tokens).getByRole("link", { name: "laptop" }).getAttribute("href")).toBe("/settings/machines/m2");
+      expect(within(tokens).getByRole("link", { name: "laptop" }).getAttribute("href")).toBe("/settings/machines/m2#vims");
     });
 
     it("places a refusal by the key the daemon sends and never by its words", () => {
@@ -256,5 +258,12 @@ describe("SettingsIntegrations", () => {
       expect(row("Login").getAttribute("data-stale")).toBeNull();
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("12");
     });
+  });
+});
+
+describe("a link that names a Vims field", () => {
+  it("lands on that field", async () => {
+    await landOn("relay");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Relay")));
   });
 });

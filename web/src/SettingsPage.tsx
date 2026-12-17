@@ -1,6 +1,7 @@
-import { Link, useParams } from "@tanstack/react-router";
+import { useParams } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { useFactoryOverview } from "./factory";
+import { useLanding } from "./landing";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsFactory } from "./SettingsFactory";
@@ -13,76 +14,14 @@ import { SettingsProjects } from "./SettingsProjects";
 import { SettingsSchedules } from "./SettingsSchedules";
 import type { PageProps } from "./SettingsRow";
 import { SettingsSkills } from "./SettingsSkills";
-import { categoryOf, navEntries, type Category, type NavEntry } from "./settingsNav";
+import { AllSettings, NavGroups } from "./SettingsMap";
+import { categoryOf, navEntries, type Category } from "./settingsNav";
+import { spotOn } from "./settingSpots";
 import { useTheme } from "./theme";
 
-const testIds: Partial<Record<Category, string>> = { accounts: "ai-accounts-nav-item" };
+const nowhere = () => undefined;
 
-const chipTone = { offline: "border-red-400/40 text-red-300", "update ready": "border-sky-400/40 text-sky-300", coordinator: "border-emerald-400/40 text-emerald-300" };
-
-function Entry({ entry, active, machine, integration }: { entry: NavEntry; active: boolean; machine: string | undefined; integration: string | undefined }) {
-  const deeper = machine !== undefined || integration !== undefined;
-  return (
-    <div className="shrink-0">
-      <Link
-        to="/settings/$category"
-        params={{ category: entry.category }}
-        activeOptions={{ exact: true }}
-        aria-current={active && !deeper ? "page" : undefined}
-        data-open={active || undefined}
-        data-testid={testIds[entry.category]}
-        className={`flex flex-col items-start gap-0.5 rounded-md px-2.5 py-2 font-flow leading-[normal] whitespace-nowrap ${active && !deeper ? "bg-(--set-raised)" : `hover:bg-(--set-raised)${active ? " max-[719px]:bg-(--set-raised)" : ""}`}`}
-      >
-        <span className={`w-full text-[13px] ${active && !deeper ? "font-semibold text-(--set-text)" : "font-medium text-(--set-muted)"}`}>{entry.label}</span>
-        {entry.summary && (
-          <span title={entry.summary} className="hidden w-full truncate text-[11px] text-(--set-dim) min-[720px]:block">
-            {entry.summary}
-          </span>
-        )}
-      </Link>
-      {entry.machines && entry.machines.length > 0 && (
-        <ul className="mt-0.5 ml-3 hidden border-l border-(--set-border) min-[720px]:block">
-          {entry.machines.map((m) => (
-            <li key={m.id}>
-              <Link
-                to="/settings/machines/$machine"
-                params={{ machine: m.id }}
-                aria-current={machine === m.id ? "page" : undefined}
-                className={`flex items-baseline justify-between gap-2 rounded-md px-2.5 py-1 text-xs ${machine === m.id ? "bg-(--set-raised) text-(--set-text)" : "text-(--set-muted) hover:bg-(--set-raised)"}`}
-              >
-                <span title={m.name} className="min-w-0 truncate">
-                  {m.name}
-                </span>
-                {m.chip && <span className={`shrink-0 rounded-full border px-1.5 text-[10px] leading-[14px] ${chipTone[m.chip]}`}>{m.chip}</span>}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-      {entry.integrations && entry.integrations.length > 0 && (
-        <ul className="mt-0.5 ml-3 hidden border-l border-(--set-border) min-[720px]:block">
-          {entry.integrations.map((i) => (
-            <li key={i.id}>
-              <Link
-                to="/settings/integrations/$integration"
-                params={{ integration: i.id }}
-                aria-current={integration === i.id ? "page" : undefined}
-                className={`block rounded-md px-2.5 py-1 text-xs ${integration === i.id ? "bg-(--set-raised) text-(--set-text)" : "text-(--set-muted) hover:bg-(--set-raised)"}`}
-              >
-                <span className="block truncate">{i.name}</span>
-                <span title={i.summary} className="block truncate text-[11px] text-(--set-dim)">
-                  {i.summary}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-export function SettingsPage({ notify, machines, here, state }: PageProps) {
+export function SettingsPage({ notify, machines, here, state, onSchedule }: PageProps) {
   const { category: named, machine, integration } = useParams({ strict: false });
   const category: Category = machine !== undefined ? "machines" : integration !== undefined ? "integrations" : categoryOf(named);
   const theme = useTheme();
@@ -102,8 +41,11 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
     theme,
   });
-  const props: PageProps = { state, machines, here, notify };
+  const props: PageProps = { state, machines, here, notify, onSchedule };
+  const where = { category, machine, integration };
   const nav = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  useLanding(content, "notifications", category === "notifications" ? spotOn("notifications") : nowhere);
   useEffect(() => {
     nav.current?.querySelector("[data-open]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     const open = nav.current?.querySelectorAll('[aria-current="page"]');
@@ -112,26 +54,22 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
 
   return (
     <div className="flex h-full flex-col bg-(--set-bg) min-[720px]:flex-row">
-      <nav
-        ref={nav}
-        aria-label="Settings"
-        className="flex shrink-0 gap-1 overflow-x-auto border-b border-(--set-border) p-2 min-[720px]:mr-[-0.5px] min-[720px]:box-content min-[720px]:w-[259.5px] min-[720px]:flex-col min-[720px]:gap-0.5 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:px-3 min-[720px]:py-5"
-      >
-        <div aria-hidden="true" className="hidden h-0.5 w-px shrink-0 min-[720px]:block" />
-        {groups.map((group, at) => (
-          <div key={group.title} className={`flex gap-1 min-[720px]:flex-col min-[720px]:gap-0.5 ${at > 0 ? "min-[720px]:mt-4" : ""}`}>
-            <p className="hidden px-2.5 pt-1.5 pb-1 font-flow-mono text-[10px] leading-[normal] tracking-[1.5px] whitespace-nowrap text-(--set-dim) uppercase min-[720px]:block">{group.title}</p>
-            {group.entries.map((entry) => (
-              <Entry key={entry.category} entry={entry} active={entry.category === category} machine={entry.category === "machines" ? machine : undefined} integration={entry.category === "integrations" ? integration : undefined} />
-            ))}
-          </div>
-        ))}
-      </nav>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <div className="relative shrink-0 min-[720px]:contents">
+        <nav
+          ref={nav}
+          aria-label="Settings"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-(--set-border) p-2 max-[719px]:scroll-pr-20 max-[719px]:pr-20 max-[719px]:[scrollbar-width:none] min-[720px]:mr-[-0.5px] min-[720px]:box-content min-[720px]:w-[259.5px] min-[720px]:flex-col min-[720px]:gap-0.5 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:px-3 min-[720px]:py-5"
+        >
+          <div aria-hidden="true" className="hidden h-0.5 w-px shrink-0 min-[720px]:block" />
+          <NavGroups groups={groups} where={where} />
+        </nav>
+        <AllSettings groups={groups} where={where} />
+      </div>
+      <div ref={content} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {category === "accounts" ? (
           <SettingsAccounts {...props} />
         ) : (
-          <div className="mx-auto max-w-3xl px-6 pt-5">
+          <div className="max-w-[1208px] px-10 py-7 font-flow max-md:px-4 max-md:py-5">
             <PageFor category={category} machine={machine} integration={integration} props={props} />
           </div>
         )}

@@ -38,7 +38,7 @@ Out:
 
 | # | Topic | Decision |
 |---|-------|----------|
-| S1 | Layout | Categories on the left in two groups, Fleet and This browser. A page of rows on the right: label and help on the left of each row, control on the right |
+| S1 | Layout | Categories on the left in two groups, Fleet and This browser. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
 | S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it |
 | S3 | Machines | A page per machine, listed under Machines in the nav. The Machines page itself holds only what spans the fleet |
 | S4 | Login coverage | Each project row in Projects says which machines report holding its login |
@@ -59,6 +59,7 @@ Ways in:
 
 - A gear button beside the theme button, in the sidebar and in the rail.
 - A "Settings" entry in the jump palette, and one entry per category.
+- One jump palette entry per setting, listed only once something is typed: the Factory fields, each listed machine's three limits, the Vims fields, the three notification choices and the theme. An entry shows its label, its page (`Factory`, `Machines › studio`) and its value now, and is found by its label, page, help text or value. One whose label holds every typed word comes right after the views and actions; one found only some other way comes after the terminals, under a "More settings" heading. Picking one opens its page at `#<field>`, and the page scrolls that row into view, focuses its control and lights the row once, as a machine page does for its links. Picking the same one again lands again. The theme entry opens Appearance.
 - `⌘,` (Ctrl+, off macOS), with the same guard as `?`: not while the focus is in a text field or a terminal.
 
 The nav:
@@ -79,7 +80,7 @@ THIS BROWSER
 
 Factory's summary is today's `settingsLine`. A machine's chip is the first that applies of: offline, update ready, coordinator. Each chip is a word as well as a colour. A "← Board" link at the top of the nav goes back to `/`.
 
-Below 720px the nav becomes a row of categories that scrolls sideways above the page. Summaries and machine entries are hidden there, and the Machines page lists the machines instead.
+Below 720px the nav becomes a row of categories that scrolls sideways above the page. Summaries and machine entries are hidden there, and the Machines page lists the machines instead. An "All settings" button stays at the row's right end and opens the whole nav in a dialog: both groups, every summary, each machine with its chip and each integration with its summary, the open page marked and focused. Picking an entry opens its page and closes the dialog.
 
 Browser settings belong to the address the page was opened from. Opening the UI from another machine's address can show different ones.
 
@@ -105,6 +106,8 @@ The Composer's draft (the task, base, model, machine and workspace name) and its
 
 Factory: pause claims, model, effort, runs at once, gates at once, the poll interval (10 to 60 seconds) and the feedback interval, with today's checks.
 
+Pause claims is a switch that reads Claiming or Paused. Each number has Lower and Raise buttons after its field, one step each (1 for runs and gates, 5 seconds for the poll interval, 60 for the feedback interval). Runs at once and gates at once draw one bar per slot, with the slots an edit adds or drops marked until it is saved or discarded. The two intervals read as time beside their fields, such as "every 15 min".
+
 Projects: a table with one row per project, under the headers Project, Factory, Claims, Priority and GitHub logins, each with its help text as a title. A row shows the project's name with its repo under it, the factory switch (On/Off), the claims switch (Claiming, or an amber Paused), the priority select, the GitHub logins field and a `…` menu holding Remove, with today's behaviour. Under the table: "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half." An Add project button at the top right opens the Add project form in a dialog.
 
 A row's chevron, or a click on the row outside a control, opens it. Several rows can be open at once; rows start closed and the open state is not kept. An open row shows the project's current factory runs as child rows, live runs first and then held-up ones, each with its title and issue, where it runs, its step or held-up kind, its minutes, its pull request or held-up reason, and a link to its workspace. With none it reads "No runs right now.", or "No status yet." before the status arrives. The Vims fields sit below the child rows, and a changed, stale or refused Vims field keeps the row open.
@@ -115,7 +118,9 @@ Each project whose factory is on and has a login gets a coverage line under the 
 
 When every known machine holds the login, the line is the compact "held on 3/3 machines" instead, with the login as its title. The line comes from `held` on the events state (see "What reaches the browser"). It uses the saved login, matched with the same case as placement, until a changed login is saved. A machine with no held record shows as "unknown", not "not on". Each machine name links to that machine's page. When no online machine reports holding the login, the line is amber and reads "No online machine reports holding this login.", unless every known machine holds it, when the compact line shows, in amber. A project with no login has no line.
 
-Machines: the priority order with up and down buttons, Add machine, and the update checklist, all as today. The checklist still installs on the machine serving the page last, and keeps its waiting and restart feedback.
+Machines: the priority order with up and down buttons, Add machine at the top right, and the update checklist, all as today. The checklist still installs on the machine serving the page last, and keeps its waiting and restart feedback.
+
+Above them, Side by side is a read-only table with one column per machine, in coordinator order, so a gap on one machine shows without opening each page. Each column's heading is the machine's name, linking to its page, marked `coordinator`, `offline` or `paused` when one applies. The rows are the version, with a waiting release as `0.64.0 · 0.65.0 waiting`, the three limits (`none` with no limits, `0 · paused` for a pause), one row per GitHub login any machine reports (`default`, `held`, `not held`, or `default, no token`), the gateway key and the gateway management key, and each integration token (`Set` or `Not set`). It reads the machine list and `held`, and fetches nothing. A machine with no held record reads `unknown`, and an offline machine's column shows what it last reported. Each login, key and token row counts the machines that hold it, such as `2/3`. With no login reported anywhere, the logins read "No machine reports a GitHub login." Each cell of a limit, login, key or token row, and a version with a waiting release, links to the control that changes it on that machine's page (see "Landing on a control").
 
 A machine's page, with the same sections in the same order for every machine:
 
@@ -126,9 +131,11 @@ A machine's page, with the same sections in the same order for every machine:
    - Gateway key and gateway management key, each "Set" or "Not set", with Replace or Set.
 4. Remove from the fleet, which asks once more. It isn't offered on the machine serving the page, as today.
 
+Landing on a control: a link to a machine's page can name one control in its hash, as `#update`, `#max_sessions`, `#max_load_per_core`, `#min_free_disk_gb`, `#gateway`, `#gateway-management`, an integration's token name such as `#vims`, or `#github:<login>`. The page scrolls that control into view once, focuses its field and lights its row for a moment. `#github:<login>` types the login into Add token and focuses the token field. While "Kept on this machine" is locked, a kept control's link lands on the banner that says why. The link only places focus: nothing is sent until the person sends it, by the rules under "Saving".
+
 Notifications: the three choices the bell has today (cards, desktop alerts, catch-up), with the browser's permission state beside desktop alerts, and the bell's note that the tab's title and icon always show news.
 
-Appearance: dark or light.
+Appearance: dark or light, each a card with a small picture of Foundry in that theme's colours. The picked theme opens out from its card, as it does from the theme button.
 
 Keyboard: the KeySheet's list.
 

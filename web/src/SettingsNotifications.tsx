@@ -1,5 +1,6 @@
 import type { FC } from "react";
 import { blockedHint, Choice, type DesktopStatus } from "./AlertsBell";
+import { notifyChoices } from "./notify";
 import { Page, type PageProps } from "./SettingsRow";
 
 const permission: Record<DesktopStatus, string> = { unsupported: "not supported", blocked: "blocked", ask: "not asked yet", allowed: "allowed" };
@@ -7,19 +8,24 @@ const permission: Record<DesktopStatus, string> = { unsupported: "not supported"
 export const SettingsNotifications: FC<PageProps> = ({ notify: { notify, desktop, onChoose } }) => {
   const desktopOn = notify.desktop && desktop === "allowed";
   return (
-    <Page title="Notifications">
-      <p className="text-xs leading-4 text-neutral-500">When a session you are not looking at finishes its turn or needs you. Each one reaches you once.</p>
-      <div className="mt-3 flex flex-col gap-1 rounded-lg border border-neutral-800 p-1.5">
-        <Choice label="Cards in the page" checked={notify.cards} onChange={(cards) => onChoose({ cards })} disabled={false}>
-          While you are at Foundry: what Claude said or asks, to open or answer.
-        </Choice>
-        <Choice label="Desktop alerts" checked={desktopOn} onChange={(on) => onChoose({ desktop: on })} disabled={desktop === "blocked" || desktop === "unsupported"}>
-          {blockedHint[desktop] ?? "While Foundry is in the background, instead of a card. Cleared when you come back."}
-        </Choice>
+    <Page title="Notifications" intro="When a session you are not looking at finishes its turn or needs you. Each one reaches you once.">
+      <div className="flex flex-col gap-1 rounded-lg border border-neutral-800 p-1.5">
+        <div data-land="cards">
+          <Choice label={notifyChoices.cards.label} checked={notify.cards} onChange={(cards) => onChoose({ cards })} disabled={false}>
+            {notifyChoices.cards.help}
+          </Choice>
+        </div>
+        <div data-land="desktop">
+          <Choice label={notifyChoices.desktop.label} checked={desktopOn} onChange={(on) => onChoose({ desktop: on })} disabled={desktop === "blocked" || desktop === "unsupported"}>
+            {blockedHint[desktop] ?? notifyChoices.desktop.help}
+          </Choice>
+        </div>
         <p className="px-2.5 pb-1.5 text-xs text-neutral-400">Browser permission: {permission[desktop]}</p>
-        <Choice label="Catch-up when you come back" checked={notify.away} onChange={(away) => onChoose({ away })} disabled={false}>
-          After two minutes away: what each session did meanwhile.
-        </Choice>
+        <div data-land="away">
+          <Choice label={notifyChoices.away.label} checked={notify.away} onChange={(away) => onChoose({ away })} disabled={false}>
+            {notifyChoices.away.help}
+          </Choice>
+        </div>
       </div>
       <p className="mt-3 text-[11px] leading-4 text-neutral-500">Always on: the tab's title and icon show what needs you, and a screen reader hears each one.</p>
     </Page>

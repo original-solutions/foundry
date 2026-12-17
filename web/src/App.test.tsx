@@ -579,6 +579,35 @@ describe("App", () => {
     expect(screen.getByText("shell", { selector: "header *" })).toBeDefined();
   });
 
+  it("finds a setting from the jump palette with the value the app holds: the factory's once its page was opened, a machine's limit, and Enter opens the page at that field", async () => {
+    daemonActions();
+    const limits = { [ME]: { max_sessions: 4, max_load_per_core: 2, min_free_disk: 5e9 } };
+    const router = await open("/settings/factory", { ...live, settings: settings({ limits }) });
+    await screen.findByRole("spinbutton", { name: "Poll seconds" });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    const options = () => within(within(dialog).getByRole("listbox")).getAllByRole("option");
+
+    fireEvent.change(input, { target: { value: "max sessions" } });
+    const limit = options().find((o) => o.textContent?.includes("Max sessions"));
+    expect(limit?.textContent).toContain("studio");
+    expect(limit?.textContent).toContain("4");
+
+    fireEvent.change(input, { target: { value: "poll interval" } });
+    const poll = options()[0];
+    expect(poll.textContent).toContain("Poll interval");
+    expect(poll.textContent).toContain("Factory");
+    expect(poll.textContent).toContain("30");
+    expect(poll.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(router.state.location.hash).toBe("poll_seconds"));
+    expect(router.state.location.pathname).toBe("/settings/factory");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Poll seconds" })));
+  });
+
   it("puts the keyboard back on the Jump to anything button when Esc closes the palette it opened", async () => {
     await open("/", live);
     const jump = screen.getAllByRole("button", { name: "Jump to" }).find((b) => b.textContent?.includes("Jump to anything"))!;
@@ -699,6 +728,43 @@ describe("App", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0].body).toMatchObject({ name: "add search", machine: OTHER });
+  });
+
+  it("opens New task from Settings' Add a schedule set to repeat every day at 09:00, and again from a day on The week set to that day each week", async () => {
+    const schedule = { id: "s1", name: "nightly-deps", project: "p1", machine: null, model: "opus", prompt: "Bump the deps", when: { every: "weekday", hour: 9, minute: 0 }, zone: "Australia/Brisbane", paused: false, armed: 0, fired: null, next: null };
+    daemonActions({ "GET /api/schedules": () => json(200, { schedules: [schedule] }) });
+    await open("/settings/schedules", live);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a schedule" }));
+    const daily = await screen.findByRole("dialog", { name: "New task" });
+    expect(Array.from((within(daily).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Every day"]);
+    expect((within(daily).getByLabelText("Time") as HTMLInputElement).value).toBe("09:00");
+    expect(within(daily).queryByLabelText("Day")).toBeNull();
+    fireEvent.keyDown(daily, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a schedule on Wednesday" }), { detail: 0 });
+    const weekly = await screen.findByRole("dialog", { name: "New task" });
+    expect(Array.from((within(weekly).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Every week"]);
+    expect((within(weekly).getByLabelText("Day") as HTMLSelectElement).value).toBe("wed");
+    expect((within(weekly).getByLabelText("Time") as HTMLInputElement).value).toBe("09:00");
+  });
+
+  it("opens the top bar's New task on Don't repeat after an Add a schedule dialog was closed, so it starts a task", async () => {
+    daemonActions({ "GET /api/schedules": () => json(200, { schedules: [] }) });
+    await open("/settings/schedules", live);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a schedule" }));
+    const daily = await screen.findByRole("dialog", { name: "New task" });
+    expect(Array.from((within(daily).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Every day"]);
+    fireEvent.keyDown(daily, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    const plain = await screen.findByRole("dialog", { name: "New task" });
+    expect(Array.from((within(plain).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Don't repeat"]);
+    expect(within(plain).queryByLabelText("Time")).toBeNull();
+    expect(within(plain).getByRole("button", { name: "Start" })).toBeDefined();
   });
 
   it("opens New task with a phone's share at /?share=<id>: its text as the task and its files attached, then drops it from the address", async () => {
@@ -1316,7 +1382,7 @@ describe("App", () => {
       expect(screen.getByRole("list", { name: "Coordinator order" })).toBeDefined();
       expect(screen.getByRole("region", { name: "Install the waiting release" })).toBeDefined();
       await r.navigate({ to: "/settings/machines/$machine", params: { machine: ME } });
-      await waitFor(() => expect(document.querySelector("section[aria-label='studio']")).not.toBeNull());
+      expect(await screen.findByRole("region", { name: "studio" })).toBeDefined();
       expect(screen.getByRole("heading", { name: "In the shared settings" })).toBeDefined();
     });
 

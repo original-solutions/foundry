@@ -6,6 +6,7 @@ import type { FlowBoard, FlowCard } from "./flow/place";
 import { fleet, type MachineView } from "./fleet";
 import { useSettledNow } from "./FleetView";
 import { JumpPalette } from "./JumpPalette";
+import { settingsToFind } from "./settingSpots";
 import { TerminalActions } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
@@ -692,5 +693,70 @@ describe("settled sessions in the palette", () => {
     const dialog = await screen.findByRole("dialog");
     expect(listed(dialog).getByRole("option", { name: /auth spike/ })).toBeDefined();
     await waitFor(() => expect(listed(dialog).queryByRole("option", { name: /auth spike/ })).toBeNull(), { timeout: 2000 });
+  });
+});
+
+describe("settings in the palette", () => {
+  const found = settingsToFind({
+    factory: { paused: false, poll_seconds: 45, feedback_seconds: 900, max_runs: 4, max_gates: 3, model: "sonnet", effort: "medium" },
+    machines: [],
+    notify: { cards: true, desktop: false, away: true },
+    desktop: "ask",
+    theme: "dark",
+  });
+
+  async function showSettings() {
+    function Shown() {
+      const [open, setOpen] = useState(true);
+      return <JumpPalette machines={machines} open={open} onOpenChange={setOpen} onCreate={vi.fn()} settings={found} />;
+    }
+    const { router } = await renderApp(<Shown />, "/");
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    return { dialog, input: within(dialog).getByRole("combobox"), router };
+  }
+
+  it("lists a setting under Settings with its page and its value once its words are typed", async () => {
+    daemon();
+    const { dialog, input } = await showSettings();
+    expect(listed(dialog).queryByRole("option", { name: /Poll interval/ })).toBeNull();
+    fireEvent.change(input, { target: { value: "poll interval" } });
+    const option = listed(dialog).getByRole("option", { name: /Poll interval/ });
+    expect(option.textContent).toContain("Factory");
+    expect(option.textContent).toContain("45");
+    expect(within(dialog).getByText("Settings", { selector: "[role=presentation]" })).toBeDefined();
+  });
+
+  it("heads the settings found only by their page or help More settings, so Settings heads one block", async () => {
+    daemon();
+    const { dialog, input } = await showSettings();
+    fireEvent.change(input, { target: { value: "runs" } });
+    const heads = Array.from(dialog.querySelectorAll("[role=presentation]")).map((h) => h.textContent);
+    expect(heads.filter((h) => h === "Settings")).toHaveLength(1);
+    expect(heads.filter((h) => h === "More settings")).toHaveLength(1);
+    const rows = Array.from(dialog.querySelectorAll("#jump-list > *"));
+    const under = (head: string) => rows[rows.findIndex((r) => r.textContent === head) + 1].textContent;
+    expect(under("Settings")).toContain("Runs at once");
+    expect(under("More settings")).toContain("Pause claims");
+  });
+
+  it("heads a setting found by a number in its value More settings", async () => {
+    daemon();
+    const { dialog, input } = await showSettings();
+    fireEvent.change(input, { target: { value: "45" } });
+    const rows = Array.from(dialog.querySelectorAll("#jump-list > *"));
+    const heads = rows.filter((r) => r.getAttribute("role") === "presentation").map((h) => h.textContent);
+    expect(heads).toContain("More settings");
+    expect(heads).not.toContain("Settings");
+    expect(rows[rows.findIndex((r) => r.textContent === "More settings") + 1].textContent).toContain("Poll interval");
+  });
+
+  it("opens the setting's page at its field on Enter, and closes", async () => {
+    daemon();
+    const { dialog, input, router } = await showSettings();
+    fireEvent.change(input, { target: { value: "catch-up" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/notifications"));
+    expect(router.state.location.hash).toBe("away");
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
   });
 });

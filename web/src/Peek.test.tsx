@@ -7,6 +7,7 @@ import type { FlowBoard, FlowCard } from "./flow/place";
 import { useState } from "react";
 import { JumpPalette } from "./JumpPalette";
 import { PEEK_REST } from "./Peek";
+import { settingsToFind } from "./settingSpots";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
 
@@ -96,6 +97,18 @@ describe("the jump palette's preview", () => {
     const peek = await within(dialog).findByRole("region", { name: "Preview of Keyboard shortcuts" });
     expect(peek.textContent).toContain("Shortcut: ?");
     expect(peek.textContent).not.toContain("From anywhere");
+  });
+
+  it("previews a setting with where it lives, what it does and what it is now", async () => {
+    const found = settingsToFind({ machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" });
+    await renderApp(<JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={() => {}} settings={found} />);
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "catch-up" } });
+    const peek = await within(dialog).findByRole("region", { name: "Preview of Catch-up when you come back" });
+    expect(peek.textContent).toContain("Settings › Notifications");
+    expect(peek.textContent).toContain("After two minutes away: what each session did meanwhile.");
+    expect(peek.textContent).toContain("Now: On");
+    expect(peek.textContent).not.toContain("task box");
   });
 
   it("counts the terminals in its footer in the singular for one", async () => {
