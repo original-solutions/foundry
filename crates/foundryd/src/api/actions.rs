@@ -49,7 +49,8 @@ impl<'de> Deserialize<'de> for Pick {
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
     project: ProjectId,
-    base: String,
+    #[serde(default)]
+    base: Option<String>,
     name: String,
     #[serde(default)]
     machine: Option<Pick>,
@@ -89,6 +90,13 @@ pub(super) async fn create_workspace(
             "machine",
         ));
     }
+    if create.pr.is_none() && create.base.is_none() {
+        return Err(unprocessable_field(
+            "a create names the base its new branch starts from, unless it names a pull request"
+                .to_owned(),
+            "base",
+        ));
+    }
     if !takes_session && (create.model.is_some() || create.prompt.is_some()) {
         return Err(unprocessable(
             "only a create with \"machine\": \"choose\" or \"vims\" takes a model and a \
@@ -121,7 +129,10 @@ pub(super) async fn create_workspace(
     };
     let (status, _, mut made) = match create.pr {
         Some(pr) => create_on_pull_request(&api, create.project, pr, &create.name).await?,
-        None => create_here(&api, create.project, &create.base, &create.name).await?,
+        None => {
+            let base = create.base.as_deref().unwrap_or_default();
+            create_here(&api, create.project, base, &create.name).await?
+        }
     };
     made.warning = warning;
     Ok((status, Json(made)).into_response())
@@ -198,14 +209,18 @@ async fn create_on_pull_request(
         }
     };
     let only_here = api.workspaces.commits_only_here(project, &branch).await?;
-    if !only_here.is_empty() {
+    if !only_here.commits.is_empty() {
+        let more = match only_here.more {
+            0 => String::new(),
+            more => format!(", and {more} more"),
+        };
         return Err(ApiError::Rejected(
             StatusCode::CONFLICT,
             format!(
                 "pull request #{pr} opens on branch {branch}, and this machine's branch {branch} \
-                 holds commits no remote has: {}. Push them or delete the branch, then open \
-                 the pull request again",
-                only_here.join("; ")
+                 holds commits no remote has: {}{more}. Push them or delete the branch, then \
+                 open the pull request again",
+                only_here.commits.join("; ")
             ),
         ));
     }
@@ -281,7 +296,7 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
     let queue = Arc::clone(&api.placements);
     let start = crate::factory::vims::relay::manual::Start {
         project: create.project,
-        base: create.base,
+        base: create.base.unwrap_or_default(),
         name: create.name,
         model,
         prompt: create.prompt,
@@ -348,7 +363,8 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     let placements = Arc::clone(&api.placements);
     match placements
         .create(api, |machine| {
-            create_on(api, machine, create.project, &create.base, &create.name).boxed()
+            let base = create.base.as_deref().unwrap_or_default();
+            create_on(api, machine, create.project, base, &create.name).boxed()
         })
         .await?
     {
@@ -376,7 +392,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
         Err(reasons) => {
             let want = Want {
                 project: create.project,
-                base: create.base,
+                base: create.base.unwrap_or_default(),
                 name: create.name,
                 model,
                 prompt: create.prompt,

@@ -111,6 +111,14 @@ pub enum PrHead {
     Unread,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnlyHere {
+    pub commits: Vec<String>,
+    pub more: usize,
+}
+
+const ONLY_HERE_LISTED: usize = 10;
+
 impl Workspaces {
     /// Where live workspace `id`'s branch stands: on `origin` or not, what is only here, and its
     /// pull request.
@@ -128,31 +136,8 @@ impl Workspaces {
         &self,
         project: ProjectId,
         branch: &str,
-    ) -> Result<Vec<String>, WorkspaceError> {
-        let clone = self.inner.clone_path(project);
-        if !tokio::fs::try_exists(&clone).await? {
-            return Ok(Vec::new());
-        }
-        let Some(tip) = self
-            .inner
-            .rev(&clone, &format!("refs/heads/{branch}"))
-            .await?
-        else {
-            return Ok(Vec::new());
-        };
-        let listed = self
-            .inner
-            .git(
-                &clone,
-                "log",
-                ["--format=%h %s", &tip, "--not", "--remotes", "--"],
-            )
-            .await?;
-        Ok(listed
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(str::to_owned)
-            .collect())
+    ) -> Result<OnlyHere, WorkspaceError> {
+        self.inner.commits_only_here(project, branch).await
     }
 
     pub(super) async fn read_shipping(
@@ -346,6 +331,94 @@ impl super::Inner {
 }
 
 impl super::Inner {
+    async fn commits_only_here(
+        &self,
+        project: ProjectId,
+        branch: &str,
+    ) -> Result<OnlyHere, WorkspaceError> {
+        if super::branch_refused(branch) {
+            return Err(WorkspaceError::BranchRefused(branch.to_owned()));
+        }
+        if !tokio::fs::try_exists(self.clone_path(project)).await? {
+            return Ok(OnlyHere::default());
+        }
+        let (repo, logins) = self
+            .with_store(move |store| {
+                let settings = store.settings_shared()?;
+                let logins = super::carried_logins(&settings, project, None);
+                Ok(settings
+                    .projects
+                    .iter()
+                    .find(|p| p.id == project)
+                    .map(|p| (p.repo.clone(), logins)))
+            })
+            .await?
+            .ok_or(WorkspaceError::UnknownProject(project))?;
+        let logins = logins?;
+        let lock = self.lock(project);
+        let _held = lock.lock().await;
+        let auth = match logins {
+            Some(logins) => Some(self.auth(logins).await?),
+            None => None,
+        };
+        let clone = self.clone_for(project, &repo).await?;
+        let started = self.clock.now();
+        let landed = self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        self.record_fetch(project, &repo, started, None, landed);
+        let list = self
+            .git(&clone, "worktree", ["list", "--porcelain"])
+            .await?;
+        let held = super::worktrees_in(&list)
+            .iter()
+            .filter_map(|listed| listed.branch.as_deref())
+            .any(|b| super::fold(b) == super::fold(branch))
+            || self
+                .live_branches(project)
+                .await?
+                .iter()
+                .any(|b| super::fold(b) == super::fold(branch));
+        if held {
+            return Err(WorkspaceError::BranchCheckedOut(branch.to_owned()));
+        }
+        let Some(tip) = self.rev(&clone, &format!("refs/heads/{branch}")).await? else {
+            return Ok(OnlyHere::default());
+        };
+        let counted = self
+            .git(
+                &clone,
+                "rev-list",
+                ["--count", &tip, "--not", "--remotes", "--"],
+            )
+            .await?;
+        let count = counted.trim().parse::<usize>().unwrap_or_default();
+        if count == 0 {
+            return Ok(OnlyHere::default());
+        }
+        let at_most = ONLY_HERE_LISTED.to_string();
+        let listed = self
+            .git(
+                &clone,
+                "log",
+                [
+                    "-n",
+                    &at_most,
+                    "--format=%h %s",
+                    &tip,
+                    "--not",
+                    "--remotes",
+                    "--",
+                ],
+            )
+            .await?;
+        let commits: Vec<String> = listed
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        let more = count.saturating_sub(commits.len());
+        Ok(OnlyHere { commits, more })
+    }
+
     async fn run_gh(
         &self,
         args: &[&str],
