@@ -19287,6 +19287,57 @@ mod why_a_ready_issue_waits_on_both_hosts {
         assert_eq!(rig.claimed_issues(), vec![5, 6, 7]);
     }
 
+    fn no_idle_while_machines_claim(mut rig: Rig) {
+        for n in [5, 6, 7] {
+            rig.hub.ready(n);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.status().idle, None, "pass of #{n}");
+        }
+        assert_eq!(rig.claimed_issues(), vec![5, 6, 7]);
+    }
+
+    #[test]
+    fn vims_paused_and_unasked_raises_no_factory_idle_while_machines_take_claims() {
+        let mut rig = both_on();
+        if let Some(host) = rig.shared.project_host.get_mut(&project_id()) {
+            host.paused = true;
+        }
+        rig.worker.inner.on_host_state(Some(HostState {
+            unasked: Some("its Vims claims are paused".into()),
+            ..HostState::default()
+        }));
+        no_idle_while_machines_claim(rig);
+    }
+
+    #[test]
+    fn vims_on_another_login_and_offline_raises_no_factory_idle_while_machines_take_claims() {
+        let mut rig = both_on();
+        rig.shared
+            .project_host
+            .insert(project_id(), vims_switch(OTHER));
+        rig.host_online = Some(false);
+        no_idle_while_machines_claim(rig);
+    }
+
+    #[test]
+    fn a_failed_vims_condition_raises_no_factory_idle_when_no_machine_takes_claims() {
+        let mut rig = both_on();
+        no_machine(&mut rig);
+        rig.worker.inner.on_host_state(Some(HostState {
+            refused: Some(REFUSED.into()),
+            ..HostState::default()
+        }));
+        rig.hub.ready(5);
+        for pass in 1..=3 {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(waiting_reason(&report, 5), Some(and_vims(REFUSED)));
+            assert_eq!(rig.status().idle, None, "pass {pass}");
+        }
+        assert!(rig.claimed_issues().is_empty());
+    }
+
     fn still_to_remove(rig: &Rig, issue: u64, waits_on: Option<&str>) {
         rig.worker.inner.on_to_remove(Some(vec![HostWorkspace {
             kind: HostKind::Vims,
@@ -19333,6 +19384,26 @@ mod why_a_ready_issue_waits_on_both_hosts {
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn a_workspace_to_remove_of_another_repo_holds_back_no_claim() {
+        let mut rig = both_on();
+        rig.worker.inner.on_to_remove(Some(vec![HostWorkspace {
+            kind: HostKind::Vims,
+            run: RunId::new("acme/other", 5, 1).unwrap(),
+            name: "fac/5-1".into(),
+            waits_on: Some("its removal is under way".into()),
+            on_host: None,
+        }]));
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn a_fleet_project_whose_last_run_still_owes_a_vims_workspace_claims_nothing_for_it() {
+        waits_with_o6(Rig::new(), "its removal is under way");
     }
 
     #[test]

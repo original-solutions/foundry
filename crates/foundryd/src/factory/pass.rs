@@ -1003,6 +1003,20 @@ fn only_host_reason(kind: HostKind) -> String {
 }
 
 fn vims_out(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> Option<String> {
+    if let Some(why) = vims_settings_out(world, kind) {
+        Some(why)
+    } else if !world.view.online(Target::Host(kind)) || world.worker.host().is_none() {
+        Some(format!("host {kind} does not answer"))
+    } else if let Some(why) = state.and_then(|state| state.refused.clone()) {
+        Some(why)
+    } else {
+        state
+            .and_then(|state| state.waits.as_ref())
+            .map(|why| format!("a step waits on {}: {why}", kind.display_name()))
+    }
+}
+
+fn vims_settings_out(world: &World<'_>, kind: HostKind) -> Option<String> {
     let project = world.project.id;
     let Some(host) = world
         .shared
@@ -1027,14 +1041,8 @@ fn vims_out(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> Opt
         ))
     } else if !host.login.eq_ignore_ascii_case(&vims_login) {
         Some(format!("host:<project>.login is not host:{kind}.login"))
-    } else if !world.view.online(Target::Host(kind)) || world.worker.host().is_none() {
-        Some(format!("host {kind} does not answer"))
-    } else if let Some(why) = state.and_then(|state| state.refused.clone()) {
-        Some(why)
     } else {
-        state
-            .and_then(|state| state.waits.as_ref())
-            .map(|why| format!("a step waits on {}: {why}", kind.display_name()))
+        None
     }
 }
 
@@ -1545,11 +1553,6 @@ impl<'a, 'w> Pass<'a, 'w> {
         order
     }
 
-    /// What a project on a host says of itself once its pass has acted. A condition that fails
-    /// leaves it idle at once, as each pass checks again. A step that waits on a refusal for
-    /// quota, credit or a member's limit raises "factory idle" with the host's reason on the
-    /// third pass of the wait and not the second, and so do three passes on which the host did
-    /// not answer.
     fn host_idle(&mut self) {
         let world = self.world;
         let Some(kind) = world
@@ -1557,8 +1560,13 @@ impl<'a, 'w> Pass<'a, 'w> {
             .host
             .or_else(|| world.project.finishing.values().next().copied())
             .or(self.claimed_on)
-            .or(world.project.overflow)
+            .or(world
+                .project
+                .overflow
+                .filter(|&kind| vims_settings_out(world, kind).is_none()))
         else {
+            self.memo.waiting_passes = 0;
+            self.memo.silent_passes = 0;
             return;
         };
         let overflows = world.project.host.is_none() && world.project.overflow.is_some();
@@ -2004,7 +2012,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // that claim, and its own refusal is not kept here, as it would hide the kept machines
         // from the later claims that take a new slot.
         let mut no_machine: Option<(String, bool)> = None;
-        let mut no_room: Option<String> = None;
+        let mut no_room = false;
         // Whether an unblocked ready issue was left for want of a slot or a machine, which makes
         // the project a waiting one. A claim that placement gave a machine and that was then
         // skipped, refused, abandoned or failed does not: keeping machines back for it would
@@ -2021,15 +2029,19 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .map(|kind| vims_out(world, kind, state).map_or(Ok(kind), Err))
         };
         let mut overflow = overflow_to(host_state.as_ref());
+        let hidden = |out: &Option<Result<HostKind, String>>| match out {
+            Some(Err(why)) => Some(world.tracker.hide(why)),
+            _ => None,
+        };
+        let mut vims_why = hidden(&overflow);
         let only_host = world.project.host.map(only_host_reason);
         if let Some(why) = &only_host {
             self.results.idle = Some(world.tracker.hide(why));
         }
         let to_remove: BTreeSet<u64> = world
-            .project
-            .overflow
+            .worker
+            .host()
             .filter(|_| !issues.is_empty())
-            .and_then(|_| world.worker.host())
             .and_then(|host| host.to_remove())
             .unwrap_or_default()
             .into_iter()
@@ -2088,11 +2100,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let vims = overflow
                 .as_ref()
                 .and_then(|out| out.as_ref().ok().copied())
-                .filter(|_| no_room.is_none());
-            let vims_why = overflow.as_ref().and_then(|out| match out {
-                Err(why) => Some(world.tracker.hide(why)),
-                Ok(_) => no_room.as_deref().map(|why| world.tracker.hide(why)),
-            });
+                .filter(|_| !no_room);
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
@@ -2237,10 +2245,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                     match room {
                         Some(Ok(target)) => target,
                         Some(Err(why)) => {
-                            let hidden = world.tracker.hide(&why);
-                            no_room = Some(why);
+                            no_room = true;
+                            vims_why = Some(world.tracker.hide(&why));
                             give_back(book);
-                            leave(self, and_vims_reason(&reason, Some(&hidden)));
+                            leave(self, and_vims_reason(&reason, vims_why.as_deref()));
                             continue;
                         }
                         None => {
@@ -2290,6 +2298,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                     host_state =
                         host_kind.and(world.worker.host().and_then(|host| host.host_state()));
                     overflow = overflow_to(host_state.as_ref());
+                    if !no_room {
+                        vims_why = hidden(&overflow);
+                    }
                 }
                 ClaimOutcome::Skipped { reason } => {
                     book.unclaimed(ticket);
