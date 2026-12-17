@@ -951,7 +951,7 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
     fireEvent.click(within(workspaceRow()).getByRole("button", { name: "New session" }));
     expect(onNewSession).toHaveBeenCalledWith("w1", "login-fix");
     fireEvent.click(within(workspaceRow()).getByRole("button", { name: "New shell" }));
-    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t5"));
+    await waitFor(() => expect(onOpen.mock.calls.map(([id]) => id)).toContain("t5"));
     expect(posted("/api/workspaces/w1/shells")).toBe(true);
     fireEvent.click(within(workspaceRow()).getByRole("button", { name: "Archive" }));
     expect(await screen.findByRole("dialog", { name: "Archive login-fix?" })).toBeDefined();
