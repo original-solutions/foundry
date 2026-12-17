@@ -160,8 +160,20 @@ export async function textLines(page: Page): Promise<string[]> {
       field.before(mark);
       return mark;
     });
+    const selects = [...document.querySelectorAll("select")].map((select) => {
+      const mark = document.createElement("div");
+      mark.textContent = select.selectedOptions[0]?.textContent ?? "";
+      select.before(mark);
+      const display = select.style.display;
+      select.style.display = "none";
+      return { select, mark, display };
+    });
     const text = document.body.innerText;
     for (const mark of marks) mark.remove();
+    for (const { select, mark, display } of selects) {
+      select.style.display = display;
+      mark.remove();
+    }
     return text
       .split("\n")
       .map((line) => line.replace(/\s+/g, " ").trim())

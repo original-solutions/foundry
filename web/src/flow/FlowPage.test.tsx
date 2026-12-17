@@ -14,6 +14,7 @@ import type { AttentionItem } from "../attention/attention";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withBoard, withFleet } from "../test-utils";
+import { setFlowFilter, toggleMachine } from "./filter";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { useFlowBoard } from "./useFlowBoard";
@@ -194,10 +195,11 @@ describe("flow page", () => {
     expect(screen.getByRole("region", { name: "Up next" }).className).not.toContain("bg-(--flow-accent-wash)");
   });
 
-  it("has no New task box, and puts the columns straight under the slots strip", async () => {
+  it("has no New task box, and puts the Filter row under the slots strip and the columns straight under it", async () => {
     await showFlow(fleet({ factory: busy }));
     expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
-    const columns = strip().nextElementSibling!;
+    expect(strip().nextElementSibling).toBe(screen.getByRole("region", { name: "Filter" }));
+    const columns = strip().nextElementSibling!.nextElementSibling!;
     expect(columns.contains(screen.getByRole("region", { name: "Need you" }))).toBe(true);
     expect(columns.className.split(/\s+/)).toContain("pt-4.5");
   });
@@ -1892,10 +1894,18 @@ describe("flow filter", () => {
   const peeked = () => screen.queryByRole("complementary", { name: "Peek" });
   const wide = () => vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(min-width: 768px)", addEventListener() {}, removeEventListener() {} }));
   const phone = () => vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const select = (name: string) => within(row() as HTMLElement).getByRole<HTMLSelectElement>("combobox", { name });
+  const projectSelect = () => select("Filter by project");
+  const machineSelect = () => select("Filter by machine");
+  const shown = (field: HTMLSelectElement) => field.selectedOptions[0]?.textContent;
+  const clearButton = () => within(row() as HTMLElement).queryByRole("button", { name: "Clear" });
 
-  it("shows every card and no Filter region while the filter is off", async () => {
+  it("shows every card, and the Filter row with both selects on All and no Clear, while the filter is off", async () => {
     await showFlow(view());
-    expect(row()).toBeNull();
+    expect(row()).not.toBeNull();
+    expect(shown(projectSelect())).toBe("All projects");
+    expect(shown(machineSelect())).toBe("All machines");
+    expect(clearButton()).toBeNull();
     expect(names()).toEqual(expect.arrayContaining(["issue 10", "issue 11", "first", "one", "third"]));
   });
 
@@ -1910,10 +1920,11 @@ describe("flow filter", () => {
     expect(names()).toEqual(expect.arrayContaining(["issue 10", "first", "one"]));
     expect(picked()).toEqual([]);
     expect(peeked()).toBeNull();
-    expect(row()?.textContent).toBe("Showing demoClear");
+    expect(shown(projectSelect())).toBe("demo");
     fireEvent.click(chip("one", "demo"));
     expect(stored()).toBeNull();
-    expect(row()).toBeNull();
+    expect(shown(projectSelect())).toBe("All projects");
+    expect(clearButton()).toBeNull();
     expect(names()).toContain("third");
   });
 
@@ -1925,7 +1936,7 @@ describe("flow filter", () => {
     const clear = within(row() as HTMLElement).getByRole("button", { name: "Clear" });
     clear.focus();
     fireEvent.click(clear);
-    expect(row()).toBeNull();
+    expect(clearButton()).toBeNull();
     expect(document.activeElement).toBe(chip("first", "demo"));
   });
 
@@ -1936,7 +1947,7 @@ describe("flow filter", () => {
     const clear = within(row() as HTMLElement).getByRole("button", { name: "Clear" });
     clear.focus();
     fireEvent.click(clear);
-    expect(row()).toBeNull();
+    expect(clearButton()).toBeNull();
     expect(document.activeElement).toBe(screen.getAllByRole("article")[0]);
   });
 
@@ -1952,13 +1963,14 @@ describe("flow filter", () => {
     expect(mini.getAttribute("aria-pressed")).toBe("true");
     expect(within(list()).getByRole("button", { name: "Filter by studio" }).getAttribute("aria-pressed")).toBe("false");
     expect(names()).toEqual(["third"]);
-    expect(row()?.textContent).toBe("Showing foundry-miniClear");
+    expect(shown(machineSelect())).toBe("foundry-mini");
     fireEvent.click(within(list()).getByRole("button", { name: "Filter by studio" }));
     expect(stored()).toEqual({ machine: ME });
     expect(names().sort()).toEqual(["first", "one"]);
     fireEvent.click(within(list()).getByRole("button", { name: "Filter by studio" }));
     expect(stored()).toBeNull();
-    expect(row()).toBeNull();
+    expect(shown(machineSelect())).toBe("All machines");
+    expect(clearButton()).toBeNull();
   });
 
   it("shows a pressed machine's name in flow-text and an unpressed one in flow-dim, with a pointer and the board's own focus outline", async () => {
@@ -1986,20 +1998,19 @@ describe("flow filter", () => {
     expect(within(items.at(-1) as HTMLElement).queryByRole("button")).toBeNull();
   });
 
-  it("says both halves, project first, with the names in flow-text and Inter 12 muted text, and Clear turns both off", async () => {
+  it("shows both halves in their selects, and Clear, 12 px flow-muted text, turns both off", async () => {
     localStorage.setItem(KEY, JSON.stringify({ project: "p1", machine: ME }));
     await showFlow(view());
-    const region = row() as HTMLElement;
-    expect(region.textContent).toBe("Showing demo · studioClear");
-    for (const c of ["font-flow", "text-xs", "text-(--flow-muted)"]) expect(region.firstElementChild?.className).toContain(c);
-    expect(within(region).getByText("demo").className).toContain("text-(--flow-text)");
-    expect(within(region).getByText("studio").className).toContain("text-(--flow-text)");
+    expect(shown(projectSelect())).toBe("demo");
+    expect(shown(machineSelect())).toBe("studio");
     expect(names().sort()).toEqual(["first", "one"]);
-    const clear = within(region).getByRole("button", { name: "Clear" });
+    const clear = clearButton() as HTMLElement;
     for (const c of ["text-xs", "text-(--flow-muted)", "hover:underline", "cursor-pointer"]) expect(clear.className).toContain(c);
     fireEvent.click(clear);
     expect(stored()).toBeNull();
-    expect(row()).toBeNull();
+    expect(shown(projectSelect())).toBe("All projects");
+    expect(shown(machineSelect())).toBe("All machines");
+    expect(clearButton()).toBeNull();
     expect(names()).toContain("third");
   });
 
@@ -2018,6 +2029,7 @@ describe("flow filter", () => {
     await showFlow(view());
     const region = row() as HTMLElement;
     expect(region.nextElementSibling?.contains(screen.getByRole("region", { name: "Building" }))).toBe(true);
+    expect(region.previousElementSibling).toBe(screen.getByRole("navigation", { name: "Stages" }));
     expect(region.className).toContain("max-md:px-4");
   });
 
@@ -2025,7 +2037,7 @@ describe("flow filter", () => {
     localStorage.setItem(KEY, JSON.stringify({ machine: OTHER }));
     await showFlow(fleet({ factory, settings: shared, held: { [ME]: bot, [OTHER]: bot } }, { machines: machines().map((m) => ({ ...m, workspaces: [] })) }));
     expect(names()).toEqual([]);
-    expect(row()?.textContent).toBe("Showing foundry-miniClear");
+    expect(shown(machineSelect())).toBe("foundry-mini");
   });
 
   it("draws no row on the launchpad", async () => {
@@ -2039,7 +2051,9 @@ describe("flow filter", () => {
   it("drops an id that no longer exists, so the board is not filtered to nothing", async () => {
     localStorage.setItem(KEY, JSON.stringify({ project: "gone", machine: "gone" }));
     await showFlow(view());
-    expect(row()).toBeNull();
+    expect(shown(projectSelect())).toBe("All projects");
+    expect(shown(machineSelect())).toBe("All machines");
+    expect(clearButton()).toBeNull();
     expect(names()).toContain("third");
     await waitFor(() => expect(stored()).toBeNull());
   });
@@ -2113,13 +2127,13 @@ describe("flow filter", () => {
     localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
     const waiting = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10, [3]), ready(11, [3])] }), p2: status("p2", { ready: [ready(20, [4])] }) };
     await showFlow(view({ factory: waiting }));
-    expect(row()?.textContent).toBe("Showing demoClear");
+    expect(shown(projectSelect())).toBe("demo");
     fireEvent.click(screen.getByRole("button", { name: "2 blocked, waiting on other issues" }));
     expect(row()).toBeNull();
-    const shown = screen.getAllByRole("group").flatMap((g) => within(g).getAllByRole("button").map((b) => b.textContent ?? ""));
-    expect(shown).toEqual([expect.stringContaining("#10"), expect.stringContaining("#11")]);
+    const listed = screen.getAllByRole("group").flatMap((g) => within(g).getAllByRole("button").map((b) => b.textContent ?? ""));
+    expect(listed).toEqual([expect.stringContaining("#10"), expect.stringContaining("#11")]);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(row()?.textContent).toBe("Showing demoClear");
+    expect(shown(projectSelect())).toBe("demo");
   });
 
   it("turns the filter off to select a card it hides, named by card=", async () => {
@@ -2138,7 +2152,9 @@ describe("flow filter", () => {
     );
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(stored()).toBeNull();
-    expect(row()).toBeNull();
+    expect(shown(projectSelect())).toBe("All projects");
+    expect(shown(machineSelect())).toBe("All machines");
+    expect(clearButton()).toBeNull();
     expect(picked()).toEqual(["one"]);
     expect(peeked()?.textContent).toContain("o__r__1__1");
   });
@@ -2160,5 +2176,130 @@ describe("flow filter", () => {
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(stored()).toEqual({ machine: ME });
     expect(picked()).toEqual(["one"]);
+  });
+
+  describe("the filter control", () => {
+    const options = (field: HTMLSelectElement) => [...field.options].map((option) => option.textContent);
+
+    it("offers All projects then every project in Settings order, and All machines then every machine in the Slots strip's order by full name, with no vims", async () => {
+      const host = settings({ ...shared, project_host: { p1: { on: true } } as never });
+      await showFlow(view({ settings: host }));
+      expect(options(projectSelect())).toEqual(["All projects", "demo", "two"]);
+      expect(options(machineSelect())).toEqual(["All machines", "studio", "foundry-mini"]);
+      expect(within(list()).getAllByRole("listitem").at(-1)?.textContent).toBe("vims");
+      const strip = within(list()).getAllByRole("button").map((b) => b.getAttribute("aria-label")?.replace("Filter by ", ""));
+      expect(options(machineSelect()).slice(1)).toEqual(strip);
+      for (const field of [projectSelect(), machineSelect()]) expect(field.tagName).toBe("SELECT");
+    });
+
+    it("writes the chosen project and machine to the stored filter, and each All turns only its half off", async () => {
+      await showFlow(view());
+      fireEvent.change(projectSelect(), { target: { value: projectSelect().options[2].value } });
+      expect(stored()).toEqual({ project: "p2" });
+      expect(names()).toEqual(["third"]);
+      fireEvent.change(machineSelect(), { target: { value: machineSelect().options[2].value } });
+      expect(stored()).toEqual({ project: "p2", machine: OTHER });
+      expect(shown(projectSelect())).toBe("two");
+      expect(shown(machineSelect())).toBe("foundry-mini");
+      expect(within(list()).getByRole("button", { name: "Filter by foundry-mini" }).getAttribute("aria-pressed")).toBe("true");
+      fireEvent.change(projectSelect(), { target: { value: projectSelect().options[0].value } });
+      expect(stored()).toEqual({ machine: OTHER });
+      expect(shown(projectSelect())).toBe("All projects");
+      fireEvent.change(machineSelect(), { target: { value: machineSelect().options[0].value } });
+      expect(stored()).toBeNull();
+      expect(shown(machineSelect())).toBe("All machines");
+      expect(names()).toContain("first");
+    });
+
+    it("shows a choice set through filter.ts from elsewhere at once", async () => {
+      await showFlow(view());
+      act(() => setFlowFilter({ project: "p1" }));
+      expect(shown(projectSelect())).toBe("demo");
+      act(() => toggleMachine(OTHER));
+      expect(shown(machineSelect())).toBe("foundry-mini");
+      expect(shown(projectSelect())).toBe("demo");
+      act(() => setFlowFilter({}));
+      expect(shown(projectSelect())).toBe("All projects");
+      expect(shown(machineSelect())).toBe("All machines");
+    });
+
+    it("holds Clear directly after the machine select only while a half is on, and Clear turns both off", async () => {
+      await showFlow(view());
+      expect(clearButton()).toBeNull();
+      fireEvent.change(machineSelect(), { target: { value: machineSelect().options[1].value } });
+      const clear = clearButton() as HTMLElement;
+      expect(clear.previousElementSibling?.contains(machineSelect())).toBe(true);
+      expect(clear.previousElementSibling?.previousElementSibling?.contains(projectSelect())).toBe(true);
+      expect(clear.nextElementSibling).toBeNull();
+      fireEvent.change(projectSelect(), { target: { value: projectSelect().options[1].value } });
+      fireEvent.click(clearButton() as HTMLElement);
+      expect(stored()).toBeNull();
+      expect(clearButton()).toBeNull();
+      expect(shown(projectSelect())).toBe("All projects");
+      expect(shown(machineSelect())).toBe("All machines");
+    });
+
+    it("renders no Showing sentence, filter on or off", async () => {
+      await showFlow(view());
+      expect(document.body.textContent).not.toContain("Showing");
+      fireEvent.click(chip("first", "demo"));
+      fireEvent.click(within(list()).getByRole("button", { name: "Filter by studio" }));
+      expect(document.body.textContent).not.toContain("Showing");
+    });
+
+    it("draws no row on the launchpad with the filter off", async () => {
+      await showFlow(fleet({ settings: shared }, { machines: [machine(ME, "studio")] }));
+      expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+      expect(row()).toBeNull();
+    });
+
+    it("draws no row in the phone's Blocked view with the filter off, and brings it back on Back", async () => {
+      phone();
+      const waiting = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10, [3])] }) };
+      await showFlow(view({ factory: waiting }));
+      expect(row()).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
+      expect(row()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(shown(projectSelect())).toBe("All projects");
+    });
+
+    it("puts the row with the filter off directly above the columns grid on desktop", async () => {
+      wide();
+      await showFlow(view());
+      const region = row() as HTMLElement;
+      expect(region.nextElementSibling?.contains(screen.getByRole("region", { name: "Building" }))).toBe(true);
+      for (const c of ["flex", "items-center", "gap-2", "px-6", "pt-4.5"]) expect(region.className).toContain(c);
+    });
+
+    it("styles each select as the frame's closed select: 160 px on desktop, half the row and 44 px of 16 px text on a phone, with no native look", async () => {
+      await showFlow(view());
+      for (const field of [projectSelect(), machineSelect()]) {
+        for (const c of ["appearance-none", "[color-scheme:dark]", "bg-(--flow-card)", "rounded-md", "h-7", "text-xs", "font-flow", "text-ellipsis", "max-md:h-11", "max-md:text-base", "max-md:rounded-lg"]) expect(field.className).toContain(c);
+        expect(field.className).toContain("not-focus-visible:outline-(--flow-border)");
+        expect(field.className).not.toMatch(/focus:outline-none|focus-visible:ring/);
+        const box = field.parentElement as HTMLElement;
+        for (const c of ["md:w-40", "max-md:flex-1", "max-md:min-w-0"]) expect(box.className).toContain(c);
+        expect(box.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 14 14");
+        expect(box.querySelector("svg")?.getAttribute("class")).toContain("pointer-events-none");
+      }
+    });
+
+    it("shows All in flow-muted and a chosen name in flow-text", async () => {
+      await showFlow(view());
+      expect(projectSelect().className).toContain("text-(--flow-muted)");
+      expect(projectSelect().className).not.toContain("text-(--flow-text)");
+      fireEvent.change(projectSelect(), { target: { value: projectSelect().options[1].value } });
+      expect(projectSelect().className).toContain("text-(--flow-text)");
+      expect(projectSelect().className).not.toContain("text-(--flow-muted)");
+      expect(machineSelect().className).toContain("text-(--flow-muted)");
+    });
+
+    it("gives Clear the row's height, 44 px on a phone", async () => {
+      localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+      await showFlow(view());
+      const clear = clearButton() as HTMLElement;
+      for (const c of ["h-7", "px-1", "shrink-0", "max-md:h-11", "max-md:text-base"]) expect(clear.className).toContain(c);
+    });
   });
 });

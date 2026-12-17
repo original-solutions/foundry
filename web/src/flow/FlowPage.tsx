@@ -13,7 +13,8 @@ import { holdBoardFocus, releaseBoardFocus } from "../panes";
 import { useShell } from "../pages";
 import { FlowCard, focusCard, leadOf } from "./FlowCard";
 import { FlowBody } from "./FlowBody";
-import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, useFlowFilter } from "./filter";
+import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, setFlowFilter, useFlowFilter } from "./filter";
+import { LucideChevronDown } from "./icons";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
 import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place";
@@ -48,11 +49,34 @@ function boardKey(event: KeyboardEvent): boolean {
   return true;
 }
 
+const SELECT =
+  "h-7 w-full cursor-pointer appearance-none overflow-hidden rounded-md bg-(--flow-card) pr-7 pl-2.5 font-flow text-xs leading-[normal] text-ellipsis whitespace-nowrap outline-1 outline-offset-[-0.5px] not-focus-visible:outline-(--flow-border) outline-solid [color-scheme:dark] max-md:h-11 max-md:rounded-lg max-md:pr-9 max-md:pl-3.5 max-md:text-base";
+
+function FilterSelect({ label, all, value, options, onPick }: { label: string; all: string; value: string | undefined; options: { id: string; name: string }[]; onPick: (id: string | undefined) => void }) {
+  const chosen = value !== undefined && options.some((option) => option.id === value);
+  return (
+    <div className="relative shrink-0 md:w-40 max-md:min-w-0 max-md:flex-1">
+      <select
+        aria-label={label}
+        value={chosen ? value : ""}
+        onChange={(event) => onPick(event.target.value === "" ? undefined : event.target.value)}
+        className={`${SELECT} ${chosen ? "text-(--flow-text)" : "text-(--flow-muted)"}`}
+      >
+        <option value="" className="bg-(--flow-card) text-(--flow-muted)">
+          {all}
+        </option>
+        {options.map((option) => (
+          <option key={option.id} value={option.id} className="bg-(--flow-card) text-(--flow-text)">
+            {option.name}
+          </option>
+        ))}
+      </select>
+      <LucideChevronDown className="pointer-events-none absolute top-1/2 right-2 size-3.5 -translate-y-1/2 max-md:right-3 max-md:size-4" />
+    </div>
+  );
+}
+
 function FilterRow({ filter, projects, machines }: { filter: FlowFilter; projects: SharedSettings["projects"]; machines: MachineView[] }) {
-  const names = [
-    filter.project !== undefined && (projects.find((p) => p.id === filter.project)?.name ?? filter.project),
-    filter.machine !== undefined && (machines.find((m) => m.id === filter.machine)?.name ?? filter.machine),
-  ].filter((name): name is string => typeof name === "string");
   const row = useRef<HTMLElement>(null);
   const focusBack = useFocusBack();
   const clear = () => {
@@ -61,25 +85,30 @@ function FilterRow({ filter, projects, machines }: { filter: FlowFilter; project
     clearFlowFilter();
   };
   return (
-    <section ref={row} aria-label="Filter" className="px-6 pt-4.5 max-md:px-4 max-md:pt-4">
-      <p className="flex flex-wrap items-center gap-x-3 font-flow text-xs leading-[normal] text-(--flow-muted)">
-        <span>
-          Showing{" "}
-          {names.map((name, i) => (
-            <span key={i}>
-              {i > 0 && " · "}
-              <span className="text-(--flow-text)">{name}</span>
-            </span>
-          ))}
-        </span>
+    <section ref={row} aria-label="Filter" className="flex items-center gap-2 px-6 pt-4.5 max-md:px-4 max-md:pt-4">
+      <FilterSelect
+        label="Filter by project"
+        all="All projects"
+        value={filter.project}
+        options={projects}
+        onPick={(project) => setFlowFilter({ ...filter, project })}
+      />
+      <FilterSelect
+        label="Filter by machine"
+        all="All machines"
+        value={filter.machine}
+        options={machines}
+        onPick={(machine) => setFlowFilter({ ...filter, machine })}
+      />
+      {filterOn(filter) && (
         <button
           type="button"
           onClick={clear}
-          className="cursor-pointer text-xs text-(--flow-muted) hover:underline"
+          className="h-7 shrink-0 cursor-pointer px-1 font-flow text-xs leading-[normal] whitespace-nowrap text-(--flow-muted) hover:underline max-md:h-11 max-md:text-base"
         >
           Clear
         </button>
-      </p>
+      )}
     </section>
   );
 }
@@ -272,7 +301,7 @@ export function FlowPage({
             blockedOpen={blockedOpen}
             onBlocked={setBlockedOpen}
             slots={<SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />}
-            filter={filterOn(filter) && !lift && !launchpad && !blockedOpen && <FilterRow filter={filter} projects={settings.projects} machines={machines} />}
+            filter={!launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} />}
             launchpad={
               launchpad ? (
                 <div className="relative min-h-80 flex-1">

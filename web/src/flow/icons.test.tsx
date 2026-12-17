@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as icons from "./icons";
 
 const exportsDir = join(import.meta.dirname, "..", "..", "..", "docs", "specs", "flow-board");
-const EXPORTS = ["pipeline-v1.html", "peek-v2.html"];
+const EXPORTS = ["pipeline-v2.html", "peek-v3.html"];
 
 const ICONS: Record<string, keyof typeof icons> = {
   factory: "LucideFactory",
@@ -27,6 +27,7 @@ const ICONS: Record<string, keyof typeof icons> = {
   "circle-stop": "LucideCircleStop",
   "external-link": "LucideExternalLink",
   copy: "LucideCopy",
+  "chevron-down": "LucideChevronDown",
 };
 
 const SIZED: Record<string, keyof typeof icons> = {
