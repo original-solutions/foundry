@@ -244,10 +244,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let (sa, sb) = (stamp(a, key), stamp(b, key));
         let (va, vb) = (get(a, key), get(b, key));
         let (ra, rb) = match key {
-            StampKey::Setting(SettingKey::Machine(id)) => (
-                crate::join::is_removed(a, *id),
-                crate::join::is_removed(b, *id),
-            ),
+            StampKey::Setting(SettingKey::Machine(id)) => (a.is_removed(*id), b.is_removed(*id)),
             StampKey::Setting(SettingKey::Schedule(id)) => {
                 (schedule_removed(a, *id), schedule_removed(b, *id))
             }

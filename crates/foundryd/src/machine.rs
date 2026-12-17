@@ -21,10 +21,13 @@ use tokio::time::MissedTickBehavior;
 
 use crate::store::{Store, StoreError};
 use crate::update;
-use crate::workspaces::tidy::ArchiveRefusals;
 
 /// How often this machine writes its sample.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(5);
+
+pub trait Refusals: Send + Sync {
+    fn latest(&self) -> Vec<ArchiveRefused>;
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum MachineError {
@@ -182,7 +185,7 @@ pub fn write_sample(
     store: &Mutex<Store>,
     me: MachineId,
     data_dir: &Path,
-    refusals: &ArchiveRefusals,
+    refusals: &dyn Refusals,
 ) -> Result<Record<MachineSample>, MachineError> {
     write_sample_with(&mut None, store, me, data_dir, refusals)
 }
@@ -194,7 +197,7 @@ fn write_sample_with(
     store: &Mutex<Store>,
     me: MachineId,
     data_dir: &Path,
-    refusals: &ArchiveRefusals,
+    refusals: &dyn Refusals,
 ) -> Result<Record<MachineSample>, MachineError> {
     let machine = match system {
         Some(sys) => read_with(sys, data_dir, 0, true)?,
@@ -317,7 +320,7 @@ pub async fn run(
     store: Arc<Mutex<Store>>,
     me: MachineId,
     data_dir: PathBuf,
-    refusals: ArchiveRefusals,
+    refusals: Arc<dyn Refusals>,
 ) {
     let mut every = tokio::time::interval(SAMPLE_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -328,7 +331,7 @@ pub async fn run(
         let refusals = refusals.clone();
         match tokio::task::spawn_blocking(move || {
             let mut sys = system.lock().unwrap_or_else(PoisonError::into_inner);
-            write_sample_with(&mut sys, &store, me, &data_dir, &refusals)
+            write_sample_with(&mut sys, &store, me, &data_dir, &*refusals)
         })
         .await
         {
@@ -373,6 +376,7 @@ pub fn over_limits(sample: &Record<MachineSample>, limits: &Limits) -> Vec<Reaso
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspaces::tidy::ArchiveRefusals;
     use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{Session, Workspace};
     use foundry_proto::state::SessionState;
@@ -1104,7 +1108,7 @@ mod tests {
             store.clone(),
             me,
             dir.path().to_path_buf(),
-            ArchiveRefusals::default(),
+            Arc::new(ArchiveRefusals::default()),
         ));
 
         let first = sample_after(&store, me, None)
@@ -1135,7 +1139,7 @@ mod tests {
             store.clone(),
             me,
             dir.path().to_path_buf(),
-            ArchiveRefusals::default(),
+            Arc::new(ArchiveRefusals::default()),
         ));
         let first = sample_after(&store, me, None)
             .await
@@ -1164,7 +1168,7 @@ mod tests {
             store.clone(),
             me,
             data.clone(),
-            ArchiveRefusals::default(),
+            Arc::new(ArchiveRefusals::default()),
         ));
 
         // The first pass fails on the missing directory. Waiting out the 5 s also lets it end.
@@ -1197,7 +1201,7 @@ mod tests {
             store.clone(),
             me,
             dir.path().to_path_buf(),
-            ArchiveRefusals::default(),
+            Arc::new(ArchiveRefusals::default()),
         ));
         let first = sample_after(&store, me, None)
             .await
@@ -1228,7 +1232,7 @@ mod tests {
             store.clone(),
             MachineId::random(),
             dir.path().to_path_buf(),
-            ArchiveRefusals::default(),
+            Arc::new(ArchiveRefusals::default()),
         ));
         // This test's runtime has one thread. A pass that waits for the store on it stalls
         // this 20 ms sleep until the holder lets go.

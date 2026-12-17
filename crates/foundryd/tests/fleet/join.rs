@@ -681,7 +681,7 @@ async fn a_machine_removed_through_a_is_revoked_by_every_machine_and_its_links_c
         || {
             !a.linked_after(c_id, highest)
                 && !b.linked_after(c_id, highest)
-                && join::is_removed(&c.settings(), c_id)
+                && c.settings().is_removed(c_id)
         },
     )
     .await;
@@ -752,7 +752,7 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
     assert_eq!(post_remove(port, c_id).await, 204);
     // The links that close on C send it the copy that removed it first.
     until(STEP_BOUND, "C holds its own removal", || {
-        join::is_removed(&c.settings(), c_id)
+        c.settings().is_removed(c_id)
     })
     .await;
 
@@ -773,7 +773,7 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
         },
     );
     until(STEP_BOUND, "D holds C's copy, which has C removed", || {
-        join::is_removed(&d.settings(), c_id)
+        d.settings().is_removed(c_id)
     })
     .await;
     until(STEP_BOUND, "D revokes C", || {
@@ -799,14 +799,14 @@ async fn a_removed_machine_cannot_join_again_through_a_machine_that_never_held_i
     .await;
     assert_eq!(post_remove(port, c_id).await, 204);
     until(Duration::from_secs(10), "A holds the removal", || {
-        join::is_removed(&a.settings(), c_id)
+        a.settings().is_removed(c_id)
     })
     .await;
 
     // D joins after the removal, so its list never carried C's key, and it holds the removal.
     let d = joined(&net, &dirs[2], port, own("d", "127.0.0.5")).await;
     until(Duration::from_secs(10), "D holds the removal", || {
-        join::is_removed(&d.settings(), c_id)
+        d.settings().is_removed(c_id)
     })
     .await;
     assert_eq!(d.keys.state(c_id), KeyState::NoKey);

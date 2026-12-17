@@ -396,7 +396,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         tokio::task::spawn_blocking(move || {
             (
                 secrets.get(GATEWAY),
-                sessions::url_now(install, Some(&*secrets)).map(|url| url.map(|(url, _)| url)),
+                gateway::url_now(install, Some(&*secrets)).map(|url| url.map(|(url, _)| url)),
             )
         })
         .await?
@@ -645,7 +645,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 store.clone(),
                 me,
                 home.clone(),
-                refusals.clone(),
+                Arc::new(refusals.clone()),
             )),
         ),
         ("usage recording", Box::pin(usage::run(store.clone()))),
@@ -1436,11 +1436,15 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("secrets.json");
             let secrets = secrets::Kept::new(Arc::new(secrets::FileSecrets::new(path.clone())));
-            assert_eq!(sessions::url_from(None, Some(&secrets)).unwrap(), None);
+            assert_eq!(
+                crate::gateway::url_from(None, Some(&secrets)).unwrap(),
+                None
+            );
             std::fs::write(&path, "not json").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-            let url = sessions::url_now(None, Some(&secrets)).map(|url| url.map(|(url, _)| url));
+            let url =
+                crate::gateway::url_now(None, Some(&secrets)).map(|url| url.map(|(url, _)| url));
             assert_eq!(
                 start_said(url, Ok(None)).map(|(level, _)| level),
                 Some(tracing::Level::INFO)

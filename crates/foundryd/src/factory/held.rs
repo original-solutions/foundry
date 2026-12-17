@@ -267,7 +267,7 @@ fn check(
     last: Option<MachineHeld>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
-    let url = crate::sessions::url_from(install.map(str::to_owned), Some(secrets))?
+    let url = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?
         .map_or(GatewayUrlSource::None, |(_, source)| source);
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();

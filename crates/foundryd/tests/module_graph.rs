@@ -32,10 +32,7 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[(
         "coordinator",
         "factory",
         "gateway",
-        "join",
         "lessons",
-        "lister",
-        "machine",
         "placement",
         "schedule",
         "sessions",
@@ -127,6 +124,16 @@ fn components_are_the_strongly_connected_groups_of_two_or_more() {
 
 const CUT_EDGES: &[(&str, &str, &str)] = &[
     (
+        "sessions",
+        "gateway",
+        "the gateway owns where its URL comes from, and sessions read it there, so the gateway reads its URL without naming sessions",
+    ),
+    (
+        "workspaces",
+        "machine",
+        "tidy hands its archive refusals to the machine sample through machine's Refusals port, so machine samples without naming the workspaces",
+    ),
+    (
         "api",
         "attention",
         "the api serves the attention routes and answers attention's typed refusals, so attention decides without naming the api",
@@ -145,6 +152,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "coordinator",
         "factory",
         "the coordinator checks factory settings with the factory's rules, and the factory asks who acts and for room on Vims through its ActingCoordinator port",
+    ),
+    (
+        "coordinator",
+        "lister",
+        "the coordinator is the lister's Listing port, so the lister lists a joined machine without naming the coordinator",
     ),
     (
         "coordinator",
@@ -170,6 +182,25 @@ fn each_cut_cycle_keeps_only_its_one_direction() {
         assert!(
             !reaches(kept_to, kept_from),
             "{kept_to} -> {kept_from}: {why}"
+        );
+    }
+}
+
+const UNREACHED: &[(&str, &str, &str)] = &[(
+    "coordinator",
+    "join",
+    "a removed machine is read from the shared settings themselves, so the coordinator never names the join route",
+)];
+
+#[test]
+fn each_listed_module_never_names_the_module_it_must_not_reach() {
+    let graph = production_graph();
+    for (from, to, why) in UNREACHED {
+        assert!(graph.contains_key(*from), "{from} is not a module");
+        assert!(graph.contains_key(*to), "{to} is not a module");
+        assert!(
+            !graph.get(*from).is_some_and(|r| r.contains(*to)),
+            "{from} -> {to}: {why}"
         );
     }
 }

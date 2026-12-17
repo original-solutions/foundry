@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::routing::post;
 use bytes::Bytes;
-use foundry_proto::factory::{GatewayUrlSource, IdentityKey};
+use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -40,6 +40,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::gateway::{gateway_url, url_now};
 use crate::lock::lock;
 use crate::secrets::{GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::skills::Delivery;
@@ -246,41 +247,6 @@ pub(crate) fn stored_gateway(
     };
     let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
     gateway(Some(url), key)
-}
-
-pub(crate) fn url_now(
-    install: Option<String>,
-    secrets: Option<&dyn Secrets>,
-) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
-    url_from(install, secrets).or_else(|error| {
-        let held_none = secrets
-            .and_then(Secrets::last_gateway_url)
-            .is_some_and(|last| gateway_url(last).is_none());
-        if !held_none {
-            return Err(error);
-        }
-        tracing::warn!(
-            "the secret {GATEWAY_URL} cannot be read, and it held no URL when last read, so no gateway URL is used: {error}"
-        );
-        Ok(None)
-    })
-}
-
-pub(crate) fn url_from(
-    install: Option<String>,
-    secrets: Option<&dyn Secrets>,
-) -> Result<Option<(String, GatewayUrlSource)>, SecretsError> {
-    if let Some(url) = gateway_url(install) {
-        return Ok(Some((url, GatewayUrlSource::Install)));
-    }
-    let Some(secrets) = secrets else {
-        return Ok(None);
-    };
-    Ok(gateway_url(secrets.get(GATEWAY_URL)?).map(|url| (url, GatewayUrlSource::Stored)))
-}
-
-pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
-    url.filter(|url| !url.is_empty())
 }
 
 pub(crate) fn gateway_key(key: Option<String>) -> Option<String> {
