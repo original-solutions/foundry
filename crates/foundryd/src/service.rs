@@ -509,9 +509,33 @@ fn write_plist(
     ))
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const LOG_LIMIT: u64 = 64 * 1024 * 1024;
+
+pub(crate) fn launchd_log(user_home: &Path) -> PathBuf {
+    user_home.join("Library/Logs/foundry/foundryd.log")
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn move_aside_if_over(log: &Path, limit: u64) -> io::Result<bool> {
+    let size = match fs::metadata(log) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if size <= limit {
+        return Ok(false);
+    }
+    let mut older = log.as_os_str().to_owned();
+    older.push(".1");
+    fs::rename(log, PathBuf::from(older))?;
+    OpenOptions::new().append(true).create(true).open(log)?;
+    Ok(true)
+}
+
 fn install_macos(home: &Path, old: &OldService) -> Result<String, ServiceError> {
     let user_home = PathBuf::from(std::env::var_os("HOME").ok_or(ServiceError::NoUserHome)?);
-    let log = user_home.join("Library/Logs/foundry/foundryd.log");
+    let log = launchd_log(&user_home);
     let path = plist_path()?;
     let message = write_plist(&path, home, &log, old, |n| std::env::var(n).ok())?;
     bootout();
