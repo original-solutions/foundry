@@ -172,7 +172,7 @@ mod tests {
     use crate::join::{self, CODE_VALID_FOR};
     use crate::lister::Lister;
     use crate::secrets::MemorySecrets;
-    use crate::sync::{Conn, Dialer, Peers};
+    use crate::sync::{Conn, Dialer, OFFLINE_AFTER, Peers};
     use foundry_proto::hex::Hex;
 
     struct NoDial;
@@ -250,7 +250,7 @@ mod tests {
             );
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut response = Vec::new();
-            tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+            tokio::time::timeout(OFFLINE_AFTER * 4, stream.read_to_end(&mut response))
                 .await
                 .expect("the route answers in time")
                 .unwrap();
