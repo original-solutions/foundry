@@ -11,12 +11,6 @@ import { limitFields } from "./machineLimits";
 import { notifyChoices, type Notify } from "./notify";
 import { useTheme, type Theme } from "./theme";
 
-declare module "@tanstack/history" {
-  interface HistoryState {
-    pick?: number;
-  }
-}
-
 let picks = 0;
 
 export function pickSetting(href: string) {

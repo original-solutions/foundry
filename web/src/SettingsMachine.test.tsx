@@ -859,6 +859,26 @@ describe("SettingsMachine", () => {
       expect(field("Login").value).toBe("billing-bot");
     });
 
+    it("files the token under the login the link named", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#github:billing-bot` });
+      await waitFor(() => expect(field("Login").value).toBe("billing-bot"));
+      type("Token", "ghp_secret");
+      fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+      await screen.findByText("Token stored for billing-bot.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:billing-bot", value: "ghp_secret" } }]);
+    });
+
+    it("refuses a link's login that breaks the login rule: the rule shows and Add token stays off", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#github:bad%20login` });
+      await waitFor(() => expect(field("Login").value).toBe("bad login"));
+      type("Token", "ghp_secret");
+      expect(screen.getByRole("alert").textContent).toMatch(/^A GitHub login is /);
+      expect((screen.getByRole("button", { name: "Add token" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(calls).toEqual([]);
+    });
+
     it("lands on a key's field and on a limit's field", async () => {
       const first = await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#gateway-management` });
       await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New gateway management key")));

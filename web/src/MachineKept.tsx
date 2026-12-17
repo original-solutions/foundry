@@ -3,6 +3,7 @@ import type { Capabilities, MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
+import { gatewayKeys } from "./landing";
 import { failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { button, field, fieldLook, primaryButton } from "./Modal";
@@ -207,8 +208,8 @@ function Keys({ machine, held, editable }: { machine: MachineView; held?: Machin
   return (
     <Sub title="Keys">
       <div className="mt-1 flex flex-col gap-2">
-        <KeyRow machine={machine} title="Gateway key" name="gateway" flag={gateway?.key} editable={editable} />
-        <KeyRow machine={machine} title="Gateway management key" name="gateway-management" flag={gateway?.management} editable={editable} />
+        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} />
+        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} />
       </div>
     </Sub>
   );
@@ -267,7 +268,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machin
           () => setValue(""),
           async () => {
             const { healthCheckNext } = await storeSecret(machine.id, name, sent);
-            if (name === "gateway") return SESSIONS;
+            if (name === gatewayKeys.key) return SESSIONS;
             return healthCheckNext ? "The next health check uses the new key." : "Stored.";
           },
         );

@@ -750,6 +750,23 @@ describe("App", () => {
     expect((within(weekly).getByLabelText("Time") as HTMLInputElement).value).toBe("09:00");
   });
 
+  it("opens the top bar's New task on Don't repeat after an Add a schedule dialog was closed, so it starts a task", async () => {
+    daemonActions({ "GET /api/schedules": () => json(200, { schedules: [] }) });
+    await open("/settings/schedules", live);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add a schedule" }));
+    const daily = await screen.findByRole("dialog", { name: "New task" });
+    expect(Array.from((within(daily).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Every day"]);
+    fireEvent.keyDown(daily, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    const plain = await screen.findByRole("dialog", { name: "New task" });
+    expect(Array.from((within(plain).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Don't repeat"]);
+    expect(within(plain).queryByLabelText("Time")).toBeNull();
+    expect(within(plain).getByRole("button", { name: "Start" })).toBeDefined();
+  });
+
   it("opens New task with a phone's share at /?share=<id>: its text as the task and its files attached, then drops it from the address", async () => {
     const calls = mockActions(
       json(200, {

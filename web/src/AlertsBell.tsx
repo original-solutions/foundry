@@ -118,12 +118,11 @@ export const blockedHint: Partial<Record<DesktopStatus, string>> = {
   unsupported: "This browser has no desktop alerts for a page.",
 };
 
-export function Choice({ label, checked, disabled, onChange, land, children }: { label: string; checked: boolean; disabled: boolean; onChange: (on: boolean) => void; land?: string; children: ReactNode }) {
+export function Choice({ label, checked, disabled, onChange, children }: { label: string; checked: boolean; disabled: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
   return (
     <button
       type="button"
       role="switch"
-      data-land={land}
       aria-label={label}
       aria-checked={checked}
       disabled={disabled}

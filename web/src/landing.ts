@@ -9,7 +9,9 @@ export interface Spot {
   login?: string;
 }
 
-const kept = ["gateway", "gateway-management"];
+export const gatewayKeys = { key: "gateway", management: "gateway-management" } as const;
+
+const kept: string[] = Object.values(gatewayKeys);
 const shared: string[] = [...limitKeys, "update"];
 const github = "github:";
 

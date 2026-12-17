@@ -1,7 +1,7 @@
 import type { MachineHeld } from "./api";
 import { rankedMachines, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
-import { loginSpot } from "./landing";
+import { gatewayKeys, loginSpot } from "./landing";
 import { isPaused } from "./machineApi";
 import { limitFields } from "./machineLimits";
 
@@ -84,8 +84,8 @@ export function sideBySide(machines: readonly MachineView[], held: Record<string
       {
         title: "Keys",
         lines: [
-          counted("Gateway key", "gateway", reports.map((h) => (h ? flag(h.gateway?.key) : unknown))),
-          counted("Gateway management key", "gateway-management", reports.map((h) => (h ? flag(h.gateway?.management) : unknown))),
+          counted("Gateway key", gatewayKeys.key, reports.map((h) => (h ? flag(h.gateway?.key) : unknown))),
+          counted("Gateway management key", gatewayKeys.management, reports.map((h) => (h ? flag(h.gateway?.management) : unknown))),
         ],
       },
       { title: "Integration tokens", lines: integrations.map((i) => counted(`${i.label} token`, i.token, reports.map((h) => (h ? flag(i.held(h)) : unknown)))) },

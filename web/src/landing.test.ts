@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { land, loginSpot, readSpot } from "./landing";
+import { gatewayKeys, land, loginSpot, readSpot } from "./landing";
 
 const scrollIntoView = Element.prototype.scrollIntoView;
 
@@ -15,8 +15,9 @@ describe("readSpot", () => {
   });
 
   it("reads the keys and each integration's token as kept on the machine", () => {
-    expect(readSpot("gateway")).toEqual({ mark: "gateway", kept: true });
-    expect(readSpot("gateway-management")).toEqual({ mark: "gateway-management", kept: true });
+    expect(gatewayKeys).toEqual({ key: "gateway", management: "gateway-management" });
+    expect(readSpot(gatewayKeys.key)).toEqual({ mark: "gateway", kept: true });
+    expect(readSpot(gatewayKeys.management)).toEqual({ mark: "gateway-management", kept: true });
     expect(readSpot("vims")).toEqual({ mark: "vims", kept: true });
   });
 

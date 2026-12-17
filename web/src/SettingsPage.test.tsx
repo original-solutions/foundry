@@ -196,6 +196,16 @@ describe("SettingsPage notifications", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("switch", { name: "Catch-up when you come back" })));
   });
 
+  it("lands on the Desktop alerts choice itself while the browser blocks its switch", async () => {
+    const state = { ...emptyState, synced: true, settings: settings({}) };
+    const notify = { notify: { cards: true, desktop: false, away: true }, desktop: "blocked" as const, onChoose: () => {} };
+    await renderApp(<SettingsPage {...pageProps({ state, notify })} />, "/settings/notifications#desktop");
+    const blocked = screen.getByRole("switch", { name: "Desktop alerts" }) as HTMLButtonElement;
+    expect(blocked.disabled).toBe(true);
+    await waitFor(() => expect((document.activeElement as HTMLElement).dataset.land).toBe("desktop"));
+    expect(document.activeElement!.contains(blocked)).toBe(true);
+  });
+
   it("lands on nothing for a name that is not one of its choices, or on another page", async () => {
     const first = await at("/settings/notifications#poll_seconds");
     expect(screen.getByRole("switch", { name: "Cards in the page" })).toBeDefined();
