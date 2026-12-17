@@ -1385,7 +1385,7 @@ fn run_project<H: Host + ?Sized>(
     runs::RunProject {
         id: watched.project,
         repo: watched.repo.clone(),
-        login: watched.login.clone(),
+        fleet_login: watched.login.clone(),
         logins: watched.logins.clone(),
         bot: host.bot(owner),
         host: watched.host.as_ref().map(ProjectHost::kind),
@@ -2149,7 +2149,7 @@ mod tests {
             let found = watched(&settings);
             let host = fake_host();
             let project = run_project(&*host, &found[0], &settings);
-            assert_eq!(project.login, "fleet");
+            assert_eq!(project.fleet_login, "fleet");
             assert_eq!(project.host_login.as_deref(), Some("tom"));
         }
 
@@ -3375,7 +3375,7 @@ mod tests {
             runs::RunProject {
                 id: watched.project,
                 repo: "original-solutions/foundry".into(),
-                login: "tomkaczocha".into(),
+                fleet_login: "tomkaczocha".into(),
                 logins: vec!["tomkaczocha".into()],
                 bot: Some("original-solutions-foundry[bot]".into()),
                 host: None,

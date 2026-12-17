@@ -3364,7 +3364,7 @@ mod tests {
             #[test]
             fn an_assignee_that_is_another_login_of_the_project_stops_nothing() {
                 let (mut rig, run) = building_run();
-                rig.project.login = "second".into();
+                rig.project.fleet_login = "second".into();
                 rig.project.logins = vec![LOGIN.into(), "second".into()];
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert!(!rig.finished(&run));
@@ -3378,7 +3378,7 @@ mod tests {
             #[test]
             fn a_release_takes_every_login_of_the_project_off_the_issue() {
                 let (mut rig, run) = building_run();
-                rig.project.login = "second".into();
+                rig.project.fleet_login = "second".into();
                 rig.project.logins = vec![LOGIN.into(), "second".into()];
                 rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
                 rig.fake.set_labels(REPO, ISSUE, &[]);

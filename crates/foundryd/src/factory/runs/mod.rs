@@ -113,7 +113,7 @@ pub struct RunProject {
     pub id: ProjectId,
     /// `owner/name`.
     pub repo: String,
-    pub login: String,
+    pub fleet_login: String,
     pub logins: Vec<String>,
     /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
     /// factory as the login is: its comments, its claim and its pull requests are the
@@ -145,14 +145,14 @@ impl RunProject {
     pub fn login_on(&self, host: Option<foundry_proto::factory::HostKind>) -> &str {
         match (host, &self.host_login) {
             (Some(_), Some(login)) => login,
-            _ => &self.login,
+            _ => &self.fleet_login,
         }
     }
 
     pub fn identity(&self) -> FactoryIdentity {
         let mut logins: Vec<String> = Vec::new();
         let on_host = self.host.is_some() || self.overflow.is_some() || !self.finishing.is_empty();
-        for login in std::iter::once(&self.login)
+        for login in std::iter::once(&self.fleet_login)
             .chain(&self.logins)
             .chain(self.host_login.iter().filter(|_| on_host))
         {
@@ -2689,7 +2689,7 @@ pub(crate) mod testing {
                 project: RunProject {
                     id: project_id(),
                     repo: REPO.into(),
-                    login: LOGIN.into(),
+                    fleet_login: LOGIN.into(),
                     logins: vec![LOGIN.into()],
                     bot: None,
                     host: None,
@@ -6638,7 +6638,7 @@ mod tests {
 
         fn fallen_back() -> Rig {
             let mut rig = Rig::new();
-            rig.project.login = "second".into();
+            rig.project.fleet_login = "second".into();
             rig.project.logins = vec![LOGIN.into(), "second".into()];
             rig
         }
@@ -6784,7 +6784,7 @@ mod tests {
             let mut rig = two_logins();
             rig.project.host = None;
             rig.project.finishing.insert(run_id(1), HostKind::Vims);
-            rig.project.login = "edited".into();
+            rig.project.fleet_login = "edited".into();
             assert_eq!(
                 assigned_to_machine(&rig, Target::Host(HostKind::Vims)),
                 vec![HOST_LOGIN.to_owned()]

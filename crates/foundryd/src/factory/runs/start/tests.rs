@@ -818,7 +818,7 @@ mod a_claim_cut_short {
     #[test]
     fn treats_an_assignee_that_is_another_login_of_the_project_as_ours() {
         let mut rig = Rig::new();
-        rig.project.login = "second".into();
+        rig.project.fleet_login = "second".into();
         rig.project.logins = vec![LOGIN.into(), "second".into()];
         rig.sim.set_assignees(&[LOGIN]);
         let error = RunError::Invalid("the claim call failed".into());
@@ -1543,7 +1543,7 @@ mod the_launch {
     #[test]
     fn an_assignee_that_is_another_login_of_the_project_is_the_factorys() {
         let (mut rig, run) = claimed_rig();
-        rig.project.login = "second".into();
+        rig.project.fleet_login = "second".into();
         rig.project.logins = vec![LOGIN.into(), "second".into()];
         assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
     }
@@ -1685,7 +1685,7 @@ mod the_launch {
             let run = run_id(1);
             rig.project.host = None;
             rig.project.finishing.insert(run.clone(), HostKind::Vims);
-            rig.project.login = "edited".into();
+            rig.project.fleet_login = "edited".into();
             rig.project.logins = vec!["edited".into()];
             pass(&rig, &run);
             assert_eq!(rig.sim.assignees(), vec![HOST_LOGIN]);
@@ -1750,7 +1750,7 @@ mod the_launch {
         fn a_finishing_vims_claim_by_the_hosts_login_is_taken_over_as_it_after_a_logins_edit() {
             let mut rig = two_logins();
             rig.project.host = None;
-            rig.project.login = "edited".into();
+            rig.project.fleet_login = "edited".into();
             rig.project.logins = vec!["edited".into()];
             rig.project.finishing.insert(run_id(1), HostKind::Vims);
             rig.sim.set_labels(&["factory:triage"]);
@@ -2387,7 +2387,7 @@ mod the_launch {
         #[test]
         fn a_takeover_approves_on_a_ready_removal_by_an_earlier_login_of_the_project() {
             let mut rig = Rig::new();
-            rig.project.login = "second".into();
+            rig.project.fleet_login = "second".into();
             rig.project.logins = vec![LOGIN.into(), "second".into()];
             rig.worker.on_create(Ok(ws_id()));
             let run = taken_over(&rig, elsewhere());
@@ -3775,7 +3775,7 @@ mod the_launch {
         #[test]
         fn carries_on_from_an_open_pull_request_an_earlier_login_of_the_project_opened() {
             let mut rig = rig_for_second_attempt();
-            rig.project.login = "second".into();
+            rig.project.fleet_login = "second".into();
             rig.project.logins = vec![LOGIN.into(), "second".into()];
             rig.sim.closing_pull(12, "fac/8-1", "main", LOGIN, false);
             let run = second_attempt(&rig);

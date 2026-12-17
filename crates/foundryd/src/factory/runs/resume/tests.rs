@@ -7179,7 +7179,7 @@ mod each_run_as_its_own_hosts_login {
      {
         let edit = |rig: &mut Rig| {
             rig.project.host = None;
-            rig.project.login = "edited".into();
+            rig.project.fleet_login = "edited".into();
             rig.project.logins = vec!["edited".into()];
         };
         assert_eq!(resumed_as("vims", edit), HOST_LOGIN);
@@ -7193,7 +7193,7 @@ mod each_run_as_its_own_hosts_login {
     #[test]
     fn a_vims_runs_resume_acts_as_the_hosts_login_after_a_logins_edit() {
         let mut rig = Rig::on_fake();
-        rig.project.login = "edited".into();
+        rig.project.fleet_login = "edited".into();
         rig.project.logins = vec!["edited".into()];
         rig.project.host_login = Some(HOST_LOGIN.into());
         let run = run_id(1);
