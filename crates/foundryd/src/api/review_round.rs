@@ -912,7 +912,7 @@ mod tests {
             std::fs::write(
                 &program,
                 format!(
-                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\n[ -n \"$4\" ] && mkdir -p \"$4\"\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
+                    "#!/bin/sh\n[ -n \"$4\" ] && mkdir -p \"$4\"\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
                     log = log.display(),
                     release = release.display(),
                     kill = kill.display(),

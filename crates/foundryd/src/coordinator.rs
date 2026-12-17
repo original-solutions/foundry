@@ -36,33 +36,21 @@
 //! of a project its store holds a live workspace of, with [`CoordinatorError::Conflict`], which
 //! [`may_refuse`] governs as any refusal. It refuses an entry for a machine its copy shows
 //! removed the same way. Two sides of a split each number their own edits, so
-//! neither check holds across a split. An edit with no id, from a machine before
-//! [`ANSWERS_SINCE`], is numbered unchecked: nobody answers it, so a refusal would drop it unseen.
+//! neither check holds across a split. An edit with no id is numbered unchecked: nobody answers
+//! it, so a refusal would drop it unseen.
 //!
 //! [`Coordinator`] runs this on a machine. Record links hand it every copy of the settings a
 //! peer sends and every edit forwarded to this machine ([`crate::sync::Peers::coordinate`]).
 //! A machine that comes to act numbers nothing until it has taken a copy from every other
-//! machine it can reach, except one linked only in a protocol that carries no settings, so a
-//! returning machine catches up before it edits; an edit that reaches it before then waits,
-//! at most [`OFFLINE_AFTER`].
+//! machine it can reach, so a returning machine catches up before it edits; an edit that
+//! reaches it before then waits, at most [`OFFLINE_AFTER`].
 //!
-//! Factory settings ([`SettingKey::is_factory`]) are numbered like any setting, but a machine
-//! before [`FACTORY_SINCE`](foundry_proto::messages::FACTORY_SINCE) cannot read them. Links send such a peer the copy without them
-//! ([`SharedSettings::for_protocol`]), and a copy it sends back leaves the ones held here as
-//! they are ([`keep_family`]). Such a peer passes `seen` on without the factory edits it
-//! counts, so whether one side of a split had seen the other's edit of a factory setting is
-//! read from the factory edits each copy includes ([`merge::family_seen`]). An edit of a
-//! factory setting is not sent to an acting machine whose last copy came on a link in an older
-//! protocol: this machine's own fails with [`CoordinatorError::Older`], and a forwarded one is
-//! refused, both naming the protocol. Until the first copy on a link in another protocol is
-//! taken, the old one decides ([`Coordinator::uncarried`]).
-//!
-//! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) the
-//! same way: its copy has none ([`SharedSettings::for_protocol`]), a copy it sends back leaves
-//! the ones held here as they are ([`keep_family`]), whether a side had seen the other's edit of
-//! one is read from the host edits each copy includes (`merge::family_seen`), since such a
-//! machine passes `seen` and the factory `seen` on, and an edit of one is not sent to an acting
-//! machine whose last copy came on a link in an older protocol.
+//! Host settings ([`SettingKey::is_host`]) are numbered like any setting, but a machine before
+//! [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) cannot read them: its copy has none
+//! ([`SharedSettings::for_protocol`]), a copy it sends back leaves the ones held here as they are
+//! ([`keep_family`]), whether a side had seen the other's edit of one is read from the host edits
+//! each copy includes (`merge::family_seen`), and an edit of one is not sent to an acting machine
+//! whose last copy came on a link in an older protocol ([`Coordinator::uncarried`]).
 //!
 //! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from [`SCHEDULES_SINCE`]:
 //! [`keep_family`], `merge::family_seen` and a refusal to pass an edit of one to an
@@ -77,12 +65,12 @@ use std::time::Duration;
 
 use foundry_proto::factory::{HostRun, IdentityKey, PoolMode, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
-use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE};
 #[cfg(test)]
 use foundry_proto::messages::{
-    FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, SCHEDULES_SINCE,
+    HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, OVERFLOW_SINCE, SCHEDULES_SINCE,
     SKILLS_SINCE,
 };
+use foundry_proto::messages::{POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Family, Machine, Outcome, ReAddId, Returned, SettingKey, SettingValue,
@@ -148,10 +136,9 @@ const ASK_LIMIT: Duration = Duration::from_secs(10);
 pub enum CoordinatorError {
     #[error("no link to {0}, the acting coordinator, is open, so the edit was not sent")]
     NotLinked(MachineId),
-    /// The acting machine's link speaks a protocol older than the edit needs: one before
-    /// [`ANSWERS_SINCE`] answers no edit, and one before a [`Family`]'s [`Family::since`] carries
-    /// no setting of that family (factory, host, schedule, skill, lesson or account), which are the only
-    /// edits [`ANSWERS_SINCE`] or later refuses this way.
+    /// The acting machine's link speaks a protocol older than the edit needs: one before a
+    /// [`Family`]'s [`Family::since`] carries no setting of that family (factory, host, schedule,
+    /// skill, lesson or account).
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
     /// The edit was refused. `field` is the key of the field of the edited setting it names,
@@ -187,38 +174,32 @@ pub enum CoordinatorError {
 /// Why an acting machine that speaks `speaks` was not sent an edit, for
 /// [`CoordinatorError::Older`].
 fn older(speaks: u16) -> String {
-    if speaks < ANSWERS_SINCE {
-        "which does not answer edits, so the edit was not sent".to_owned()
-    } else {
-        let mut missing: Vec<Family> = Family::ALL
-            .into_iter()
-            .filter(|family| family.since() > speaks)
-            .collect();
-        if missing.is_empty() {
-            missing.extend(Family::ALL.last());
-        }
-        let names: Vec<String> = missing.iter().map(|f| f.name().to_owned()).collect();
-        let whens: Vec<String> = missing
-            .iter()
-            .enumerate()
-            .map(|(at, family)| {
-                let since = family.since();
-                let noun = older_noun(*family);
-                if at == 0 {
-                    format!(
-                        "{noun} can be edited once the acting coordinator speaks protocol {since}"
-                    )
-                } else {
-                    format!("{noun} once it speaks protocol {since}")
-                }
-            })
-            .collect();
-        format!(
-            "which does not carry {} settings, so the edit was not sent; {}",
-            listed(&names, "or"),
-            listed(&whens, "and")
-        )
+    let mut missing: Vec<Family> = Family::ALL
+        .into_iter()
+        .filter(|family| family.since() > speaks)
+        .collect();
+    if missing.is_empty() {
+        missing.extend(Family::ALL.last());
     }
+    let names: Vec<String> = missing.iter().map(|f| f.name().to_owned()).collect();
+    let whens: Vec<String> = missing
+        .iter()
+        .enumerate()
+        .map(|(at, family)| {
+            let since = family.since();
+            let noun = older_noun(*family);
+            if at == 0 {
+                format!("{noun} can be edited once the acting coordinator speaks protocol {since}")
+            } else {
+                format!("{noun} once it speaks protocol {since}")
+            }
+        })
+        .collect();
+    format!(
+        "which does not carry {} settings, so the edit was not sent; {}",
+        listed(&names, "or"),
+        listed(&whens, "and")
+    )
 }
 
 fn older_noun(family: Family) -> &'static str {
@@ -286,10 +267,9 @@ pub struct Coordinator {
     /// settings, so a copy counted here is always in the settings read with it.
     taken: Arc<Mutex<BTreeMap<MachineId, Instant>>>,
     /// The protocol of the link each machine's last copy of the settings came on, kept until its
-    /// next copy. A machine is never heard from on a link that carries settings before its copy
-    /// is taken, so this holds every reachable machine but one linked only before
-    /// [`foundry_proto::messages::EDITS_SINCE`]; while a machine links again in another
-    /// protocol, it holds the old one until the first copy on the new link.
+    /// next copy. A machine is never heard from on a link before its copy is taken, so this holds
+    /// every reachable machine; while a machine links again in another protocol, it holds the old
+    /// one until the first copy on the new link.
     speaks: Mutex<BTreeMap<MachineId, u16>>,
     /// When this machine started. Until every listed machine's copy is in, or
     /// [`OFFLINE_AFTER`] has passed, its own copy may be an old one.
@@ -581,8 +561,8 @@ impl Coordinator {
     /// answered under it: numbered, or refused with a fixed reason that names no setting value.
     /// A refusal is final for its id: an edit sent again under it is refused again, for
     /// [`KEEP_FORWARDED`]. An edit sent again by the same machine while its first copy is queued
-    /// or running is dropped: that copy answers. An edit from a machine before [`ANSWERS_SINCE`]
-    /// has no id: it is passed on as it came, or numbered here, and never answered.
+    /// or running is dropped: that copy answers. An edit with no id is passed on as it came, or
+    /// numbered here, and never answered.
     pub(crate) fn take_edit(self: Arc<Self>, peer: MachineId, id: Option<EditId>, edit: Edit) {
         let arrived = Instant::now();
         let Some(queued) = Queued::new(&self, peer, id) else {
@@ -953,10 +933,8 @@ impl Coordinator {
         })
     }
 
-    /// Passes on, or numbers here, an edit a peer forwarded with no id, as `queued`, because it
-    /// came from a machine before [`ANSWERS_SINCE`]. Nobody answers it, so this ends once the
-    /// edit is sent on a link that speaks [`foundry_proto::messages::EDITS_SINCE`] or later, or
-    /// numbered, and never sends it again. It differs from [`Coordinator::run_edit`] only in
+    /// Passes on, or numbers here, an edit a peer forwarded with no id, as `queued`. Nobody
+    /// answers it, so this ends once the edit is sent or numbered, and never sends it again. It differs from [`Coordinator::run_edit`] only in
     /// that: it has no id to look up or be answered under, so nothing here can be refused.
     async fn pass_on(
         &self,
@@ -1189,23 +1167,12 @@ impl Coordinator {
         .await
     }
 
-    /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] (factory, host,
-    /// schedule, skill, lesson or account) and `acting` is older than that family's
-    /// [`Family::since`], which such a machine cannot read: the edit is not sent to it. `None`
-    /// when the edit may go, as a plain setting may on any link that answers edits.
-    ///
-    /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
-    /// [`crate::sync::Peers::send_edit`] will choose, which checks only [`ANSWERS_SINCE`]. So in
-    /// the moment after `acting` links again in another protocol, before its first copy on the
-    /// new link is taken, a factory edit can be refused for a link now on protocol 5, or sent on
-    /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
+    /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] it cannot read,
+    /// being older than [`Family::since`]: the edit is not sent to it. `None` when it may go, as a
+    /// plain setting may on any link. This is the protocol of `acting`'s last copy, not of the link
+    /// `send_edit` picks, so until its first copy on a new link is taken, the old one decides.
     fn uncarried(&self, acting: MachineId, edit: &Edit, held: PoolMode) -> Option<u16> {
-        // A plain setting needs only a link that answers edits, which `send_edit` checks; a
-        // factory, host, schedule, skill, lesson or account setting needs its first protocol.
         let needs = edit.key().setting().since();
-        if needs <= ANSWERS_SINCE {
-            return None;
-        }
         let needs = if turns_relay_on(edit) {
             needs.max(RELAY_TURNS_SINCE)
         } else {
@@ -1253,12 +1220,9 @@ impl Coordinator {
     /// Whether this machine holds what it needs to number: a copy from every other machine it
     /// can reach, and, in its first [`OFFLINE_AFTER`], from every machine `held` lists, so a
     /// machine that has just started and hears from no one yet does not number on an old copy.
-    /// A machine linked only in a protocol older than edits sends no copy, so none is needed
-    /// from it.
     fn caught_up(&self, held: &SharedSettings, online: &BTreeSet<MachineId>) -> bool {
-        let older = self.peers.older();
         let taken = lock(&self.taken);
-        let has = |id: &MachineId| *id == self.me || taken.contains_key(id) || older.contains(id);
+        let has = |id: &MachineId| *id == self.me || taken.contains_key(id);
         let reachable = online.iter().all(has);
         let listed = held.machines.iter().all(|m| has(&m.id));
         reachable && (listed || self.started.elapsed() >= OFFLINE_AFTER)
@@ -2001,66 +1965,6 @@ mod tests {
         assert_eq!(item.lost, Some(SettingValue::Factory(lost)));
     }
 
-    #[test]
-    fn a_copy_from_before_factory_settings_takes_them_back_whole_and_merges_to_the_held_copy() {
-        use foundry_proto::factory::{FactorySettings, ProjectFactory};
-
-        let project = ProjectId(uuid::Uuid::from_u128(7));
-        let fleet = |max_runs| FactorySettings {
-            max_runs,
-            ..FactorySettings::default()
-        };
-        // A split over the fleet's factory settings leaves an item, then a project's factory
-        // setting is set and a (stale) item about it dismissed, which leaves a stamp alone.
-        let a = numbered(&base(), &Edit::SetFactory { settings: fleet(4) }, id(A));
-        let b = numbered(&base(), &Edit::SetFactory { settings: fleet(6) }, id(B));
-        let held = merged(&a, &b);
-        let held = numbered(
-            &held,
-            &Edit::SetProjectFactory {
-                project,
-                factory: ProjectFactory {
-                    on: true,
-                    logins: vec!["rawphp".into()],
-                    paused: false,
-                    ..Default::default()
-                },
-            },
-            id(A),
-        );
-        let held = numbered(
-            &held,
-            &Edit::Dismiss {
-                setting: SettingKey::ProjectFactory(project),
-            },
-            id(A),
-        );
-        assert!(held.overwritten.contains_key(&SettingKey::Factory));
-        assert!(
-            held.stamps
-                .contains_key(&StampKey::Overwritten(SettingKey::ProjectFactory(project)))
-        );
-
-        // The copy a protocol 4 machine sends back holds none of it.
-        let mut copy = held.for_protocol(FACTORY_SINCE - 1);
-        assert_ne!(copy, held);
-        keep_family(&held, &mut copy, Family::Factory);
-        assert_eq!(copy, held);
-        assert_eq!(merge(&held, &copy), held, "the number rises");
-
-        // A copy with an edit of its own brings the edit and keeps the factory part.
-        let mut theirs = numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(4);
-        keep_family(&held, &mut theirs, Family::Factory);
-        let out = merge(&held, &theirs);
-        assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
-        assert_eq!(out.factory, held.factory);
-        assert_eq!(out.project_factory, held.project_factory);
-        assert_eq!(out.overwritten, held.overwritten);
-        for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_factory()) {
-            assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
-        }
-    }
-
     // --- the factory `seen` ---
 
     fn factory_settings(max_runs: u32) -> foundry_proto::factory::FactorySettings {
@@ -2078,11 +1982,6 @@ mod tests {
 
     fn factory_value(max_runs: u32) -> SettingValue {
         SettingValue::Factory(factory_settings(max_runs))
-    }
-
-    /// `held` after it takes `copy` from a machine on protocol 4.
-    fn took_from_protocol_4(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
-        with_copy(held, FACTORY_SINCE - 1, copy.clone())
     }
 
     #[test]
@@ -2142,31 +2041,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_copy_from_protocol_4_never_raises_the_factory_seen() {
-        let held = numbered(&base(), &set_factory(5), id(A));
-        assert_eq!(*held.factory_seen, [(id(A), 2)].into());
-        // The older machine numbered edits of its own, and its copy carries a factory `seen`
-        // it cannot have: neither raises the one held.
-        let mut theirs = numbered(&held.for_protocol(4), &set_project(9, "nine"), id(B));
-        *theirs.factory_seen = [(id(A), 40), (id(B), 40)].into();
-        theirs.seen.insert(id(9), 30);
-
-        let out = took_from_protocol_4(&held, &theirs);
-
-        assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
-        assert_eq!(out.seen, [(id(A), 2), (id(B), 3), (id(9), 30)].into());
-        assert_eq!(out.factory_seen, held.factory_seen);
-        // Its copy as it holds it, with no factory `seen`, keeps it as held too.
-        let plain = numbered(&held.for_protocol(4), &set_project(9, "nine"), id(B));
-        assert_eq!(
-            took_from_protocol_4(&held, &plain).factory_seen,
-            held.factory_seen
-        );
-    }
-
     #[tokio::test]
-    async fn taking_a_copy_raises_the_factory_seen_only_from_a_peer_on_protocol_5() {
+    async fn taking_a_copy_from_a_peer_at_the_floor_raises_the_factory_seen() {
         let (_dir, coordinator) = alone();
         let held = numbered(&base(), &set_factory(5), id(A));
         lock(&coordinator.store)
@@ -2176,27 +2052,19 @@ mod tests {
         theirs.factory_seen.insert(id(9), 40);
 
         coordinator
-            .take_settings(id(B), FACTORY_SINCE - 1, theirs.clone())
+            .take_settings(id(B), MIN_PROTOCOL, theirs)
             .await
             .unwrap();
         let after = lock(&coordinator.store).settings().unwrap();
         assert_eq!(project_named(&after, 9).as_deref(), Some("nine"));
-        assert_eq!(after.factory_seen, held.factory_seen, "from protocol 4");
-
-        // From protocol 5 the same copy raises it, though nothing else in it is new.
-        coordinator
-            .take_settings(id(B), FACTORY_SINCE, theirs)
-            .await
-            .unwrap();
-        let after = lock(&coordinator.store).settings().unwrap();
         assert_eq!(*after.factory_seen, [(id(A), 2), (id(9), 40)].into());
     }
 
     #[test]
     fn a_factory_key_is_judged_by_the_factory_seen_and_every_other_key_by_seen() {
         // Each side holds its own edit of a project and of the fleet's factory settings, and a
-        // `seen` that covers the other side's edits, as a protocol 4 machine passes it on. Only
-        // the factory `seen` says neither side holds the other's factory edit.
+        // `seen` that covers the other side's edits. Only the factory `seen` says neither side
+        // holds the other's factory edit.
         let side = |by: u128, name: &str, max_runs: u32| {
             let mut side = numbered(&base(), &set_project(7, name), id(by));
             side = numbered(&side, &set_factory(max_runs), id(by));
@@ -2227,51 +2095,6 @@ mod tests {
         let mut covered = b.clone();
         covered.factory_seen.insert(id(A), 3);
         assert!(merged(&a, &covered).overwritten.is_empty());
-    }
-
-    #[test]
-    fn a_split_factory_edit_relayed_by_a_protocol_4_machine_raises_an_item_on_meeting() {
-        // `a` and `c` are split from each other and each edits the fleet's factory settings;
-        // `b`, on protocol 4, reaches both and passes each one's copy to the other.
-        let a = numbered(&base(), &set_factory(4), id(A));
-        let c = numbered(&base(), &set_factory(6), id(9));
-        let b = merge(&a.for_protocol(4), &c.for_protocol(4));
-        let a = took_from_protocol_4(&a, &b);
-        let c = took_from_protocol_4(&c, &b);
-        // `seen` now covers the other side's edit on both sides; neither holds it.
-        assert_eq!(a.seen, c.seen);
-        assert_eq!(a.factory, Some(factory_settings(4)));
-        assert_eq!(c.factory, Some(factory_settings(6)));
-
-        let out = merged(&a, &c);
-
-        assert_eq!(out.factory, Some(factory_settings(4)));
-        assert_eq!(
-            out.overwritten,
-            [(
-                SettingKey::Factory,
-                Overwritten {
-                    kept: Some(factory_value(4)),
-                    lost: Some(factory_value(6)),
-                    lost_stamp: Stamp { seq: 2, by: id(9) },
-                }
-            )]
-            .into()
-        );
-    }
-
-    #[test]
-    fn copies_passed_between_a_protocol_4_and_a_protocol_5_machine_keep_their_number() {
-        let held = numbered(&base(), &set_factory(5), id(A));
-        let held = numbered(&held, &set_project(7, "p"), id(A));
-        let mut older = held.for_protocol(4);
-        let mut newer = held.clone();
-        for exchange in 0..20 {
-            older = merge(&older, &newer.for_protocol(4)).for_protocol(4);
-            newer = took_from_protocol_4(&newer, &older);
-            assert_eq!(newer, held, "exchange {exchange}");
-            assert_eq!(older.seq, held.seq, "exchange {exchange}");
-        }
     }
 
     /// A copy as the build before the factory `seen` stored it: the fleet's factory settings
@@ -2330,42 +2153,6 @@ mod tests {
     }
 
     #[test]
-    fn a_protocol_4_relay_after_the_update_cannot_hide_a_split_between_copies_stored_before_it() {
-        // Machines A and C hold the copy stored before this build, and are split; a protocol 4
-        // machine reaches both. A sets the factory settings to 5 and C to 6.
-        let c_id = id(3);
-        let shows_both = |out: &SharedSettings| {
-            let item = &out.overwritten[&SettingKey::Factory];
-            let kept = out.factory.clone().expect("one side holds");
-            let lost = if kept == factory_settings(5) { 6 } else { 5 };
-            assert_eq!(item.kept, Some(SettingValue::Factory(kept)));
-            assert_eq!(item.lost, Some(factory_value(lost)));
-        };
-        let (held, _) = stored_held_and_behind();
-        let a = numbered(&held, &set_factory(5), id(A));
-        // The relay passes A's `seen` to C before C edits.
-        let relay = merge(&a.for_protocol(4), &held.for_protocol(4));
-        let c = took_from_protocol_4(&held, &relay);
-        assert!(c.seen[&id(A)] >= 4, "{:?}", c.seen);
-        assert_eq!(*c.factory_seen, [(id(8), 2), (id(9), 3)].into());
-        let c = numbered(&c, &set_factory(6), c_id);
-        // And C's back to A.
-        let relay = merge(&relay, &c.for_protocol(4));
-        let a = took_from_protocol_4(&a, &relay);
-        assert_eq!(a.factory, Some(factory_settings(5)));
-        shows_both(&merged(&a, &c));
-
-        // The same when both edit before the relay passes anything on.
-        let a = numbered(&held, &set_factory(5), id(A));
-        let c = numbered(&held, &set_factory(6), c_id);
-        let relay = merge(&a.for_protocol(4), &c.for_protocol(4));
-        shows_both(&merged(
-            &took_from_protocol_4(&a, &relay),
-            &took_from_protocol_4(&c, &relay),
-        ));
-    }
-
-    #[test]
     fn a_copy_counts_the_factory_edit_of_each_factory_stamp_it_holds() {
         let project = ProjectId(uuid::Uuid::from_u128(7));
         let mut copy = numbered(&base(), &set_factory(4), id(A));
@@ -2388,7 +2175,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_passed_between_this_build_and_a_protocol_5_build_without_the_factory_seen_settle() {
+    fn copies_passed_between_this_build_and_an_older_build_without_the_factory_seen_settle() {
         let held = numbered(&base(), &set_factory(5), id(A));
         let held = numbered(&held, &set_project(7, "p"), id(A));
         let mut newer = held.clone();
@@ -2397,7 +2184,7 @@ mod tests {
             // The older build reads each copy without the factory `seen`, and sends it back so.
             let mut older = newer.clone();
             older.factory_seen.clear();
-            let out = with_copy(&newer, FACTORY_SINCE, older);
+            let out = with_copy(&newer, MIN_PROTOCOL, older);
             // A store takes a copy only under a higher number.
             if out.seq > newer.seq {
                 newer = out;
@@ -2419,7 +2206,7 @@ mod tests {
         // `seen` counts the edit it replaced.
         let mut older = numbered(&held, &set_factory(8), id(B));
         older.factory_seen.clear();
-        let out = with_copy(&held, FACTORY_SINCE, older.clone());
+        let out = with_copy(&held, MIN_PROTOCOL, older.clone());
         assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
         assert_eq!(out.factory, Some(factory_settings(8)));
         assert_eq!(*out.factory_seen, [(id(A), 3), (id(B), 4)].into());
@@ -2580,14 +2367,6 @@ mod tests {
         for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_host()) {
             assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
         }
-        // And a copy from before factory settings leaves both as they are.
-        let mut oldest = numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(4);
-        oldest.seq += 1;
-        let out = with_copy(&held, FACTORY_SINCE - 1, oldest);
-        assert_eq!(project_named(&out, 10).as_deref(), Some("ten"));
-        assert_eq!(out.host, held.host);
-        assert_eq!(out.factory, held.factory);
-        assert_eq!(out.host_seen, held.host_seen);
     }
 
     #[tokio::test]
@@ -2707,12 +2486,7 @@ mod tests {
     fn a_host_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_8() {
         let (_dir, coordinator) = alone();
         let dismiss = Edit::Dismiss { setting: VIMS };
-        for (speaks, host, factory) in [
-            (4, Some(4), Some(4)),
-            (5, Some(5), None),
-            (7, Some(7), None),
-            (8, None, None),
-        ] {
+        for (speaks, host, factory) in [(7, Some(7), None), (8, None, None)] {
             lock(&coordinator.speaks).insert(id(B), speaks);
             for edit in [set_host(4), set_project_host(7, "portal"), dismiss.clone()] {
                 assert_eq!(
@@ -2740,12 +2514,6 @@ mod tests {
         assert!(text.contains("protocol 7"), "{text}");
         assert!(text.contains("host setting"), "{text}");
         assert!(text.contains(&format!("protocol {HOSTS_SINCE}")), "{text}");
-        let text = CoordinatorError::Older { acting, speaks: 4 }.to_string();
-        assert!(text.contains("factory"), "{text}");
-        assert!(
-            text.contains(&format!("protocol {FACTORY_SINCE}")),
-            "{text}"
-        );
     }
 
     mod settings_family {
@@ -2755,19 +2523,7 @@ mod tests {
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::ACCOUNTS_SINCE;
             assert_eq!(
-                older(ANSWERS_SINCE),
-                format!(
-                    "which does not carry factory, host, schedule, skill, lesson or account \
-                     settings, so the edit was not sent; a factory setting can be edited once the \
-                     acting coordinator speaks protocol {FACTORY_SINCE}, a host setting once it \
-                     speaks protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a lesson \
-                     once it speaks protocol {LESSONS_SINCE} and an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}"
-                )
-            );
-            assert_eq!(
-                older(FACTORY_SINCE),
+                older(MIN_PROTOCOL),
                 format!(
                     "which does not carry host, schedule, skill, lesson or account settings, so \
                      the edit was not sent; a host setting can be edited once the acting \
@@ -2812,10 +2568,6 @@ mod tests {
                      setting can be edited once the acting coordinator speaks protocol \
                      {ACCOUNTS_SINCE}"
                 )
-            );
-            assert_eq!(
-                older(ANSWERS_SINCE - 1),
-                "which does not answer edits, so the edit was not sent"
             );
         }
 
@@ -2866,10 +2618,10 @@ mod tests {
         fn a_forwarded_edit_is_refused_with_its_family_s_name_and_protocol() {
             let acting = id(B);
             assert_eq!(
-                passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, FACTORY_SINCE),
+                passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, MIN_PROTOCOL),
                 format!(
                     "cannot pass a host setting on to {acting}, the acting coordinator, which \
-                     speaks protocol {FACTORY_SINCE}: host settings need protocol {HOSTS_SINCE}"
+                     speaks protocol {MIN_PROTOCOL}: host settings need protocol {HOSTS_SINCE}"
                 )
             );
         }
@@ -3765,7 +3517,10 @@ mod tests {
             }),
             CoordinatorError::NoAnswer { acting },
             CoordinatorError::NotLinked(acting),
-            CoordinatorError::Older { acting, speaks: 3 },
+            CoordinatorError::Older {
+                acting,
+                speaks: MIN_PROTOCOL,
+            },
             CoordinatorError::Unwritable(unwritable),
             CoordinatorError::Unsettled {
                 from: MachineId::random(),
@@ -6920,7 +6675,8 @@ mod tests {
                 assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
             }
             // And a copy from before hosts leaves schedules and hosts as they are.
-            let mut oldest = numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(5);
+            let mut oldest =
+                numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(HOSTS_SINCE - 1);
             oldest.seq += 1;
             let out = with_copy(&held, HOSTS_SINCE - 1, oldest);
             assert_eq!(project_named(&out, 10).as_deref(), Some("ten"));
@@ -7057,11 +6813,6 @@ mod tests {
             assert!(text.contains("protocol 8"), "{text}");
             let host = passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, 7);
             assert!(host.contains("host settings need protocol 8"), "{host}");
-            let factory = passed_on_refusal(&SettingKey::Factory, acting, 4);
-            assert!(
-                factory.contains("factory settings need protocol 5"),
-                "{factory}"
-            );
         }
 
         #[test]
@@ -7888,10 +7639,10 @@ mod tests {
                 "{why}"
             );
             let plain =
-                passed_on_refusal_of(&relay(false), id(B), FACTORY_SINCE, Default::default());
+                passed_on_refusal_of(&relay(false), id(B), MIN_PROTOCOL, Default::default());
             assert_eq!(
                 plain,
-                passed_on_refusal(&SettingKey::Host(HostKind::Vims), id(B), FACTORY_SINCE)
+                passed_on_refusal(&SettingKey::Host(HostKind::Vims), id(B), MIN_PROTOCOL)
             );
         }
 
@@ -7917,13 +7668,8 @@ mod tests {
                 "{reason}"
             );
             assert_eq!(named.as_deref(), Some(field::RELAY));
-            let plain = coordinator.held_back(
-                &relay(false),
-                id(B),
-                FACTORY_SINCE,
-                true,
-                Default::default(),
-            );
+            let plain =
+                coordinator.held_back(&relay(false), id(B), MIN_PROTOCOL, true, Default::default());
             let CoordinatorError::Refused {
                 reason,
                 field: named,
@@ -7935,7 +7681,7 @@ mod tests {
                 reason.ends_with(&passed_on_refusal(
                     &SettingKey::Host(HostKind::Vims),
                     id(B),
-                    FACTORY_SINCE
+                    MIN_PROTOCOL
                 )),
                 "{reason}"
             );
@@ -7968,23 +7714,18 @@ mod tests {
             let plain = coordinator.held_back(
                 &relay(false),
                 id(B),
-                FACTORY_SINCE,
+                MIN_PROTOCOL,
                 false,
                 Default::default(),
             );
             assert!(
-                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                 "{plain:?}"
             );
-            let behind_hosts = coordinator.held_back(
-                &relay(true),
-                id(B),
-                FACTORY_SINCE,
-                false,
-                Default::default(),
-            );
+            let behind_hosts =
+                coordinator.held_back(&relay(true), id(B), MIN_PROTOCOL, false, Default::default());
             assert!(
-                matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == FACTORY_SINCE),
+                matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == MIN_PROTOCOL),
                 "{behind_hosts:?}"
             );
         }
@@ -8102,14 +7843,14 @@ mod tests {
                 (with_pool(PoolMode::Ignore, 3), PoolMode::Ignore),
                 (with_pool(PoolMode::DeferBulk, 9), PoolMode::DeferBulk),
             ] {
-                let plain = coordinator.held_back(&edit, id(B), FACTORY_SINCE, false, held);
+                let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, held);
                 assert!(
-                    matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
+                    matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                     "{plain:?}"
                 );
                 assert_eq!(
-                    passed_on_refusal_of(&edit, id(B), FACTORY_SINCE, held),
-                    passed_on_refusal(&SettingKey::Factory, id(B), FACTORY_SINCE)
+                    passed_on_refusal_of(&edit, id(B), MIN_PROTOCOL, held),
+                    passed_on_refusal(&SettingKey::Factory, id(B), MIN_PROTOCOL)
                 );
             }
         }
@@ -10842,7 +10583,7 @@ mod tests {
         #[test]
         fn an_acting_machine_too_old_for_accounts_says_so_and_names_accounts_since() {
             let acting = id(B);
-            for speaks in [ANSWERS_SINCE, 12, LESSONS_SINCE_FOR_TEST, BEFORE_ACCOUNTS] {
+            for speaks in [MIN_PROTOCOL, 12, LESSONS_SINCE_FOR_TEST, BEFORE_ACCOUNTS] {
                 let text = CoordinatorError::Older { acting, speaks }.to_string();
                 assert!(text.contains(&format!("protocol {speaks}")), "{text}");
                 assert!(text.contains("account"), "{speaks}: {text}");

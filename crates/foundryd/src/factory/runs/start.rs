@@ -34,7 +34,10 @@
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
 use super::progress::{Seen, build_name, read_progress, step_text};
-use super::round::stuck_step;
+use super::round::{
+    FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
+    start_first, stuck_step, untouched,
+};
 use super::stuck::StuckCode;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
@@ -59,13 +62,12 @@ use crate::factory::lifecycle::{
 use crate::factory::messages::{self, CUT_SHORT_COMMENT, Message, ResumeFrom};
 use crate::factory::pass::{FROM_TEXT, POSTPONED, blocked_by};
 use crate::factory::text;
-use crate::factory::worker::{CreateWorkspace, Target, WorkerError};
-use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
-use crate::workspaces::{Checkout, FactoryTag, Setup};
+use crate::factory::worker::Target;
+use crate::sessions::factory::BODY_PATH;
+use crate::workspaces::Checkout;
 use foundry_proto::factory::{RunEvent, RunId, TurnMode};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
-use foundry_proto::state::{SessionState, TerminalState};
 
 /// What the setup of a build workspace that failed says as its reason. The terminal's tail is
 /// quoted below it.
@@ -1310,7 +1312,7 @@ fn existing_pull_request(
 /// be a plain ref name and be on `origin` (`branch_tip`); either failing is a refusal with its
 /// public reason. A lookup that fails in any other way is an error, and the next pass asks
 /// again.
-fn run_base(
+fn issue_base(
     ctx: &RunContext<'_>,
     detail: &IssueDetail,
 ) -> Result<Result<String, String>, RunError> {
@@ -1388,7 +1390,7 @@ fn build(
         record_decision(ctx, run, &base, None, &name, &cause)?;
         (base, None)
     } else {
-        let base = match run_base(ctx, detail)? {
+        let base = match issue_base(ctx, detail)? {
             Ok(base) => base,
             Err(reason) => {
                 let end = go_stuck(
@@ -1439,18 +1441,6 @@ fn build(
                     branch: Some(name.clone()),
                 },
             };
-            let request = CreateWorkspace {
-                project: ctx.project.id,
-                name: name.clone(),
-                checkout,
-                setup: Setup::Own,
-                tag: FactoryTag {
-                    project: ctx.project.id,
-                    run: run.to_string(),
-                },
-                turn_mode: super::turn_mode(events),
-                login: None,
-            };
             let cause = if found.is_some() {
                 "workspace-found"
             } else {
@@ -1458,7 +1448,7 @@ fn build(
             };
             // A create that fails with no answer is asked again next pass, and the worker's
             // create answers with the first by tag and name.
-            let id = ctx.create(target, request)?;
+            let id = create_workspace(ctx, run, events, target, &name, checkout)?;
             ctx.write_step(
                 run,
                 &Step::WorkspaceCreated {
@@ -1472,73 +1462,51 @@ fn build(
     let workspace = record.body.id;
     at.worktree = Some(workspace.to_string());
     // Its setup terminal: waited for while it runs, the run's end when it failed.
-    if let Some(terminal) = record.body.setup {
-        match ctx.view.terminal(terminal) {
-            Some((TerminalState::Exited, Some(0))) => {}
-            // An exit with no code (the holder is gone) is no success either.
-            Some((TerminalState::Exited, _)) => {
-                // A machine that cannot be reached is asked again; one that answered it has no
-                // tail gives the reason alone, which ends the run.
-                //
-                // On a host, a setup that exited with no code is an outcome that stays
-                // unknown: its reason is that outcome itself, the first line of the tail,
-                // through the one helper that lets output into a reason.
-                let unknown = matches!(target, Target::Host(_))
-                    && matches!(ctx.view.terminal(terminal), Some((_, None)));
-                let stop = match ctx.tail(terminal) {
-                    Ok(tail) => Stop {
-                        reason: if unknown {
-                            messages::output_reason(SETUP_FAILED, &tail)
-                        } else {
-                            SETUP_FAILED.into()
-                        },
-                        session_text: Some(messages::prepare_output_tail(&tail)),
-                        recorded_text: Some(text::sanitize(&tail, true)),
-                        ..Stop::default()
-                    },
-                    Err(RunError::Worker(WorkerError::Failed(_))) => Stop::new(SETUP_FAILED),
-                    Err(error) => return Err(error),
-                };
-                let reason = stop.reason.clone();
-                let end = go_stuck(ctx, issue, at, StuckCode::SetupFailed, stop, None)?;
-                return Ok(stuck_step(
-                    end,
-                    StartStep::Stuck { reason },
-                    StartStep::Abandoned,
-                    StartStep::Ended,
-                ));
+    match setup_end(ctx, &record)? {
+        SetupEnd::Passed => {}
+        SetupEnd::Running => return Ok(StartStep::Waiting(Wait::Setup)),
+        SetupEnd::Failed {
+            mut stop,
+            tail,
+            code,
+        } => {
+            // On a host, a setup that exited with no code is an outcome that stays
+            // unknown: its reason is that outcome itself, the first line of the tail,
+            // through the one helper that lets output into a reason.
+            if matches!(target, Target::Host(_))
+                && code.is_none()
+                && let Some(tail) = &tail
+            {
+                stop.reason = messages::output_reason(SETUP_FAILED, tail);
             }
-            _ => {
-                ctx.advance(workspace)?;
-                return Ok(StartStep::Waiting(Wait::Setup));
-            }
+            let reason = stop.reason.clone();
+            let end = go_stuck(ctx, issue, at, StuckCode::SetupFailed, stop, None)?;
+            return Ok(stuck_step(
+                end,
+                StartStep::Stuck { reason },
+                StartStep::Abandoned,
+                StartStep::Ended,
+            ));
         }
     }
     // A factory session the fleet already shows in the workspace (one with a turn record: a
     // person's session there is no launch of ours) for a launch that may have gone out:
     // adopted, never started twice.
-    if let Some(session) = ctx.view.session_of(workspace)
-        && ctx.view.session_turn(session.body.id).is_some()
-    {
-        let model = seen
-            .launch_model
-            .clone()
-            .unwrap_or_else(|| ctx.settings.fleet.model.clone());
+    if let Some(session) = factory_session(ctx, workspace) {
+        let model = model_of(ctx, seen);
         record_launched(
             ctx,
             run,
             detail,
             &record,
-            session.body.id,
+            session,
             &base,
             resumed.as_ref(),
             &model,
         )?;
-        at.thread_id = Some(session.body.id.to_string());
+        at.thread_id = Some(session.to_string());
         finish_building(ctx, issue, at)?;
-        return Ok(StartStep::Started {
-            session: session.body.id,
-        });
+        return Ok(StartStep::Started { session });
     }
     // Before the session starts, on every pass that is about to start it: the text since the
     // approval the run recorded, as the runner checks it. The claim holds the approval, and the
@@ -1691,11 +1659,7 @@ fn start_session(
     let workspace = record.body.id;
     let login = ctx.acting_login(&at.seen);
     let message = launch_message(ctx, run, base, resumed, login);
-    let model = at
-        .seen
-        .launch_model
-        .clone()
-        .unwrap_or_else(|| ctx.settings.fleet.model.clone());
+    let model = model_of(ctx, &at.seen);
     // Written once per run before the first call, so a start that fails on our side is known to
     // have been sent.
     ctx.held()?;
@@ -1731,29 +1695,14 @@ fn start_session(
         at.seen.launch_sent = true;
         at.launch_sent = true;
     }
-    let start = FactoryStart {
-        project: ctx.project.id,
-        login: login.to_owned(),
-        model: model.clone(),
-        effort: ctx.settings.fleet.effort.clone(),
-    };
-    let session = match ctx.start_session(workspace, start, message) {
+    // A first start the worker refused made no session; one after a start that may have been
+    // taken may have left one.
+    let may_exist = earlier_sent.then(|| format!("foundry:{run}:launch"));
+    let session = match start_first(ctx, &at.seen, workspace, message, may_exist.as_deref())? {
         Ok(session) => session,
         // The worker refused: stuck, with the detail in the ledger only. A machine that cannot
         // be reached is no refusal: the next pass starts again.
-        Err(RunError::Worker(WorkerError::Failed(what))) => {
-            // A first start the worker refused made no session; one after a start that may have
-            // been taken may have left one.
-            let note = if earlier_sent {
-                messages::session_may_exist_note(&what, &format!("foundry:{run}:launch"))
-            } else {
-                what
-            };
-            let stop = Stop {
-                reason: messages::LAUNCH_FAILED.into(),
-                detail: Some(note),
-                ..Stop::default()
-            };
+        Err(stop) => {
             let end = go_stuck(ctx, issue, at, StuckCode::LaunchFailed, stop, None)?;
             return Ok(stuck_step(
                 end,
@@ -1764,7 +1713,6 @@ fn start_session(
                 StartStep::Ended,
             ));
         }
-        Err(error) => return Err(error),
     };
     record_launched(ctx, run, detail, record, session, base, resumed, &model)?;
     at.thread_id = Some(session.to_string());
@@ -1830,13 +1778,8 @@ pub(super) fn launched(
     if at.state != State::Building {
         finish_building(ctx, run.issue(), at)?;
     }
-    let idle = ctx.view.session_state(session) == Some(SessionState::Idle);
-    let untouched = ctx
-        .view
-        .session_turn(session)
-        .is_none_or(|turn| turn.turn == 0 && turn.prompts == FIRST_PROMPT_COUNT);
     // A launch the worker took again, or refused because the count rose, was typed.
-    if !(idle && untouched) || launch_typed(events) {
+    if !untouched(ctx, session) || launch_typed(events) {
         return Ok(StartStep::Started { session });
     }
     let (base, resumed) = recorded_decision(ctx, run, seen)?;
@@ -1861,8 +1804,8 @@ pub(super) fn launched(
             &Cause::new(CauseStep::Start, "launch-resend"),
         )?;
     }
-    match ctx.send(session, message, Some(FIRST_PROMPT_COUNT)) {
-        Ok(_) => {
+    match send_first(ctx, session, message)? {
+        FirstSend::Sent => {
             ctx.write_step(
                 run,
                 &Step::LaunchResent {
@@ -1874,7 +1817,7 @@ pub(super) fn launched(
         }
         // The worker decides: its count rose, so the message was typed, and the ledger says so
         // that no later pass asks again while the session's turn record is late.
-        Err(RunError::Send(SendRefused::CountRose { now })) => {
+        FirstSend::CountRose { now } => {
             ctx.write_step(
                 run,
                 &Step::LaunchTaken {
@@ -1885,8 +1828,7 @@ pub(super) fn launched(
             Ok(StartStep::Started { session })
         }
         // The session is not idle yet: the next pass looks again.
-        Err(RunError::Send(SendRefused::NotIdle)) => Ok(StartStep::Started { session }),
-        Err(error) => Err(error),
+        FirstSend::NotIdle => Ok(StartStep::Started { session }),
     }
 }
 

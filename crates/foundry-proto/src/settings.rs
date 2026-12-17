@@ -534,7 +534,7 @@ impl Family {
 
     pub fn since(self) -> u16 {
         match self {
-            Family::Factory => crate::messages::FACTORY_SINCE,
+            Family::Factory => crate::messages::MIN_PROTOCOL,
             Family::Host => crate::messages::HOSTS_SINCE,
             Family::Schedule => crate::messages::SCHEDULES_SINCE,
             Family::Skill => crate::messages::SKILLS_SINCE,
@@ -601,7 +601,7 @@ impl SettingKey {
 
     pub fn since(&self) -> u16 {
         self.family()
-            .map_or(crate::messages::EDITS_SINCE, Family::since)
+            .map_or(crate::messages::MIN_PROTOCOL, Family::since)
     }
 }
 
@@ -1376,8 +1376,8 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LESSONS_SINCE, PROTOCOL,
-            SCHEDULES_SINCE, SKILLS_SINCE,
+            ACCOUNTS_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, PROTOCOL, SCHEDULES_SINCE,
+            SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -1511,7 +1511,7 @@ pub(crate) mod tests {
                 assert_eq!(key.is_account(), family == Some(Family::Account), "{key}");
                 assert_eq!(
                     key.since(),
-                    family.map_or(EDITS_SINCE, Family::since),
+                    family.map_or(MIN_PROTOCOL, Family::since),
                     "{key}"
                 );
             }
@@ -1533,7 +1533,7 @@ pub(crate) mod tests {
             assert_eq!(
                 Family::ALL.map(Family::since),
                 [
-                    FACTORY_SINCE,
+                    MIN_PROTOCOL,
                     HOSTS_SINCE,
                     SCHEDULES_SINCE,
                     SKILLS_SINCE,
@@ -1547,7 +1547,7 @@ pub(crate) mod tests {
             );
             for family in Family::ALL {
                 assert!(family.since() <= PROTOCOL, "{family:?}");
-                assert!(family.since() > EDITS_SINCE, "{family:?}");
+                assert!(family.since() >= MIN_PROTOCOL, "{family:?}");
             }
             for pair in Family::ALL.windows(2) {
                 assert!(pair[0].since() < pair[1].since(), "{pair:?}");
@@ -1557,7 +1557,7 @@ pub(crate) mod tests {
         #[test]
         fn a_copy_for_each_protocol_holds_only_the_keys_and_families_it_carries() {
             let settings = every_key_and_family();
-            for protocol in EDITS_SINCE..=PROTOCOL {
+            for protocol in MIN_PROTOCOL..=PROTOCOL {
                 let copy = settings.for_protocol(protocol);
                 let carried = |key: &SettingKey| key.since() <= protocol;
                 let stamps: BTreeSet<&StampKey> = settings
@@ -2258,7 +2258,10 @@ pub(crate) mod tests {
                 by: MachineId::random(),
             },
         };
-        assert_eq!(numbered.clone().for_protocol(1), numbered);
+        assert_eq!(
+            numbered.clone().for_protocol(crate::messages::MIN_PROTOCOL),
+            numbered
+        );
     }
 
     #[test]
@@ -2577,79 +2580,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_for_protocol_5_or_later_is_the_whole_copy() {
+    fn a_copy_at_the_floor_or_later_is_the_whole_copy() {
         let settings = settings_with_factory();
         assert!(!settings.project_factory.is_empty());
-        assert_eq!(settings.for_protocol(5), settings);
-        assert_eq!(settings.for_protocol(6), settings);
+        assert_eq!(
+            settings.for_protocol(crate::messages::MIN_PROTOCOL),
+            settings
+        );
         assert_eq!(
             settings.for_protocol(crate::messages::LOGINS_SINCE),
             settings
         );
-    }
-
-    #[test]
-    fn a_copy_for_protocol_4_drops_the_factory_keys_their_stamps_and_their_items() {
-        let settings = settings_with_factory();
-        for protocol in [1, 2, 3, 4] {
-            let copy = settings.for_protocol(protocol);
-            assert_eq!(copy.factory, None);
-            assert!(copy.project_factory.is_empty());
-            assert!(
-                copy.stamps.keys().all(|key| !match key {
-                    StampKey::Setting(key) | StampKey::Overwritten(key) => key.is_factory(),
-                }),
-                "{:?}",
-                copy.stamps
-            );
-            assert!(copy.overwritten.keys().all(|key| !key.is_factory()));
-            assert_eq!(copy, without_factory(&settings), "protocol {protocol}");
-        }
-        let plain = super::tests::settings();
-        assert_eq!(plain.for_protocol(4), plain);
-
-        fn without_factory(settings: &SharedSettings) -> SharedSettings {
-            let mut settings = settings.clone();
-            settings.factory = None;
-            settings.project_factory.clear();
-            settings.stamps.retain(|key, _| {
-                !matches!(
-                    key,
-                    StampKey::Setting(SettingKey::Factory | SettingKey::ProjectFactory(_))
-                        | StampKey::Overwritten(
-                            SettingKey::Factory | SettingKey::ProjectFactory(_)
-                        )
-                )
-            });
-            settings.overwritten.retain(|key, _| {
-                !matches!(key, SettingKey::Factory | SettingKey::ProjectFactory(_))
-            });
-            settings
-        }
-    }
-
-    #[test]
-    fn a_copy_below_edits_since_keeps_plain_stamps_and_drops_every_other_kind() {
-        let mut settings = settings_with_factory();
-        let by = settings.machines[0].id;
-        for key in [
-            SettingKey::Host(HostKind::Vims),
-            SettingKey::Schedule(ScheduleId::random()),
-        ] {
-            settings
-                .stamps
-                .insert(StampKey::Setting(key), Stamp { seq: 47, by });
-        }
-        let plain = |key: &StampKey| match key {
-            StampKey::Setting(key) | StampKey::Overwritten(key) => key.is_plain(),
-        };
-        assert!(settings.stamps.keys().any(|key| !plain(key)));
-        let kept = settings.stamps.keys().filter(|key| plain(key)).count();
-        assert!(kept > 0);
-        let copy = settings.for_protocol(crate::messages::EDITS_SINCE - 1);
-        assert_eq!(copy.stamps.len(), kept);
-        assert!(copy.stamps.keys().all(plain));
-        assert!(copy.overwritten.keys().all(SettingKey::is_plain));
     }
 
     fn settings_with_factory_seen() -> SharedSettings {
@@ -2689,38 +2630,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_for_protocol_4_leaves_the_factory_seen_out_and_one_for_5_keeps_it() {
+    fn a_copy_at_the_floor_keeps_the_factory_seen() {
         let settings = settings_with_factory_seen();
-        assert_eq!(settings.for_protocol(5), settings);
-        assert_eq!(settings.for_protocol(6), settings);
-        for protocol in [1, 2, 3, 4] {
-            let copy = settings.for_protocol(protocol);
-            assert!(copy.factory_seen.is_empty(), "protocol {protocol}");
-            assert_eq!(copy.seen, settings.seen, "protocol {protocol}");
-            let json = serde_json::to_value(&copy).unwrap();
-            assert!(json.get("factory_seen").is_none(), "{json}");
-            let text = json.to_string();
-            serde_json::from_str::<v4::SharedSettings>(&text).expect(&text);
-        }
-    }
-
-    #[test]
-    fn a_copy_for_protocol_4_parses_with_the_protocol_4_settings_parser() {
-        let settings = settings_with_factory();
-        let whole = serde_json::to_string(&settings).unwrap();
-        assert!(serde_json::from_str::<v4::SharedSettings>(&whole).is_err());
-
-        let copy = serde_json::to_string(&settings.for_protocol(4)).unwrap();
-        let read: v4::SharedSettings = serde_json::from_str(&copy).expect(&copy);
-        assert_eq!(read.seq, settings.seq);
-        assert_eq!(read.machines, settings.machines);
-        assert_eq!(read.priority, settings.priority);
-        assert_eq!(read.projects, settings.projects);
-        assert_eq!(read.limits, settings.limits);
-        assert_eq!(read.seen, settings.seen);
-        assert_eq!(read.numbered, settings.numbered);
-        assert_eq!(read.stamps.len(), 3);
-        assert_eq!(read.overwritten.len(), 1);
+        assert!(!settings.factory_seen.is_empty());
+        let copy = settings.for_protocol(crate::messages::MIN_PROTOCOL);
+        assert_eq!(copy.factory_seen, settings.factory_seen);
+        assert_eq!(copy, settings);
     }
 
     pub(crate) fn vims_settings() -> HostSettings {
@@ -2899,7 +2814,7 @@ pub(crate) mod tests {
 
     #[test]
     fn each_key_needs_the_protocol_that_first_carries_it() {
-        use crate::messages::{EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE};
+        use crate::messages::{HOSTS_SINCE, MIN_PROTOCOL};
         let project = ProjectId::random();
         let machine = MachineId::random();
         for key in [
@@ -2908,10 +2823,10 @@ pub(crate) mod tests {
             SettingKey::Project(project),
             SettingKey::Limits(machine),
         ] {
-            assert_eq!(key.since(), EDITS_SINCE, "{key}");
+            assert_eq!(key.since(), MIN_PROTOCOL, "{key}");
         }
         for key in [SettingKey::Factory, SettingKey::ProjectFactory(project)] {
-            assert_eq!(key.since(), FACTORY_SINCE, "{key}");
+            assert_eq!(key.since(), MIN_PROTOCOL, "{key}");
         }
         for key in [
             SettingKey::Host(HostKind::Vims),
@@ -3018,7 +2933,7 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_before_protocol_8_drops_the_host_keys_their_stamps_their_items_and_their_seen() {
         let settings = settings_with_hosts();
-        for protocol in [5, 6, 7] {
+        for protocol in crate::messages::MIN_PROTOCOL..crate::messages::HOSTS_SINCE {
             let copy = settings.for_protocol(protocol);
             assert!(copy.host.is_empty(), "protocol {protocol}");
             assert!(copy.project_host.is_empty(), "protocol {protocol}");
@@ -3031,18 +2946,6 @@ pub(crate) mod tests {
                 "protocol {protocol}"
             );
         }
-        for protocol in [1, 2, 3, 4] {
-            let copy = settings.for_protocol(protocol);
-            assert!(copy.host.is_empty() && copy.project_host.is_empty());
-            assert!(copy.host_seen.is_empty());
-            assert_eq!(copy.factory, None);
-            assert!(
-                copy.stamps
-                    .keys()
-                    .all(|key| { !key.setting().is_host() && !key.setting().is_factory() })
-            );
-        }
-
         fn settings_with_factory_and(settings: &SharedSettings) -> SharedSettings {
             let mut settings = settings.clone();
             settings.host.clear();
@@ -3410,7 +3313,7 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_before_protocol_9_drops_the_schedules_their_stamps_their_items_and_their_seen() {
         let settings = settings_with_schedules();
-        for protocol in [1, 2, 3, 4, 5, 6, 7, 8] {
+        for protocol in crate::messages::MIN_PROTOCOL..crate::messages::SCHEDULES_SINCE {
             let copy = settings.for_protocol(protocol);
             assert!(copy.schedules.is_empty(), "protocol {protocol}");
             assert!(copy.schedule_seen.is_empty(), "protocol {protocol}");
@@ -4018,7 +3921,7 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_before_protocol_12_drops_the_skills_their_stamps_their_items_and_their_seen() {
         let settings = settings_with_skills();
-        for protocol in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
+        for protocol in crate::messages::MIN_PROTOCOL..crate::messages::SKILLS_SINCE {
             let copy = settings.for_protocol(protocol);
             assert!(copy.skills.is_empty(), "protocol {protocol}");
             assert!(copy.skill_seen.is_empty(), "protocol {protocol}");
@@ -4684,145 +4587,6 @@ pub(crate) mod tests {
                     priority: read.priority,
                 }
             }
-        }
-    }
-
-    mod v4 {
-        #![allow(dead_code)]
-
-        use std::collections::BTreeMap;
-        use std::str::FromStr;
-
-        use serde::{Deserialize, Deserializer};
-
-        use super::Frozen;
-        use crate::hex::Hex;
-        use crate::ids::{MachineId, ProjectId};
-        use crate::units::Bytes;
-
-        #[derive(Debug, Deserialize)]
-        pub struct SharedSettings {
-            pub seq: u64,
-            pub machines: Frozen<Vec<Machine>>,
-            pub priority: Vec<MachineId>,
-            pub projects: Frozen<Vec<Project>>,
-            pub limits: Frozen<BTreeMap<MachineId, Limits>>,
-            #[serde(default)]
-            pub stamps: BTreeMap<StampKey, Stamp>,
-            #[serde(default)]
-            pub seen: BTreeMap<MachineId, u64>,
-            #[serde(default)]
-            pub overwritten: BTreeMap<SettingKey, Overwritten>,
-            #[serde(default)]
-            pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum SettingKey {
-            Machine(MachineId),
-            Priority,
-            Project(ProjectId),
-            Limits(MachineId),
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum StampKey {
-            Setting(SettingKey),
-            Overwritten(SettingKey),
-        }
-
-        impl FromStr for SettingKey {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                let refused = || format!("`{text}` names no setting");
-                let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
-                if text == "priority" {
-                    return Ok(Self::Priority);
-                }
-                let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
-                match kind {
-                    "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
-                    "project" => Ok(Self::Project(ProjectId(id(rest)?))),
-                    "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
-                    _ => Err(refused()),
-                }
-            }
-        }
-
-        impl FromStr for StampKey {
-            type Err = String;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                match text.strip_prefix("overwritten:") {
-                    Some(rest) => rest.parse().map(Self::Overwritten),
-                    None => text.parse().map(Self::Setting),
-                }
-            }
-        }
-
-        macro_rules! from_text {
-            ($key:ty) => {
-                impl<'de> Deserialize<'de> for $key {
-                    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                        String::deserialize(d)?
-                            .parse()
-                            .map_err(serde::de::Error::custom)
-                    }
-                }
-            };
-        }
-
-        from_text!(SettingKey);
-        from_text!(StampKey);
-
-        #[derive(Debug, Deserialize)]
-        #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
-        pub enum SettingValue {
-            Machine(Machine),
-            Priority(Vec<MachineId>),
-            Project(Project),
-            Limits(Limits),
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct Overwritten {
-            pub kept: Option<SettingValue>,
-            pub lost: Option<SettingValue>,
-            pub lost_stamp: Stamp,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-        pub struct Stamp {
-            pub seq: u64,
-            pub by: MachineId,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-        #[serde(transparent)]
-        pub struct EditId(pub uuid::Uuid);
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Machine {
-            pub id: MachineId,
-            pub name: String,
-            pub address: String,
-            #[serde(default)]
-            pub key: Hex,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Project {
-            pub id: ProjectId,
-            pub name: String,
-            pub repo: String,
-        }
-
-        #[derive(Debug, PartialEq, Deserialize)]
-        pub struct Limits {
-            pub max_sessions: u32,
-            pub max_load_per_core: f64,
-            pub min_free_disk: Bytes,
         }
     }
 
@@ -5532,7 +5296,7 @@ pub(crate) mod tests {
         fn a_copy_before_accounts_since_drops_the_accounts_their_stamps_their_items_and_their_seen()
         {
             let settings = settings_with_accounts();
-            for protocol in 1..ACCOUNTS_SINCE {
+            for protocol in crate::messages::MIN_PROTOCOL..ACCOUNTS_SINCE {
                 let copy = settings.for_protocol(protocol);
                 assert!(copy.accounts.is_empty(), "protocol {protocol}");
                 assert!(copy.account_seen.is_empty(), "protocol {protocol}");
@@ -6133,7 +5897,7 @@ pub(crate) mod tests {
         #[test]
         fn a_copy_before_protocol_13_drops_the_lessons_their_stamps_their_items_and_their_seen() {
             let settings = settings_with_lessons();
-            for protocol in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+            for protocol in crate::messages::MIN_PROTOCOL..crate::messages::LESSONS_SINCE {
                 let copy = settings.for_protocol(protocol);
                 assert!(copy.lessons.is_empty(), "protocol {protocol}");
                 assert!(copy.lesson_seen.is_empty(), "protocol {protocol}");

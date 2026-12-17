@@ -466,7 +466,7 @@ impl FactoryBody {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
-                crate::messages::FACTORY_SINCE
+                crate::messages::MIN_PROTOCOL
             }
         }
     }
@@ -3684,7 +3684,7 @@ pub(crate) mod tests {
 
     #[test]
     fn each_factory_record_needs_the_protocol_that_first_carries_it() {
-        use crate::messages::{FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE};
+        use crate::messages::{HOST_SESSIONS_SINCE, HOSTS_SINCE, MIN_PROTOCOL};
         for record in records() {
             let needs = match record.body {
                 FactoryBody::HostRun(_) => HOSTS_SINCE,
@@ -3692,7 +3692,7 @@ pub(crate) mod tests {
                     HOST_SESSIONS_SINCE
                 }
                 FactoryBody::Account(_) => crate::messages::ACCOUNTS_SINCE,
-                _ => FACTORY_SINCE,
+                _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
         }
