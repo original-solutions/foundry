@@ -1065,6 +1065,14 @@ mod owner {
             assert_eq!(count("start.rs", "ctx.tail("), 1, "start.rs");
             assert_eq!(count("round.rs", "ctx.tail("), 1, "round.rs");
         }
+
+        #[test]
+        fn the_launch_model_is_chosen_by_model_of_alone() {
+            for text in ["seen.launch_model", ".launch_model\n"] {
+                assert_eq!(count("start.rs", text), 0, "start.rs has {text:?}");
+            }
+            assert_eq!(count("round.rs", "seen.launch_model"), 1, "round.rs");
+        }
     }
 
     mod typed_launch_step {
