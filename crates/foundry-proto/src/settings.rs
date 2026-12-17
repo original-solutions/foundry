@@ -291,6 +291,10 @@ impl SharedSettings {
             })
     }
 
+    pub fn machine_name(&self, machine: MachineId) -> String {
+        machine_name(&self.machines, machine)
+    }
+
     pub fn project_named(&self, name: &str) -> Option<&Project> {
         let wanted = name.trim().to_lowercase();
         self.projects
@@ -1147,6 +1151,13 @@ pub const SKILL_MAX_FILES: u32 = 2000;
 pub const SKILL_DESCRIPTION_MAX: usize = 1024;
 pub const SKILL_NAME_MAX: usize = 64;
 
+pub fn machine_name(machines: &[Machine], machine: MachineId) -> String {
+    machines
+        .iter()
+        .find(|m| m.id == machine)
+        .map_or_else(|| machine.to_string(), |m| m.name.clone())
+}
+
 pub fn skill_name_ok(name: &str) -> bool {
     let name = name.as_bytes();
     (1..=SKILL_NAME_MAX).contains(&name.len())
@@ -1276,6 +1287,19 @@ pub(crate) mod tests {
             assert!(!held.is_removed(id(1)) && !held.is_removed(id(2)));
             assert!(!held.is_removed(id(5)));
             assert!(!held.is_removed(id(6)));
+        }
+    }
+
+    mod machine_name {
+        use super::*;
+
+        #[test]
+        fn a_machine_is_named_by_the_settings_else_by_its_id() {
+            let settings = settings();
+            let listed = settings.machines[1].id;
+            assert_eq!(settings.machine_name(listed), "vps");
+            let unknown = MachineId(uuid::Uuid::from_u128(0x5));
+            assert_eq!(settings.machine_name(unknown), unknown.to_string());
         }
     }
 

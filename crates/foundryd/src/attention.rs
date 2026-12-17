@@ -180,9 +180,9 @@ pub struct Fleet {
 }
 
 impl Fleet {
-    /// `machine`'s name in the shared settings, else its id, by [`target_name`].
+    /// `machine`'s name in the shared settings, else its id.
     pub fn name(&self, machine: MachineId) -> String {
-        target_name(Target::Machine(machine), &self.settings.machines)
+        self.settings.machine_name(machine)
     }
 
     pub fn target_name(&self, target: Target) -> String {

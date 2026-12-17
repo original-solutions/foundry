@@ -96,11 +96,7 @@ pub fn refused(
         ));
     };
     if let Some((machine, speaks)) = held.behind(me, protocols, HOST_SESSIONS_SINCE) {
-        let name = held
-            .machines
-            .iter()
-            .find(|m| m.id == machine)
-            .map_or_else(|| machine.to_string(), |m| m.name.clone());
+        let name = held.machine_name(machine);
         let why = match speaks {
             Some(speaks) => format!(
                 "no task starts on Vims while {name} speaks protocol {speaks}, below \

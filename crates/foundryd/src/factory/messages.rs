@@ -31,7 +31,7 @@ use super::text::{command_line, sanitize, short_sha, tail};
 use super::worker::Target;
 use foundry_proto::factory::{HostKind, RunId};
 use foundry_proto::ids::SessionId;
-use foundry_proto::settings::Machine;
+use foundry_proto::settings::{Machine, machine_name};
 
 /// A typed line is shorter than this many characters: Claude Code wraps a longer paste in
 /// `<pasted_content>` tags, and the line would not start with `/factory-build` (F12).
@@ -255,10 +255,7 @@ fn work_left_sentence(work: &WorkLeft) -> String {
 
 pub fn target_name(target: Target, machines: &[Machine]) -> String {
     match target {
-        Target::Machine(id) => machines
-            .iter()
-            .find(|machine| machine.id == id)
-            .map_or_else(|| id.to_string(), |machine| machine.name.clone()),
+        Target::Machine(id) => machine_name(machines, id),
         Target::Host(_) => target.to_string(),
     }
 }

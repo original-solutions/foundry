@@ -362,6 +362,88 @@ mod exec_owner {
     }
 }
 
+mod machine_name_owner {
+    use super::*;
+
+    const FALLBACKS: &[&str] = &["map_or_else", "unwrap_or_else", "unwrap_or", "map_or"];
+
+    const FINDS: &[&str] = &["find", "find_map", "filter", "position"];
+
+    pub(super) fn names_a_machine_by_hand(code: &str) -> usize {
+        let tokens = tokens(&strip_test_items(code));
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(k, token)| {
+                let window = statement_from(&tokens, *k);
+                let has = |name: &str| window.iter().any(|t| t == name);
+                *token == "machines"
+                    && FINDS.iter().any(|f| has(f))
+                    && has("name")
+                    && has("to_string")
+                    && FALLBACKS.iter().any(|f| has(f))
+            })
+            .count()
+    }
+
+    fn statement_from(tokens: &[String], start: usize) -> &[String] {
+        let mut depth = 0usize;
+        for (k, token) in tokens.iter().enumerate().skip(start) {
+            match token.as_str() {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" if depth == 0 => return &tokens[start..k],
+                ")" | "]" | "}" => depth -= 1,
+                ";" | "," if depth == 0 => return &tokens[start..k],
+                _ => {}
+            }
+        }
+        &tokens[start..]
+    }
+
+    #[test]
+    fn a_machine_name_else_its_id_is_read_only_through_the_shared_settings() {
+        let files = production_files();
+        assert!(!files.is_empty());
+        let found: BTreeMap<String, usize> = files
+            .keys()
+            .filter_map(|path| {
+                let source = fs::read_to_string(src().join(path)).unwrap();
+                let hits = names_a_machine_by_hand(&code_only(&source));
+                (hits > 0).then(|| (path.clone(), hits))
+            })
+            .collect();
+        assert!(
+            found.is_empty(),
+            "name a machine with SharedSettings::machine_name: {found:?}"
+        );
+    }
+
+    #[test]
+    fn every_hand_spelling_of_the_machine_name_is_seen() {
+        let seen = |source: &str| names_a_machine_by_hand(&code_only(source)) > 0;
+        for source in [
+            "fn f() { settings.machines.iter().find(|m| m.id == machine).map_or_else(|| machine.to_string(), |m| m.name.clone()) }",
+            "fn f() { let machine = settings\n.machines\n.iter()\n.find(|m| m.id == w.owner)\n.map_or_else(|| w.owner.to_string(), |m| m.name.clone()); }",
+            "fn f() { match target { Target::Machine(id) => machines.iter().find(|machine| machine.id == id).map_or_else(|| id.to_string(), |machine| machine.name.clone()), } }",
+            "fn f() { held.machines.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_else(|| id.to_string()) }",
+            "fn f() { s.machines.iter().find(|m| m.id == id).map_or(id.to_string(), |m| m.name.clone()) }",
+            "fn f() { let n = settings.machines.iter().filter(|machine| machine.id == run.target.machine_of_the_run_that_is_long).next().map(|machine| machine.name.clone()).unwrap_or_else(|| run.target.machine_of_the_run_that_is_long.to_string()); }",
+            "fn f() { let n = s.machines.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or(id.to_string()); let x = 1; }",
+        ] {
+            assert!(seen(source), "{source}");
+        }
+        for source in [
+            "fn f() { settings.machine_name(machine) }",
+            "fn f() { settings.machines.iter().find(|m| m.id == id).map(|m| m.name.clone()) }",
+            "fn f() { let m = settings.machines.iter().find(|m| m.id == id); let n = id.to_string().unwrap_or(name); }",
+            "fn f() { let a = \"machines.iter().find().map_or_else(|| x.to_string(), |m| m.name)\"; }",
+            "#[cfg(test)]\nmod tests {\n    fn f() { s.machines.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.name.clone()) }\n}\n",
+        ] {
+            assert!(!seen(source), "{source}");
+        }
+    }
+}
+
 fn names(path: &str, name: &str) -> bool {
     let source = fs::read_to_string(src().join(path)).unwrap();
     tokens(&strip_test_items(&code_only(&source)))
