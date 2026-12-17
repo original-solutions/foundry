@@ -60,12 +60,12 @@
 //! machine it can reach, so a returning machine catches up before it edits; an edit that
 //! reaches it before then waits, at most [`OFFLINE_AFTER`].
 //!
-//! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) the
-//! same way: its copy has none ([`SharedSettings::for_protocol`]), a copy it sends back leaves
-//! the ones held here as they are ([`keep_family`]), whether a side had seen the other's edit of
-//! one is read from the host edits each copy includes (`merge::family_seen`), since such a
-//! machine passes `seen` and the factory `seen` on, and an edit of one is not sent to an acting
-//! machine whose last copy came on a link in an older protocol.
+//! Host settings ([`SettingKey::is_host`]) are numbered like any setting, but a machine before
+//! [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) cannot read them: its copy has none
+//! ([`SharedSettings::for_protocol`]), a copy it sends back leaves the ones held here as they are
+//! ([`keep_family`]), whether a side had seen the other's edit of one is read from the host edits
+//! each copy includes (`merge::family_seen`), and an edit of one is not sent to an acting machine
+//! whose last copy came on a link in an older protocol ([`Coordinator::uncarried`]).
 //!
 //! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from [`SCHEDULES_SINCE`]:
 //! [`keep_family`], `merge::family_seen` and a refusal to pass an edit of one to an
@@ -1181,10 +1181,10 @@ impl Coordinator {
         .await
     }
 
-    /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] (factory, host,
-    /// schedule, skill, lesson or account) and `acting` is older than that family's
-    /// [`Family::since`], which such a machine cannot read: the edit is not sent to it. `None`
-    /// when the edit may go, as a plain setting may on any link.
+    /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] it cannot read,
+    /// being older than [`Family::since`]: the edit is not sent to it. `None` when it may go, as a
+    /// plain setting may on any link. This is the protocol of `acting`'s last copy, not of the link
+    /// `send_edit` picks, so until its first copy on a new link is taken, the old one decides.
     fn uncarried(&self, acting: MachineId, edit: &Edit, held: PoolMode) -> Option<u16> {
         let needs = edit.key().setting().since();
         let needs = if turns_relay_on(edit) {
