@@ -37,6 +37,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
     match step {
         Step::Approved { .. }
         | Step::ApprovalRechecked
+        | Step::DirectorAccepted { .. }
         | Step::WorkspaceRequested { .. }
         | Step::WorkspaceCreated { .. }
         | Step::LaunchBase { .. }

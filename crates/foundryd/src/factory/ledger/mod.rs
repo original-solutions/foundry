@@ -202,6 +202,15 @@ impl Ledger {
         }
     }
 
+    pub fn director_records(&self) -> crate::factory::director_records::DirectorRecords {
+        crate::factory::director_records::DirectorRecords::new(
+            self.store.clone(),
+            self.me,
+            self.generation,
+            self.hide.clone(),
+        )
+    }
+
     /// The same ledger, stamping events with `wall`.
     pub fn with_wall(self, wall: WallClock) -> Self {
         Self { wall, ..self }

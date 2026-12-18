@@ -4209,6 +4209,694 @@ mod the_launch {
         }
     }
 
+    mod director {
+        use foundry_proto::factory::{
+            DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
+            DirectorStop,
+        };
+        use foundry_proto::settings::{NeedsInfoMode, StuckRetryMode};
+
+        use super::an_issue_set_ready_again::{rig_for_second_attempt, show_second, url};
+        use super::*;
+        use crate::factory::director::Sent;
+        use crate::factory::director_records::{DirectorRecordError, Move, New};
+        use crate::store::StoreError;
+
+        const DIRECTOR: &str = "dora";
+        const READIED_AT: &str = "2026-10-05T10:00:00Z";
+        const ANSWER: &str = "Use the second option.";
+
+        fn stopped() -> RunId {
+            run_id(1)
+        }
+
+        fn stop_run(rig: &Rig, outcome: Outcome, state: State) {
+            let first = stopped();
+            rig.step(&first, &format!("approved {LABELED_AT}"));
+            rig.moved(&first, State::Ready, State::Triage);
+            rig.moved(&first, State::Triage, state);
+            let _ = rig.ledger.finish(
+                &first,
+                outcome,
+                None,
+                None,
+                &Cause::new(CauseStep::Start, "test"),
+                None,
+            );
+        }
+
+        fn rig_stopped(outcome: Outcome, state: State) -> Rig {
+            let mut rig = rig_for_second_attempt();
+            rig.settings.project.director = DIRECTOR.into();
+            rig.settings.machines = vec![named_machine(rig.machine, "foundry-w2")];
+            stop_run(&rig, outcome, state);
+            rig.sim
+                .set_approval(approval_answer(READIED_AT, DIRECTOR, &[]));
+            rig
+        }
+
+        fn needs_info_rig() -> Rig {
+            rig_stopped(Outcome::NeedsInfo, State::NeedsInfo)
+        }
+
+        fn needs_info() -> DirectorStop {
+            DirectorStop::NeedsInfo {
+                mode: NeedsInfoMode::Draft,
+            }
+        }
+
+        fn stuck_retry() -> DirectorStop {
+            DirectorStop::StuckRetry {
+                mode: StuckRetryMode::Send,
+            }
+        }
+
+        fn answer() -> DirectorDraft {
+            DirectorDraft::Answer {
+                text: ANSWER.into(),
+                citations: vec![],
+                learnings: vec![],
+            }
+        }
+
+        fn retry() -> DirectorDraft {
+            DirectorDraft::Retry {
+                reason: "The runner timed out.".into(),
+                checks: vec![],
+                default_commit: None,
+            }
+        }
+
+        fn recorded(rig: &Rig, stop: DirectorStop, title: &str) {
+            recorded_by(rig, stop, title, "tom");
+        }
+
+        fn recorded_by(rig: &Rig, stop: DirectorStop, title: &str, approved_by: &str) {
+            rig.ctx()
+                .director
+                .write(New {
+                    run: stopped(),
+                    stop,
+                    title,
+                    body: "Do the thing.",
+                    approved_at: LABELED_AT,
+                    approved_by,
+                    state: DirectorState::Waiting,
+                    reason: None,
+                })
+                .unwrap();
+        }
+
+        fn drafted(rig: &Rig, draft: DirectorDraft) {
+            rig.ctx()
+                .director
+                .move_to(
+                    &stopped(),
+                    DirectorStateName::Waiting,
+                    Move {
+                        draft: Some(draft),
+                        ..Move::to(DirectorState::Drafted)
+                    },
+                )
+                .unwrap();
+        }
+
+        fn readied(rig: &Rig, attempt: u32, decision: DirectorDecision) {
+            rig.ctx()
+                .director
+                .move_to(
+                    &stopped(),
+                    DirectorStateName::Drafted,
+                    Move {
+                        decision: Some(decision),
+                        ..Move::to(DirectorState::Readied { attempt })
+                    },
+                )
+                .unwrap();
+        }
+
+        fn sent(rig: &Rig) -> DirectorDecision {
+            DirectorDecision::Sent {
+                machine: rig.machine,
+            }
+        }
+
+        fn answered(rig: &Rig, attempt: u32, decision: DirectorDecision) {
+            recorded(rig, needs_info(), "Make it faster");
+            drafted(rig, answer());
+            readied(rig, attempt, decision);
+        }
+
+        fn record(rig: &Rig) -> DirectorRecord {
+            rig.ctx().director.read(&stopped()).unwrap().unwrap().record
+        }
+
+        fn no_second_run(rig: &Rig) {
+            assert!(rig.ledger.read(&run_id(2)).unwrap().is_empty());
+            assert!(calls(rig).is_empty());
+        }
+
+        fn refused_as_a_non_instructor_s_label(rig: &Rig) {
+            assert_eq!(
+                claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap(),
+                ClaimOutcome::Refused {
+                    reason:
+                        "issue #8 was not approved: factory:ready was not applied by an instructor"
+                            .into()
+                }
+            );
+            let comments = rig.sim.comments();
+            assert_eq!(comments.len(), 1, "{comments:?}");
+            assert!(comments[0].contains("did not start on this issue"));
+            assert_eq!(rig.sim.labels(), vec!["factory:proposed"]);
+            no_second_run(rig);
+        }
+
+        fn moved_back(rig: &Rig, label: &str) {
+            let outcome = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap();
+            assert!(
+                matches!(outcome, ClaimOutcome::Refused { .. }),
+                "{outcome:?}"
+            );
+            assert!(rig.sim.comments().is_empty(), "{:?}", rig.sim.comments());
+            assert_eq!(rig.sim.labels(), vec![label]);
+            let record = record(rig);
+            assert_eq!(record.state, DirectorState::Refused);
+            assert!(
+                record.reason.as_deref().is_some_and(|r| !r.is_empty()),
+                "{record:?}"
+            );
+            no_second_run(rig);
+        }
+
+        fn accepted(rig: &Rig) -> RunId {
+            let run = match claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+                ClaimOutcome::Claimed { run } => run,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(run, run_id(2));
+            run
+        }
+
+        fn paragraph(sent: &Sent, text: &str) -> String {
+            messages::director_paragraph(REPO, ISSUE, &stopped(), sent, text)
+        }
+
+        fn directed(from: Option<&ResumeFrom>, paragraph: &str) -> Message {
+            messages::directed_launch(REPO, ISSUE, LOGIN, from, Some(paragraph), None, BODY_PATH)
+        }
+
+        fn person() -> String {
+            paragraph(
+                &Sent::Person {
+                    machine: "foundry-w2",
+                },
+                ANSWER,
+            )
+        }
+
+        fn launched(rig: &mut Rig, run: &RunId) -> Message {
+            assert_eq!(pass(rig, run), StartStep::Waiting(Wait::Workspace));
+            show_second(rig, "fac/8-2");
+            assert_eq!(pass(rig, run), StartStep::Started { session: session() });
+            match &start_sessions(rig)[..] {
+                [Call::StartSession { first, .. }] => first.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_director_s_label_with_no_record_is_refused_as_a_non_instructor_s() {
+            let rig = needs_info_rig();
+            refused_as_a_non_instructor_s_label(&rig);
+        }
+
+        #[test]
+        fn a_director_s_label_on_a_first_attempt_is_refused_as_a_non_instructor_s() {
+            let mut rig = Rig::new();
+            rig.settings.project.director = DIRECTOR.into();
+            rig.sim
+                .set_approval(approval_answer(READIED_AT, DIRECTOR, &[]));
+            assert_eq!(
+                claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap(),
+                ClaimOutcome::Refused {
+                    reason:
+                        "issue #8 was not approved: factory:ready was not applied by an instructor"
+                            .into()
+                }
+            );
+            assert_eq!(rig.sim.labels(), vec!["factory:proposed"]);
+            assert!(rig.ledger.read(&run_id(1)).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_record_readied_for_another_attempt_authorises_nothing() {
+            let rig = needs_info_rig();
+            answered(&rig, 3, sent(&rig));
+            refused_as_a_non_instructor_s_label(&rig);
+            assert_eq!(record(&rig).state, DirectorState::Readied { attempt: 3 });
+        }
+
+        #[test]
+        fn a_record_not_readied_authorises_nothing() {
+            let rig = needs_info_rig();
+            recorded(&rig, needs_info(), "Make it faster");
+            drafted(&rig, answer());
+            refused_as_a_non_instructor_s_label(&rig);
+            assert_eq!(record(&rig).state, DirectorState::Drafted);
+        }
+
+        #[test]
+        fn an_answer_no_person_sent_authorises_nothing() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, DirectorDecision::Director);
+            refused_as_a_non_instructor_s_label(&rig);
+        }
+
+        #[test]
+        fn a_record_of_a_run_older_than_the_newest_stopped_run_authorises_nothing() {
+            let rig = needs_info_rig();
+            answered(&rig, 3, sent(&rig));
+            let second = run_id(2);
+            rig.step(&second, &format!("approved {LABELED_AT}"));
+            rig.moved(&second, State::Ready, State::Triage);
+            rig.moved(&second, State::Triage, State::NeedsInfo);
+            let _ = rig.ledger.finish(
+                &second,
+                Outcome::NeedsInfo,
+                None,
+                None,
+                &Cause::new(CauseStep::Start, "test"),
+                None,
+            );
+            let outcome = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap();
+            assert!(
+                matches!(outcome, ClaimOutcome::Refused { .. }),
+                "{outcome:?}"
+            );
+            assert_eq!(rig.sim.labels(), vec!["factory:proposed"]);
+            assert!(rig.ledger.read(&run_id(3)).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_label_the_director_s_login_applied_in_another_case_is_judged_as_the_director_s() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            rig.sim
+                .set_approval(approval_answer(READIED_AT, "Dora", &[]));
+            accepted(&rig);
+        }
+
+        #[test]
+        fn a_changed_title_moves_the_issue_back_to_needs_info_with_no_comment_and_no_run() {
+            let rig = needs_info_rig();
+            recorded(&rig, needs_info(), "Make it slower");
+            drafted(&rig, answer());
+            readied(&rig, 2, sent(&rig));
+            moved_back(&rig, "factory:needs-info");
+        }
+
+        #[test]
+        fn a_changed_body_moves_the_issue_back_to_needs_info() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            rig.sim.set_body("Do another thing.");
+            moved_back(&rig, "factory:needs-info");
+        }
+
+        #[test]
+        fn an_edit_by_a_non_instructor_since_the_approval_moves_the_issue_back() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            rig.sim.set_approval(approval_answer(
+                READIED_AT,
+                DIRECTOR,
+                &[("2026-10-04T12:00:00Z", "mallory")],
+            ));
+            moved_back(&rig, "factory:needs-info");
+        }
+
+        #[test]
+        fn a_stuck_retry_that_fails_a_check_moves_the_issue_back_to_stuck() {
+            let rig = rig_stopped(Outcome::Stuck, State::Stuck);
+            recorded(&rig, stuck_retry(), "Make it faster");
+            drafted(&rig, retry());
+            readied(&rig, 2, DirectorDecision::Director);
+            rig.sim.set_body("Do another thing.");
+            moved_back(&rig, "factory:stuck");
+        }
+
+        #[test]
+        fn a_director_who_is_also_an_instructor_is_judged_by_the_director_rule_only() {
+            let mut rig = needs_info_rig();
+            rig.config.instructors.push(DIRECTOR.into());
+            refused_as_a_non_instructor_s_label(&rig);
+
+            let mut rig = needs_info_rig();
+            rig.config.instructors.push(DIRECTOR.into());
+            answered(&rig, 2, sent(&rig));
+            moved_back(&rig, "factory:needs-info");
+            assert!(record(&rig).reason.unwrap().contains("an instructor in"),);
+        }
+
+        #[test]
+        fn a_director_who_is_one_of_the_project_s_logins_is_moved_back() {
+            let mut rig = needs_info_rig();
+            rig.settings.project.director = LOGIN.into();
+            rig.sim
+                .set_approval(approval_answer(READIED_AT, LOGIN, &[]));
+            answered(&rig, 2, sent(&rig));
+            moved_back(&rig, "factory:needs-info");
+        }
+
+        #[test]
+        fn an_accepted_label_records_the_original_approval_and_the_record_it_used() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            let run = accepted(&rig);
+            let steps = rig.steps(&run);
+            assert_eq!(
+                steps[..2],
+                [
+                    format!("approved {LABELED_AT}"),
+                    format!("director-accepted {}", stopped()),
+                ],
+                "{steps:?}"
+            );
+            let events = rig.events(&run);
+            assert_eq!(events[0].cause.as_ref().unwrap()["actor"], "tom");
+            assert!(
+                !rig.sim
+                    .comments()
+                    .iter()
+                    .any(|c| c.contains("did not start on this issue"))
+            );
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            assert_eq!(record(&rig).state, DirectorState::Readied { attempt: 2 });
+        }
+
+        #[test]
+        fn a_record_authorises_one_attempt() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            let run = accepted(&rig);
+            let _ = rig.ledger.finish(
+                &run,
+                Outcome::NeedsInfo,
+                None,
+                None,
+                &Cause::new(CauseStep::Start, "test"),
+                None,
+            );
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            let outcome = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap();
+            assert_eq!(
+                outcome,
+                ClaimOutcome::Refused {
+                    reason:
+                        "issue #8 was not approved: factory:ready was not applied by an instructor"
+                            .into()
+                }
+            );
+            assert_eq!(rig.sim.labels(), vec!["factory:proposed"]);
+            assert!(rig.ledger.read(&run_id(3)).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_takeover_of_a_director_label_claim_goes_stuck_unconfirmed() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            let run = run_id(2);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.foundry_claim(&run, rig.machine);
+            assert_eq!(
+                pass(&rig, &run),
+                StartStep::Stuck {
+                    reason: CANNOT_CONFIRM.into()
+                }
+            );
+            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            assert!(
+                !rig.steps(&run)
+                    .iter()
+                    .any(|s| s.starts_with("director-accepted")),
+                "{:?}",
+                rig.steps(&run)
+            );
+            assert!(calls(&rig).is_empty());
+            assert_eq!(record(&rig).state, DirectorState::Readied { attempt: 2 });
+        }
+
+        #[test]
+        fn the_launch_carries_the_director_s_answer_and_who_sent_it() {
+            let mut rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            let run = accepted(&rig);
+            let first = launched(&mut rig, &run);
+            assert_eq!(first, directed(None, &person()));
+            assert!(first.body.unwrap().contains(ANSWER));
+        }
+
+        #[test]
+        fn the_launch_carries_a_person_s_edited_text_in_place_of_the_draft() {
+            let mut rig = needs_info_rig();
+            let edited = "Use the first option.";
+            answered(
+                &rig,
+                2,
+                DirectorDecision::SentEdited {
+                    machine: rig.machine,
+                    text: edited.into(),
+                },
+            );
+            let run = accepted(&rig);
+            let first = launched(&mut rig, &run);
+            assert_eq!(
+                first,
+                directed(
+                    None,
+                    &paragraph(
+                        &Sent::EditedByPerson {
+                            machine: "foundry-w2"
+                        },
+                        edited
+                    )
+                )
+            );
+            assert!(!first.body.unwrap().contains(ANSWER));
+        }
+
+        #[test]
+        fn the_launch_onto_an_open_pull_request_carries_the_answer() {
+            let mut rig = needs_info_rig();
+            rig.sim.closing_pull(12, "fac/8-1", "main", LOGIN, false);
+            answered(&rig, 2, sent(&rig));
+            let run = accepted(&rig);
+            let first = launched(&mut rig, &run);
+            assert_eq!(
+                first,
+                directed(
+                    Some(&ResumeFrom::ExistingPr {
+                        branch: "fac/8-1".into(),
+                        pr_url: url(12)
+                    }),
+                    &person()
+                )
+            );
+        }
+
+        #[test]
+        fn the_launch_asked_for_again_carries_the_answer_again() {
+            let mut rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            let run = accepted(&rig);
+            launched(&mut rig, &run);
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-2"))
+                .session(session_record(
+                    rig.machine,
+                    session(),
+                    ws_id(),
+                    SessionState::Idle,
+                ))
+                .build();
+            rig.worker.on_send(Ok(0));
+            assert_eq!(pass(&rig, &run), StartStep::Resent { session: session() });
+            let sent: Vec<Message> = calls(&rig)
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Send { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, vec![directed(None, &person())]);
+        }
+
+        #[test]
+        fn a_stuck_retry_is_accepted_and_its_launch_carries_no_paragraph() {
+            let mut rig = rig_stopped(Outcome::Stuck, State::Stuck);
+            recorded(&rig, stuck_retry(), "Make it faster");
+            drafted(&rig, retry());
+            readied(&rig, 2, DirectorDecision::Director);
+            let run = accepted(&rig);
+            assert!(
+                rig.steps(&run)
+                    .contains(&format!("director-accepted {}", stopped()))
+            );
+            assert_eq!(launched(&mut rig, &run), launch_message());
+        }
+
+        #[test]
+        fn a_later_attempt_an_instructor_readied_carries_no_paragraph() {
+            let mut rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            let second = accepted(&rig);
+            let _ = rig.ledger.finish(
+                &second,
+                Outcome::NeedsInfo,
+                None,
+                None,
+                &Cause::new(CauseStep::Start, "test"),
+                None,
+            );
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            rig.sim
+                .set_approval(approval_answer("2026-10-06T10:00:00Z", "tom", &[]));
+            let third = match claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+                ClaimOutcome::Claimed { run } => run,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(third, run_id(3));
+            assert!(
+                !rig.steps(&third)
+                    .iter()
+                    .any(|s| s.starts_with("director-accepted"))
+            );
+            assert_eq!(pass(&rig, &third), StartStep::Waiting(Wait::Workspace));
+            show_second(&mut rig, "fac/8-3");
+            assert_eq!(
+                pass(&rig, &third),
+                StartStep::Started { session: session() }
+            );
+            match &start_sessions(&rig)[..] {
+                [Call::StartSession { first, .. }] => {
+                    assert!(!first.body.clone().unwrap().contains(ANSWER), "{first:?}")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_director_s_claim_cut_short_is_accepted_when_claimed_again() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            rig.sim.fail("--add-label", 1);
+            let first = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+            assert!(matches!(first, Err(RunError::Tracker(_))), "{first:?}");
+            assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+            let run = match claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+                ClaimOutcome::Claimed { run } => run,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(run, run_id(3));
+            assert!(
+                rig.steps(&run)
+                    .contains(&format!("director-accepted {}", stopped())),
+                "{:?}",
+                rig.steps(&run)
+            );
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+        }
+
+        #[test]
+        fn a_text_history_that_cannot_be_judged_moves_the_issue_back() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            let mut answer: serde_json::Value = serde_json::from_str(&approval_answer(
+                READIED_AT,
+                DIRECTOR,
+                &[("2026-10-04T10:30:00Z", "tom")],
+            ))
+            .unwrap();
+            answer["data"]["repository"]["issue"]["userContentEdits"]["totalCount"] = 5.into();
+            rig.sim.set_approval(answer.to_string());
+            moved_back(&rig, "factory:needs-info");
+            assert_eq!(
+                record(&rig).reason.as_deref(),
+                Some(refusal_reason(&Refusal::EditHistoryIncomplete {
+                    labeled_at: LABELED_AT.into()
+                }))
+            );
+        }
+
+        #[test]
+        fn a_director_who_is_an_instructor_with_an_edit_after_the_label_is_moved_back() {
+            let mut rig = needs_info_rig();
+            rig.config.instructors.push(DIRECTOR.into());
+            answered(&rig, 2, sent(&rig));
+            rig.sim.set_approval(approval_answer(
+                READIED_AT,
+                DIRECTOR,
+                &[("2026-10-05T12:00:00Z", "mallory")],
+            ));
+            moved_back(&rig, "factory:needs-info");
+            assert!(record(&rig).reason.unwrap().contains("an instructor in"));
+        }
+
+        #[test]
+        fn an_approver_no_longer_an_instructor_moves_the_issue_back() {
+            let mut rig = needs_info_rig();
+            rig.config.instructors = vec!["ivy".into()];
+            answered(&rig, 2, sent(&rig));
+            moved_back(&rig, "factory:needs-info");
+            assert!(
+                record(&rig).reason.unwrap().contains("no longer"),
+                "{:?}",
+                record(&rig)
+            );
+        }
+
+        #[test]
+        fn an_answer_to_an_attempt_the_app_bot_approved_is_accepted() {
+            for approved_by in [APP_BOT.to_owned(), APP_BOT.to_uppercase()] {
+                let mut rig = needs_info_rig();
+                rig.project.bot = Some(APP_BOT.into());
+                recorded_by(&rig, needs_info(), "Make it faster", &approved_by);
+                drafted(&rig, answer());
+                readied(&rig, 2, sent(&rig));
+                let run = accepted(&rig);
+                let events = rig.events(&run);
+                assert_eq!(events[0].cause.as_ref().unwrap()["actor"], approved_by);
+                assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            }
+        }
+
+        #[test]
+        fn a_director_record_held_by_another_machine_ends_the_pass() {
+            let error = director_error(DirectorRecordError::Superseded {
+                run: stopped(),
+                held: 3,
+                mine: 2,
+            });
+            assert!(matches!(error, RunError::LeaseLost(_)), "{error:?}");
+        }
+
+        #[test]
+        fn a_store_failure_of_a_director_record_stays_a_store_error() {
+            let error = director_error(DirectorRecordError::Store(StoreError::TooLarge {
+                what: "generation",
+                value: 1,
+            }));
+            assert!(matches!(error, RunError::Store(_)), "{error:?}");
+            let error = director_error(DirectorRecordError::Missing { run: stopped() });
+            assert!(matches!(error, RunError::Invalid(_)), "{error:?}");
+        }
+    }
+
     mod an_issue_that_names_its_base {
         use super::*;
 

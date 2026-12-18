@@ -2163,6 +2163,7 @@ mod tests {
                 clock: &self.rig.clock,
                 snapshot: self.rig.snapshot.clone(),
                 reads: self.rig.reads.clone(),
+                director: self.rig.ledger.director_records(),
             }
         }
 
@@ -7571,6 +7572,7 @@ mod tests {
                 clock: &world.rig.clock,
                 snapshot: world.rig.snapshot.clone(),
                 reads: world.rig.reads.clone(),
+                director: world.rig.ledger.director_records(),
             }
         }
 
