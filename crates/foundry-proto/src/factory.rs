@@ -1673,6 +1673,7 @@ pub struct ProjectFactory {
     pub paused: bool,
     pub priority: Priority,
     pub arbiter: String,
+    pub director: String,
     pub legacy_login: bool,
 }
 
@@ -1684,6 +1685,7 @@ impl PartialEq for ProjectFactory {
             paused,
             priority,
             arbiter,
+            director,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -1691,6 +1693,7 @@ impl PartialEq for ProjectFactory {
             && *paused == other.paused
             && *priority == other.priority
             && *arbiter == other.arbiter
+            && *director == other.director
     }
 }
 
@@ -1709,6 +1712,7 @@ struct ProjectFactoryRead {
     paused: bool,
     priority: Priority,
     arbiter: String,
+    director: String,
 }
 
 #[derive(Serialize)]
@@ -1728,6 +1732,9 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     arbiter: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    director: &'a str,
 }
 
 impl<'de> Deserialize<'de> for ProjectFactory {
@@ -1744,6 +1751,7 @@ impl<'de> Deserialize<'de> for ProjectFactory {
             paused: read.paused,
             priority: read.priority,
             arbiter: read.arbiter,
+            director: read.director,
             legacy_login: false,
         })
     }
@@ -1767,6 +1775,7 @@ impl Serialize for ProjectFactory {
             paused: self.paused,
             priority: self.priority,
             arbiter: &self.arbiter,
+            director: &self.director,
         }
         .serialize(serializer)
     }
@@ -3419,6 +3428,7 @@ pub(crate) mod tests {
             paused: true,
             priority: Priority::High,
             arbiter: String::new(),
+            director: String::new(),
             legacy_login: false,
         };
         assert_eq!(setting.with_legacy_login(), setting);
@@ -3433,6 +3443,7 @@ pub(crate) mod tests {
             paused: false,
             priority: Priority::Normal,
             arbiter: String::new(),
+            director: String::new(),
             legacy_login: false,
         };
         let changed = [

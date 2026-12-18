@@ -385,6 +385,64 @@ pub fn arbiter_refusal(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectorRefusal {
+    NoneNamed,
+    Bot,
+    FactoryLogin(String),
+    Arbiter,
+    Instructor(String),
+}
+
+impl fmt::Display for DirectorRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DirectorRefusal::NoneNamed => f.write_str("the project names no Director login"),
+            DirectorRefusal::Bot => f.write_str(
+                "the Director login ends in [bot], and a GitHub App acts under its own installation, not a login",
+            ),
+            DirectorRefusal::FactoryLogin(login) => write!(
+                f,
+                "the Director login is `{login}`, one of the project's GitHub logins, so its answers would read as the factory's own"
+            ),
+            DirectorRefusal::Arbiter => f.write_str(
+                "the Director login is the project's arbiter, and the two must act under different logins",
+            ),
+            DirectorRefusal::Instructor(login) => write!(
+                f,
+                "the Director login is `{login}`, an instructor in {PATH}, so its answers would read as a person's instructions"
+            ),
+        }
+    }
+}
+
+pub fn director_refusal(
+    director: &str,
+    logins: &[String],
+    arbiter: &str,
+    instructors: &[String],
+) -> Option<DirectorRefusal> {
+    if director.is_empty() {
+        return Some(DirectorRefusal::NoneNamed);
+    }
+    if director.to_ascii_lowercase().ends_with("[bot]") {
+        return Some(DirectorRefusal::Bot);
+    }
+    if let Some(login) = logins
+        .iter()
+        .find(|login| login.eq_ignore_ascii_case(director))
+    {
+        return Some(DirectorRefusal::FactoryLogin(login.clone()));
+    }
+    if !arbiter.is_empty() && arbiter.eq_ignore_ascii_case(director) {
+        return Some(DirectorRefusal::Arbiter);
+    }
+    instructors
+        .iter()
+        .find(|login| login.eq_ignore_ascii_case(director))
+        .map(|login| DirectorRefusal::Instructor(login.clone()))
+}
+
 fn fail(errors: Vec<ConfigError>) -> ConfigErrors {
     ConfigErrors {
         file: PATH.to_string(),
@@ -505,7 +563,9 @@ mod tests {
             );
             assert_eq!(
                 refusal("TomKaczocha-Factory"),
-                Some(DirectorRefusal::FactoryLogin("tomkaczocha-factory".to_owned()))
+                Some(DirectorRefusal::FactoryLogin(
+                    "tomkaczocha-factory".to_owned()
+                ))
             );
         }
 
@@ -538,14 +598,18 @@ mod tests {
             let instructor = DirectorRefusal::Instructor("rawphp".to_owned()).to_string();
             assert!(instructor.contains("rawphp"), "{instructor}");
             assert!(instructor.contains(PATH), "{instructor}");
-            for reason in [DirectorRefusal::NoneNamed, DirectorRefusal::Bot, DirectorRefusal::Arbiter] {
+            for reason in [
+                DirectorRefusal::NoneNamed,
+                DirectorRefusal::Bot,
+                DirectorRefusal::Arbiter,
+            ] {
                 assert!(!reason.to_string().is_empty(), "{reason:?}");
             }
         }
 
         #[test]
         fn a_failing_director_login_does_not_stop_a_config_loading() {
-            let yaml = "factory:\n  instructors: [foundry-director]\n  base: main\n  provision: []\n  gate: [cargo test]\n";
+            let yaml = "factory:\n  instructors: [foundry-director]\n  base: main\n  provision: []\n  gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
             let config = parse(yaml).expect("the config loads");
             assert_eq!(
                 director_refusal("foundry-director", &[], "", &config.instructors),

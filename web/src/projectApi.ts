@@ -18,6 +18,7 @@ export interface FactoryEdit {
   paused: boolean;
   logins: string[];
   arbiter?: string;
+  director?: string;
 }
 
 export function parseLogins(text: string): string[] {
@@ -40,23 +41,33 @@ const loginKey = (login: string) => login.trim().toLowerCase();
 
 export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => loginKey(login) === loginKey(b[i]));
 
-export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority, heldArbiter?: string): Promise<ProjectFactory> {
+export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority, heldArbiter?: string, heldDirector?: string): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
   const arbiter = factory.arbiter?.trim();
+  const director = factory.director?.trim();
   const { factory: answer, unreadable, default_login } = await setProjectFactory(id, {
     on: factory.on,
     paused: factory.paused,
     ...(logins.length === 0 ? {} : { logins }),
     ...(priority === undefined ? {} : { priority }),
     ...(arbiter === undefined ? {} : { arbiter }),
+    ...(director === undefined ? {} : { director }),
   });
   if (!unreadable) return answer;
   const shown = logins.length === 0 && default_login !== undefined ? [default_login] : answer.logins.map((_, i) => logins[i] ?? "").filter((login) => login !== "");
   const kept = arbiter ?? heldArbiter ?? (answer.arbiter === undefined ? undefined : "");
-  return { ...answer, logins: shown, login: shown[0] ?? "", priority: priority ?? held ?? answer.priority, ...(kept === undefined ? {} : { arbiter: kept }) };
+  const keptDirector = director ?? heldDirector ?? (answer.director === undefined ? undefined : "");
+  return {
+    ...answer,
+    logins: shown,
+    login: shown[0] ?? "",
+    priority: priority ?? held ?? answer.priority,
+    ...(kept === undefined ? {} : { arbiter: kept }),
+    ...(keptDirector === undefined ? {} : { director: keptDirector }),
+  };
 }
 
-export type FactoryField = "logins" | "on" | "paused" | "priority" | "arbiter";
+export type FactoryField = "logins" | "on" | "paused" | "priority" | "arbiter" | "director";
 
 export function factoryRefusalField(field: string | undefined): FactoryField | undefined {
   switch (field) {
@@ -67,6 +78,7 @@ export function factoryRefusalField(field: string | undefined): FactoryField | u
     case "paused":
     case "priority":
     case "arbiter":
+    case "director":
       return field;
     default:
       return undefined;
@@ -92,9 +104,9 @@ export const pausedHostBlocks = (host: Switch | undefined, stored: Claims, next:
 
 export const pausedHostOff = (host: { template: string; gate_template: string }): ProjectHostEdit => ({ ...overflowSwitch(false), template: host.template, gate_template: host.gate_template });
 
-export async function saveFactoryPastHost(id: string, host: ProjectHost | undefined, stored: Claims, next: FactoryEdit, held?: Priority, heldArbiter?: string, vimsLogin?: string): Promise<ProjectFactory> {
+export async function saveFactoryPastHost(id: string, host: ProjectHost | undefined, stored: Claims, next: FactoryEdit, held?: Priority, heldArbiter?: string, vimsLogin?: string, heldDirector?: string): Promise<ProjectFactory> {
   if (host && pausedHostBlocks(host, stored, next, vimsLogin)) await saveProjectHost(id, pausedHostOff(host));
-  return saveProjectFactory(id, next, undefined, held, heldArbiter);
+  return saveProjectFactory(id, next, undefined, held, heldArbiter, heldDirector);
 }
 
 export type HostField = "gate" | "template" | "fleet" | "login" | "vims" | "paused";

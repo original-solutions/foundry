@@ -24,6 +24,7 @@ const keyOn = (id: string) => `${id}:on`;
 const keyLogins = (id: string) => `${id}:logins`;
 const keyPriority = (id: string) => `${id}:priority`;
 const keyArbiter = (id: string) => `${id}:arbiter`;
+const keyDirector = (id: string) => `${id}:director`;
 const keyVims = (id: string) => `${id}:vims`;
 const keyTemplate = (id: string) => `${id}:template`;
 const keyGate = (id: string) => `${id}:gate`;
@@ -35,7 +36,7 @@ interface ProjectRefusal extends Refusal {
   runs?: UnendedRun[];
 }
 
-const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyArbiter(id)];
+const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyArbiter(id), keyDirector(id)];
 const hostKeys = (id: string) => [keyVims(id), keyTemplate(id), keyGate(id)];
 
 interface HostView {
@@ -54,6 +55,8 @@ const HELP = {
     "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   arbiter:
     "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins. The repo's .dw/config.yml turns the arbiter on with factory.arbiter: true.",
+  director:
+    "The GitHub login the Director posts answers and retries under. It must not be one of the project's GitHub logins, its arbiter or an instructor. Settings → Director turns the Director on.",
 };
 const PRIORITY_LINE = "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.";
 
@@ -69,7 +72,7 @@ const PRIORITIES: { value: Priority; label: string }[] = [
 ];
 
 function flat(id: string, f: ProjectFactory): Values {
-  return { [keyOn(id)]: factoryReads(f), [keyLogins(id)]: showLogins(f.logins), [keyPriority(id)]: f.priority ?? "normal", [keyArbiter(id)]: f.arbiter ?? "" };
+  return { [keyOn(id)]: factoryReads(f), [keyLogins(id)]: showLogins(f.logins), [keyPriority(id)]: f.priority ?? "normal", [keyArbiter(id)]: f.arbiter ?? "", [keyDirector(id)]: f.director ?? "" };
 }
 
 function flatHost(id: string, h: HostView): Values {
@@ -82,6 +85,7 @@ function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
     { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
     { key: keyLogins(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyArbiter(p.id), label: `${p.name} arbiter`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
+    { key: keyDirector(p.id), label: `${p.name} director`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
     ...(vimsIds.has(p.id)
       ? [
@@ -304,16 +308,18 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
               ...(touched([keyOn(p.id)]) ? factorySwitch(storedFactory, values[keyOn(p.id)] === true) : { on: storedFactory.on, paused: storedFactory.paused }),
               logins: parseLogins(String(values[keyLogins(p.id)])),
               ...(changes.some((c) => c.key === keyArbiter(p.id)) ? { arbiter: String(values[keyArbiter(p.id)]).trim() } : {}),
+              ...(changes.some((c) => c.key === keyDirector(p.id)) ? { director: String(values[keyDirector(p.id)]).trim() } : {}),
             },
             changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
             String(now[keyPriority(p.id)]) as Priority,
             String(now[keyArbiter(p.id)]),
+            String(now[keyDirector(p.id)]),
           );
           return true;
         } catch (e) {
           const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
           const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, arbiter: keyArbiter }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, arbiter: keyArbiter, director: keyDirector }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
           return false;
         }
@@ -388,6 +394,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 <col className="w-24" />
                 <col />
                 <col />
+                <col />
                 <col className="w-28" />
               </colgroup>
               <thead className="text-xs text-neutral-400">
@@ -407,6 +414,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                   </th>
                   <th scope="col" title={HELP.arbiter} className={headCell}>
                     Arbiter
+                  </th>
+                  <th scope="col" title={HELP.director} className={headCell}>
+                    Director
                   </th>
                   <td />
                 </tr>
@@ -526,9 +536,21 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
                             />,
                           )}
+                          {cell(
+                            keyDirector(p.id),
+                            <input
+                              id={`${id}-${p.id}-director`}
+                              aria-label={`Director login for ${p.name}`}
+                              autoComplete="off"
+                              spellCheck={false}
+                              value={String(values[keyDirector(p.id)])}
+                              onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
+                              className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
+                            />,
+                          )}
                         </>
                       ) : (
-                        <td colSpan={4} className="px-3 py-2.5 align-top text-xs text-neutral-500">
+                        <td colSpan={5} className="px-3 py-2.5 align-top text-xs text-neutral-500">
                           The factory setting shows once the daemon&apos;s settings arrive.
                         </td>
                       )}
@@ -548,7 +570,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     {isOpen && <ChildRows status={status} machines={machines} name={nameOf} />}
                     {isOpen && saved && savedHost && (
                       <tr className="bg-neutral-900/70">
-                        <td colSpan={7} className="px-3 pb-3">
+                        <td colSpan={8} className="px-3 pb-3">
                           <div data-testid="vims-block" className="mt-1 border-t border-neutral-800 pt-3">
                             <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Vims</h4>
                             {idle && <p className="mt-2 text-xs text-amber-300">{`Idle: ${idle}`}</p>}
@@ -607,7 +629,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     )}
                     {isOpen && onGithub(p.repo) && (
                       <tr className="bg-neutral-900/70">
-                        <td colSpan={7} className="px-3 pb-3">
+                        <td colSpan={8} className="px-3 pb-3">
                           <FactoryConfigBlock project={p} />
                         </td>
                       </tr>
@@ -805,7 +827,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
     return (
       <tr data-child="" className={childRow}>
         <td />
-        <td colSpan={6} className={`${treeCell} text-neutral-500`}>
+        <td colSpan={7} className={`${treeCell} text-neutral-500`}>
           {empty}
         </td>
       </tr>
@@ -830,7 +852,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
             <td className={`${childCell} text-sky-300`}>{run.step}</td>
             <td className={childCell}>{run.minutes_used} min</td>
             <td className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
-            <td className={`${childCell} text-right`}>
+            <td colSpan={2} className={`${childCell} text-right`}>
               <RunWorkspace run={run} machines={machines}>
                 ↗
               </RunWorkspace>
@@ -857,7 +879,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
                 </span>
               </div>
             </td>
-            <td className={`${childCell} text-right`}>
+            <td colSpan={2} className={`${childCell} text-right`}>
               <WorkspaceLink workspaces={item.workspaces} sessions={item.sessions} machines={machines} missing="workspace not here">
                 ↗
               </WorkspaceLink>

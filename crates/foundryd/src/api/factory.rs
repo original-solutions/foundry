@@ -156,6 +156,7 @@ use super::{
     unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::file_read::{Git, ReadError, file_read};
 use crate::factory::github::Tracker;
 use crate::factory::ledger::Ledger;
@@ -1852,6 +1853,9 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     arbiter: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    director: Option<String>,
 }
 
 async fn project_factory(
@@ -1873,6 +1877,13 @@ async fn project_factory(
         return Err(unprocessable_field(
             format!("an arbiter login is {}", secrets::LOGIN_RULE),
             rules::field::ARBITER,
+        ));
+    }
+    let given_director = edit.director.as_deref().map(str::trim);
+    if given_director.is_some_and(|director| !director.is_empty() && !secrets::is_login(director)) {
+        return Err(unprocessable_field(
+            format!("a director login is {}", secrets::LOGIN_RULE),
+            rules::field::DIRECTOR,
         ));
     }
     // What a client on the previous release sends: the whole setting with `login` alone.
@@ -1984,14 +1995,15 @@ async fn project_factory(
             }
         }
     };
-    let arbiter = match arbiter {
-        Some(arbiter) => arbiter.to_owned(),
-        None => settings
-            .project_factory
-            .get(&project)
-            .map(|factory| factory.arbiter.clone())
-            .unwrap_or_default(),
-    };
+    let held = settings.project_factory.get(&project);
+    let held_arbiter = held
+        .map(|factory| factory.arbiter.as_str())
+        .unwrap_or_default();
+    let held_director = held
+        .map(|factory| factory.director.as_str())
+        .unwrap_or_default();
+    let arbiter_changed = arbiter.is_some_and(|arbiter| arbiter != held_arbiter);
+    let arbiter = arbiter.unwrap_or(held_arbiter).to_owned();
     if let Some(login) = logins
         .iter()
         .find(|login| login.eq_ignore_ascii_case(&arbiter))
@@ -2005,11 +2017,76 @@ async fn project_factory(
             rules::field::ARBITER,
         ));
     }
+    let director_changed = given_director.is_some_and(|director| director != held_director);
+    let director = given_director.unwrap_or(held_director).to_owned();
+    let logins_changed = held.is_none_or(|factory| {
+        factory.logins.len() != logins.len()
+            || factory
+                .logins
+                .iter()
+                .zip(&logins)
+                .any(|(held, given)| !held.eq_ignore_ascii_case(given))
+    });
+    if !director.is_empty() {
+        if arbiter_changed && arbiter.eq_ignore_ascii_case(&director) {
+            return Err(unprocessable_field(
+                format!(
+                    "the arbiter login of {:?} must not be {director:?}, its Director login: the \
+                     two act under different logins",
+                    held_project.name
+                ),
+                rules::field::ARBITER,
+            ));
+        }
+        let refused = |reason: DirectorRefusal| {
+            unprocessable_field(
+                format!(
+                    "the factory setting of {:?} was not saved: {reason}",
+                    held_project.name
+                ),
+                rules::field::DIRECTOR,
+            )
+        };
+        if director_changed {
+            if let Some(reason) = director_refusal(&director, &logins, &arbiter, &[]) {
+                return Err(refused(reason));
+            }
+        } else if logins_changed
+            && let Some(login) = logins
+                .iter()
+                .find(|login| login.eq_ignore_ascii_case(&director))
+        {
+            return Err(refused(DirectorRefusal::FactoryLogin(login.clone())));
+        }
+        if director_changed {
+            let github = view.github.clone();
+            let repo = github_repo(&held_project.repo);
+            let readers = logins.clone();
+            let read = blocking(move || {
+                let repo = repo?;
+                let tracker = github.as_ref().and_then(|github| github(&repo, &readers))?;
+                config::instructors(&*tracker, &repo).ok()?.ok()
+            })
+            .await?;
+            let Some(instructors) = read else {
+                return Err(unprocessable_field(
+                    "The instructors in .dw/config.yml could not be read, so the Director login \
+                     was not saved."
+                        .to_owned(),
+                    rules::field::DIRECTOR,
+                ));
+            };
+            if let Some(reason) = director_refusal(&director, &logins, &arbiter, &instructors) {
+                return Err(refused(reason));
+            }
+        }
+    }
     let factory = ProjectFactory {
         on: edit.on,
         logins,
         paused: edit.paused,
         arbiter,
+        director,
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),
@@ -5556,12 +5633,11 @@ mod view_tests {
 
         const DIRECTOR: &str = "foundry-director";
         const TIP: &str = "c0ffee";
-        const REFUSED_READ: &str =
-            "The instructors in .dw/config.yml could not be read, so the Director login was not saved.";
+        const REFUSED_READ: &str = "The instructors in .dw/config.yml could not be read, so the Director login was not saved.";
 
         fn instructors(machine: &Served, names: &[&str]) {
             let yaml = format!(
-                "factory:\n  instructors: [{}]\n  base: main\n  provision: [cargo fetch]\n  gate:\n    - cargo test\n",
+                "factory:\n  instructors: [{}]\n  base: main\n  provision: [cargo fetch]\n  gate:\n    - cargo test\n  limits: {{ minutes: 90, gate_retries: 2 }}\n  autonomy: pr\n",
                 names.join(", ")
             );
             machine.hub.set_tip(REPO, "main", TIP);
@@ -5643,19 +5719,39 @@ mod view_tests {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             instructors(alone, &["tomkaczocha"]);
-            saved(alone, json!({ "on": false, "paused": false, "director": DIRECTOR })).await;
+            saved(
+                alone,
+                json!({ "on": false, "paused": false, "director": DIRECTOR }),
+            )
+            .await;
             assert_eq!(reads(alone), 1);
             holding(alone, with_director(DIRECTOR)).await;
 
             saved(alone, json!({ "on": false, "paused": true })).await;
-            saved(alone, json!({ "on": false, "paused": true, "director": DIRECTOR })).await;
-            saved(alone, json!({ "on": false, "paused": true, "arbiter": "foundry-arbiter" })).await;
+            saved(
+                alone,
+                json!({ "on": false, "paused": true, "director": DIRECTOR }),
+            )
+            .await;
+            saved(
+                alone,
+                json!({ "on": false, "paused": true, "arbiter": "foundry-arbiter" }),
+            )
+            .await;
             assert_eq!(reads(alone), 1);
 
-            saved(alone, json!({ "on": false, "paused": true, "director": "" })).await;
+            saved(
+                alone,
+                json!({ "on": false, "paused": true, "director": "" }),
+            )
+            .await;
             assert_eq!(reads(alone), 1);
 
-            saved(alone, json!({ "on": false, "paused": true, "director": "other-director" })).await;
+            saved(
+                alone,
+                json!({ "on": false, "paused": true, "director": "other-director" }),
+            )
+            .await;
             assert_eq!(reads(alone), 2);
         }
 
@@ -5730,7 +5826,11 @@ mod view_tests {
                 "arbiter",
             )
             .await;
-            saved(alone, json!({ "on": false, "paused": false, "arbiter": "foundry-arbiter" })).await;
+            saved(
+                alone,
+                json!({ "on": false, "paused": false, "arbiter": "foundry-arbiter" }),
+            )
+            .await;
             let stored = ProjectFactory {
                 arbiter: "foundry-arbiter".into(),
                 ..Default::default()
@@ -5789,7 +5889,11 @@ mod view_tests {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             instructors(alone, &["tomkaczocha"]);
-            saved(alone, json!({ "on": false, "paused": false, "director": DIRECTOR })).await;
+            saved(
+                alone,
+                json!({ "on": false, "paused": false, "director": DIRECTOR }),
+            )
+            .await;
             let stored = with_director(DIRECTOR);
             holding(alone, stored.clone()).await;
             refused(
