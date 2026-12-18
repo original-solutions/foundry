@@ -184,33 +184,29 @@ function StatusLine({ identity, records, onSignIn }: { identity: Identity; recor
   const atLimit = identity.signins.find((s) => s.record.status === "at_limit");
   const signedOut = identity.signins.find((s) => s.record.status === "signed_out");
   const link = "text-[11px] font-medium whitespace-nowrap";
-  if (atLimit) {
-    const terminal = terminalOf(records, atLimit);
-    const name = atLimit.record.at_limit?.name ?? "";
-    return (
-      <div data-testid="status-line" className="flex items-center gap-1 text-(--set-warn) max-md:flex-wrap">
-        <span className="text-[11px] whitespace-nowrap max-md:whitespace-normal">{`Hit its usage limit on ${atLimit.name} during session ${name}. Starts on ${atLimit.name} stop until a model turn completes.`}</span>
-        {terminal ? (
-          <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} className={link}>
-            Try again
-          </Link>
-        ) : (
-          <span className={link}>Try again</span>
-        )}
-      </div>
-    );
-  }
-  if (signedOut) {
-    return (
-      <div data-testid="status-line" className="flex items-center gap-1 text-(--set-err) max-md:flex-wrap">
-        <span className="text-[11px] whitespace-nowrap max-md:whitespace-normal">{`Signed out on ${signedOut.name}.`}</span>
-        <button type="button" onClick={() => onSignIn(signedOut.machine)} className={link}>
-          Sign in again
-        </button>
-      </div>
-    );
-  }
-  return null;
+  const terminal = atLimit && terminalOf(records, atLimit);
+  return (
+    <>
+      {atLimit && (
+        <div data-testid="status-line" className="flex items-center gap-1 text-(--set-warn) max-md:flex-wrap">
+          <span className="text-[11px] whitespace-nowrap max-md:whitespace-normal">{`Hit its usage limit on ${atLimit.name} during session ${atLimit.record.at_limit?.name ?? ""}. Starts on ${atLimit.name} stop until a model turn completes.`}</span>
+          {terminal && (
+            <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} className={link}>
+              Try again
+            </Link>
+          )}
+        </div>
+      )}
+      {signedOut && (
+        <div data-testid="status-line" className="flex items-center gap-1 text-(--set-err) max-md:flex-wrap">
+          <span className="text-[11px] whitespace-nowrap max-md:whitespace-normal">{`Signed out on ${signedOut.name}.`}</span>
+          <button type="button" onClick={() => onSignIn(signedOut.machine)} className={link}>
+            Sign in again
+          </button>
+        </div>
+      )}
+    </>
+  );
 }
 
 function hasLine(identity: Identity): boolean {
