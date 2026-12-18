@@ -1423,6 +1423,59 @@ describe("an ended shell's footer", () => {
     expect(said.nextElementSibling?.textContent).toBe("Clear");
     expect(screen.queryByText("Ended")).toBeNull();
   });
+
+  it("is not shown, with no Ended and no Clear, when the pane is told to show no status line", async () => {
+    const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "running")];
+    const state = { ...emptyState, synced: true, records };
+    const machines = fleet(records, settings(), {}, [ME]);
+    const onEnded = vi.fn();
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running name="shell" here statusLine={false} onEnded={onEnded} />
+        </TerminalActions>,
+        { state, sent: state, machines },
+      ),
+      "/terminals/t1",
+    );
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+    expect(onEnded).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+    expect(screen.queryByText("Ended")).toBeNull();
+  });
+
+  const quiet = async () => {
+    const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "running")];
+    const state = { ...emptyState, synced: true, records };
+    const machines = fleet(records, settings(), {}, [ME]);
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running name="shell" here statusLine={false} />
+        </TerminalActions>,
+        { state, sent: state, machines },
+      ),
+      "/terminals/t1",
+    );
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    return socket;
+  };
+
+  it("still says the link dropped when the pane is told to show no status line", async () => {
+    const socket = await quiet();
+    act(() => socket.end(1006));
+    expect(screen.getByText("Disconnected; reconnecting")).toBeDefined();
+  });
+
+  it("still shows an error close's reason, with no Clear, when the pane is told to show no status line", async () => {
+    const socket = await quiet();
+    act(() => socket.end(1011, "holder gone"));
+    expect(screen.getByText("holder gone")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  });
 });
 
 describe("Resume beside Clear", () => {

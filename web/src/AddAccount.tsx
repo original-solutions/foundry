@@ -23,13 +23,15 @@ export const buttonText = "text-[12px] font-semibold whitespace-nowrap";
 export const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
 export const plainButton = `flex h-[30px] shrink-0 items-center rounded-md px-3 text-(--set-text) ${outlined} ${buttonText}`;
 
-export function DialogHead({ title, className = "" }: { title: string; className?: string }) {
+export function DialogHead({ title, className = "", closable = true }: { title: string; className?: string; closable?: boolean }) {
   return (
     <div className={`flex w-full shrink-0 items-center px-5 pt-[18px] ${className}`}>
       <Dialog.Title className="flex-1 text-[15px] font-semibold text-(--set-text)">{title}</Dialog.Title>
-      <Dialog.Close aria-label="Close" className="flex">
-        <XIcon className="text-(--set-dim)" />
-      </Dialog.Close>
+      {closable && (
+        <Dialog.Close aria-label="Close" className="flex">
+          <XIcon className="text-(--set-dim)" />
+        </Dialog.Close>
+      )}
     </div>
   );
 }
@@ -165,6 +167,7 @@ function outcomeShown(outcome: SignInOutcome, name: string, title: string) {
 const settled = (outcome: SignInOutcome | undefined) => outcome !== undefined && outcome.state !== "pending";
 
 const linkDownFor = 30000;
+const checkHeldFor = 180000;
 const linkDown = (error: Error) => !(error instanceof ApiError) || error.status === 502 || error.status === 503 || error.status === 504;
 
 function failedAfter(state: { status: string; error: Error | null; errorUpdatedAt: number }, endedAt: number | undefined) {
@@ -174,6 +177,7 @@ function failedAfter(state: { status: string; error: Error | null; errorUpdatedA
 
 function Signing({ running, name, title, here, onSignedIn }: { running: Running; name: string; title: string; here?: string; onSignedIn?: () => void }) {
   const [endedAt, setEndedAt] = useState<number>();
+  const [releasedAt, setReleasedAt] = useState<number>();
   const ended = endedAt !== undefined;
   const focus = useReturnFocus();
   const outcome = useQuery({
@@ -189,6 +193,11 @@ function Signing({ running, name, title, here, onSignedIn }: { running: Running;
   useEffect(() => {
     if (signedIn) onSignedIn?.();
   }, [signedIn, onSignedIn]);
+  useEffect(() => {
+    if (endedAt === undefined) return;
+    const timer = setTimeout(() => setReleasedAt(endedAt), Math.max(0, endedAt + checkHeldFor - Date.now()));
+    return () => clearTimeout(timer);
+  }, [endedAt]);
   const shown = outcome.data && outcomeShown(outcome.data, name, title);
   if (shown) return shown;
   const failed = failedAfter(outcome, endedAt);
@@ -206,11 +215,11 @@ function Signing({ running, name, title, here, onSignedIn }: { running: Running;
       className={`${card} w-[720px]`}
       {...focus}
     >
-      <DialogHead title={title} />
+      <DialogHead title={title} closable={!ended || releasedAt === endedAt} />
       <div className="flex w-full shrink-0 flex-col items-start gap-3 px-5 pt-2.5 pb-5">
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{ended ? `Checking the sign-in on ${name}.` : `Signing in on ${name}. Finish the sign-in in your browser.`}</p>
         <div className={`h-[360px] w-full overflow-hidden rounded-lg bg-(--set-bg) ${outlined}`}>
-          <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} onEnded={ending} />
+          <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} statusLine={false} onEnded={ending} />
         </div>
       </div>
     </Dialog.Content>
