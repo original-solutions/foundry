@@ -2325,6 +2325,20 @@ mod tests {
         }
 
         #[test]
+        fn the_questions_are_the_whole_text_of_the_newest_questions_posted_line() {
+            assert_eq!(seen_of(&[]).questions, None);
+            let long = "q".repeat(400);
+            assert_eq!(
+                seen_of(&[
+                    posted(1, None),
+                    line(2, "questions_posted", json!({"questions": long}))
+                ])
+                .questions,
+                Some(long)
+            );
+        }
+
+        #[test]
         fn the_last_send_back_names_the_failing_kind_of_its_attempt() {
             assert_eq!(seen_of(&[]).sent_back_kind, None);
             let review = [step(1, "gate-failing 1 review"), sent_back(2, 1)];

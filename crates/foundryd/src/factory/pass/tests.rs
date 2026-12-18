@@ -9617,6 +9617,7 @@ mod director {
         unapproved: bool,
         sent_back: Option<&'a str>,
         cause: Option<&'a str>,
+        questions: Option<&'a str>,
     }
 
     fn stopped(rig: &Rig, issue: u64, attempt: u32, stop: Stop<'_>) -> RunId {
@@ -9672,7 +9673,7 @@ mod director {
         }
         events.push((
             Event::QuestionsPosted {
-                questions: QUESTIONS.into(),
+                questions: stop.questions.unwrap_or(QUESTIONS).into(),
             },
             Cause::new(CauseStep::Watch, stop.cause.unwrap_or("session-stopped")),
         ));
@@ -10433,6 +10434,53 @@ mod director {
         let draft = draft_of(&rig, &run).expect("a draft");
         assert_eq!(draft.state, "waiting");
         assert_eq!(draft.reason.as_deref(), Some(PAUSED));
+    }
+
+    #[test]
+    fn a_finished_run_shows_its_questions_whole_past_the_cut_reason() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.shared.director.paused = true;
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let long = format!("1. {}?", "Which login should it use ".repeat(20));
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                questions: Some(&long),
+                ..Stop::default()
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        let draft = draft_of(&rig, &run).expect("a draft");
+        assert_eq!(draft.questions, Some(long));
+    }
+
+    #[test]
+    fn a_run_held_up_while_unfinished_shows_its_questions_whole() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = rig.run_in(5, 1, State::NeedsInfo);
+        let long = format!("1. {}?", "Which repo should it read ".repeat(20));
+        rig.ledger
+            .write(
+                &run,
+                &Event::QuestionsPosted {
+                    questions: long.clone(),
+                },
+                &Cause::new(CauseStep::Watch, "session-stopped"),
+            )
+            .unwrap();
+        put(
+            &rig,
+            builder_machine(),
+            held(&run, 1, DirectorState::Waiting),
+        );
+        directed(&mut rig, DIRECTOR);
+        let draft = draft_of(&rig, &run).expect("a draft");
+        assert_eq!(draft.questions, Some(long));
     }
 
     #[test]
