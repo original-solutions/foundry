@@ -3,13 +3,13 @@ import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, LiveRun, Session
 export const ME = "machine-1";
 export const OTHER = "machine-2";
 
-export function workspace(owner: string, id: string, name: string, extra: { project?: string; deleted?: boolean; version?: number } = {}): AnyRecord {
+export function workspace(owner: string, id: string, name: string, extra: { project?: string; deleted?: boolean; version?: number; setup?: string | null } = {}): AnyRecord {
   return {
     kind: "workspace",
     owner,
     version: extra.version ?? 1,
     deleted: extra.deleted ?? false,
-    body: { id, project: extra.project ?? "p1", name, branch: name.replace(/ /g, "-"), base: "main", setup: null },
+    body: { id, project: extra.project ?? "p1", name, branch: name.replace(/ /g, "-"), base: "main", setup: extra.setup ?? null },
   };
 }
 

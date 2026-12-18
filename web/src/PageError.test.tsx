@@ -187,6 +187,24 @@ describe("a page that fails to render", () => {
     expect(await screen.findByRole("region", { name: COLUMN_NAMES.building })).toBeDefined();
   });
 
+  it("reads again what the page read on Try again, so a page a bad daemon answer broke draws once the answer is good", async () => {
+    const good = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" }, projects: [] } satisfies FactoryOverview;
+    let answer: unknown = {};
+    fakeDaemon({
+      "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] }),
+      "/api/machines": () => json(200, { me: ME, machines: [] } satisfies MachineList),
+      "GET /api/factory": () => json(200, answer),
+    });
+    await open("/");
+    await screen.findByText("This part of the page could not be drawn.");
+
+    answer = good;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByRole("region", { name: COLUMN_NAMES.building })).toBeDefined();
+    expect(screen.queryByText("This part of the page could not be drawn.")).toBeNull();
+  });
+
   describe.each([
     { page: "Machines", path: "/machines" as const, message: "the machine has no samples", breaks: "machines" as const },
     { page: "Settings", path: "/settings" as const, message: "the settings row has no key", breaks: "settings" as const },
@@ -264,11 +282,12 @@ describe("a page that fails to render", () => {
     });
   });
 
-  it("shows the same message on the full page when Layout itself throws, not the router's unstyled text", async () => {
+  it("says the whole page could not be drawn when Layout itself throws, not the router's unstyled text", async () => {
     elsewhere.topBar = true;
     await open("/");
 
-    const alert = (await screen.findByText("This part of the page could not be drawn.")).closest("[role=alert]");
+    const alert = (await screen.findByText("The page could not be drawn.")).closest("[role=alert]");
+    expect(screen.queryByText("This part of the page could not be drawn.")).toBeNull();
     expect(alert).not.toBeNull();
     expect(alert!.textContent).toContain("the top bar has no needs");
     expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();

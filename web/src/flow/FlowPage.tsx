@@ -8,7 +8,7 @@ import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
 import { MD, useMediaQuery } from "../media";
-import { useFocusBack } from "../Modal";
+import { lostFocus, useFocusBack } from "../Modal";
 import { holdBoardFocus, releaseBoardFocus } from "../panes";
 import { useShell } from "../pages";
 import { FlowCard, focusCard, leadOf } from "./FlowCard";
@@ -44,7 +44,7 @@ const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
 function boardKey(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return false;
   const target = event.target instanceof Element ? event.target : null;
-  if (target?.closest("[role=dialog]")) return false;
+  if (target?.closest("[role=dialog], [role=menu]")) return false;
   if ((event.key === " " || event.key === "Enter") && target?.closest("a, button, summary, [role=button], [role=menuitem], [role=link]")) return false;
   return true;
 }
@@ -130,6 +130,7 @@ export function FlowPage({
   hostWorkspaces,
   onCreated,
   onMenu,
+  remembering = false,
 }: {
   factory: Record<string, FactoryStatus> | undefined;
   machines: MachineView[];
@@ -139,6 +140,7 @@ export function FlowPage({
   hostWorkspaces: ManualWorkspace[] | undefined;
   onCreated: (session: string, warning: string | null) => void;
   onMenu: () => void;
+  remembering?: boolean;
 }) {
   const overview = useFactoryOverview(factory, settings.seq);
   const firstLaunch = useCreateWorkspace();
@@ -173,7 +175,7 @@ export function FlowPage({
   const order = launchpad ? [] : COLUMNS.flatMap(cut);
   const asked = useSearch({ from: "__root__", select: (s) => s.card });
   const [took, setTook] = useState<string>();
-  if (asked !== took) {
+  if (asked !== took && !remembering) {
     setTook(asked);
     const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => all.columns[id]).find((c) => c.key === asked);
     if (card && !lift && !matches(card, filter)) setLift(true);
@@ -189,8 +191,8 @@ export function FlowPage({
     }
   }
   useEffect(() => {
-    if (asked !== undefined) void navigate({ to: ".", search: (s) => ({ ...s, card: undefined }), replace: true });
-  }, [asked, navigate]);
+    if (asked !== undefined && asked === took) void navigate({ to: ".", search: (s) => ({ ...s, card: undefined }), replace: true });
+  }, [asked, took, navigate]);
   const selected = chosen === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === chosen);
   if (chosen !== undefined && selected === undefined) {
     setChosen(undefined);
@@ -247,6 +249,14 @@ export function FlowPage({
   useEffect(() => {
     if (stepped !== undefined) focusCard(page.current, stepped.key);
   }, [stepped]);
+  const cardKeys = COLUMNS.flatMap((id) => board.columns[id].map((card) => card.key)).join("\n");
+  const shownKeys = useRef(cardKeys);
+  useEffect(() => {
+    const was = shownKeys.current.split("\n");
+    shownKeys.current = cardKeys;
+    const now = new Set(cardKeys.split("\n"));
+    if (was.some((key) => key !== "" && !now.has(key)) && lostFocus()) focusCard(page.current);
+  }, [cardKeys]);
   useEffect(() => {
     const focus = () => void focusCard(page.current);
     holdBoardFocus(focus);
@@ -328,7 +338,7 @@ export function FlowPage({
 }
 
 export function FlowRoute() {
-  const { state, machines, here } = useFleetView();
+  const { state, machines, here, remembering } = useFleetView();
   const { started, openJump } = useShell();
   if (!state.synced) return null;
   return (
@@ -341,6 +351,7 @@ export function FlowRoute() {
       hostWorkspaces={state.hostWorkspaces}
       onCreated={started}
       onMenu={openJump}
+      remembering={remembering}
     />
   );
 }

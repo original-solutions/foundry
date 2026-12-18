@@ -3,7 +3,45 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
-import { json, mockFetch, renderApp, withFleet } from "./test-utils";
+import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
+
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    cols = 80;
+    rows = 24;
+    loadAddon() {}
+    open() {}
+    focus() {}
+    reset() {}
+    write() {}
+    onData() {
+      return { dispose() {} };
+    }
+    onResize() {
+      return { dispose() {} };
+    }
+    onWriteParsed() {
+      return { dispose() {} };
+    }
+    onScroll() {
+      return { dispose() {} };
+    }
+    buffer = { active: { length: 1, viewportY: 0, baseY: 0, cursorY: 0, getLine: () => undefined } };
+    registerLinkProvider() {
+      return { dispose() {} };
+    }
+    registerMarker() {
+      return { dispose() {} };
+    }
+    registerDecoration() {
+      return { dispose() {} };
+    }
+    scrollToLine() {}
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -248,6 +286,27 @@ describe("attached files", () => {
     answer(json(201, { path: "/kept/a.txt" }));
   });
 
+  it("holds the prompt read-only while starting, keeping the keyboard in it, and hands it back when the start is refused", async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    );
+    await renderApp(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />);
+    const dialog = await open();
+    const prompt = within(dialog).getByLabelText("Prompt") as HTMLTextAreaElement;
+    expect(prompt.readOnly).toBe(false);
+    prompt.focus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
+    prompt.focus();
+
+    await waitFor(() => expect(prompt.readOnly).toBe(true));
+    expect(prompt.disabled).toBe(false);
+    expect(document.activeElement).toBe(prompt);
+    answer(json(422, { error: "no" }));
+    await waitFor(() => expect(prompt.readOnly).toBe(false));
+  });
+
   it("starts no session when cancelled while a file is being sent", async () => {
     let answer: (response: Response) => void = () => {};
     const fetched = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url) => (url.endsWith("/sessions") ? Promise.resolve(json(201, { id: "s2" })) : new Promise<Response>((resolve) => (answer = resolve))));
@@ -395,6 +454,22 @@ describe("the header", () => {
 });
 
 describe("the model picker", () => {
+  it("stacks the provider over the models on a phone, and lets the search, the models and the efforts take the popover's width", async () => {
+    const popover = await picker(await openWith());
+    const classes = (el: Element) => el.className.split(" ");
+    const box = screen.getByTestId("model-picker-popover");
+    expect(classes(box)).toContain("max-md:flex-col");
+    const provider = popover.getByTestId("provider").parentElement!;
+    expect(classes(provider)).toEqual(expect.arrayContaining(["max-md:h-auto", "max-md:w-[calc(100%-12px)]", "max-md:border-r-0", "max-md:border-b"]));
+    expect(classes(provider.nextElementSibling!)).toContain("max-md:w-full");
+    const search = popover.getByLabelText("Search models").parentElement!;
+    expect(classes(search)).toContain("max-md:w-[calc(100%-24px)]");
+    expect(classes(search.parentElement!)).toContain("max-md:w-full");
+    const efforts = popover.getByRole("radiogroup", { name: "Effort" });
+    expect(classes(efforts.parentElement!)).toEqual(expect.arrayContaining(["max-md:w-[calc(100%-24px)]", "max-md:h-auto"]));
+    expect(classes(efforts)).toContain("max-md:flex-wrap");
+  });
+
   it("reads Provider · model · effort, on the shared default model, with auto for an effort not picked on a machine not known to take one", async () => {
     const dialog = await openWith(fleet({ defaults: { provider: "claude", model: "sonnet", effort: "max" } }));
     expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · auto");
@@ -742,6 +817,7 @@ describe("a refused start", () => {
     const modal = within(await screen.findByTestId("add-claude-account-modal"));
     expect(modal.getByRole("radio", { name: "foundry-w4" }).getAttribute("aria-checked")).toBe("true");
     expect(modal.getByRole("radio", { name: "foundry-w5" }).getAttribute("aria-checked")).toBe("false");
+    expect(modal.getByRole("heading").textContent).toBe("Sign in as alex.personal@gmail.com");
   });
 
   it.each([
@@ -757,6 +833,30 @@ describe("a refused start", () => {
     expect(screen.getByTestId("new-session-dialog")).toBe(dialog);
     expect((within(dialog).getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("Keep this prompt");
     expect(within(within(dialog).getByTestId("signed-out-notice")).getByRole("alert").textContent).toBe(SIGNED_OUT);
+  });
+
+  it("keeps the generic title on Sign in again when the start chose its account itself", async () => {
+    mockFetch(refusal(SIGNED_OUT, "account_signed_out"));
+    await renderApp(withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, { state: fleet({ defaults }), here: "m1", machines }));
+    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    const dialog = await screen.findByRole("dialog");
+    start(dialog);
+    await within(dialog).findByRole("alert");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
+    expect(within(await screen.findByTestId("add-claude-account-modal")).getByRole("heading").textContent).toBe("Add Claude account");
+  });
+
+  it("drops the signed-out notice once Sign in again signs an account in", async () => {
+    FakeSocket.install();
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"), json(200, { sign_in: "s1", terminal: "t1" }), json(200, { state: "signed_in", email: "alex.personal@gmail.com", plan: { subscription: "max" } }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
+    fireEvent.click(within(await screen.findByTestId("add-claude-account-modal")).getByRole("button", { name: "Open sign-in terminal" }));
+    const result = await screen.findByTestId("signed-in-modal", {}, { timeout: 4000 });
+    fireEvent.click(within(result).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByTestId("signed-in-modal")).toBeNull());
+    expect(within(dialog).queryByTestId("signed-out-notice")).toBeNull();
+    expect(screen.getByTestId("new-session-dialog")).toBe(dialog);
   });
 
   it("keeps the notice when Try again is refused again, and still sends try_again on the next Try again", async () => {

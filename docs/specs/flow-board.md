@@ -171,7 +171,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link. It also shows `PR #{n}`, as a run card does, when its workspace has a pull request.
    - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text. In both cases the chip is followed by `project`, `machine` or `fleet` in `flow-muted`. When the item's `issue_url` is a GitHub issue page, `#{issue}` follows in `flow-muted`, linked to it in a new tab, underlined on hover only, with no copy button.
 2. **Title**. A factory run shows the issue title, a manual card its task, and an alert its title (below). Inter 13, wraps, with the line height the export gives it (18 px).
-3. **Reason** (Need you and Up next). On Need you, text and colour come from the Need you table. An Up next card shows its entry's `reason` in `flow-muted`, unless that is `no run slot is free`.
+3. **Reason** (Need you and Up next). On Need you, text and colour come from the Need you table. On a run or manual card the Need you reason shows at most 8 lines. A reason longer than 160 characters is followed by button `Whole reason` in `flow-muted`, which does what clicking the card does: it selects the card and opens its peek, where the reason shows whole. An alert card's reason is never cut. An Up next card shows its entry's `reason` in `flow-muted`, unless that is `no run slot is free`.
 4. **Terminal rows**. One row per terminal of every workspace the card merges, with sessions first and shells after, each group in record-version order. Ready-entry cards and alert cards have none.
    - A **session** row shows a 6 px dot in the state colour, `gate` in Inter 12 for a session in the run's gate workspace and `claude` for any other, and the model in JetBrains Mono 10 `flow-dim`. The model is hidden when the card is narrower than 200 px. Right-aligned come the state label and how long the session has held that state (`since`).
    - A **shell** row shows a `flow-dim` dot and `shell` in `flow-muted`. Right-aligned it shows `Open` in `flow-muted` while the terminal runs, `Ended` once it exits and `Unreachable` when unreachable. It shows no age.
@@ -248,12 +248,12 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 | `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary); `Dismiss` |
 
 Two kinds of card land in Need you without an attention item:
-- a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question or state, action `Open`;
+- a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question, else the held run's reason in its kind's colour when the card has a held run, else the session's state; action `Open`;
 - an idle or finished manual card, unless its pull request merged with nothing unpushed and its worktree is still on the merged pull request's head commit: no reason, action `Open`, which opens its lead session's terminal.
 
 `Changes` is hidden on a card with no workspace on this fleet.
 
-`Open` opens the terminal. `Retry` posts `/api/attention/{id}/retry`. `Dismiss` and `Close terminal` are today's calls. The reference's `foundry factory is idle` card is a `factory_idle` item.
+`Open` opens the terminal. `Retry` posts `/api/attention/{id}/retry`. Once it answers, line `Retry sent. The factory takes the issue up on its next pass.` in `flow-muted` shows under the card's buttons, and in its peek, until another button on the card is pressed or the card leaves. `Dismiss` and `Close terminal` are today's calls. The reference's `foundry factory is idle` card is a `factory_idle` item.
 
 Unlike today's lanes, a held run always shows, whether or not one of its sessions needs you. That change is intended. So is the next one: a factory run whose keyboard you hold moves to Need you through `keyboard_held` while you work in it, and returns once you hand it back.
 

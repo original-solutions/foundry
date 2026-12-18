@@ -15,7 +15,16 @@ const kept: string[] = Object.values(gatewayKeys);
 const shared: string[] = [...limitKeys, "update"];
 const github = "github:";
 
+const project = "project:";
+
 export const loginSpot = (login: string) => `${github}${login}`;
+
+export const projectSpot = (id: string) => `${project}${id}`;
+
+export function readProject(hash: string): Spot | undefined {
+  const at = hash.startsWith("#") ? hash.slice(1) : hash;
+  return at.startsWith(project) && at.length > project.length ? { mark: at, kept: false } : undefined;
+}
 
 export function readSpot(hash: string): Spot | undefined {
   const at = hash.startsWith("#") ? hash.slice(1) : hash;

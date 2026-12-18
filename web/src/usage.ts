@@ -35,8 +35,14 @@ export async function fetchUsage(machine: string, days: Days, signal?: AbortSign
   }
   const { status, json } = answer;
   if (status < 200 || status >= 300) throw refused(status, json);
-  const points = Array.isArray(json.points) ? json.points : [];
+  const points = Array.isArray(json.points) ? json.points.filter(isPoint) : [];
   return { ...json, points } as UsageAnswer;
+}
+
+const POINT_FIELDS = ["at", "minutes", "cpu_mean", "cpu_max", "memory_mean", "memory_max"] as const;
+
+function isPoint(value: unknown): value is UsagePoint {
+  return typeof value === "object" && value !== null && POINT_FIELDS.every((field) => typeof (value as Record<string, unknown>)[field] === "number");
 }
 
 export function isOlder(error: unknown): boolean {
@@ -107,7 +113,7 @@ interface Kept {
 function keptAll(): Record<string, Kept> {
   const read = readStoredJson(USAGE_KEY);
   if (typeof read !== "object" || read === null || Array.isArray(read)) return {};
-  return Object.fromEntries(Object.entries(read).filter(([, k]) => typeof k?.at === "number" && Array.isArray(k?.answer?.points))) as Record<string, Kept>;
+  return Object.fromEntries(Object.entries(read).filter(([, k]) => typeof k?.at === "number" && Array.isArray(k?.answer?.points) && k.answer.points.every(isPoint))) as Record<string, Kept>;
 }
 
 export function keptUsage(machine: string, days: Days): Kept | undefined {

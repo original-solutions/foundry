@@ -72,7 +72,9 @@ pub const RULING_RESEND_SINCE: u16 = 28;
 
 pub const OVERFLOW_SINCE: u16 = 29;
 
-pub const DIRECTOR_SINCE: u16 = 30;
+pub const DIRECTOR_SETTINGS_SINCE: u16 = 30;
+
+pub const DIRECTOR_SINCE: u16 = 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -702,7 +704,18 @@ mod tests {
 
         #[test]
         fn the_director_settings_need_the_protocol_after_overflow_and_this_build_speaks_it() {
-            assert_eq!(DIRECTOR_SINCE, OVERFLOW_SINCE + 1);
+            assert_eq!(DIRECTOR_SETTINGS_SINCE, OVERFLOW_SINCE + 1);
+            const { assert!(PROTOCOL >= DIRECTOR_SETTINGS_SINCE) };
+        }
+    }
+
+    mod director_records {
+        use super::super::*;
+
+        #[test]
+        fn the_director_record_needs_the_protocol_after_the_director_settings_and_this_build_speaks_it()
+         {
+            assert_eq!(DIRECTOR_SINCE, DIRECTOR_SETTINGS_SINCE + 1);
             assert_eq!(PROTOCOL, DIRECTOR_SINCE);
         }
     }

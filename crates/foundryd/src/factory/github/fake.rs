@@ -8,7 +8,7 @@
 //! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunId, TurnMode};
@@ -23,8 +23,8 @@ use super::read::{
 };
 use super::write::{IssueComment, OwnComment, Retried};
 use super::{
-    CommentBody, Commenting, Gh, Hider, OtherKind, TextCheck, Tracker, TrackerError,
-    forward_tracker,
+    CommentBody, Commenting, DirectorPoster, Gh, Hider, NoPoster, OtherKind, TextCheck, Tracker,
+    TrackerError, forward_tracker,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::Approval;
@@ -267,6 +267,9 @@ pub enum Op {
     UpsertStatusComment,
     PostClaim,
     NewestOwn,
+    DirectorPost,
+    DirectorComments,
+    DirectorMoveLabel,
 }
 
 impl Op {
@@ -289,7 +292,9 @@ impl Op {
             | Op::PostComment
             | Op::CommentOnPr
             | Op::UpsertStatusComment
-            | Op::PostClaim => true,
+            | Op::PostClaim
+            | Op::DirectorPost
+            | Op::DirectorMoveLabel => true,
             Op::Snapshot
             | Op::ListIssues
             | Op::Issue
@@ -314,7 +319,8 @@ impl Op {
             | Op::FileAt
             | Op::IssueComments
             | Op::LabelNames
-            | Op::NewestOwn => false,
+            | Op::NewestOwn
+            | Op::DirectorComments => false,
         }
     }
 }
@@ -526,6 +532,140 @@ struct Hub {
     fail_at: Option<(usize, bool)>,
     close_after: Option<(String, u64, Op, usize)>,
     quiet: Option<std::thread::ThreadId>,
+    director: Option<String>,
+    director_calls: Vec<DirectorCall>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirectorCall {
+    Post {
+        login: String,
+        repo: String,
+        issue: u64,
+        text: String,
+    },
+    MoveLabel {
+        login: String,
+        repo: String,
+        issue: u64,
+        from: State,
+        to: State,
+    },
+}
+
+#[derive(Debug)]
+struct FakeDirector {
+    login: String,
+    hub: Arc<Mutex<Hub>>,
+}
+
+impl FakeDirector {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Hub> {
+        self.hub.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn call<T>(
+        &self,
+        op: Op,
+        line: String,
+        run: impl FnOnce() -> Result<T, TrackerError>,
+    ) -> Result<T, TrackerError> {
+        let fault = self.lock().enter(op, line);
+        match fault {
+            None => run(),
+            Some(Fault::Fail) => Err(injected(op, "injected failure")),
+            Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+        }
+    }
+}
+
+impl DirectorPoster for FakeDirector {
+    fn login(&self) -> &str {
+        &self.login
+    }
+
+    fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+        self.call(Op::DirectorPost, format!("{issue} {text}"), || {
+            let mut hub = self.lock();
+            hub.repo(repo)?;
+            let id = hub.comment_id();
+            hub.repos
+                .entry(key(repo))
+                .or_default()
+                .comments
+                .entry(issue)
+                .or_default()
+                .push(IssueComment {
+                    id,
+                    author: Some(self.login.clone()),
+                    body: text.to_owned(),
+                    created_at: stamp(id),
+                });
+            hub.director_calls.push(DirectorCall::Post {
+                login: self.login.clone(),
+                repo: repo.to_owned(),
+                issue,
+                text: text.to_owned(),
+            });
+            Ok(format!(
+                "{}#issuecomment-{id}",
+                crate::factory::issue_url(repo, issue)
+            ))
+        })
+    }
+
+    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        self.call(Op::DirectorComments, issue.to_string(), || {
+            let hub = self.lock();
+            Ok(hub
+                .repo(repo)?
+                .comments
+                .get(&issue)
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+
+    fn move_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        from: State,
+        to: State,
+    ) -> Result<(), TrackerError> {
+        if from == to {
+            return Ok(());
+        }
+        self.call(
+            Op::DirectorMoveLabel,
+            format!("{issue} {} {}", from.label(), to.label()),
+            || {
+                let mut hub = self.lock();
+                let known = hub
+                    .repos
+                    .get_mut(&key(repo))
+                    .and_then(|at| at.issues.get_mut(&issue))
+                    .ok_or_else(not_found)?;
+                if !known.labels.iter().any(|label| label == from.label()) {
+                    return Err(super::write::not_carrying(repo, issue, from, to));
+                }
+                known
+                    .labels
+                    .retain(|label| !label.starts_with(State::PREFIX) || label == to.label());
+                if !known.labels.iter().any(|label| label == to.label()) {
+                    known.labels.push(to.label().to_owned());
+                }
+                hub.director_calls.push(DirectorCall::MoveLabel {
+                    login: self.login.clone(),
+                    repo: repo.to_owned(),
+                    issue,
+                    from,
+                    to,
+                });
+                Ok(())
+            },
+        )
+    }
 }
 
 impl Hub {
@@ -638,7 +778,7 @@ fn checks_named(known: Option<&Vec<CheckStatus>>, names: &[String]) -> Vec<Check
 pub struct FakeGitHub {
     login: String,
     hider: Hider,
-    hub: Mutex<Hub>,
+    hub: Arc<Mutex<Hub>>,
 }
 
 impl std::fmt::Debug for FakeGitHub {
@@ -654,7 +794,7 @@ impl FakeGitHub {
         Self {
             login: login.to_owned(),
             hider,
-            hub: Mutex::default(),
+            hub: Arc::default(),
         }
     }
 
@@ -701,6 +841,14 @@ impl FakeGitHub {
         self.edit(repo, |at| {
             at.actions_checks.insert(sha.to_owned(), checks);
         });
+    }
+
+    pub fn set_director(&self, login: Option<&str>) {
+        self.lock().director = login.map(str::to_owned);
+    }
+
+    pub fn director_calls(&self) -> Vec<DirectorCall> {
+        self.lock().director_calls.clone()
     }
 
     pub fn add_comment(&self, repo: &str, issue: u64, author: Option<&str>, body: &str) {
@@ -1501,6 +1649,18 @@ impl Tracker for FakeGitHub {
 impl Commenting for FakeGitHub {
     fn hide(&self, text: &str) -> String {
         (self.hider)(text)
+    }
+
+    fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
+        match self.lock().director.clone() {
+            Some(login) => Ok(Arc::new(FakeDirector {
+                login,
+                hub: self.hub.clone(),
+            })),
+            None => Err(NoPoster::Never(
+                "this fake names no director to post as".into(),
+            )),
+        }
     }
 
     fn post_comment(&self, repo: &str, issue: u64, body: &str) -> Result<(), TrackerError> {
@@ -2563,13 +2723,14 @@ mod fake_github_typed_calls {
             writes:
                 SetState, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, PutFile,
-                OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim;
+                OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
+                DirectorPost, DirectorMoveLabel;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, OpenPullRequestsOnHead, OpenPullRequestsClosing, Checks,
                 PullRequestFiles, ActionsChecks, DefaultBranch, BranchTip, FileAt, IssueComments,
-                LabelNames, NewestOwn,
+                LabelNames, NewestOwn, DirectorComments,
         )
         .filter(|(op, writes)| op.writes() != *writes)
         .map(|(op, _)| op)
@@ -2928,5 +3089,149 @@ mod merge_from_the_board {
         let pull = hub.pull_request(REPO, 7).unwrap().unwrap();
         assert!(!pull.merged);
         assert!(pull.open);
+    }
+}
+
+#[cfg(test)]
+mod fake_github_director {
+    use std::sync::Arc;
+
+    use super::{DirectorCall, FakeGitHub, FakeIssue, Op};
+    use crate::factory::github::{Commenting, NoPoster};
+    use crate::factory::lifecycle::State;
+
+    const REPO: &str = "o/r";
+
+    fn hub() -> FakeGitHub {
+        let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
+        hub.add_repo(REPO, "main");
+        hub.put_issue(
+            REPO,
+            6,
+            FakeIssue {
+                title: "a question".into(),
+                labels: vec!["factory:needs-info".into(), "bug".into()],
+                ..FakeIssue::default()
+            },
+        );
+        hub
+    }
+
+    #[test]
+    fn a_hub_naming_no_director_never_posts() {
+        match hub().director_poster() {
+            Err(NoPoster::Never(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_director_s_posts_and_moves_are_recorded_with_its_login() {
+        let hub = hub();
+        hub.set_director(Some("foundry-director"));
+        let poster = hub.director_poster().unwrap();
+        assert_eq!(poster.login(), "foundry-director");
+        let url = poster.post_comment(REPO, 6, "The answer.").unwrap();
+        assert!(
+            url.starts_with("https://github.com/o/r/issues/6#issuecomment-"),
+            "{url}"
+        );
+        poster
+            .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+            .unwrap();
+        assert_eq!(
+            hub.director_calls(),
+            vec![
+                DirectorCall::Post {
+                    login: "foundry-director".into(),
+                    repo: REPO.into(),
+                    issue: 6,
+                    text: "The answer.".into(),
+                },
+                DirectorCall::MoveLabel {
+                    login: "foundry-director".into(),
+                    repo: REPO.into(),
+                    issue: 6,
+                    from: State::NeedsInfo,
+                    to: State::Ready,
+                },
+            ]
+        );
+        assert_eq!(hub.labels(REPO, 6), vec!["bug", "factory:ready"]);
+        let comments = poster.issue_comments(REPO, 6).unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].author.as_deref(), Some("foundry-director"));
+        assert_eq!(comments[0].body, "The answer.");
+        assert!(url.ends_with(&comments[0].id.to_string()), "{url}");
+    }
+
+    #[test]
+    fn a_move_from_a_label_the_issue_no_longer_carries_changes_and_records_nothing() {
+        let hub = hub();
+        hub.set_director(Some("foundry-director"));
+        let poster = hub.director_poster().unwrap();
+        assert!(
+            poster
+                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .is_err()
+        );
+        assert_eq!(hub.labels(REPO, 6), vec!["factory:needs-info", "bug"]);
+        assert_eq!(hub.director_calls(), Vec::new());
+    }
+
+    #[test]
+    fn a_move_removes_every_other_factory_label_the_issue_carries() {
+        let hub = hub();
+        hub.put_issue(
+            REPO,
+            7,
+            FakeIssue {
+                labels: vec![
+                    "factory:stuck".into(),
+                    "factory:building".into(),
+                    "bug".into(),
+                ],
+                ..FakeIssue::default()
+            },
+        );
+        hub.set_director(Some("foundry-director"));
+        hub.director_poster()
+            .unwrap()
+            .move_label(REPO, 7, State::Stuck, State::Ready)
+            .unwrap();
+        assert_eq!(hub.labels(REPO, 7), vec!["bug", "factory:ready"]);
+    }
+
+    #[test]
+    fn a_move_on_an_issue_the_fake_does_not_hold_records_nothing() {
+        let hub = hub();
+        hub.set_director(Some("foundry-director"));
+        assert!(
+            hub.director_poster()
+                .unwrap()
+                .move_label(REPO, 99, State::NeedsInfo, State::Ready)
+                .is_err()
+        );
+        assert_eq!(hub.director_calls(), Vec::new());
+    }
+
+    #[test]
+    fn an_injected_failure_of_a_post_or_a_move_writes_and_records_nothing() {
+        let hub = hub();
+        hub.set_director(Some("foundry-director"));
+        hub.fail(Op::DirectorPost, 1);
+        hub.fail(Op::DirectorMoveLabel, 1);
+        let poster = hub.director_poster().unwrap();
+        assert!(poster.post_comment(REPO, 6, "The answer.").is_err());
+        assert!(
+            poster
+                .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+                .is_err()
+        );
+        assert_eq!(hub.director_calls(), Vec::new());
+        assert_eq!(poster.issue_comments(REPO, 6).unwrap(), Vec::new());
+        assert_eq!(hub.labels(REPO, 6), vec!["factory:needs-info", "bug"]);
+        poster.post_comment(REPO, 6, "The answer.").unwrap();
+        assert_eq!(hub.director_calls().len(), 1);
     }
 }
