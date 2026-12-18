@@ -488,4 +488,41 @@ describe("MachineKept", () => {
       expect(value("New Vims token")).toBe("");
     });
   });
+
+  describe("login case", () => {
+    it("warns that a login held in another case has its token replaced, naming the held spelling", async () => {
+      await show({ held: held({ logins: ["fm_kept_login"], default: "fm_kept_login" }) });
+      type("Login", "FM_KEPT_LOGIN");
+      expect(screen.getByText("fm_kept_login already has a token here; Add token replaces it.")).toBeTruthy();
+      expect(screen.queryByText("FM_KEPT_LOGIN already has a token here; Add token replaces it.")).toBeNull();
+    });
+
+    it("files the token under the held spelling and names it in the status", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show({ held: held({ logins: ["fm_kept_login"], default: "fm_kept_login" }) });
+      type("Login", "FM_KEPT_LOGIN");
+      type("Token", "ghp_secret");
+      fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+      await screen.findByText("Token stored for fm_kept_login.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:fm_kept_login", value: "ghp_secret" } }]);
+    });
+
+    it("names the exact spelling when it is held, else the first held one in sorted order", async () => {
+      await show({ held: held({ logins: ["FM_KEPT_LOGIN", "fm_kept_login"], default: null }) });
+      type("Login", "fm_kept_login");
+      expect(screen.getByText("fm_kept_login already has a token here; Add token replaces it.")).toBeTruthy();
+      type("Login", "Fm_Kept_Login");
+      expect(screen.getByText("FM_KEPT_LOGIN already has a token here; Add token replaces it.")).toBeTruthy();
+    });
+
+    it("names the typed login for a login not held in any case", async () => {
+      mockFetch(new Response(null, { status: 204 }));
+      await show();
+      type("Login", "Work");
+      expect(screen.queryByText(/already has a token here/)).toBeNull();
+      type("Token", "ghp_secret");
+      fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+      await screen.findByText("Token stored for Work.");
+    });
+  });
 });

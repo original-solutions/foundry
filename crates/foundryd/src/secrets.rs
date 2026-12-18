@@ -4596,4 +4596,152 @@ mod perf_secrets_cache {
 }
 
 #[cfg(test)]
+mod login_case {
+    use super::*;
+
+    #[derive(Default)]
+    struct Unlisted(MemorySecrets);
+
+    impl Secrets for Unlisted {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            self.0.get(name)
+        }
+
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.0.set(name, value)
+        }
+
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.0.update(name, edit)
+        }
+    }
+
+    struct ListFails(MemorySecrets);
+
+    impl Secrets for ListFails {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            self.0.get(name)
+        }
+
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.0.set(name, value)
+        }
+
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.0.update(name, edit)
+        }
+
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            Err(SecretsError::Io {
+                path: PathBuf::from("secrets"),
+                source: io::Error::other("unreadable"),
+            })
+        }
+    }
+
+    #[test]
+    fn a_token_for_a_login_held_in_another_case_replaces_its_token() {
+        let secrets = MemorySecrets::default();
+        store_value(&secrets, "github:fm_kept_login", "t1").unwrap();
+        store_value(&secrets, "github:FM_KEPT_LOGIN", "t2").unwrap();
+        assert_eq!(github_logins(&secrets).unwrap(), vec!["fm_kept_login"]);
+        assert_eq!(
+            github_token(&secrets, "fm_kept_login").unwrap().as_deref(),
+            Some("t2")
+        );
+    }
+
+    #[test]
+    fn a_login_held_in_one_case_only_is_stored_as_given() {
+        let secrets = MemorySecrets::default();
+        store_value(&secrets, "github:octo", "t1").unwrap();
+        store_value(&secrets, "github:Work", "t2").unwrap();
+        assert_eq!(github_logins(&secrets).unwrap(), vec!["Work", "octo"]);
+        assert_eq!(
+            github_token(&secrets, "Work").unwrap().as_deref(),
+            Some("t2")
+        );
+    }
+
+    #[test]
+    fn a_store_holding_two_spellings_keeps_both_and_replaces_the_one_it_picks() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github:fm_kept_login", "lower").unwrap();
+        secrets.set("github:FM_KEPT_LOGIN", "upper").unwrap();
+
+        store_value(&secrets, "github:fm_kept_login", "t1").unwrap();
+        assert_eq!(
+            secrets.entries().unwrap(),
+            BTreeMap::from([
+                ("github:FM_KEPT_LOGIN".to_owned(), "upper".to_owned()),
+                ("github:fm_kept_login".to_owned(), "t1".to_owned()),
+            ])
+        );
+
+        store_value(&secrets, "github:FM_KEPT_LOGIN", "t2").unwrap();
+        store_value(&secrets, "github:Fm_Kept_Login", "t3").unwrap();
+        assert_eq!(
+            secrets.entries().unwrap(),
+            BTreeMap::from([
+                ("github:FM_KEPT_LOGIN".to_owned(), "t3".to_owned()),
+                ("github:fm_kept_login".to_owned(), "t1".to_owned()),
+            ])
+        );
+        assert_eq!(
+            github_logins(&secrets).unwrap(),
+            vec!["FM_KEPT_LOGIN", "fm_kept_login"]
+        );
+    }
+
+    #[test]
+    fn a_store_that_cannot_list_stores_under_the_name_given() {
+        let secrets = Unlisted::default();
+        secrets.set("github:fm_kept_login", "t1").unwrap();
+        store_value(&secrets, "github:FM_KEPT_LOGIN", "t2").unwrap();
+        assert_eq!(
+            secrets.0.entries().unwrap(),
+            BTreeMap::from([
+                ("github:FM_KEPT_LOGIN".to_owned(), "t2".to_owned()),
+                ("github:fm_kept_login".to_owned(), "t1".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_store_whose_names_cannot_be_read_stores_nothing() {
+        let secrets = ListFails(MemorySecrets::default());
+        let why = store_value(&secrets, "github:octo", "ghp_secret").unwrap_err();
+        assert!(matches!(why, StoreError::Store(_)), "{why:?}");
+        assert!(!why.to_string().contains("ghp_secret"));
+        assert!(secrets.0.entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_that_is_no_github_login_is_stored_as_given() {
+        let secrets = ListFails(MemorySecrets::default());
+        store_value(&secrets, GATEWAY, "gw").unwrap();
+        store_value(&secrets, VIMS, "vt").unwrap();
+        assert_eq!(
+            secrets.0.entries().unwrap(),
+            BTreeMap::from([
+                (GATEWAY.to_owned(), "gw".to_owned()),
+                (VIMS.to_owned(), "vt".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_cli_stores_a_login_held_in_another_case_under_the_held_name() {
+        let secrets = MemorySecrets::default();
+        set_from(&secrets, "github:octo", "t1\n".as_bytes()).unwrap();
+        set_from(&secrets, "github:OCTO", "t2\n".as_bytes()).unwrap();
+        assert_eq!(github_logins(&secrets).unwrap(), vec!["octo"]);
+        assert_eq!(
+            github_token(&secrets, "octo").unwrap().as_deref(),
+            Some("t2")
+        );
+    }
+}
+
+#[cfg(test)]
 mod login_underscore_tests;
