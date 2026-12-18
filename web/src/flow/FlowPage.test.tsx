@@ -1734,6 +1734,116 @@ describe("flow board on a phone", () => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: /blocked, waiting on other issues/ }));
     });
 
+    describe("browser history", () => {
+      const heading = () => screen.queryByRole("heading", { name: "Blocked" });
+      const blockedRow = () => screen.getByRole("button", { name: /blocked, waiting on other issues/ });
+      const index = (router: { state: { location: { state: { __TSR_index: number } } } }) => router.state.location.state.__TSR_index;
+
+      async function showBlockedAt(path: string, over: Partial<FleetViewValue> = fleet({ factory, settings: shared })) {
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        return renderApp(
+          withFleet(
+            withBoard(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+            ),
+            over,
+          ),
+          path,
+        );
+      }
+
+      it("moves to /?blocked=1 with one more history entry when the blocked row is pressed", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        const before = router.history.length;
+        fireEvent.click(blockedRow());
+        await waitFor(() => expect(router.state.location.href).toBe("/?blocked=1"));
+        expect(router.history.length).toBe(before + 1);
+        expect(heading()).not.toBeNull();
+      });
+
+      it("closes the view when the router's history goes back, with focus on the blocked row", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        act(() => router.history.back());
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(router.state.location.href).toBe("/");
+        expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+        expect(stages()).toBeDefined();
+        expect(columns()).toEqual(["Up next", "Building"]);
+        expect(document.activeElement).toBe(blockedRow());
+      });
+
+      it("takes the history back to the entry before the row was pressed on Back, adding none", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        const was = index(router);
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const pushed = router.history.length;
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(router.state.location.href).toBe("/");
+        expect(index(router)).toBe(was);
+        expect(router.history.length).toBe(pushed);
+        expect(document.activeElement).toBe(blockedRow());
+      });
+
+      it("opens the view on a page loaded at /?blocked=1, and its Back drops the param with a replace", async () => {
+        phone();
+        const { router } = await showBlockedAt("/?blocked=1");
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const was = index(router);
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(router.state.location.href).toBe("/");
+        expect(index(router)).toBe(was);
+        expect(router.history.length).toBe(1);
+        expect(document.activeElement).toBe(blockedRow());
+      });
+
+      it("drops blocked=1 with a replace at md and wider", async () => {
+        wide();
+        const { router } = await showBlockedAt("/?blocked=1");
+        await waitFor(() => expect(router.state.location.href).toBe("/"));
+        expect(router.history.length).toBe(1);
+        expect(heading()).toBeNull();
+        expect(columns()).toEqual(NAMES);
+      });
+
+      it("drops blocked=1 with a replace when no Up next card is blocked", async () => {
+        phone();
+        const { router } = await showBlockedAt("/?blocked=1", fleet({ factory: { p1: status("p1", { runs: [holding(3)], ready: [ready(9)] }) }, settings: shared }));
+        await waitFor(() => expect(router.state.location.href).toBe("/"));
+        expect(router.history.length).toBe(1);
+        expect(heading()).toBeNull();
+      });
+
+      it("sets blocked=1 with a replace when card= names a blocked Up next card", async () => {
+        phone();
+        const { router } = await showBlockedAt("/?card=p1%2310");
+        await waitFor(() => expect(router.state.location.href).toBe("/?blocked=1"));
+        expect(router.history.length).toBe(1);
+        expect(heading()).not.toBeNull();
+      });
+
+      it("drops blocked=1 with the card= replace when card= names another card while the view is open", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const pushed = router.history.length;
+        await act(() => router.navigate({ to: "/", search: (s) => ({ ...s, card: "p1#9" }), replace: true }));
+        await waitFor(() => expect(router.state.location.href).toBe("/"));
+        expect(router.history.length).toBe(pushed);
+        expect(heading()).toBeNull();
+      });
+    });
+
     it("goes back to the board when the window widens to md, and stays there when it narrows again", async () => {
       let wideNow = false;
       const listeners = new Set<() => void>();

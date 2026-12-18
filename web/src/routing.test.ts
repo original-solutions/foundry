@@ -44,6 +44,21 @@ describe("rootSearch", () => {
   it("leaves an absent key undefined", () => {
     expect(rootSearch({ lens: "shipping" }).share).toBeUndefined();
   });
+
+  describe("blocked", () => {
+    it("keeps blocked as the string 1 when given 1 or \"1\"", () => {
+      expect(rootSearch({ blocked: 1 }).blocked).toBe("1");
+      expect(rootSearch({ blocked: "1" }).blocked).toBe("1");
+    });
+
+    it("leaves blocked undefined when absent", () => {
+      expect(rootSearch({ share: "abc" }).blocked).toBeUndefined();
+    });
+
+    it("leaves blocked undefined for any other value", () => {
+      for (const raw of [0, 2, "0", "true", true, ""]) expect(rootSearch({ blocked: raw }).blocked).toBeUndefined();
+    });
+  });
 });
 
 describe("the root route's search", () => {
