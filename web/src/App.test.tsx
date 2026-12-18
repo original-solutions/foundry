@@ -608,6 +608,47 @@ describe("App", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Poll seconds" })));
   });
 
+  describe("a new task from the jump palette", () => {
+    const projects = [
+      { id: "p1", name: "demo", repo: "/tmp/demo.git" },
+      { id: "p2", name: "storefront", repo: "/tmp/shop.git" },
+    ];
+    const twoProjects = {
+      ...live,
+      records: [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), workspace(ME, "w2", "shop cart", { project: "p2" }), terminal(ME, "t3", "w2", "running")],
+      settings: settings({ projects }),
+    };
+    const taskBox = async () => {
+      const box = await screen.findByRole("dialog", { name: "New task" });
+      return { task: (within(box).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value, checked: within(box).getByRole("radio", { checked: true }) };
+    };
+
+    it("opens the task box set to the project named first, with that word left out of the task", async () => {
+      daemonActions();
+      await open("/", twoProjects);
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      const input = within(await screen.findByRole("dialog", { name: "Jump to" })).getByRole("combobox");
+      fireEvent.change(input, { target: { value: "storefront add a dark mode toggle" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      const { task, checked } = await taskBox();
+      expect(task).toBe("add a dark mode toggle");
+      expect(checked).toBe(screen.getByRole("radio", { name: "storefront" }));
+    });
+
+    it("opens the task box empty in the open terminal's project on Cmd+Enter with nothing typed", async () => {
+      daemonActions();
+      await open("/terminals/t3", twoProjects);
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      const input = within(await screen.findByRole("dialog", { name: "Jump to" })).getByRole("combobox");
+      fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+
+      const { task, checked } = await taskBox();
+      expect(task).toBe("");
+      expect(checked).toBe(screen.getByRole("radio", { name: "storefront" }));
+    });
+  });
+
   it("puts the keyboard back on the Jump to anything button when Esc closes the palette it opened", async () => {
     await open("/", live);
     const jump = screen.getAllByRole("button", { name: "Jump to" }).find((b) => b.textContent?.includes("Jump to anything"))!;
