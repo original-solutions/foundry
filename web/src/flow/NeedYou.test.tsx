@@ -10,6 +10,7 @@ import { letters } from "../face";
 import { heldUp, ME, settings } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
+import { needOf } from "./NeedYou";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { ATTENTION_EVERY, flowAttentionKey } from "./attention";
@@ -266,6 +267,12 @@ describe("need you item title and detail", () => {
     const what = "The setup of fac-42-1 on studio failed: exit 1";
     const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: "t1", what, title: what })]));
     expect(reasonOf(card)?.textContent).toBe(what);
+  });
+
+  it("gives no need for an alert whose item has a title and no detail, so its card and its peek have no reason line", () => {
+    const title = "Issue #77 of foundry, feat: add login, is in factory:building under a claim that is not Foundry's";
+    expect(needOf(alertCard(item("foreign_claim", { project: "p0", what: title, title })))).toBeUndefined();
+    expect(needOf(alertCard(item("factory_idle", { project: "p0", what: "a is idle: b", title: "a is idle", detail: "b" })))).toEqual({ reason: "b", tone: "err" });
   });
 });
 
