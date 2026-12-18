@@ -15,7 +15,7 @@ use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
 fn build() -> String {
-    let constants: [(&str, u64); 12] = [
+    let constants: [(&str, u64); 13] = [
         (
             "SCROLLBACK_LINES",
             foundry_holder::scrollback::MAX_LINES as u64,
@@ -31,6 +31,7 @@ fn build() -> String {
         ("USTAR_PREFIX_BYTES", PREFIX_FIELD as u64),
         ("EVENTS_SILENT_SECONDS", (SAMPLE_EVERY * 4).as_secs()),
         ("NO_MAX_SESSIONS", u64::from(Limits::NO_MAX_SESSIONS)),
+        ("NO_MIN_FREE_DISK", Limits::NO_MIN_FREE_DISK.0),
     ];
     let mut text = String::new();
     for (name, value) in constants {

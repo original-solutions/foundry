@@ -8,7 +8,7 @@
 //!   the machine: placement starts no new session there, while a gate, which has none, still
 //!   goes to it. A `max_sessions` that is not a whole number of at least 0, a
 //!   `max_load_per_core` that is not finite and above 0, or a `min_free_disk_gb` that is not
-//!   finite and at least 0 is `422`, and so is a body with every field blank.
+//!   finite and at least 0 is `422`, and so is a body that leaves every field at no limit.
 //! - `POST /api/machines/{id}/limits/clear`: removes the machine's limits, `204`.
 //!
 //! An id the machine list does not hold is `404`. Nothing is sent when a request is refused,
@@ -80,14 +80,6 @@ fn gb_to_bytes(gb: f64) -> Option<u64> {
 
 /// The limits `wanted` asks for, or why they are refused.
 fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
-    if wanted.max_sessions.is_none()
-        && wanted.max_load_per_core.is_none()
-        && wanted.min_free_disk_gb.is_none()
-    {
-        return Err(unprocessable(
-            "set at least one limit, or clear the limits".to_owned(),
-        ));
-    }
     let max_sessions = match wanted.max_sessions {
         None => Limits::NO_MAX_SESSIONS,
         Some(sessions)
@@ -130,6 +122,14 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
             }
         },
     };
+    if max_sessions == Limits::NO_MAX_SESSIONS
+        && max_load_per_core == Limits::NO_MAX_LOAD_PER_CORE
+        && min_free_disk == Limits::NO_MIN_FREE_DISK
+    {
+        return Err(unprocessable(
+            "set at least one limit, or clear the limits".to_owned(),
+        ));
+    }
     Ok(Limits {
         max_sessions,
         max_load_per_core,
