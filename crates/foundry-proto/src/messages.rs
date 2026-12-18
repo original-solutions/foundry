@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = OVERFLOW_SINCE;
+pub const PROTOCOL: u16 = DIRECTOR_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -71,6 +71,8 @@ pub const ISSUE_SEARCH_SINCE: u16 = 27;
 pub const RULING_RESEND_SINCE: u16 = 28;
 
 pub const OVERFLOW_SINCE: u16 = 29;
+
+pub const DIRECTOR_SINCE: u16 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -691,7 +693,17 @@ mod tests {
         fn a_build_that_overflows_to_vims_needs_the_protocol_after_ruling_resend_and_this_build_speaks_it()
          {
             assert_eq!(OVERFLOW_SINCE, RULING_RESEND_SINCE + 1);
-            assert_eq!(PROTOCOL, OVERFLOW_SINCE);
+            const { assert!(PROTOCOL >= OVERFLOW_SINCE) };
+        }
+    }
+
+    mod director {
+        use super::super::*;
+
+        #[test]
+        fn the_director_settings_need_the_protocol_after_overflow_and_this_build_speaks_it() {
+            assert_eq!(DIRECTOR_SINCE, OVERFLOW_SINCE + 1);
+            assert_eq!(PROTOCOL, DIRECTOR_SINCE);
         }
     }
 
