@@ -208,7 +208,8 @@ function Panel({
   const sorted = !folder && shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found") || new Set(shown.map(section).filter(Boolean)).size > 1;
   const target = subject?.kind === "terminal" ? locate(machines, subject.terminal) : undefined;
   const acts = terminals && subject ? rowActs(subject, terminals, machines, projects) : undefined;
-  const actsOn = (d: Destination | undefined) => actable && !!terminals && hasActs(d, terminals, machines, projects);
+  const listedActs = useMemo(() => new Map(shown.map((d) => [d.key, actable && !!terminals && hasActs(d, terminals, machines, projects)])), [shown, actable, terminals, machines, projects]);
+  const actsOn = (d: Destination | undefined) => d !== undefined && (listedActs.get(d.key) ?? (actable && !!terminals && hasActs(d, terminals, machines, projects)));
   const tabs = (d: Destination | undefined): d is Destination => d?.kind === "family" || actsOn(d);
   const filtered = projects.find((p) => p.id === narrow.project)?.name;
   const doing = acts && actsMatching(acts, query);
