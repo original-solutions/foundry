@@ -13,6 +13,7 @@ use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings};
 use super::RunProject;
 use super::gating::UNSEEN_PASSES;
 use super::progress::Seen;
+use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{Commenting, IssueSnapshot, NoPoster};
@@ -181,60 +182,6 @@ impl Writer<'_> {
             generation: self.generation,
             state: DirectorState::Dead,
             reason: Some(reason.to_owned()),
-            ..held.record
-        };
-        self.store(&mut store, record).map(|()| true)
-    }
-
-    pub fn advance(
-        &self,
-        run: &RunId,
-        from: &DirectorState,
-        to: DirectorState,
-        reason: Option<String>,
-        draft: Option<DirectorDraft>,
-    ) -> Result<bool, DirectingError> {
-        self.advance_text(run, from, to, reason, draft, None)
-    }
-
-    pub fn advance_text(
-        &self,
-        run: &RunId,
-        from: &DirectorState,
-        to: DirectorState,
-        reason: Option<String>,
-        draft: Option<DirectorDraft>,
-        digests: Option<(String, String)>,
-    ) -> Result<bool, DirectingError> {
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(held) = store.director_record(run)? else {
-            return Ok(false);
-        };
-        if held.record.state != *from || held.record.generation > self.generation {
-            return Ok(false);
-        }
-        let unchanged = held.owner == self.me
-            && held.record.generation == self.generation
-            && held.record.state == to
-            && held.record.reason == reason
-            && draft.is_none()
-            && digests.as_ref().is_none_or(|(title, body)| {
-                *title == held.record.title_digest && *body == held.record.body_digest
-            });
-        if unchanged {
-            return Ok(false);
-        }
-        let (title_digest, body_digest) = digests.unwrap_or((
-            held.record.title_digest.clone(),
-            held.record.body_digest.clone(),
-        ));
-        let record = DirectorRecord {
-            generation: self.generation,
-            state: to,
-            reason,
-            draft: draft.or(held.record.draft),
-            title_digest,
-            body_digest,
             ..held.record
         };
         self.store(&mut store, record).map(|()| true)
@@ -528,6 +475,7 @@ pub struct Drafter<'a> {
     pub room: &'a dyn Room,
     pub unseen: &'a Mutex<BTreeMap<RunId, u32>>,
     pub resent: &'a Mutex<BTreeSet<RunId>>,
+    pub director: DirectorRecords,
 }
 
 impl Drafter<'_> {
@@ -717,14 +665,48 @@ impl Drafter<'_> {
         draft: Option<DirectorDraft>,
         digests: Option<(String, String)>,
     ) -> Result<bool, LeaseLost> {
-        let writer = Writer {
-            store: self.store,
-            me: self.me,
-            generation: self.guard.check()?,
-        };
+        self.guard.check()?;
         let reason = reason.map(|reason| self.tracker.hide(&reason));
-        match writer.advance_text(run, from, to, reason, draft, digests) {
-            Ok(written) => Ok(written),
+        let held = match self.director.read(run) {
+            Ok(Some(held)) => held,
+            Ok(None) => return Ok(false),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stop's director record was not read: {error}"
+                );
+                return Ok(false);
+            }
+        };
+        let unchanged = held.owner == self.me
+            && held.record.generation == self.director.generation()
+            && held.record.state == to
+            && held.record.reason == reason
+            && draft.is_none()
+            && digests.as_ref().is_none_or(|(title, body)| {
+                *title == held.record.title_digest && *body == held.record.body_digest
+            });
+        if held.record.state != *from || unchanged {
+            return Ok(false);
+        }
+        let moved = self.director.move_to(
+            run,
+            from.named(),
+            Move {
+                reason,
+                draft,
+                digests,
+                ..Move::to(to)
+            },
+        );
+        match moved {
+            Ok(_) => Ok(true),
+            Err(
+                DirectorRecordError::Superseded { .. }
+                | DirectorRecordError::NotIn { .. }
+                | DirectorRecordError::Missing { .. },
+            ) => Ok(false),
             Err(error) => {
                 tracing::warn!(
                     project = %self.project.id,
@@ -1280,7 +1262,7 @@ mod tests {
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::NeedsInfoMode;
 
-    use super::{First, Writer};
+    use super::{DirectorRecordError, DirectorRecords, First, Move, Writer};
     use crate::factory::ledger::testing::open_store;
     use crate::factory::runs::progress::Seen;
 
@@ -1399,22 +1381,23 @@ mod tests {
                 .settle(&first(&run, &seen), DirectorState::Waiting, None)
                 .unwrap()
         );
-        let older = Writer {
-            store: &store,
+        let older = DirectorRecords::new(
+            store.clone(),
             me,
-            generation: 3,
-        };
-        assert!(
-            !older
-                .advance(
-                    &run,
-                    &DirectorState::Waiting,
-                    DirectorState::LeftForPerson,
-                    Some("held".into()),
-                    None
-                )
-                .unwrap()
+            3,
+            crate::factory::ledger::testing::shown(),
         );
+        assert!(matches!(
+            older.move_to(
+                &run,
+                DirectorState::Waiting.named(),
+                Move {
+                    reason: Some("held".into()),
+                    ..Move::to(DirectorState::LeftForPerson)
+                }
+            ),
+            Err(DirectorRecordError::Superseded { .. })
+        ));
         let held = store
             .lock()
             .unwrap()

@@ -2710,6 +2710,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             room: &room,
             unseen: &self.memo.unseen,
             resent: &self.memo.resent,
+            director: self.ledger.director_records(),
         };
         let mut visited: BTreeSet<RunId> = BTreeSet::new();
         for (kind, state) in [
