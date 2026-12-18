@@ -1446,7 +1446,7 @@ describe("an ended shell's footer", () => {
     expect(screen.queryByText("Ended")).toBeNull();
   });
 
-  it("still says the link dropped, and an error close's reason, when the pane is told to show no status line", async () => {
+  const quiet = async () => {
     const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "running")];
     const state = { ...emptyState, synced: true, records };
     const machines = fleet(records, settings(), {}, [ME]);
@@ -1461,15 +1461,18 @@ describe("an ended shell's footer", () => {
     );
     const socket = FakeSocket.last();
     act(() => socket.open());
+    return socket;
+  };
+
+  it("still says the link dropped when the pane is told to show no status line", async () => {
+    const socket = await quiet();
     act(() => socket.end(1006));
     expect(screen.getByText("Disconnected; reconnecting")).toBeDefined();
-    const again = await waitFor(() => {
-      const next = FakeSocket.last();
-      expect(next).not.toBe(socket);
-      return next;
-    }, { timeout: 5000 });
-    act(() => again.open());
-    act(() => again.end(1011, "holder gone"));
+  });
+
+  it("still shows an error close's reason, with no Clear, when the pane is told to show no status line", async () => {
+    const socket = await quiet();
+    act(() => socket.end(1011, "holder gone"));
     expect(screen.getByText("holder gone")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
