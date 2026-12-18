@@ -141,15 +141,14 @@ impl Told {
 
 const RESCAN: Duration = Duration::from_secs(5);
 
-const TIMEOUTS_BEFORE_AWAY: u32 = 3;
-
 pub(super) struct Tailscale {
     port: u16,
     app: Router,
+    interfaces: Box<dyn Fn() -> BTreeSet<IpAddr> + Send + Sync>,
     served: BTreeMap<SocketAddr, AbortHandle>,
     failed: BTreeSet<SocketAddr>,
     unanswered: bool,
-    timeouts: u32,
+    timing_out: bool,
     servers: JoinSet<SocketAddr>,
     pub(super) answered: tokio::sync::watch::Sender<BTreeSet<IpAddr>>,
     away: Arc<AtomicBool>,
@@ -160,10 +159,11 @@ impl Tailscale {
         Self {
             port,
             app,
+            interfaces: Box::new(interface_addresses),
             served: BTreeMap::new(),
             failed: BTreeSet::new(),
             unanswered: false,
-            timeouts: 0,
+            timing_out: false,
             servers: JoinSet::new(),
             answered: tokio::sync::watch::Sender::new(BTreeSet::new()),
             away: Arc::new(AtomicBool::new(false)),
@@ -196,39 +196,16 @@ impl Tailscale {
         let reported = match reported {
             Ok(reported) => {
                 self.unanswered = false;
-                self.timeouts = 0;
+                self.timing_out = false;
                 self.answered.send_replace(reported.clone());
                 reported
             }
             Err(AskError::TimedOut(why)) => {
-                self.timeouts = self.timeouts.saturating_add(1);
-                if self.unanswered {
-                    BTreeSet::new()
-                } else if self.timeouts < TIMEOUTS_BEFORE_AWAY {
-                    if self.timeouts == 1 {
-                        if self.served.is_empty() {
-                            tracing::warn!(
-                                "Tailscale did not answer in time, so no address is listened on yet (peers cannot reach this machine until it answers): {why}"
-                            );
-                        } else {
-                            tracing::warn!(
-                                "Tailscale did not answer in time, so the addresses already listened on stay: {why}"
-                            );
-                        }
-                    }
-                    return;
-                } else {
-                    tracing::warn!(
-                        "Tailscale did not answer {} times in a row, so none is listened on until it answers: {why}",
-                        self.timeouts
-                    );
-                    self.unanswered = true;
-                    self.away.store(true, Ordering::Relaxed);
-                    BTreeSet::new()
-                }
+                self.timed_out(&why);
+                return;
             }
             Err(AskError::Failed(why)) => {
-                self.timeouts = 0;
+                self.timing_out = false;
                 if !self.unanswered {
                     tracing::warn!(
                         "cannot ask Tailscale for this machine's addresses, so none is listened on until it answers: {why}"
@@ -248,7 +225,7 @@ impl Tailscale {
         if self.unanswered {
             return;
         }
-        let found = interface_addresses();
+        let found = (self.interfaces)();
         let served = self.served.keys().copied().collect();
         for addr in new_addresses(self.port, reported, &found, &served) {
             match api::bind(addr).await {
@@ -272,6 +249,31 @@ impl Tailscale {
         if first && self.served.is_empty() {
             tracing::warn!(
                 "no Tailscale address is bound yet, so peers cannot reach this machine until one appears"
+            );
+        }
+    }
+
+    fn timed_out(&mut self, why: &str) {
+        let found = (self.interfaces)();
+        for addr in withdrawn(&found, self.served.keys().copied()) {
+            if let Some(server) = self.served.remove(&addr) {
+                server.abort();
+                tracing::info!(
+                    "stopped listening on {addr}: no interface on this machine has it any more"
+                );
+            }
+        }
+        if self.timing_out {
+            return;
+        }
+        self.timing_out = true;
+        if self.served.is_empty() {
+            tracing::warn!(
+                "Tailscale did not answer in time, so no address is listened on yet (peers cannot reach this machine until it answers): {why}"
+            );
+        } else {
+            tracing::warn!(
+                "Tailscale did not answer in time, so the addresses already listened on stay: {why}"
             );
         }
     }
