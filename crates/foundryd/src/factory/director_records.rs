@@ -114,7 +114,10 @@ impl DirectorRecords {
         let mut store = self.lock();
         if !matches!(
             new.state,
-            DirectorState::Waiting | DirectorState::NotDrafted | DirectorState::Drafting { .. }
+            DirectorState::Waiting
+                | DirectorState::NotDrafted
+                | DirectorState::Drafting { .. }
+                | DirectorState::LeftForPerson
         ) {
             return Err(DirectorRecordError::Starts {
                 run: new.run,
