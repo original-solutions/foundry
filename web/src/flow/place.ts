@@ -235,16 +235,20 @@ function readyCards(input: FlowInput): Draft[] {
   return [...claim((c) => !c.blocked), ...claim((c) => c.blocked)];
 }
 
+const RUN_ITEMS = ["run_stuck", "run_needs_info", "gate_infra"];
+
 function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSession[]): Draft[] {
   const byTerminal = new Map(cards.flatMap((c) => c.terminals.map((t): [string, Draft] => [t.terminal, c])));
   const byKey = new Map(cards.map((c) => [c.key, c]));
+  const byRun = new Map(cards.flatMap((c): [string, Draft][] => (c.kind === "run" ? [[c.key, c]] : [])));
   const alerts: Draft[] = [];
   for (const item of attention) {
     const colon = item.id.indexOf(":");
     const host = colon < 0 ? undefined : hosts.find((h) => h.session === item.id.slice(colon + 1));
+    const run = colon < 0 || !RUN_ITEMS.includes(item.kind) ? undefined : item.id.slice(colon + 1).split(":")[0];
     const card =
       (item.terminal === null ? undefined : byTerminal.get(item.terminal)) ??
-      (item.issue_url === null ? undefined : cards.find((c) => c.kind === "run" && c.issueUrl === item.issue_url)) ??
+      (run === undefined ? undefined : byRun.get(run)) ??
       (host === undefined ? undefined : byKey.get(host.task.kind === "factory" ? host.task.run : host.workspace));
     if (card) card.items.push(item);
     else alerts.push({ ...blank(), key: item.id, kind: "alert", ...(item.project && { project: item.project }), title: item.what, workspaces: [], terminals: [], items: [item] });
