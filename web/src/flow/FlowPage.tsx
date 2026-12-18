@@ -85,7 +85,7 @@ function FilterRow({ filter, projects, machines }: { filter: FlowFilter; project
     clearFlowFilter();
   };
   return (
-    <section ref={row} aria-label="Filter" className="flex items-center gap-2 px-6 pt-4.5 max-md:px-4 max-md:pt-4">
+    <section ref={row} aria-label="Filter" className="flex items-center gap-2 max-md:px-4 max-md:pt-4">
       <FilterSelect
         label="Filter by project"
         all="All projects"
@@ -301,6 +301,7 @@ export function FlowPage({
       </FlowColumn>
     );
   };
+  const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} />;
   return (
     <div ref={page} data-flow className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
       <div className="absolute inset-0 overflow-y-auto">
@@ -310,8 +311,19 @@ export function FlowPage({
             phone={phone}
             blockedOpen={blockedOpen}
             onBlocked={setBlockedOpen}
-            slots={<SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />}
-            filter={!launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} />}
+            slots={
+              <SlotsStrip
+                factory={factory}
+                machines={machines}
+                held={held}
+                settings={settings}
+                max={overview.data?.settings.max_runs}
+                paused={overview.data?.settings.paused ?? false}
+                pool={poolMode(overview.data, settings)}
+                filter={phone ? undefined : filterRow}
+              />
+            }
+            filter={phone && filterRow}
             launchpad={
               launchpad ? (
                 <div className="relative min-h-80 flex-1">

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { FactoryStatus, MachineHeld, SharedSettings } from "../api";
 import { readyBlocked, upNext } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
@@ -61,6 +62,7 @@ export function SlotsStrip({
   max,
   paused,
   pool,
+  filter,
 }: {
   factory: Record<string, FactoryStatus> | undefined;
   machines: MachineView[];
@@ -69,6 +71,7 @@ export function SlotsStrip({
   max: number | undefined;
   paused: boolean;
   pool: PoolMode | undefined;
+  filter?: ReactNode;
 }) {
   const statuses = Object.values(factory ?? {});
   const holding = statuses.flatMap((status) => status.runs).filter((run) => run.holds_slot);
@@ -77,7 +80,7 @@ export function SlotsStrip({
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
   const chosen = useFlowFilter().machine;
   return (
-    <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-[13.5px] font-flow leading-[normal] max-md:min-h-0 max-md:flex-nowrap max-md:px-4 max-md:py-[11px]">
+    <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-[9.5px] font-flow leading-[normal] max-md:min-h-0 max-md:flex-nowrap max-md:px-4 max-md:py-[11px]">
       <div className="flex items-center gap-3 max-md:flex-1 max-md:gap-2.5">
         <span className={`font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
         <span className={`font-flow-mono text-xl leading-5 font-medium max-md:text-[15px] max-md:leading-[normal] ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
@@ -86,41 +89,44 @@ export function SlotsStrip({
         {qualifier && <span className="text-xs leading-[normal] text-(--flow-dim) max-md:hidden">{qualifier}</span>}
         {max !== undefined && <Meter taken={taken} max={max} />}
       </div>
-      <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5 max-md:hidden">
-        {machines.map((m) => {
-          const off = m.status === "offline";
-          const limited = m.limits?.max_sessions === 0;
-          const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || limited);
-          const why = off
-            ? `${m.name} is offline`
-            : !stopped
-              ? m.name
-              : limited
-                ? `${m.name} is paused: its session limit is 0.`
-                : `${m.name} is paused for the factory: it holds no GitHub login. Tasks you start still run here.`;
-          return (
-            <li key={m.id} className="flex items-center gap-1.25" title={why}>
-              <button
-                type="button"
-                aria-label={`Filter by ${m.name}`}
-                aria-pressed={chosen === m.id}
-                onClick={() => toggleMachine(m.id)}
-                className="flex cursor-pointer items-center gap-1.25"
-              >
-                <span className={`font-flow-mono text-[10px] ${chosen === m.id ? "text-(--flow-text)" : "text-(--flow-dim)"}`}>{stripLabel(m.name)}</span>
-                {bars(holding.filter((run) => run.machine === m.id && !run.host).length)}
-                {(off || stopped) && <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
-              </button>
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 max-md:hidden">
+        <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5 max-md:hidden">
+          {machines.map((m) => {
+            const off = m.status === "offline";
+            const limited = m.limits?.max_sessions === 0;
+            const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || limited);
+            const why = off
+              ? `${m.name} is offline`
+              : !stopped
+                ? m.name
+                : limited
+                  ? `${m.name} is paused: its session limit is 0.`
+                  : `${m.name} is paused for the factory: it holds no GitHub login. Tasks you start still run here.`;
+            return (
+              <li key={m.id} className="flex items-center gap-1.25" title={why}>
+                <button
+                  type="button"
+                  aria-label={`Filter by ${m.name}`}
+                  aria-pressed={chosen === m.id}
+                  onClick={() => toggleMachine(m.id)}
+                  className="flex cursor-pointer items-center gap-1.25"
+                >
+                  <span className={`font-flow-mono text-[10px] ${chosen === m.id ? "text-(--flow-text)" : "text-(--flow-dim)"}`}>{stripLabel(m.name)}</span>
+                  {bars(holding.filter((run) => run.machine === m.id && !run.host).length)}
+                  {(off || stopped) && <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
+                </button>
+              </li>
+            );
+          })}
+          {vims && (
+            <li className="flex items-center gap-1.25">
+              <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>vims</span>
+              <Bars n={holding.filter((run) => run.host).length} />
             </li>
-          );
-        })}
-        {vims && (
-          <li className="flex items-center gap-1.25">
-            <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>vims</span>
-            <Bars n={holding.filter((run) => run.host).length} />
-          </li>
-        )}
-      </ul>
+          )}
+        </ul>
+        {filter}
+      </div>
     </section>
   );
 }
