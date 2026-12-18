@@ -7292,6 +7292,25 @@ mod tests {
         }
 
         #[test]
+        fn a_disk_low_item_splits_the_machine_name_from_its_free_disk() {
+            let mut world = World::new();
+            let peer = world.peer;
+            limit_disk(&mut world, peer, 10 * GB);
+            world.sample(world.peer, 8 * GB, None);
+            let items = world.of(Kind::DiskLow);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].title.as_deref(), Some("trilogy-mac"));
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some("free disk 8.0 GB under limit 10.0 GB")
+            );
+            assert_eq!(
+                items[0].what,
+                "trilogy-mac: free disk 8.0 GB under limit 10.0 GB"
+            );
+        }
+
+        #[test]
         fn an_update_refused_item_splits_its_title_from_why_it_rolled_back() {
             let mut world = World::new();
             world.sample(world.peer, 100 * GB, Some("v0.3.0"));
