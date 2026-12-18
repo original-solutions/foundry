@@ -10495,6 +10495,161 @@ mod director {
                 Some(("left_for_person", Some(UNREAD.into())))
             );
         }
+
+        fn stale_workspace(run: &RunId) -> Record<Workspace> {
+            let mut record = workspace_record(
+                builder_machine(),
+                WorkspaceId::random(),
+                &gate::director_name(run),
+            );
+            record.body.branch = String::new();
+            record.body.base = SHA.into();
+            record
+        }
+
+        fn position(rig: &Rig, wanted: Call) -> Option<usize> {
+            rig.worker
+                .inner
+                .calls()
+                .iter()
+                .position(|call| *call == wanted)
+        }
+
+        #[test]
+        fn a_branch_tip_that_cannot_be_read_leaves_the_stop_waiting_and_gives_the_slot_back() {
+            let mut rig = Rig::new();
+            let run = ready_with(&mut rig, vec![pushed("fac/5-1")]);
+            rig.fleet_settings(|f| f.max_gates = 1);
+            rig.hub.lock().tips.insert("fac/5-1".into(), TIP.into());
+            rig.hub.fail("heads/fac/5-1", 1);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("waiting"));
+            assert!(rig.creates().is_empty());
+            assert!(sends(&rig).is_empty());
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            assert_eq!(sends(&rig)[0].head, TIP);
+        }
+
+        #[test]
+        fn a_start_ends_and_archives_a_director_workspace_that_is_already_in_the_fleet() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            let stale = stale_workspace(&run);
+            let stale_id = stale.body.id;
+            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![stale], None);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            let (_, workspace) = session_of(&rig, &run);
+            assert_ne!(workspace, stale_id);
+            let ended = position(
+                &rig,
+                Call::EndSessions {
+                    workspace: stale_id,
+                },
+            )
+            .expect("ended");
+            let archived = position(
+                &rig,
+                Call::Archive {
+                    workspace: stale_id,
+                },
+            )
+            .expect("archived");
+            let created = rig
+                .worker
+                .inner
+                .calls()
+                .iter()
+                .position(|call| matches!(call, Call::Create { .. }))
+                .expect("created");
+            assert!(ended < created && archived < created);
+        }
+
+        #[test]
+        fn a_second_director_workspace_beside_a_drafting_ones_own_is_ended_and_archived() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            let (machine, own) = session_of(&rig, &run);
+            let mut own_record = workspace_record(machine, own, &gate::director_name(&run));
+            own_record.body.branch = String::new();
+            own_record.body.base = SHA.into();
+            let extra = stale_workspace(&run);
+            let extra_id = extra.body.id;
+            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![own_record, extra], None);
+            script(&rig, Ok(DirectorRead::from(Seen::Running)));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            let calls = rig.worker.inner.calls();
+            assert!(calls.contains(&Call::EndSessions {
+                workspace: extra_id
+            }));
+            assert!(calls.contains(&Call::Archive {
+                workspace: extra_id
+            }));
+            assert!(!calls.contains(&Call::EndSessions { workspace: own }));
+            assert!(!calls.contains(&Call::Archive { workspace: own }));
+        }
+
+        #[test]
+        fn a_session_lost_twice_is_sent_its_start_once_and_then_left_for_a_person() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            let (_, workspace) = session_of(&rig, &run);
+            show(&mut rig, &run, None);
+            script(&rig, Ok(DirectorRead::from(Seen::Lost)));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            assert_eq!(sends(&rig).len(), 2);
+            script(&rig, Ok(DirectorRead::from(Seen::Running)));
+            directed(&mut rig, DIRECTOR);
+            script(&rig, Ok(DirectorRead::from(Seen::Lost)));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("left_for_person", Some(NO_ANSWER.into())))
+            );
+            assert_eq!(sends(&rig).len(), 2);
+            let calls = rig.worker.inner.calls();
+            assert!(calls.contains(&Call::EndSessions { workspace }));
+            assert!(calls.contains(&Call::Archive { workspace }));
+        }
+
+        #[test]
+        fn a_drafting_record_whose_run_is_never_visited_is_given_up_and_frees_its_slot() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 1);
+            let ghost = RunId::new(REPO, 7, 1).unwrap();
+            rig.hub.issue(7, &["factory:needs-info"]);
+            put(
+                &rig,
+                me(),
+                held(
+                    &ghost,
+                    0,
+                    DirectorState::Drafting {
+                        machine: builder_machine(),
+                        workspace: WorkspaceId::random(),
+                    },
+                ),
+            );
+            for _ in 0..5 {
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &ghost).map(|s| s.0), Some("drafting"));
+                assert_eq!(
+                    state_of(&rig, &run),
+                    Some(("waiting", Some(NO_SLOT.into())))
+                );
+            }
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &ghost),
+                Some(("left_for_person", Some(UNREAD.into())))
+            );
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+        }
     }
 
     #[test]
