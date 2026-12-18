@@ -23,7 +23,13 @@ use crate::terminals::{Output, TerminalError, Terminals};
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
 
 pub const TOO_LATE: &str =
-    "the sign-in was not finished within 15 minutes, so it was ended; start it again";
+    "The sign-in was not finished within 15 minutes, so it was ended. Start it again.";
+
+pub const NOT_SIGNED_IN: &str = "The sign-in ended before Claude Code was logged in, so no account was added. Start it again and finish the login in its terminal.";
+
+pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account was added. Start it again; if it fails again, this machine's daemon log says why.";
+
+pub const NOT_KEPT: &str = "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
 const SIGNING_IN: &str = ".signing-in";
 
@@ -305,14 +311,18 @@ impl Inner {
             Err(logged_out) => {
                 remove(dir).await;
                 Outcome::Failed {
-                    reason: logged_out.said().to_owned(),
+                    reason: match logged_out {
+                        LoggedOut::NotLoggedIn => NOT_SIGNED_IN,
+                        LoggedOut::Unchecked => NOT_CHECKED,
+                    }
+                    .to_owned(),
                 }
             }
             Ok(Err(error)) => {
                 tracing::warn!(sign_in = %id, %error, "the sign-in's login could not be read");
                 remove(dir).await;
                 Outcome::Failed {
-                    reason: LoggedOut::Unchecked.said().to_owned(),
+                    reason: NOT_CHECKED.to_owned(),
                 }
             }
             Ok(Ok(sign_in)) => self.signed_in(id, dir, sign_in).await,
@@ -391,7 +401,7 @@ impl Inner {
             tracing::warn!(sign_in = %id, %error, "the sign-in's folder could not be unmarked");
             remove(dir).await;
             return Outcome::Failed {
-                reason: LoggedOut::Unchecked.said().to_owned(),
+                reason: NOT_KEPT.to_owned(),
             };
         }
         let mut home = dir.clone();
@@ -408,7 +418,7 @@ impl Inner {
                     tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the kept folder");
                     remove(dir).await;
                     return Outcome::Failed {
-                        reason: LoggedOut::Unchecked.said().to_owned(),
+                        reason: NOT_KEPT.to_owned(),
                     };
                 }
                 drop(one.take());
@@ -429,7 +439,7 @@ impl Inner {
                         tracing::warn!(sign_in = %id, %error, "the account folder could not record that a return to the removed accounts may be owed, so the account stays removed; sign in again");
                         sent(home).await;
                         return Outcome::Failed {
-                            reason: LoggedOut::Unchecked.said().to_owned(),
+                            reason: NOT_KEPT.to_owned(),
                         };
                     }
                 };
@@ -459,7 +469,7 @@ impl Inner {
                         }
                         sent(home).await;
                         return Outcome::Failed {
-                            reason: LoggedOut::Unchecked.said().to_owned(),
+                            reason: NOT_KEPT.to_owned(),
                         };
                     }
                     Err(_) => {
@@ -591,7 +601,7 @@ impl Inner {
         }
         sent(home).await;
         Outcome::Failed {
-            reason: LoggedOut::Unchecked.said().to_owned(),
+            reason: NOT_KEPT.to_owned(),
         }
     }
 
@@ -735,7 +745,7 @@ impl Inner {
         tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
         remove(dir).await;
         Outcome::Failed {
-            reason: LoggedOut::Unchecked.said().to_owned(),
+            reason: NOT_KEPT.to_owned(),
         }
     }
 }
@@ -3142,7 +3152,7 @@ mod tests {
     mod un_remove_retried {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use super::re_add_off_the_lock::{re_removal, removed_here, still_removed, not_kept};
+        use super::re_add_off_the_lock::{not_kept, re_removal, removed_here, still_removed};
         use super::sign_in_hardening::quick;
         use super::*;
         use crate::coordinator::CoordinatorError;
@@ -3241,7 +3251,7 @@ mod tests {
     }
 
     mod re_add_after_the_local_copy {
-        use super::re_add_off_the_lock::{removed_here, still_removed, not_kept};
+        use super::re_add_off_the_lock::{not_kept, removed_here, still_removed};
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
@@ -3423,7 +3433,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use super::fresh_sign_in_of_a_removed_identity::kept_removed;
-        use super::re_add_off_the_lock::{stalls, not_kept};
+        use super::re_add_off_the_lock::{not_kept, stalls};
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
