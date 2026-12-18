@@ -6,7 +6,7 @@ import type { AccountRecord, AccountSettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
 import type { Notify } from "./notify";
-import type { Theme } from "./theme";
+import type { ThemeChoice } from "./theme";
 
 export type Category = "factory" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "integrations" | "notifications" | "appearance" | "keyboard";
 
@@ -22,7 +22,7 @@ export interface NavInput {
   accounts?: AccountRecord[];
   accountSettings?: AccountSettings;
   notify: Notify;
-  theme: Theme;
+  theme: ThemeChoice;
 }
 
 export interface NavEntry {
