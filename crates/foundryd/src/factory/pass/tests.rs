@@ -10964,6 +10964,38 @@ mod director {
                 "{said:?}"
             );
         }
+
+        #[test]
+        fn a_drafted_records_citation_paths_go_through_the_ledgers_hide() {
+            const SECRET: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            show(&mut rig, &run, None);
+            rig.ledger = Ledger::new(
+                rig.store.clone(),
+                me(),
+                1,
+                crate::factory::ledger::testing::hiding(SECRET),
+            );
+            script(
+                &rig,
+                done(DirectorResult::Answer {
+                    text: "Use the shared login.".into(),
+                    citations: vec![Cited::Read(format!("docs/{SECRET}.md"))],
+                }),
+            );
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafted"));
+            let Some(DirectorDraft::Answer { citations, .. }) = record(&rig, &run).unwrap().draft
+            else {
+                panic!("no answer");
+            };
+            let [DirectorCitation::Read { path }] = citations.as_slice() else {
+                panic!("{citations:?}");
+            };
+            assert!(!path.contains(SECRET), "{path}");
+            assert!(path.starts_with("docs/"), "{path}");
+        }
     }
 
     #[test]
