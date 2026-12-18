@@ -2694,6 +2694,63 @@ mod tests {
         assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
     }
 
+    mod limit_left_blank {
+        use super::*;
+        use foundry_proto::settings::Limits;
+        use foundry_proto::units::Bytes;
+
+        fn text(limits: Limits) -> String {
+            let world = World::new();
+            let fleet = Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::new(),
+            };
+            value_text(&fleet, Some(&SettingValue::Limits(limits)))
+        }
+
+        #[test]
+        fn a_limit_at_its_no_limit_value_reads_as_no_limit_in_its_place() {
+            assert_eq!(
+                text(Limits {
+                    max_sessions: 0,
+                    max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                    min_free_disk: Limits::NO_MIN_FREE_DISK,
+                }),
+                "at most 0 sessions, no load limit, no disk limit"
+            );
+            assert_eq!(
+                text(Limits {
+                    max_sessions: Limits::NO_MAX_SESSIONS,
+                    max_load_per_core: 2.0,
+                    min_free_disk: Limits::NO_MIN_FREE_DISK,
+                }),
+                "no session limit, load per core under 2, no disk limit"
+            );
+            assert_eq!(
+                text(Limits {
+                    max_sessions: Limits::NO_MAX_SESSIONS,
+                    max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                    min_free_disk: Bytes(5_000_000_000),
+                }),
+                "no session limit, no load limit, 5.0 GB free disk"
+            );
+        }
+
+        #[test]
+        fn limits_that_are_all_set_read_as_before() {
+            assert_eq!(
+                text(Limits {
+                    max_sessions: 4,
+                    max_load_per_core: 1.5,
+                    min_free_disk: Bytes(10_000_000_000),
+                }),
+                "at most 4 sessions, load per core under 1.5, 10.0 GB free disk"
+            );
+        }
+    }
+
     mod kind_names {
         use super::*;
 

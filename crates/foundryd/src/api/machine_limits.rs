@@ -527,9 +527,6 @@ mod tests {
             wanted(json!(2), json!(1), json!(-1)),
             wanted(json!(2), json!(1), json!(1e30)),
             wanted(json!("two"), json!(1), json!(1)),
-            wanted(json!(2), json!(null), json!(1)),
-            wanted(json!(2), json!(1), json!(null)),
-            json!({ "max_sessions": 2, "max_load_per_core": 1 }),
             json!({}),
         ];
         for body in &bad {
@@ -542,38 +539,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_blank_or_missing_field_is_refused_with_that_fields_own_message() {
-        let served = Served::new(|_, _| {}).await;
-        let seq = served.settings().seq;
-        let (sessions, load, disk) = (
-            "maximum sessions",
-            "maximum load per core",
-            "minimum free disk",
-        );
-        let cases = [
-            (wanted(json!(null), json!(1), json!(1)), sessions),
-            (
-                json!({ "max_load_per_core": 1, "min_free_disk_gb": 1 }),
-                sessions,
-            ),
-            (wanted(json!(2), json!(null), json!(1)), load),
-            (json!({ "max_sessions": 2, "min_free_disk_gb": 1 }), load),
-            (wanted(json!(2), json!(1), json!(null)), disk),
-            (json!({ "max_sessions": 2, "max_load_per_core": 1 }), disk),
-        ];
-        for (body, field) in &cases {
-            let (status, answer) = served.limit(served.me, body).await;
-            assert_eq!(status, 422, "{body}: {answer}");
-            let error = error_of(&answer);
-            assert!(
-                error.starts_with(&format!("the {field} is ")),
-                "{body}: {error}"
-            );
-        }
-        assert_eq!(served.settings().seq, seq);
-    }
-
-    #[tokio::test]
     async fn every_refusal_names_the_field_it_refuses_by_its_key() {
         let served = Served::new(|_, _| {}).await;
         let field_of = |body: &str| {
@@ -582,15 +547,8 @@ mod tests {
         };
         let cases = [
             (wanted(json!(2.5), json!(1), json!(1)), "max_sessions"),
-            (wanted(json!(null), json!(1), json!(1)), "max_sessions"),
             (wanted(json!(2), json!(0), json!(1)), "max_load_per_core"),
-            (wanted(json!(2), json!(null), json!(1)), "max_load_per_core"),
             (wanted(json!(2), json!(1), json!(-1)), "min_free_disk_gb"),
-            (wanted(json!(2), json!(1), json!(null)), "min_free_disk_gb"),
-            (
-                json!({ "max_sessions": 2, "max_load_per_core": 1 }),
-                "min_free_disk_gb",
-            ),
         ];
         for (body, field) in &cases {
             let (status, answer) = served.limit(served.me, body).await;
@@ -601,6 +559,156 @@ mod tests {
                 "{body}: {answer}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn one_limit_alone_is_stored_with_the_other_two_as_no_limit() {
+        let cases = [
+            wanted(json!(0), json!(null), json!(null)),
+            wanted(json!(null), json!(2), json!(null)),
+            wanted(json!(null), json!(null), json!(5)),
+            json!({ "max_sessions": 0 }),
+            json!({ "max_load_per_core": 2 }),
+            json!({ "min_free_disk_gb": 5 }),
+        ];
+        for body in &cases {
+            let served = Served::new(|_, _| {}).await;
+
+            let (status, answer) = served.limit(served.me, body).await;
+
+            assert_eq!(status, 204, "{body}: {answer}");
+            assert!(served.settings().limits.contains_key(&served.me), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_limit_left_blank_beside_set_ones_is_stored_as_no_limit() {
+        let served = Served::new(|_, _| {}).await;
+        let cases = [
+            (
+                wanted(json!(2), json!(null), json!(1)),
+                Limits {
+                    max_sessions: 2,
+                    max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                    min_free_disk: Bytes(1_000_000_000),
+                },
+            ),
+            (
+                wanted(json!(2), json!(1), json!(null)),
+                Limits {
+                    max_sessions: 2,
+                    max_load_per_core: 1.0,
+                    min_free_disk: Limits::NO_MIN_FREE_DISK,
+                },
+            ),
+            (
+                json!({ "max_sessions": 2, "max_load_per_core": 1 }),
+                Limits {
+                    max_sessions: 2,
+                    max_load_per_core: 1.0,
+                    min_free_disk: Limits::NO_MIN_FREE_DISK,
+                },
+            ),
+            (
+                wanted(json!(null), json!(1), json!(1)),
+                Limits {
+                    max_sessions: Limits::NO_MAX_SESSIONS,
+                    max_load_per_core: 1.0,
+                    min_free_disk: Bytes(1_000_000_000),
+                },
+            ),
+        ];
+        for (body, stored) in &cases {
+            let (status, answer) = served.limit(served.me, body).await;
+            assert_eq!(status, 204, "{body}: {answer}");
+            assert_eq!(&served.settings().limits[&served.me], stored, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_limit_blank_is_refused_without_a_field_and_sends_nothing() {
+        let served = Served::new(|_, _| {}).await;
+        let seq = served.settings().seq;
+        for body in [wanted(json!(null), json!(null), json!(null)), json!({})] {
+            let (status, answer) = served.limit(served.me, &body).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            let json: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(
+                json["error"], "set at least one limit, or clear the limits",
+                "{body}"
+            );
+            assert_eq!(json.get("field"), None, "{body}: {answer}");
+        }
+        assert_eq!(served.settings().seq, seq);
+        assert!(served.settings().limits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_given_limit_out_of_range_beside_blank_ones_is_refused_as_before() {
+        let served = Served::new(|_, _| {}).await;
+        let seq = served.settings().seq;
+        let cases = [
+            (
+                json!({ "max_sessions": -1 }),
+                "the maximum sessions is a whole number from 0 to 4294967295",
+                "max_sessions",
+            ),
+            (
+                json!({ "max_load_per_core": 0 }),
+                "the maximum load per core is a number above 0",
+                "max_load_per_core",
+            ),
+            (
+                json!({ "min_free_disk_gb": -1 }),
+                "the minimum free disk is a number of gigabytes, 0 or more",
+                "min_free_disk_gb",
+            ),
+        ];
+        for (body, error, field) in &cases {
+            let (status, answer) = served.limit(served.me, body).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            let json: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(json["error"], *error, "{body}");
+            assert_eq!(json["field"], *field, "{body}");
+        }
+        assert_eq!(served.settings().seq, seq);
+    }
+
+    #[tokio::test]
+    async fn a_pause_alone_passes_the_machine_over_and_a_load_limit_alone_takes_sessions() {
+        let other = MachineId::random();
+        let served = Served::new(move |_, settings| {
+            settings.machines.push(Machine {
+                id: other,
+                name: "mini".into(),
+                address: "100.64.0.3".into(),
+                key: Hex::default(),
+            });
+        })
+        .await;
+
+        let (status, body) = served.limit(served.me, &json!({ "max_sessions": 0 })).await;
+        assert_eq!(status, 204, "{body}");
+        let (status, body) = served
+            .limit(other, &json!({ "max_load_per_core": 2 }))
+            .await;
+        assert_eq!(status, 204, "{body}");
+
+        let limits = served.settings().limits;
+        assert_eq!(
+            limits[&served.me],
+            Limits {
+                max_sessions: 0,
+                max_load_per_core: f64::MAX,
+                min_free_disk: Bytes(0),
+            }
+        );
+        served.sample(served.me, 0, 0.1, 100_000_000_000);
+        served.sample(other, 3, 1.0, 0);
+        let online = BTreeSet::from([served.me, other]);
+        let placed =
+            crate::placement::place(&served.samples(&[served.me, other]), &limits, &online);
+        assert_eq!(placed, Ok(other));
     }
 
     #[tokio::test]

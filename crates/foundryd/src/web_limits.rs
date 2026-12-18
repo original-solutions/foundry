@@ -167,6 +167,17 @@ fn the_github_login_pattern_reaches_the_web_as_is_login_takes_it() {
     );
 }
 
+#[test]
+fn the_no_limit_values_of_a_machine_limit_reach_the_web() {
+    let text = build();
+    for line in [
+        "export const NO_MAX_SESSIONS = 4294967295;",
+        "export const NO_MAX_LOAD_PER_CORE = 1.7976931348623157e308;",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line} in {text}");
+    }
+}
+
 mod login_pattern {
     use super::build;
     use crate::secrets::{LOGIN_RULE, is_login};
