@@ -799,8 +799,6 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
 
 const DIRECTOR_FIELDS: &str = "run, project, effort, head and request";
 
-/// Starts the director's job on the workspace `id` owned here. A director workspace holds no
-/// review round, ruling or build session, so nothing else is stopped.
 async fn director(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let ask: DirectorStart = read_fields(body, DIRECTOR_FIELDS)?;
     one_word("an effort", &ask.effort)?;
@@ -3856,8 +3854,6 @@ mod director {
     const RESULT: &str = crate::factory::worker::FactoryFile::DirectorResult.path();
     const TOKEN: &str = "ghs_directorRouteToken0123456789abcdefXYZ";
 
-    /// A host whose prepare never finishes, so a begun job stays running and the count says how
-    /// many jobs began.
     #[derive(Default)]
     struct Waits {
         prepared: AtomicUsize,

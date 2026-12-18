@@ -830,7 +830,6 @@ impl Sessions {
             .await
     }
 
-    /// A director session: the arbiter's start, with the director's first message.
     pub async fn start_director_session(
         &self,
         workspace: WorkspaceId,

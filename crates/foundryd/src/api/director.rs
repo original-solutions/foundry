@@ -203,9 +203,6 @@ fn first_lines(head: &str, run: &str) -> String {
     format!("head {head}\nrun {run}\n")
 }
 
-/// The result a result file holds for `head`: its first line names the commit, its second the
-/// run, and the rest is one JSON value. `None` for a file of another commit or one that does not
-/// read.
 pub(crate) fn read_result(text: &str, head: &str) -> Option<DirectorResult> {
     if !names_head(text, head) {
         return None;
@@ -223,7 +220,6 @@ fn number(text: &str) -> Option<u64> {
     text.parse().ok()
 }
 
-/// Whether `run` is a director's run name, `<N>-<attempt>-d<k>`.
 pub(crate) fn director_run(run: &str) -> bool {
     let mut parts = run.split('-');
     let mut next = || parts.next();
@@ -233,8 +229,6 @@ pub(crate) fn director_run(run: &str) -> bool {
     matches!((issue, attempt, k, next()), (Some(i), Some(a), Some(k), None) if i > 0 && a > 0 && k > 0)
 }
 
-/// Whether `path`, relative to `worktree`, is a regular file inside it. A link is followed only
-/// while it stays inside the worktree.
 fn in_worktree(worktree: &Path, path: &Path) -> bool {
     let Ok(root) = worktree.canonicalize() else {
         return false;

@@ -158,9 +158,7 @@ pub(super) enum Worker {
     ReviewState(WorkspaceId),
     Arbiter(WorkspaceId),
     ArbiterState(WorkspaceId),
-    /// A director's job start in a workspace.
     Director(WorkspaceId),
-    /// A read of a director's job in a workspace.
     DirectorState(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),

@@ -377,7 +377,6 @@ fn director_started(answer: &Answer) -> Result<(), WorkerError> {
     }
 }
 
-/// The director's state a machine answered, with every text its result holds hidden again.
 fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
     if !success(answer) {
         return Err(WorkerError::Failed(reason(answer)));

@@ -211,8 +211,6 @@ impl From<RulingState> for RulingRead {
     }
 }
 
-/// What the coordinator sends a machine to run one director session for a stopped run. It holds
-/// no token and no login: the director's session reads and never posts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectorStart {
@@ -266,7 +264,6 @@ pub enum DirectorCitation {
     Issue,
 }
 
-/// What one director session came to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DirectorResult {
