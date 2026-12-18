@@ -171,6 +171,10 @@ function kept(d: Destination, project?: string, state?: FoundState): boolean {
   return (project === undefined || d.card.project === project) && (state === undefined || state === "open");
 }
 
+export function boardCards(all: Destination[], { project, state }: Narrow = {}): Destination[] {
+  return all.filter((d) => d.kind === "card" && kept(d, project, state));
+}
+
 export function search(all: Destination[], query: string, { found = [], project, state }: Narrow = {}): Destination[] {
   const words = query.toLowerCase().split(/[\s/]+/).filter(Boolean);
   if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting" && d.kind !== "archive");

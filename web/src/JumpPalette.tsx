@@ -8,20 +8,15 @@ import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
 import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, standingHeading, type Command, type Destination } from "./jump";
+import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, useWide } from "./Peek";
+import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
 import { pickSetting, type Setting } from "./settingSpots";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { ARCHIVE_ICON, actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
 import { SettingsIcon } from "./ThemeButton";
 
 const SEARCH_AT_MOST = 200;
-
-const STATES: [FoundState | "any", string][] = [
-  ["any", "Any"],
-  ["open", "Open"],
-  ["closed", "Closed"],
-  ["merged", "Merged"],
-];
 
 export const jumpKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
 
@@ -131,6 +126,9 @@ function Panel({
   const [acting, setActing] = useState<{ terminal: string; query: string; active: Highlight }>();
   const [project, setProject] = useState("");
   const [state, setState] = useState<FoundState | "any">("any");
+  const [scope, setScope] = useState<Scope>("all");
+  const issues = scope === "issues";
+  const narrow = useMemo(() => ({ project: (issues && project) || undefined, state: issues && state !== "any" ? state : undefined }), [issues, project, state]);
   const terminals = useTerminalActions();
   const actable = !!terminals && !besideOnly;
   const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
@@ -146,7 +144,7 @@ function Panel({
   const q = query.trim();
   const said = q.length > 60 ? `${q.slice(0, 60)}…` : q;
   const wanted = !besideOnly && !acting && (numberQuery(q) !== undefined || q.length >= 2) && [...q].length <= SEARCH_AT_MOST;
-  const key = wanted ? JSON.stringify([q, project, state]) : "";
+  const key = wanted ? JSON.stringify([q, narrow.project, narrow.state]) : "";
   const [settled, setSettled] = useState("");
   useEffect(() => {
     const wait = setTimeout(() => setSettled(key), 300);
@@ -154,8 +152,8 @@ function Panel({
   }, [key]);
   const ready = wanted && settled === key;
   const github = useQuery({
-    queryKey: ["issue-search", q, project, state],
-    queryFn: () => searchIssues({ q, ...(project && { project }), ...(state !== "any" && { state }) }),
+    queryKey: ["issue-search", q, narrow.project, narrow.state],
+    queryFn: () => searchIssues({ q, ...(narrow.project && { project: narrow.project }), ...(narrow.state && { state: narrow.state }) }),
     enabled: ready,
     retry: false,
     staleTime: 60_000,
@@ -164,27 +162,28 @@ function Panel({
   const searching = wanted && (!ready || github.isLoading);
   const failed = ready && github.isError;
   const onGithub = useMemo(() => foundRows(answer?.items ?? [], projects), [answer, projects]);
-  const found = useMemo(
-    () => search(all, query, { found: onGithub, project: project || undefined, state: state === "any" ? undefined : state }),
-    [all, query, onGithub, project, state],
-  );
+  const found = useMemo(() => search(all, query, { found: onGithub, ...narrow }), [all, query, onGithub, narrow]);
+  const scoped = useMemo(() => inScope(found, all, scope, query, narrow), [found, all, scope, query, narrow]);
+  const counts = useMemo(() => scopeCounts(found, all, query, narrow), [found, all, query, narrow]);
+  const named = SCOPES.find((s) => s.id === scope)?.name ?? "";
+  const scopes = !besideOnly && !acting;
+  const githubShown = scope === "all" || issues;
   const skipped = projects.flatMap((p) => {
     const reason = answer?.skipped.find((s) => s.project === p.id)?.reason;
     return reason === undefined ? [] : [{ name: p.name, reason }];
   });
   const skippedIds = new Set(answer?.skipped.map((s) => s.project) ?? []);
-  const searchedNone = answer !== undefined && (project ? skippedIds.has(project) : projects.every((p) => skippedIds.has(p.id)));
+  const searchedNone = answer !== undefined && (narrow.project ? skippedIds.has(narrow.project) : projects.every((p) => skippedIds.has(p.id)));
   const views = commands.filter((c) => c.group === "Go to");
-  const strip = views.length > 0 && q === "" && !acting;
-  const missing = found.length === 0 && !besideOnly ? numberQuery(query) : undefined;
+  const strip = views.length > 0 && q === "" && !acting && scope === "all";
+  const missing = scoped.length === 0 && !besideOnly && githubShown ? numberQuery(query) : undefined;
   const shown = useMemo(
-    () => (besideOnly ? found : [...(strip ? found.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : found), ...(missing === undefined ? newWorkspace(query) : [])]),
-    [found, query, besideOnly, strip, missing],
+    () => (besideOnly ? found : [...(strip ? scoped.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : scoped), ...(missing === undefined ? newWorkspace(query) : [])]),
+    [found, scoped, query, besideOnly, strip, missing],
   );
   const sorted = shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found") || new Set(shown.map(section).filter(Boolean)).size > 1;
   const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
-  const filters = q !== "" && !besideOnly && !acts;
-  const filtered = projects.find((p) => p.id === project)?.name;
+  const filtered = projects.find((p) => p.id === narrow.project)?.name;
   const rowKeys = acts ? acts.map((a) => a.key) : shown.map((d) => d.key);
   const count = rowKeys.length;
   const held = active.key === undefined ? -1 : rowKeys.indexOf(active.key);
@@ -266,9 +265,17 @@ function Panel({
     a.run();
   };
 
+  const pick = (next: Scope) => {
+    setScope(next);
+    setActive({ index: 0 });
+  };
   const keys = (event: React.KeyboardEvent<HTMLInputElement>) => {
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (move) {
+    const toScope = scopes ? scopeAt(event) : undefined;
+    if (toScope) {
+      event.preventDefault();
+      pick(toScope);
+    } else if (move) {
       event.preventDefault();
       if (count) {
         const next = (at + move + count) % count;
@@ -334,42 +341,23 @@ function Panel({
         />
         <kbd className="hidden rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-400 sm:block">Esc</kbd>
       </div>
-      {filters && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2 text-xs">
-          <select
-            aria-label="Project"
-            value={project}
-            onChange={(event) => {
-              setProject(event.target.value);
-              setActive({ index: 0 });
-            }}
-            className="min-w-0 max-w-48 truncate rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-neutral-200 outline-none focus-visible:border-neutral-500"
-          >
-            <option value="">All projects</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <div role="group" aria-label="State" className="flex gap-1">
-            {STATES.map(([value, name]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={state === value}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  setState(value);
-                  setActive({ index: 0 });
-                }}
-                className={`rounded-md px-2 py-1 ${state === value ? "bg-neutral-800 text-neutral-50" : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-100"}`}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-        </div>
+      {scopes && (
+        <ScopeRow
+          scope={scope}
+          counts={counts}
+          onScope={pick}
+          projects={projects}
+          project={project}
+          onProject={(next) => {
+            setProject(next);
+            setActive({ index: 0 });
+          }}
+          state={state}
+          onState={(next) => {
+            setState(next);
+            setActive({ index: 0 });
+          }}
+        />
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -526,18 +514,23 @@ function Panel({
             ) : (
               <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} in ${filtered ?? "any project"}.`}</p>
             ))}
-          {!acts && found.length === 0 && missing === undefined && !searching && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{said}”. ↵ makes it a task for Claude.</p>}
-          {!acts && searching && missing === undefined && (
+          {!acts && scoped.length === 0 && missing === undefined && !(searching && githubShown) && (
+            <p className="break-words px-4 pb-4 pt-1 text-neutral-500">
+              {scope === "all" ? `Nothing matches “${said}”.` : q === "" ? `Nothing under ${named}.` : `Nothing under ${named} matches “${said}”.`}
+              {q !== "" && " ↵ makes it a task for Claude."}
+            </p>
+          )}
+          {!acts && githubShown && searching && missing === undefined && (
             <p role="status" className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               Searching GitHub…
             </p>
           )}
-          {!acts && failed && (
+          {!acts && githubShown && failed && (
             <p role="alert" className="px-4 pb-3 pt-1 text-xs text-red-400">
               {couldNot("search GitHub", github.error)}
             </p>
           )}
-          {!acts && skipped.length > 0 && (
+          {!acts && githubShown && skipped.length > 0 && (
             <p title={skipped.map((s) => `${s.name}: ${s.reason}`).join("\n")} className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               {`Not searched: ${skipped.map((s) => s.name).join(", ")}.`}
             </p>
@@ -564,6 +557,7 @@ function Panel({
             <span>↵ {besideOnly ? "open beside" : "open"}</span>
             {onBeside && !besideOnly && <span>⇧↵ open beside</span>}
             {actable && <span>⇥ actions</span>}
+            {!besideOnly && <span>{`${scopeKey}1–${SCOPES.length} show`}</span>}
             <span className="ml-auto">{plural(all.filter((d) => d.kind === "terminal").length, "terminal")}</span>
           </>
         )}

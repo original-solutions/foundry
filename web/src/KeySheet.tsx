@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef } from "react";
 import { Modal } from "./Modal";
 import { typing } from "./shortcut";
 
-const mod = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const mod = mac ? "⌘" : "Ctrl";
+const alt = mac ? "⌥" : "Alt";
 
 export const keyGroups: { where: string; keys: [string[], string][] }[] = [
   {
@@ -42,6 +44,7 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
       [["Tab"], "What can be done with the picked terminal"],
       [["Shift", "Tab"], "Back from what can be done to the list"],
       [["⌫"], "Back to the list too, from an empty box"],
+      [[alt, "1–5"], "Show all, or only sessions, ended sessions, issues or actions"],
     ],
   },
   {

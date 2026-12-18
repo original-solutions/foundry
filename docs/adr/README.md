@@ -118,3 +118,4 @@
 - [116. Every Settings page shares one frame](0116-every-settings-page-shares-one-frame.md)
 - [117. The palette lists live terminals by what they need](0117-the-palette-lists-live-terminals-by-what-they-need.md)
 - [118. The palette names a factory terminal by its issue](0118-the-palette-names-a-factory-terminal-by-its-issue.md)
+- [119. The palette shows one part at a time, and its issue filters belong to Issues](0119-the-palette-shows-one-part-at-a-time-and-scopes-issue-filters-to-issues.md)

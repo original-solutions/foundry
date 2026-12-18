@@ -358,6 +358,55 @@ describe("issues and pull requests in the palette", () => {
     expect(line.textContent).toBe(`Nothing matches “${"z".repeat(60)}…”. ↵ makes it a task for Claude.`);
     expect(line.className.split(" ")).toContain("break-words");
   });
+  const shows = (dialog: HTMLElement) => within(within(dialog).getByRole("group", { name: "Show" })).getAllByRole("button");
+  const pressed = (dialog: HTMLElement) => shows(dialog).filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent);
+
+  it("narrows the list to one part from the Show row, by a click or Alt and its number, with how many each part holds", async () => {
+    daemon();
+    const { dialog, input } = await showCards();
+    expect(shows(dialog).map((b) => b.textContent)).toEqual(["All", "Sessions 2", "Ended 0", "Issues 2", "Actions 1"]);
+    expect(pressed(dialog)).toEqual(["All"]);
+    expect(within(dialog).queryByRole("combobox", { name: "Project" })).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sessions 2" }));
+    expect(pressed(dialog)).toEqual(["Sessions 2"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent?.split(" / ")[0])).toEqual(["fix login", "fix login"]);
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t1");
+
+    fireEvent.keyDown(input, { key: "¢", code: "Digit4", altKey: true });
+    expect(pressed(dialog)).toEqual(["Issues 2"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent?.split(" ")[0])).toEqual(["#1290", "#1285"]);
+    expect(within(dialog).getByRole("combobox", { name: "Project" })).toBeDefined();
+
+    fireEvent.change(input, { target: { value: "login" } });
+    expect(shows(dialog).map((b) => b.textContent)).toEqual(["All", "Sessions 2", "Ended 0", "Issues 0", "Actions 1"]);
+    fireEvent.keyDown(input, { key: "¡", code: "Digit1", altKey: true });
+    expect(pressed(dialog)).toEqual(["All"]);
+    expect((input as HTMLInputElement).value).toBe("login");
+  });
+
+  it("says nothing is under a part that holds no match, and Enter still makes a task of the words", async () => {
+    daemon();
+    const { dialog, input, onCreate } = await showCards();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Ended 0" }));
+    expect(within(dialog).getByText("Nothing under Ended.")).toBeDefined();
+
+    fireEvent.change(input, { target: { value: "login" } });
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["New task “login”"]);
+    expect(within(dialog).getByText("Nothing under Ended matches “login”. ↵ makes it a task for Claude.")).toBeDefined();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onCreate).toHaveBeenCalledWith("login");
+  });
+
+  it("keeps no Show row while it lists a terminal's actions", async () => {
+    daemon();
+    const { dialog, input } = await show("t1");
+    fireEvent.change(input, { target: { value: "login shell" } });
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(within(dialog).queryByRole("group", { name: "Show" })).toBeNull();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(within(dialog).getByRole("group", { name: "Show" })).toBeDefined();
+  });
 });
 
 describe("GitHub search in the palette", () => {
@@ -475,13 +524,16 @@ describe("GitHub search in the palette", () => {
     expect(searched.mock.calls.map((c) => c[0])).toEqual([{ q: "7" }]);
   });
 
-  it("shows a Project and a State filter only once something is typed, sends what is set, and starts over on reopen", async () => {
+  const showOnly = (dialog: HTMLElement, name: string) => fireEvent.click(within(within(dialog).getByRole("group", { name: "Show" })).getByRole("button", { name: new RegExp(`^${name}`) }));
+
+  it("shows a Project and a State filter only under Issues, sends what is set there, and starts over on reopen", async () => {
     daemon();
     const { dialog, type, wait, reopen } = await palette();
+    type("palette");
     expect(within(dialog).queryByRole("combobox", { name: "Project" })).toBeNull();
     expect(within(dialog).queryByRole("group", { name: "State" })).toBeNull();
 
-    type("palette");
+    showOnly(dialog, "Issues");
     const project = within(dialog).getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
     expect(within(project).getAllByRole("option").map((o) => o.textContent)).toEqual(["All projects", "demo", "other"]);
     expect(project.value).toBe("");
@@ -503,14 +555,17 @@ describe("GitHub search in the palette", () => {
     await reopen();
     type("palette");
     const again = screen.getByRole("dialog");
+    expect(within(within(again).getByRole("group", { name: "Show" })).getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+    showOnly(again, "Issues");
     expect((within(again).getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe("");
     expect(within(within(again).getByRole("group", { name: "State" })).getByRole("button", { name: "Any" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("narrows card rows by the filters and leaves sessions alone", async () => {
+  it("narrows card rows by the filters under Issues, and leaves them and the search alone under All", async () => {
     daemon();
     const { dialog, type, wait } = await palette();
     type("1285");
+    showOnly(dialog, "Issues");
     expect(options(dialog)[0]).toContain("#1285 jump to an issue");
     fireEvent.click(within(within(dialog).getByRole("group", { name: "State" })).getByRole("button", { name: "Merged" }));
     expect(options(dialog).some((o) => o.includes("#1285 jump to an issue"))).toBe(false);
@@ -520,9 +575,16 @@ describe("GitHub search in the palette", () => {
     expect(options(dialog).some((o) => o.includes("#1285 jump to an issue"))).toBe(false);
 
     type("login");
-    expect(options(dialog).some((o) => o.startsWith("fix login / sonnet"))).toBe(true);
     await wait(300);
     expect(searched.mock.calls.at(-1)?.[0]).toEqual({ q: "login", project: "p2", state: "open" });
+
+    showOnly(dialog, "All");
+    type("1285");
+    expect(options(dialog)[0]).toContain("#1285 jump to an issue");
+    type("login");
+    expect(options(dialog).some((o) => o.startsWith("fix login / sonnet"))).toBe(true);
+    await wait(300);
+    expect(searched.mock.calls.at(-1)?.[0]).toEqual({ q: "login" });
   });
 
   it("lists what GitHub found under On GitHub, without what a shown card has, and opens a pick in a new tab", async () => {
@@ -616,6 +678,7 @@ describe("GitHub search in the palette", () => {
     await wait(300);
     expect(options(dialog)).toEqual([]);
     expect(within(dialog).getByText("No issue or pull request #4242 in any project.")).toBeDefined();
+    showOnly(dialog, "Issues");
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Project" }), { target: { value: "p2" } });
     await wait(300);
     expect(within(dialog).getByText("No issue or pull request #4242 in other.")).toBeDefined();
