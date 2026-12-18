@@ -34,12 +34,14 @@ const chip: Record<StepKind, { mark: string; tone: string }> = {
   other: { mark: "·", tone: "bg-neutral-700/60 text-neutral-400" },
 };
 
-export function StepsPanel({ of, onClose, stale, onFile, focusClose = false }: { of: StepsOf; onClose: () => void; stale?: boolean; onFile?: (path: string) => void; focusClose?: boolean }) {
+export function StepsPanel({ of, onClose, stale, onFile, focusClose = false, onFocused }: { of: StepsOf; onClose: () => void; stale?: boolean; onFile?: (path: string) => void; focusClose?: boolean; onFocused?: () => void }) {
   const [lens, setLens] = useState<Lens>(loadLens);
   const close = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (focusClose) close.current?.focus();
-  }, [focusClose]);
+    if (!focusClose) return;
+    close.current?.focus();
+    onFocused?.();
+  }, [focusClose, onFocused]);
   const choose = (next: Lens) => {
     setLens(next);
     store(LENS, next);

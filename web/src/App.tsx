@@ -242,6 +242,7 @@ function Layout() {
                     of={stepsOf}
                     onClose={() => setStepsOpen(false)}
                     focusClose={stepsFocus === terminalId}
+                    onFocused={() => setStepsFocus(undefined)}
                     stale={stale}
                     onFile={located && ((file) => openChanges(located.workspace.id, file))}
                   />
