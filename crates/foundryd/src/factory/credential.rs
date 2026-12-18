@@ -701,6 +701,14 @@ mod director {
         )
     }
 
+    fn fleet() -> MemorySecrets {
+        let secrets = held();
+        secrets
+            .set("github:other-login", "ghp_otherLoginToken012345")
+            .unwrap();
+        secrets
+    }
+
     struct Unreadable;
 
     impl Secrets for Unreadable {
@@ -812,9 +820,13 @@ mod director {
     }
 
     #[test]
-    fn a_label_move_runs_one_edit_from_the_one_label_to_the_other_as_the_director() {
+    fn a_label_move_reads_the_labels_then_runs_one_edit_from_the_one_label_to_the_other_as_the_director()
+     {
         let dir = tempfile::tempdir().unwrap();
-        let program = recording_gh(dir.path(), "true");
+        let program = recording_gh(
+            dir.path(),
+            r#"if [ "$1 $2" = "issue view" ]; then echo '{"labels":[{"name":"factory:needs-info"}]}'; fi"#,
+        );
         let poster = trackers(held())
             .with_program(&program)
             .director_posting("foundry-director")()
@@ -876,6 +888,42 @@ mod director {
             assert!(!text.contains(TOKEN), "{text}");
             assert!(text.contains("Bad credentials for ***"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_text_holding_another_secret_the_fleet_holds_is_posted_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = recording_gh(
+            dir.path(),
+            "echo 'https://github.com/o/r/issues/6#issuecomment-41'",
+        );
+        let poster = trackers(fleet())
+            .with_program(&program)
+            .director_posting("foundry-director")()
+        .unwrap();
+        poster
+            .post_comment("o/r", 6, "it said ghp_otherLoginToken012345 back")
+            .unwrap();
+        let args = fs::read_to_string(dir.path().join("args")).unwrap();
+        assert!(!args.contains("ghp_otherLoginToken012345"), "{args}");
+        assert!(args.contains("body=it said "), "{args}");
+        assert!(args.contains(" back\n"), "{args}");
+    }
+
+    #[test]
+    fn an_error_that_echoes_another_secret_the_fleet_holds_has_it_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = recording_gh(
+            dir.path(),
+            "echo 'HTTP 422: Validation Failed ghp_otherLoginToken012345' >&2\nexit 1",
+        );
+        let poster = trackers(fleet())
+            .with_program(&program)
+            .director_posting("foundry-director")()
+        .unwrap();
+        let error = poster.post_comment("o/r", 6, "x").unwrap_err();
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains("ghp_otherLoginToken012345"), "{text}");
     }
 
     #[test]

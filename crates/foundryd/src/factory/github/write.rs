@@ -2973,8 +2973,10 @@ mod merge_from_the_board {
 #[cfg(test)]
 mod director {
     use super::GhDirector;
+    use std::sync::Arc;
+
     use crate::factory::github::{
-        Answer, DirectorPoster, FakeTracker, IssueComment, MARKER, TrackerError,
+        Answer, DirectorPoster, FakeTracker, Hider, IssueComment, MARKER, OtherKind, TrackerError,
     };
     use crate::factory::lifecycle::State;
 
@@ -2985,8 +2987,31 @@ mod director {
         parts.iter().map(|part| part.to_string()).collect()
     }
 
+    const FLEET_SECRET: &str = "fleetHeldSecretValue";
+
+    fn fleet_hider() -> Hider {
+        Arc::new(|text: &str| text.replace(FLEET_SECRET, "[fleet]"))
+    }
+
     fn director(answers: impl IntoIterator<Item = Answer>) -> GhDirector<FakeTracker> {
-        GhDirector::new("foundry-director", TOKEN, FakeTracker::answering(answers))
+        GhDirector::new(
+            "foundry-director",
+            TOKEN,
+            fleet_hider(),
+            FakeTracker::answering(answers),
+        )
+    }
+
+    fn labels_reply(names: &[&str]) -> String {
+        let labels: Vec<String> = names
+            .iter()
+            .map(|name| format!("{{\"name\":\"{name}\"}}"))
+            .collect();
+        format!("{{\"labels\":[{}]}}", labels.join(","))
+    }
+
+    fn view_labels_call() -> Vec<String> {
+        args(&["issue", "view", "6", "--repo", REPO, "--json", "labels"])
     }
 
     #[test]
@@ -3047,14 +3072,45 @@ mod director {
     }
 
     #[test]
-    fn a_move_adds_the_one_factory_label_and_removes_the_other_in_one_edit() {
-        let poster = director([Answer::ok("")]);
+    fn a_move_reads_the_labels_then_adds_the_one_factory_label_and_removes_the_other_in_one_edit() {
+        let poster = director([
+            Answer::ok(labels_reply(&["factory:needs-info", "bug"])),
+            Answer::ok(""),
+        ]);
         poster
             .move_label(REPO, 6, State::NeedsInfo, State::Ready)
             .unwrap();
         assert_eq!(
             poster.gh.calls(),
-            vec![args(&[
+            vec![
+                view_labels_call(),
+                args(&[
+                    "issue",
+                    "edit",
+                    "6",
+                    "--repo",
+                    REPO,
+                    "--add-label",
+                    "factory:ready",
+                    "--remove-label",
+                    "factory:needs-info",
+                ]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_move_removes_every_other_factory_label_the_issue_carries() {
+        let poster = director([
+            Answer::ok(labels_reply(&["factory:stuck", "factory:building", "bug"])),
+            Answer::ok(""),
+        ]);
+        poster
+            .move_label(REPO, 6, State::Stuck, State::Ready)
+            .unwrap();
+        assert_eq!(
+            poster.gh.calls()[1],
+            args(&[
                 "issue",
                 "edit",
                 "6",
@@ -3063,9 +3119,29 @@ mod director {
                 "--add-label",
                 "factory:ready",
                 "--remove-label",
-                "factory:needs-info",
-            ])]
+                "factory:stuck",
+                "--remove-label",
+                "factory:building",
+            ])
         );
+    }
+
+    #[test]
+    fn a_move_from_a_label_the_issue_no_longer_carries_writes_nothing_and_says_so() {
+        let poster = director([Answer::ok(labels_reply(&["factory:building", "bug"]))]);
+        let error = poster
+            .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            TrackerError::Other {
+                kind: OtherKind::InvalidArgument,
+                message: "rawphp/softfac#6 no longer carries factory:needs-info, so its label \
+                          was not moved to factory:ready"
+                    .into(),
+            }
+        );
+        assert_eq!(poster.gh.calls(), vec![view_labels_call()]);
     }
 
     #[test]
@@ -3125,6 +3201,101 @@ mod director {
             "{calls:?}"
         );
         assert!(!calls[0].concat().contains(TOKEN), "{calls:?}");
+    }
+
+    fn rate_limited_and_refused_errors_hold_no_token(
+        stderr: &str,
+        is_kind: fn(&TrackerError) -> bool,
+    ) {
+        let poster = director([
+            Answer::fail(1, stderr),
+            Answer::fail(1, stderr),
+            Answer::fail(1, stderr),
+            Answer::ok(labels_reply(&["factory:stuck"])),
+            Answer::fail(1, stderr),
+        ]);
+        let errors: Vec<TrackerError> = vec![
+            poster.post_comment(REPO, 6, "x").unwrap_err(),
+            poster.issue_comments(REPO, 6).unwrap_err(),
+            poster
+                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .unwrap_err(),
+            poster
+                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(is_kind(&error), "{error:?}");
+            let text = format!("{error} {error:?}");
+            assert!(!text.contains(TOKEN), "{text}");
+            assert!(text.contains("***"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_that_echoes_the_token_has_it_replaced_on_every_call() {
+        rate_limited_and_refused_errors_hold_no_token(
+            &format!("API rate limit exceeded for {TOKEN}"),
+            |error| matches!(error, TrackerError::RateLimited { .. }),
+        );
+    }
+
+    #[test]
+    fn a_refusal_that_echoes_the_token_has_it_replaced_on_every_call() {
+        rate_limited_and_refused_errors_hold_no_token(
+            &format!("HTTP 422: Validation Failed {TOKEN}"),
+            |error| {
+                matches!(
+                    error,
+                    TrackerError::Other {
+                        kind: OtherKind::Failed,
+                        ..
+                    }
+                )
+            },
+        );
+    }
+
+    #[test]
+    fn a_text_holding_a_secret_the_fleet_holds_is_posted_hidden_as_every_comment_is() {
+        let poster = director([Answer::ok("https://x/1")]);
+        let word = "abcd1234efgh5678ijkl9012mnop";
+        poster
+            .post_comment(
+                REPO,
+                6,
+                &format!("see {FLEET_SECRET}, https://user:pass@example.com/x and {word}"),
+            )
+            .unwrap();
+        let body = poster.gh.calls()[0][5].clone();
+        assert!(
+            body.starts_with("body=see [fleet], https://***@example.com/x and "),
+            "{body}"
+        );
+        assert!(!body.contains(FLEET_SECRET), "{body}");
+        assert!(!body.contains("user:pass"), "{body}");
+        assert!(!body.contains(word), "{body}");
+    }
+
+    #[test]
+    fn an_answer_or_error_holding_a_secret_the_fleet_holds_has_it_hidden() {
+        let poster = director([
+            Answer::ok(format!("https://x/{FLEET_SECRET}")),
+            Answer::ok(format!(
+                "[{{\"id\":7,\"user\":{{\"login\":\"rawphp\"}},\"body\":\"{FLEET_SECRET}\"}}]"
+            )),
+            Answer::fail(1, format!("HTTP 422: Validation Failed {FLEET_SECRET}")),
+        ]);
+        assert_eq!(
+            poster.post_comment(REPO, 6, "x").unwrap(),
+            "https://x/[fleet]"
+        );
+        assert_eq!(poster.issue_comments(REPO, 6).unwrap()[0].body, "[fleet]");
+        let error = poster
+            .move_label(REPO, 6, State::Stuck, State::Ready)
+            .unwrap_err();
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains(FLEET_SECRET), "{text}");
     }
 
     #[test]

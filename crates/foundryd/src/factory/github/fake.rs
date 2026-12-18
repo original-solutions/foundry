@@ -3057,7 +3057,7 @@ mod merge_from_the_board {
 mod fake_github_director {
     use std::sync::Arc;
 
-    use super::{DirectorCall, FakeGitHub, FakeIssue};
+    use super::{DirectorCall, FakeGitHub, FakeIssue, Op};
     use crate::factory::github::{Commenting, NoPoster};
     use crate::factory::lifecycle::State;
 
@@ -3124,5 +3124,75 @@ mod fake_github_director {
         assert_eq!(comments[0].author.as_deref(), Some("foundry-director"));
         assert_eq!(comments[0].body, "The answer.");
         assert!(url.ends_with(&comments[0].id.to_string()), "{url}");
+    }
+
+    #[test]
+    fn a_move_from_a_label_the_issue_no_longer_carries_changes_and_records_nothing() {
+        let hub = hub();
+        hub.set_director(Some("foundry-director"));
+        let poster = hub.director_poster().unwrap();
+        assert!(
+            poster
+                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .is_err()
+        );
+        assert_eq!(hub.labels(REPO, 6), vec!["factory:needs-info", "bug"]);
+        assert_eq!(hub.director_calls(), Vec::new());
+    }
+
+    #[test]
+    fn a_move_removes_every_other_factory_label_the_issue_carries() {
+        let hub = hub();
+        hub.put_issue(
+            REPO,
+            7,
+            FakeIssue {
+                labels: vec![
+                    "factory:stuck".into(),
+                    "factory:building".into(),
+                    "bug".into(),
+                ],
+                ..FakeIssue::default()
+            },
+        );
+        hub.set_director(Some("foundry-director"));
+        hub.director_poster()
+            .unwrap()
+            .move_label(REPO, 7, State::Stuck, State::Ready)
+            .unwrap();
+        assert_eq!(hub.labels(REPO, 7), vec!["bug", "factory:ready"]);
+    }
+
+    #[test]
+    fn a_move_on_an_issue_the_fake_does_not_hold_records_nothing() {
+        let hub = hub();
+        hub.set_director(Some("foundry-director"));
+        assert!(
+            hub.director_poster()
+                .unwrap()
+                .move_label(REPO, 99, State::NeedsInfo, State::Ready)
+                .is_err()
+        );
+        assert_eq!(hub.director_calls(), Vec::new());
+    }
+
+    #[test]
+    fn an_injected_failure_of_a_post_or_a_move_writes_and_records_nothing() {
+        let hub = hub();
+        hub.set_director(Some("foundry-director"));
+        hub.fail(Op::DirectorPost, 1);
+        hub.fail(Op::DirectorMoveLabel, 1);
+        let poster = hub.director_poster().unwrap();
+        assert!(poster.post_comment(REPO, 6, "The answer.").is_err());
+        assert!(
+            poster
+                .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+                .is_err()
+        );
+        assert_eq!(hub.director_calls(), Vec::new());
+        assert_eq!(poster.issue_comments(REPO, 6).unwrap(), Vec::new());
+        assert_eq!(hub.labels(REPO, 6), vec!["factory:needs-info", "bug"]);
+        poster.post_comment(REPO, 6, "The answer.").unwrap();
+        assert_eq!(hub.director_calls().len(), 1);
     }
 }
