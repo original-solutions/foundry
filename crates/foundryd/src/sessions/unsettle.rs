@@ -89,12 +89,8 @@ impl Sessions {
     {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
-        if let Some((old, replacement, terminal_there)) = self.half_done(id).await? {
-            if !replacement.state.is_ended() && self.inner.live(replacement.id).is_none() {
-                self.inner.pick_up(replacement.clone()).await?;
-            }
-            self.hand_over(old, terminal_there).await?;
-            return Ok(Unsettled::Started(replacement.terminal));
+        if let Some(terminal) = self.finish_half_done(id).await? {
+            return Ok(Unsettled::Started(terminal));
         }
         let Some(found) = self.resumable(id).await? else {
             return Ok(Unsettled::Unknown);
@@ -132,12 +128,8 @@ impl Sessions {
     pub async fn forget_settled(&self, id: SessionId) -> Result<bool, SessionError> {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
-        if let Some((old, replacement, terminal_there)) = self.half_done(id).await? {
-            if !replacement.state.is_ended() && self.inner.live(replacement.id).is_none() {
-                self.inner.pick_up(replacement).await?;
-            }
-            self.hand_over(old, terminal_there).await?;
-            return Ok(false);
+        if self.finish_half_done(id).await?.is_some() {
+            return Ok(true);
         }
         let Some(found) = self.resumable(id).await? else {
             return Ok(false);
@@ -145,6 +137,18 @@ impl Sessions {
         self.close_and_forget(found.record.body, found.terminal_there)
             .await?;
         Ok(true)
+    }
+
+    async fn finish_half_done(&self, id: SessionId) -> Result<Option<TerminalId>, SessionError> {
+        let Some((old, replacement, terminal_there)) = self.half_done(id).await? else {
+            return Ok(None);
+        };
+        let terminal = replacement.terminal;
+        if !replacement.state.is_ended() && self.inner.live(replacement.id).is_none() {
+            self.inner.pick_up(replacement).await?;
+        }
+        self.hand_over(old, terminal_there).await?;
+        Ok(Some(terminal))
     }
 
     async fn hand_over(&self, old: Session, terminal_there: bool) -> Result<(), SessionError> {
