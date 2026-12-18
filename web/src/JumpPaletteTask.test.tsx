@@ -105,6 +105,17 @@ describe("a new task from the palette", () => {
     expect(onNewTask).toHaveBeenCalledWith({ project: "p3", task: "add search", name: "" });
   });
 
+  it("does nothing on Cmd+Enter for a lone number that matches nothing", async () => {
+    const { dialog, input, onCreate } = await show();
+    fireEvent.change(input, { target: { value: "4242" } });
+    expect(await within(dialog).findByText("No issue or pull request #4242 in any project.")).toBeDefined();
+
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+  });
+
   it("does nothing on Cmd+Enter while a row's actions are listed", async () => {
     const { dialog, input, onCreate, onNewTask } = await show();
     fireEvent.change(input, { target: { value: "storefront add search" } });
