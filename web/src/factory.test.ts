@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, readyBlocked, runParts, runWorkspace, settingsLine, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
+import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueNumber, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, readyBlocked, runParts, runWorkspace, settingsLine, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 import { factoryStatus, heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
@@ -23,6 +23,19 @@ describe("runParts", () => {
   it("has none for an item with no run", () => {
     expect(runParts({ run: null })).toBeUndefined();
     expect(runParts({})).toBeUndefined();
+  });
+});
+
+describe("issueNumber", () => {
+  it.each([
+    ["https://github.com/example/tally-sheets/issues/2410", 2410],
+    ["https://github.com/o/r/issues/7", 7],
+  ])("reads the number from %s", (url, n) => {
+    expect(issueNumber(url)).toBe(n);
+  });
+
+  it.each([null, undefined, "", "https://gitlab.com/o/r/-/issues/3", "https://github.com/o/r/pull/7", "https://github.com/o/issues/7", "https://github.com/o/r/issues/7/comments", "https://github.com/o/r/issues/x", "http://github.com/o/r/issues/7", "https://example.com/github.com/o/r/issues/7", "https://example.com/?to=https://github.com/o/r/issues/7"])("gives undefined for %s", (url) => {
+    expect(issueNumber(url)).toBeUndefined();
   });
 });
 

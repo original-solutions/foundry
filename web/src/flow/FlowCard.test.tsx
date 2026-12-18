@@ -459,6 +459,36 @@ describe("copy link buttons", () => {
   });
 });
 
+describe("alert card issue link", () => {
+  const issuePage = "https://github.com/o/r/issues/42";
+  const claimed = { id: "i1", kind: "foreign_claim", machine: ME, machine_name: "foundry-studio", project: "p0", what: "Claimed elsewhere: another factory holds #42", todo: "look", terminal: null, issue_url: issuePage, pr_url: null, retryable: false };
+  const alert = () => placed({ key: "a1", kind: "alert", column: "need", items: [claimed] });
+
+  async function showAlert() {
+    const { router } = await renderApp(
+      <Shell.Provider value={noShell}>
+        <FlowCard card={alert()} now={NOW} projects={projects} machines={[studio]} typical={undefined} />
+      </Shell.Provider>,
+      "/",
+    );
+    return { card: screen.getByRole("article"), router };
+  }
+
+  it("opens the issue from the head link and does not follow Open Settings", async () => {
+    const { card, router } = await showAlert();
+    expect(within(card).getByRole("link", { name: "Open Settings" })).toBeDefined();
+    fireEvent.click(within(card).getByRole("link", { name: "#42" }));
+    await act(async () => {});
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("still follows Open Settings from a click elsewhere on the card", async () => {
+    const { card, router } = await showAlert();
+    fireEvent.click(within(card).getByRole("heading"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/factory"));
+  });
+});
+
 describe("flow card title", () => {
   it("shows a run's title, in Inter 13 on an 18px line", () => {
     const title = within(show(runCard(liveRun({ title: "Fix login" }), "building"))).getByRole("heading", { name: "Fix login" });
