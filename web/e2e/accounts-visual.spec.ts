@@ -241,8 +241,8 @@ async function inside(element: Locator, what: string) {
   expect(past, `the elements in ${what} that end past its right edge`).toEqual([]);
 }
 
-async function addAccountShot(page: Page, guard: Guard, theme: Theme, target: Target): Promise<Shot> {
-  const shot = (await referenceShots(page, guard, theme, "add-account", [target])).get(target)!;
+async function insideShot(page: Page, guard: Guard, theme: Theme, board: Board, target: Target): Promise<Shot> {
+  const shot = (await referenceShots(page, guard, theme, board, [target])).get(target)!;
   await inside(page.locator(`[data-pencil-name="${target.layer}"]`), `the ${theme} reference's ${target.layer}`);
   return shot;
 }
@@ -396,14 +396,14 @@ for (const theme of ["dark", "light"] as const) {
   });
 
   test(`${theme}: the Add Claude account modal with foundry-w5 picked matches the reference`, async ({ page, guard }) => {
-    const shot = await addAccountShot(page, guard, theme, PICK);
+    const shot = await insideShot(page, guard, theme, "add-account", PICK);
     const modal = await openPick(page, guard, theme);
     await inside(modal, `the app's ${theme} ${PICK.testId}`);
     await compare(page, theme, PICK, shot);
   });
 
   test(`${theme}: the Signed in modal matches the reference`, async ({ page, guard }) => {
-    const shot = await addAccountShot(page, guard, theme, SIGNED_IN);
+    const shot = await insideShot(page, guard, theme, "add-account", SIGNED_IN);
     await signIn(page, guard, theme, SIGNED_IN);
     await inside(page.getByTestId(SIGNED_IN.testId), `the app's ${theme} ${SIGNED_IN.testId}`);
     await compare(page, theme, SIGNED_IN, shot);
@@ -412,15 +412,17 @@ for (const theme of ["dark", "light"] as const) {
 
 for (const theme of ["dark", "light"] as const) {
   test(`${theme}: the New session dialog matches the reference`, async ({ page, guard }) => {
-    const shots = await referenceShots(page, guard, theme, "new-session", [DIALOG]);
-    await openPicker(page, guard, theme);
-    await compare(page, theme, DIALOG, shots.get(DIALOG)!);
+    const shot = await insideShot(page, guard, theme, "new-session", DIALOG);
+    const dialog = await openPicker(page, guard, theme);
+    await inside(dialog, `the app's ${theme} ${DIALOG.testId}`);
+    await compare(page, theme, DIALOG, shot);
   });
 
   test(`${theme}: the Model picker popover matches the reference`, async ({ page, guard }) => {
-    const shots = await referenceShots(page, guard, theme, "new-session", [PICKER]);
+    const shot = await insideShot(page, guard, theme, "new-session", PICKER);
     await openPicker(page, guard, theme);
-    await compare(page, theme, PICKER, shots.get(PICKER)!);
+    await inside(page.getByTestId(PICKER.testId), `the app's ${theme} ${PICKER.testId}`);
+    await compare(page, theme, PICKER, shot);
   });
 
   test(`${theme}: the Account menu matches the reference`, async ({ page, guard }) => {
@@ -452,7 +454,7 @@ test.describe("a sign-in the machine already holds", () => {
 
   for (const theme of ["dark", "light"] as const) {
     test(`${theme}: the Already signed in modal matches the reference`, async ({ page, guard }) => {
-      const shot = await addAccountShot(page, guard, theme, ALREADY);
+      const shot = await insideShot(page, guard, theme, "add-account", ALREADY);
       await signIn(page, guard, theme, ALREADY);
       await inside(page.getByTestId(ALREADY.testId), `the app's ${theme} ${ALREADY.testId}`);
       await compare(page, theme, ALREADY, shot);
@@ -529,9 +531,10 @@ test.describe("a start refused because the account is at its usage limit", () =>
 
   for (const theme of ["dark", "light"] as const) {
     test(`${theme}: the New session dialog with the usage limit notice matches the reference`, async ({ page, guard }) => {
-      const shots = await referenceShots(page, guard, theme, "start-refused", [DIALOG]);
-      await refuse(page, guard, theme, "alex.personal@gmail.com", "usage-limit-notice");
-      await compare(page, theme, DIALOG, shots.get(DIALOG)!);
+      const shot = await insideShot(page, guard, theme, "start-refused", DIALOG);
+      const dialog = await refuse(page, guard, theme, "alex.personal@gmail.com", "usage-limit-notice");
+      await inside(dialog, `the app's ${theme} ${DIALOG.testId}`);
+      await compare(page, theme, DIALOG, shot);
     });
   }
 
