@@ -1236,6 +1236,67 @@ describe("SettingsAccounts add account", () => {
       await waitFor(() => expect(asks(fake)).toBe(2), { timeout: 400 });
     });
 
+    describe("held open while it checks the sign-in", () => {
+      const terminalModal = () => screen.getByTestId("sign-in-terminal-modal");
+      const closeButton = () => within(terminalModal()).queryByRole("button", { name: "Close" });
+
+      it("can be closed while the terminal runs, and has no Close, no Clear and no Ended once it checks the sign-in", async () => {
+        daemon(() => json(200, { state: "pending" }));
+        await shown();
+        await startOn();
+        const socket = FakeSocket.last();
+        act(() => socket.open());
+        expect(closeButton()).not.toBeNull();
+        act(() => socket.end(1000, "exited"));
+        expect(terminalModal().textContent).toContain("Checking the sign-in on name-w5.");
+        expect(closeButton()).toBeNull();
+        expect(within(terminalModal()).queryByRole("button", { name: "Clear" })).toBeNull();
+        expect(within(terminalModal()).queryByText("Ended")).toBeNull();
+      });
+
+      it("gives the Close back 3 minutes after the terminal ended with no answer, and it closes the dialog", async () => {
+        daemon(() => json(200, { state: "pending" }));
+        await shown();
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+          await startOn();
+          const socket = FakeSocket.last();
+          act(() => socket.open());
+          act(() => socket.end(1000, "exited"));
+          await act(() => vi.advanceTimersByTimeAsync(179000));
+          expect(terminalModal().textContent).toContain("Checking the sign-in on name-w5.");
+          expect(closeButton()).toBeNull();
+          await act(() => vi.advanceTimersByTimeAsync(1000));
+          fireEvent.click(closeButton() as HTMLElement);
+          expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
+        } finally {
+          vi.useRealTimers();
+        }
+      }, 20000);
+
+      it("shows the signed-in screen with Done when the check answers after the Close came back", async () => {
+        let answer = () => json(200, { state: "pending" });
+        daemon(() => answer());
+        await shown();
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+          await startOn();
+          const socket = FakeSocket.last();
+          act(() => socket.open());
+          act(() => socket.end(1000, "exited"));
+          await act(() => vi.advanceTimersByTimeAsync(180000));
+          expect(closeButton()).not.toBeNull();
+          answer = () => json(200, signedIn);
+          await act(() => vi.advanceTimersByTimeAsync(1500));
+          const result = await screen.findByTestId("signed-in-modal");
+          expect(result.textContent).toContain("Signed in as new@x.dev (Max) on name-w5.");
+          expect(within(result).getByRole("button", { name: "Done" })).toBeDefined();
+        } finally {
+          vi.useRealTimers();
+        }
+      }, 20000);
+    });
+
     it("dims the page and shadows the modal with the set tokens, which both themes define", async () => {
       daemon();
       await shown();
