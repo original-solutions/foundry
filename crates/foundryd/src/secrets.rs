@@ -1210,7 +1210,24 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(),
     if name == GATEWAY_URL && !is_web_url(value) {
         return Err(StoreError::NotUrl);
     }
-    secrets.set(name, value).map_err(StoreError::Store)
+    let name = held_name(secrets, name)?;
+    secrets.set(&name, value).map_err(StoreError::Store)
+}
+
+fn held_name(secrets: &dyn Secrets, name: &str) -> Result<String, StoreError> {
+    let Some(login) = name.strip_prefix(GITHUB_PREFIX) else {
+        return Ok(name.to_owned());
+    };
+    let held = match github_logins(secrets) {
+        Ok(held) => held,
+        Err(SecretsError::CannotList) => return Ok(name.to_owned()),
+        Err(cause) => return Err(StoreError::Store(cause)),
+    };
+    let same = held
+        .iter()
+        .find(|held| *held == login)
+        .or_else(|| held.iter().find(|held| held.eq_ignore_ascii_case(login)));
+    Ok(same.map_or_else(|| name.to_owned(), |held| format!("{GITHUB_PREFIX}{held}")))
 }
 
 pub fn clear_value(secrets: &dyn Secrets, name: &str) -> Result<(), StoreError> {
