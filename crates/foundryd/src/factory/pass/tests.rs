@@ -10248,7 +10248,7 @@ mod director {
         }
 
         #[test]
-        fn a_non_drafting_records_name_is_not_looked_up_again_once_its_workspace_is_archived() {
+        fn a_second_director_workspace_left_behind_after_the_first_was_archived_is_archived_too() {
             let mut rig = Rig::new();
             let run = ready(&mut rig);
             put(&rig, me(), held(&run, 1, DirectorState::Drafted));
@@ -10257,7 +10257,21 @@ mod director {
             assert_eq!(archives_of(&rig, first), 1);
             let second = leaked_into(&mut rig, &run);
             directed(&mut rig, DIRECTOR);
-            assert_eq!(archives_of(&rig, second), 0);
+            assert_eq!(archives_of(&rig, second), 1);
+        }
+
+        #[test]
+        fn a_director_workspace_that_shows_up_after_an_empty_lookup_is_archived() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            put(&rig, me(), held(&run, 1, DirectorState::Drafted));
+            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
+            directed(&mut rig, DIRECTOR);
+            let late = leaked_into(&mut rig, &run);
+            directed(&mut rig, DIRECTOR);
+            let calls = rig.worker.inner.calls();
+            assert!(calls.contains(&Call::EndSessions { workspace: late }));
+            assert_eq!(archives_of(&rig, late), 1);
         }
 
         #[test]
@@ -10273,6 +10287,7 @@ mod director {
             assert_eq!(archives_of(&rig, workspace), 1);
             directed(&mut rig, DIRECTOR);
             assert_eq!(archives_of(&rig, workspace), 2);
+            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
             directed(&mut rig, DIRECTOR);
             assert_eq!(archives_of(&rig, workspace), 2);
         }
