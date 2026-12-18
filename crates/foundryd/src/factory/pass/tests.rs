@@ -9638,6 +9638,7 @@ mod director {
         sent_back: Option<&'a str>,
         cause: Option<&'a str>,
         questions: Option<&'a str>,
+        before: Vec<Event>,
     }
 
     fn stopped(rig: &Rig, issue: u64, attempt: u32, stop: Stop<'_>) -> RunId {
@@ -9690,6 +9691,9 @@ mod director {
                 },
                 cause.clone(),
             ));
+        }
+        for event in stop.before {
+            events.push((event, cause.clone()));
         }
         events.push((
             Event::QuestionsPosted {
@@ -9836,11 +9840,23 @@ mod director {
         }
 
         fn ready(rig: &mut Rig) -> RunId {
+            ready_with(rig, vec![])
+        }
+
+        fn ready_with(rig: &mut Rig, before: Vec<Event>) -> RunId {
             drafting(rig);
             rig.fleet_settings(|f| f.max_gates = 2);
             rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
             rig.hub.issue(5, &["factory:needs-info"]);
-            stopped(rig, 5, 1, Stop::default())
+            stopped(
+                rig,
+                5,
+                1,
+                Stop {
+                    before,
+                    ..Stop::default()
+                },
+            )
         }
 
         fn started(rig: &mut Rig) -> RunId {
@@ -10206,6 +10222,219 @@ mod director {
             let calls = rig.worker.inner.calls();
             assert!(calls.contains(&Call::EndSessions { workspace }));
             assert!(calls.contains(&Call::Archive { workspace }));
+        }
+
+        const TIP: &str = "feedfeedfeedfeedfeedfeedfeedfeedfeedfeed";
+
+        fn digests(rig: &Rig, run: &RunId) -> (String, String) {
+            let held = record(rig, run).expect("a record");
+            (held.title_digest, held.body_digest)
+        }
+
+        fn new_text(rig: &Rig) {
+            rig.hub.edit(5, |issue| {
+                issue.title = "A changed title".into();
+                issue.body = "A changed body.".into();
+            });
+        }
+
+        fn pushed(branch: &str) -> Event {
+            Event::SessionLaunched {
+                thread_id: SessionId(uuid::Uuid::from_u128(0xe5)).to_string(),
+                worktree: None,
+                branch: Some(branch.into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: None,
+                base: Some("main".into()),
+                title: None,
+            }
+        }
+
+        fn opened(pr: u64) -> Event {
+            Event::PrOpened {
+                pr,
+                url: format!("https://github.com/{REPO}/pull/{pr}"),
+            }
+        }
+
+        #[test]
+        fn a_start_replaces_the_records_digests_with_the_text_it_sends() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 0);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("waiting", Some(NO_SLOT.into())))
+            );
+            let before = digests(&rig, &run);
+            new_text(&rig);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.fleet_settings(|f| f.max_gates = 2);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            let after = digests(&rig, &run);
+            assert_ne!(before, after);
+            assert_eq!(
+                after,
+                (
+                    crate::factory::text::sha256("A changed title"),
+                    crate::factory::text::sha256("A changed body."),
+                )
+            );
+            let sent = sends(&rig);
+            assert_eq!(sent[0].request.title, "A changed title");
+            assert_eq!(sent[0].request.issue_body, "A changed body.");
+        }
+
+        #[test]
+        fn a_resend_after_the_session_is_lost_replaces_the_digests_too() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            let before = digests(&rig, &run);
+            new_text(&rig);
+            show(&mut rig, &run, None);
+            script(&rig, Ok(DirectorRead::from(Seen::Lost)));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            let sent = sends(&rig);
+            assert_eq!(sent.len(), 2);
+            assert_eq!(sent[1].request.title, "A changed title");
+            let after = digests(&rig, &run);
+            assert_ne!(before, after);
+            assert_eq!(
+                after,
+                (
+                    crate::factory::text::sha256("A changed title"),
+                    crate::factory::text::sha256("A changed body."),
+                )
+            );
+        }
+
+        #[test]
+        fn a_stop_with_a_pushed_branch_is_read_at_that_branchs_tip() {
+            let mut rig = Rig::new();
+            let run = ready_with(&mut rig, vec![pushed("fac/5-1")]);
+            rig.hub.lock().tips.insert("fac/5-1".into(), TIP.into());
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            assert_eq!(sends(&rig)[0].head, TIP);
+            let creates = rig.creates();
+            assert!(matches!(
+                &creates[0].checkout,
+                crate::workspaces::Checkout::Commit { sha } if sha == TIP
+            ));
+        }
+
+        #[test]
+        fn a_stop_whose_branch_is_not_on_the_remote_is_read_at_the_default_branchs_tip() {
+            let mut rig = Rig::new();
+            let run = ready_with(&mut rig, vec![pushed("fac/5-1")]);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            assert_eq!(sends(&rig)[0].head, SHA);
+        }
+
+        #[test]
+        fn an_open_pull_request_goes_in_the_request_with_its_text_and_every_path() {
+            let mut rig = Rig::new();
+            let run = ready_with(&mut rig, vec![opened(12)]);
+            {
+                let mut hub = rig.hub.lock();
+                hub.pulls.insert(12, "fac/5-1".into());
+                hub.pull_files.insert(
+                    12,
+                    vec![
+                        ("a.rs".into(), None),
+                        ("new.rs".into(), Some("old.rs".into())),
+                        ("a.rs".into(), None),
+                    ],
+                );
+            }
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            let pull = sends(&rig)[0]
+                .request
+                .pull_request
+                .clone()
+                .expect("a pull request");
+            assert_eq!(pull.title, "Issue 12");
+            assert_eq!(pull.body, "");
+            assert_eq!(pull.paths, vec!["a.rs", "new.rs", "old.rs"]);
+        }
+
+        #[test]
+        fn a_merged_pull_request_is_not_in_the_request() {
+            let mut rig = Rig::new();
+            let run = ready_with(&mut rig, vec![opened(12)]);
+            {
+                let mut hub = rig.hub.lock();
+                hub.pulls.insert(12, "fac/5-1".into());
+                hub.merged.insert(12);
+                hub.pull_files.insert(12, vec![("a.rs".into(), None)]);
+            }
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            assert_eq!(sends(&rig)[0].request.pull_request, None);
+        }
+
+        const UNREAD: &str = "The director session's state could not be read for 6 passes.";
+
+        fn unreadable(rig: &Rig, unknown: bool) {
+            script(
+                rig,
+                if unknown {
+                    Ok(DirectorRead::from(Seen::Unknown))
+                } else {
+                    Err(WorkerError::Failed("the read broke".into()))
+                },
+            );
+        }
+
+        #[test]
+        fn a_state_that_cannot_be_read_six_passes_in_a_row_leaves_the_stop_for_a_person() {
+            for unknown in [false, true] {
+                let mut rig = Rig::new();
+                let run = started(&mut rig);
+                show(&mut rig, &run, None);
+                for _ in 0..5 {
+                    unreadable(&rig, unknown);
+                    directed(&mut rig, DIRECTOR);
+                    assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+                }
+                unreadable(&rig, unknown);
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(
+                    state_of(&rig, &run),
+                    Some(("left_for_person", Some(UNREAD.into())))
+                );
+            }
+        }
+
+        #[test]
+        fn one_good_read_between_unreadable_ones_resets_the_count() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            show(&mut rig, &run, None);
+            for _ in 0..5 {
+                unreadable(&rig, false);
+                directed(&mut rig, DIRECTOR);
+            }
+            script(&rig, Ok(DirectorRead::from(Seen::Running)));
+            directed(&mut rig, DIRECTOR);
+            for _ in 0..5 {
+                unreadable(&rig, true);
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            }
+            unreadable(&rig, true);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("left_for_person", Some(UNREAD.into())))
+            );
         }
     }
 

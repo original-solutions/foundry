@@ -3194,6 +3194,8 @@ pub(crate) mod testing {
         /// number: a claim order the pass owes then cannot come from the fake's.
         pub(crate) search_newest_first: bool,
         pub(crate) hidden: Vec<String>,
+        pub(crate) tips: BTreeMap<String, String>,
+        pub(crate) pull_files: BTreeMap<u64, Vec<(String, Option<String>)>>,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -3523,8 +3525,13 @@ pub(crate) mod testing {
                     if rest == "/git/ref/heads/main" {
                         return Ok(json!({"object": {"sha": state.head, "type": "commit"}}).to_string());
                     }
+                    if let Some(tip) = rest
+                        .strip_prefix("/git/ref/heads/")
+                        .and_then(|branch| state.tips.get(branch))
+                    {
+                        return Ok(json!({"object": {"sha": tip, "type": "commit"}}).to_string());
+                    }
                     if rest.starts_with("/git/ref/heads/") {
-                        // A run's branch, pushed by no one in these tests.
                         return Err(TrackerError::NotFound {
                             command: format!("gh {}", args.join(" ")),
                             status: 1,
@@ -3559,6 +3566,17 @@ pub(crate) mod testing {
                                 .map(|b| (REPO.to_owned(), *b))
                                 .chain(issue.linked_in.iter().cloned())
                                 .map(|(repo, b)| json!({"number": b, "state": "open", "repository_url": format!("https://api.github.com/repos/{repo}")}))
+                                .collect();
+                            Ok(Value::Array(rows).to_string())
+                        }
+                        ["pulls", n, files] if files.starts_with("files") => {
+                            let n: u64 = n.parse().unwrap_or(0);
+                            let rows: Vec<Value> = state
+                                .pull_files
+                                .get(&n)
+                                .into_iter()
+                                .flatten()
+                                .map(|(filename, previous)| json!({"filename": filename, "previous_filename": previous}))
                                 .collect();
                             Ok(Value::Array(rows).to_string())
                         }
