@@ -106,7 +106,7 @@ The `gh` seam of each login knows each budget's state. A GraphQL command is `gh 
 - While a budget is spent, the seam refuses that budget's commands for that login without calling GitHub, and returns the existing rate-limit error. The pass ends at the refusal, as it does today on a rate-limit error. Only the wasted calls and the repeated warnings stop.
 - When `resetAt` is known, the pause lasts until then. When it is not known, for example after a restart or an error with no reset time, the pause lasts five minutes, and one call then probes. Either way, a read of REST `/rate_limit` that finds GraphQL points left ends a GraphQL pause sooner (#481).
 - The log gets one line when a pause starts, naming the login, the budget and the reset time, and one line when it ends. Ten passes inside a pause write no more lines.
-- The reason the pass ended already reaches `foundryd status` and the Factory view. It now reads, for example, "GitHub's GraphQL limit for tomkaczocha is spent until 9:33 PM". No record gains a field.
+- The reason the pass ended already reaches `foundryd status` and the Factory view. It now reads, for example, "GitHub's GraphQL limit for tomkaczocha is spent until Sat 28 Nov, 21:33". No record gains a field: the daemon writes the instant in UTC and each page shows it in its browser's time zone.
 - Another login's projects carry on.
 
 ### Counter
