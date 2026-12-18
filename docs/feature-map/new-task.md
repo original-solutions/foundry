@@ -11,7 +11,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **Dialog start**: the top bar's button `New task` opens dialog `New task`.
 - **Name and branch**: the task text names the workspace and branch. A name typed into `Workspace name` replaces it.
 - **Taken name**: a typed workspace name the project already has is refused.
-- **Session did not start**: when the workspace is made but its session or shell does not start, the dialog stays open on `The workspace was made, but its session did not start: <reason>. To archive it or open a shell in it, type <workspace> in Jump to anything.` The workspace has no card on the board; the palette's `Archive <workspace>…` row archives it.
+- **Session did not start**: when the workspace is made but its session does not start, the dialog stays open on `The workspace was made, but its session did not start: <reason>. To archive it or open a shell in it, type <workspace> in Jump to anything.` The workspace has no card on the board; the palette's `Archive <workspace>…` row archives it.
 - **Machines page task**: button `New task here on <machine>` opens the dialog.
 - **Skill suggestions**: a task box holding only `/` and a name lists the fleet's skills; `Tab` or `Enter` fills in `/foundry:<name> `.
 - **Split**: a task written as a list starts one workspace per item.
