@@ -76,7 +76,7 @@ pub fn first_message() -> String {
 The answer must be `person` when it would change an acceptance criterion, add a file to the issue's list, settle or waive a review finding, need a new issue, or contradict the issue text; when no learning, no approved issue text, no instructor's comment and no text in the repo supports it; and when the question is a product choice between options the issue does not rank. A learning never overrides the issue.\n\n\
 To answer, write the answer, at most {ANSWER_LIMIT} characters, then a blank line, then one citation line for each claim it makes, each in exactly one of these three forms:\n\n\
 learning <n>\nread <path>\nissue\n\n\
-`learning <n>` cites the learning with that number. `read <path>` cites a file: its path inside the repo, relative to the repo's root, with no line number. `issue` cites the issue's body or an instructor's comment. End your last message with exactly one of these two lines, and nothing after it:\n\n\
+`learning <n>` cites the learning with that number. `read <path>` cites a file: its path inside the repo, relative to the repo's root, with no line number, and never a file under `.factory/` or `.git/`: those are written by the factory and by git, not the repo's text. `issue` cites the issue's body or an instructor's comment. End your last message with exactly one of these two lines, and nothing after it:\n\n\
 {ANSWER_LINE}\n{PERSON_LINE} <reason>\n\n\
 A reason is one line, for a person to read. Edit no file and make no commit."
     )
@@ -236,6 +236,10 @@ pub fn check(
                     Some(format!(
                         "the director's answer cites read {path}, a path that holds .."
                     ))
+                } else if written_by_factory_or_git(file) {
+                    Some(format!(
+                        "the director's answer cites read {path}, a file the factory or git wrote, not the repo's text"
+                    ))
                 } else if !is_file(file) {
                     Some(format!(
                         "the director's answer cites read {path}, which is not a file in the repo"
@@ -327,6 +331,17 @@ fn citation(line: &str) -> Option<Citation> {
     }
     let path = line.strip_prefix("read ")?.trim();
     (!path.is_empty()).then(|| Citation::Read(path.to_string()))
+}
+
+fn written_by_factory_or_git(file: &Path) -> bool {
+    let mut parts = file
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .peekable();
+    if parts.peek() == Some(&Component::Normal(".factory".as_ref())) {
+        return true;
+    }
+    parts.any(|part| part == Component::Normal(".git".as_ref()))
 }
 
 fn sent_line(sent: &Sent) -> String {
