@@ -1843,6 +1843,18 @@ describe("flow board on a phone", () => {
         expect(router.history.length).toBe(pushed);
         expect(heading()).toBeNull();
       });
+
+      it("leaves focus off the blocked row when card= names another card while the view is open", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        await act(() => router.navigate({ to: "/", search: (s) => ({ ...s, card: "p1#9" }), replace: true }));
+        await waitFor(() => expect(router.state.location.href).toBe("/"));
+        await act(() => new Promise((r) => setTimeout(r, 20)));
+        expect(heading()).toBeNull();
+        expect(document.activeElement).not.toBe(blockedRow());
+      });
     });
 
     it("goes back to the board when the window widens to md, and stays there when it narrows again", async () => {
