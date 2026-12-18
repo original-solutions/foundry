@@ -14,7 +14,7 @@ import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
 import { TerminalActions } from "./TerminalMenu";
 import { ME, settings, terminal, workspace } from "./test-fixtures";
-import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
+import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet, type Reply } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
   ops: [] as string[],
@@ -1398,6 +1398,116 @@ describe("Resume on a settled session's page", () => {
     const { router } = await page(records());
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
+  });
+
+  describe("forget", () => {
+    const branchGone = "The workspace's branch fm-jump-arch is gone";
+    const refusedThen = (forget: Reply) => {
+      const forgets: string[] = [];
+      fakeDaemon({
+        "POST /api/sessions/:id/unsettle": () => json(409, { error: branchGone }),
+        "POST /api/sessions/:id/forget": (init, url) => {
+          forgets.push(`${init.method} ${url} ${String(init.body)}`);
+          return forget(init, url);
+        },
+      });
+      return forgets;
+    };
+    const refuse = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+      await screen.findByRole("button", { name: "Forget" });
+    };
+    const confirm = async () => {
+      await refuse();
+      fireEvent.click(screen.getByRole("button", { name: "Forget" }));
+      return screen.findByRole("dialog");
+    };
+
+    it("offers Forget under the reason of a 409 from Resume", async () => {
+      refusedThen(() => new Response(null, { status: 204 }));
+      await page(records());
+      expect(screen.queryByRole("button", { name: "Forget" })).toBeNull();
+      await refuse();
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe(branchGone);
+      const forget = screen.getByRole("button", { name: "Forget" });
+      expect(alert.compareDocumentPosition(forget) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it.each([410, 500, 503])("offers no Forget after a %i from Resume", async (status) => {
+      fakeDaemon({}, json(status, { error: "not now" }));
+      await page(records());
+      fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("not now");
+      expect(screen.queryByRole("button", { name: "Forget" })).toBeNull();
+    });
+
+    it("asks first, with Cancel taking the keyboard", async () => {
+      refusedThen(() => new Response(null, { status: 204 }));
+      await page(records());
+      const dialog = await confirm();
+      expect(within(dialog).getByRole("heading", { name: "Forget auth-fix?" })).toBeTruthy();
+      expect(within(dialog).getByText("Foundry stops listing it, and Resume can no longer open it. Claude Code keeps its transcript.")).toBeTruthy();
+      expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Forget"]);
+      await vi.waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" })));
+    });
+
+    it("sends nothing on Cancel, Escape or a click outside", async () => {
+      const forgets = refusedThen(() => new Response(null, { status: 204 }));
+      await page(records());
+      fireEvent.click(within(await confirm()).getByRole("button", { name: "Cancel" }));
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: "Forget" }));
+      fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: "Forget" }));
+      await screen.findByRole("dialog");
+      const overlay = document.querySelector(".fixed.inset-0") as HTMLElement;
+      fireEvent.pointerDown(overlay);
+      fireEvent.pointerUp(overlay);
+      fireEvent.click(overlay);
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(forgets).toEqual([]);
+    });
+
+    it("says Forgetting… with both buttons off while it runs, and sends it once for a double press", async () => {
+      let answer: (r: Response) => void = () => {};
+      const forgets = refusedThen(() => new Promise<Response>((resolve) => (answer = resolve)));
+      await page(records());
+      const dialog = await confirm();
+      const forget = within(dialog).getByRole("button", { name: "Forget" });
+      fireEvent.click(forget);
+      fireEvent.click(forget);
+      const pending = await within(dialog).findByRole("button", { name: "Forgetting…" });
+      expect((pending as HTMLButtonElement).disabled).toBe(true);
+      expect((within(dialog).getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(forgets).toEqual(["POST /api/sessions/s1/forget undefined"]);
+      await act(async () => answer(new Response(null, { status: 204 })));
+    });
+
+    it("leaves the page on a 204 as Resume's 404 does, for the workspace's next terminal", async () => {
+      refusedThen(() => new Response(null, { status: 204 }));
+      const { router } = await page(records("failed", Date.now() - DAY, [live]));
+      fireEvent.click(within(await confirm()).getByRole("button", { name: "Forget" }));
+      await vi.waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+    });
+
+    it("leaves the page on a 404 for the start when its workspace has no other terminal", async () => {
+      refusedThen(() => json(404, { error: "no resumable session s1 on this machine" }));
+      const { router } = await page(records());
+      fireEvent.click(within(await confirm()).getByRole("button", { name: "Forget" }));
+      await vi.waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    });
+
+    it("closes the confirm on any other refusal and shows its reason in place of Resume's, keeping Forget", async () => {
+      refusedThen(() => json(503, { error: "machine-2 is not answering" }));
+      const { router } = await page(records());
+      fireEvent.click(within(await confirm()).getByRole("button", { name: "Forget" }));
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.getByRole("alert").textContent).toBe("machine-2 is not answering");
+      expect(screen.getByRole("button", { name: "Forget" })).toBeTruthy();
+      expect(router.state.location.pathname).toBe("/terminals/t1");
+    });
   });
 });
 

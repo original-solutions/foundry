@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -41,6 +41,23 @@ describe("unsettleSession", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).message).toBe("The conversation is gone");
     expect((error as ApiError).status).toBe(status);
+  });
+});
+
+describe("forgetSession", () => {
+  it("posts to the session's forget route with no body and resolves on a 204", async () => {
+    const fetched = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetched);
+    await expect(forgetSession("s 1")).resolves.toBeUndefined();
+    expect(fetched).toHaveBeenCalledWith("/api/sessions/s%201/forget", expect.objectContaining({ method: "POST", body: undefined }));
+  });
+
+  it("refuses a 503 with the owner's reason and its status", async () => {
+    answer(json(503, { error: "machine-2 is not answering" }));
+    const error = await forgetSession("s1").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).message).toBe("machine-2 is not answering");
+    expect((error as ApiError).status).toBe(503);
   });
 });
 
