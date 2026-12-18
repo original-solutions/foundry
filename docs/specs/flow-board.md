@@ -31,6 +31,14 @@ The two phone filter frames draw the filter row on a phone, with the filter off 
 |------|-------------------|----------------------------|---------------|
 | Pipeline, filter on | `Flow · Pipeline v2, filter on (dark)` | `flow-board/pipeline-filter-on-v2.png` | `flow-board/pipeline-filter-on-v2.html` |
 
+Three more frames draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`: the strip stays 48 px tall and the columns sit 46 px higher. They are 1440 × 1420. No test compares the app against them yet: #1713 moves the selects there, makes the first two the targets and deletes the v2 files.
+
+| View | Frame in the .pen | Look (PNG, pen.dev render) | Export (HTML) |
+|------|-------------------|----------------------------|---------------|
+| Pipeline, selects on the Slots line | `Flow · Pipeline v3 (dark)` | `flow-board/pipeline-v3.png` | `flow-board/pipeline-v3.html` |
+| Card peek, selects on the Slots line | `Flow · Card peek v4 (dark)` | `flow-board/peek-v4.png` | `flow-board/peek-v4.html` |
+| Pipeline, selects on the Slots line, filter on | `Flow · Pipeline v3, filter on (dark)` | `flow-board/pipeline-filter-on-v3.png` | `flow-board/pipeline-filter-on-v3.html` |
+
 Strokes and sizes in the .pen. A stroke on some sides of a box only (the `Top Bar`'s and `Fleet Strip`'s bottom lines, the column headers' rules, the cards' session rules) is set to inside. pen.dev exports a centred one as `box-sizing: content-box` without taking off the box's padding, which made the `Top Bar` 1488 px wide and the `Fleet Strip` 76 px tall. An inside one exports as a `border-box` border, which still adds its width to a box whose height fits its content. So the `Fleet Strip` has a fixed height of 48 px, and the HTML's column headers and card session blocks are 1 px taller than the PNG draws them. A stroke on every side stays centred, since the export draws it as an outline that takes no room. The `Needs you Column` has a fixed width of 267.2 px: the export gives each column `flex: 1 1 0`, and Chrome adds that column's padding on top of its share. Keep these settings when a frame changes, so a re-export keeps the sizes the frames show.
 
 Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it.
