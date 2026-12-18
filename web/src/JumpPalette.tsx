@@ -17,7 +17,7 @@ import { useFlowFilter } from "./flow/filter";
 import { brief, OTHER_MATCHES, section, tally } from "./jumpBrief";
 import { busyOf, underWay } from "./jumpBusy";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
-import { ClockIcon, Peek, resumeText, useWide } from "./Peek";
+import { ClockIcon, Peek, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
 import { pickSetting, type Setting } from "./settingSpots";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
@@ -420,7 +420,7 @@ function Panel({
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {doing && !wide && subject?.kind === "settled" && <p className="shrink-0 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">{`Ended ${subject.ago}. ${resumeText(subject, resuming.has(subject.ended.id))}`}</p>}
+          {doing && !wide && <Peek at={subject} machines={machines} below />}
           {doing ? (
             <ul id="jump-list" ref={list} role="listbox" aria-label={label} className="min-h-0 flex-1 overflow-y-auto p-1.5">
               {doing.map((a, i) => (

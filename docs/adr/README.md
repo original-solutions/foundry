@@ -129,3 +129,4 @@
 - [127. The palette's New task row names the project the task goes to](0127-the-palette-names-the-project-a-new-task-goes-to.md)
 - [128. A piece of work lists once, with its card under its terminals](0128-a-piece-of-work-lists-once-with-its-card-under-its-terminals.md)
 - [129. The palette waits on a Resume it starts, and holds back a second one](0129-the-palette-waits-on-a-resume-it-starts.md)
+- [130. On a phone, a row's actions show its preview above them](0130-on-a-phone-a-rows-actions-show-its-preview.md)

@@ -575,4 +575,71 @@ describe("the jump palette's preview", () => {
       vi.useRealTimers();
     }
   });
+
+  it("heads a renamed session by its name, with its workspace and model under it, and does not quote the name as what it was asked", async () => {
+    const renamed = fleet(
+      records.map((r) => (r.kind === "session" && r.body.id === "s1" ? { ...r, body: { ...r.body, name: "login fix" } } : r)),
+      twoMachines,
+      briefs,
+    );
+    const { dialog, input } = await open(renamed);
+    toLogin(input);
+    const peek = within(dialog).getByRole("region", { name: "Preview of fix login / opus" });
+    expect(within(peek).getByRole("heading", { level: 3 }).textContent).toBe("login fix");
+    expect(within(peek).getByText("fix login / opus")).toBeDefined();
+    expect(within(peek).queryByText("Asked")).toBeNull();
+    expect(within(peek).queryByText("“login fix”")).toBeNull();
+    expect(await within(peek).findByText("“Fix the login redirect”")).toBeDefined();
+  });
+
+  describe("on a phone, beside a row's actions", () => {
+    beforeEach(() => {
+      wide = false;
+    });
+
+    async function actable(shown: MachineView[]) {
+      const view = await renderApp(
+        withFleet(
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+            <JumpPalette machines={shown} open onOpenChange={() => {}} onCreate={() => {}} />
+          </TerminalActions>,
+          { machines: shown },
+        ),
+      );
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      return { dialog, input: within(dialog).getByRole("combobox") };
+    }
+
+    it("shows a session's preview above its actions, with what Claude said, its last turn and its workspace's changes, and drops it on going back", async () => {
+      const { dialog, input } = await actable(machines);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Actions for fix login / opus" }));
+      const peek = within(dialog).getByRole("region", { name: "Preview of fix login / opus" });
+      const list = within(dialog).getByRole("listbox", { name: "Actions for fix login / opus" });
+      expect(peek.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(peek).getByText("Ready")).toBeDefined();
+      expect(within(peek).getByText(/The redirect now keeps the query string/)).toBeDefined();
+      expect(await within(peek).findByText("1 command · 1 edit")).toBeDefined();
+      expect(await within(peek).findByText("+3")).toBeDefined();
+      expect(within(list).getAllByRole("option")[0].textContent).toBe("Open");
+
+      fireEvent.keyDown(input, { key: "Backspace" });
+      expect(within(dialog).queryByRole("region", { name: /Preview/ })).toBeNull();
+    });
+
+    it("shows an ended session's preview above Resume, with when it ended and until when it can be resumed, and not what Enter on its row does", async () => {
+      const DAY = 24 * 60 * 60 * 1000;
+      const r = session(ME, "s5", "w1", "t5", "failed", { since: Date.now() - 2 * DAY, name: "auth spike" });
+      const shown = fleet([sample(ME, 1), ...records, terminal(ME, "t5", "w1", "exited", { deleted: true }), { ...r, body: { ...r.body, conversation: "c-s5" } } as AnyRecord], twoMachines, briefs);
+      const { dialog, input } = await actable(shown);
+      fireEvent.change(input, { target: { value: "auth spike" } });
+      fireEvent.keyDown(input, { key: "Tab" });
+      const peek = within(dialog).getByRole("region", { name: "Preview of auth spike" });
+      expect(within(peek).getByText("Ended 2d ago")).toBeDefined();
+      expect(within(peek).getByText(/^An opus session\. You can resume it until .+\.$/)).toBeDefined();
+      expect(within(peek).queryByText(/Opens its page/)).toBeNull();
+      expect(within(peek).queryByRole("list", { name: "Tab lists" })).toBeNull();
+      expect(within(within(dialog).getByRole("listbox", { name: "Actions for fix login / auth spike" })).getAllByRole("option")[0].textContent).toBe("Resume");
+    });
+  });
 });

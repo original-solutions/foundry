@@ -34,16 +34,16 @@ function TerminalPreview({ terminal, machines, read }: { terminal: string; machi
   const session = found.workspace.sessions.find((s) => s.terminal === terminal);
   return (
     <>
-      <Head state={found} since={away ? undefined : row.since} name={found.name} workspace={found.workspace} machine={found.machine.name} many={machines.length > 1} />
+      <Head state={found} since={away ? undefined : row.since} name={found.name} named={session?.named} workspace={found.workspace} machine={found.machine.name} many={machines.length > 1} />
       {session ? (
         <>
-          {session.title && <Said heading="Asked">“{session.title}”</Said>}
+          {session.title && !session.named && <Said heading="Asked">“{session.title}”</Said>}
           {row.now && (
             <Part heading="Now">
               <Now step={row.now} className="whitespace-normal" />
             </Part>
           )}
-          {away ? null : <LastTurn key={session.id} session={session.id} glyph={found.glyph} asked={session.title} read={read} />}
+          {away ? null : <LastTurn key={session.id} session={session.id} glyph={found.glyph} asked={session.named ? undefined : session.title} read={read} />}
           {row.said && (
             <Part heading="Claude said">
               <p className="line-clamp-8 border-l-2 border-sky-400/40 pl-2 text-xs leading-[1.125rem] whitespace-pre-line text-neutral-300">{row.said.replace(/\n{2,}/g, "\n")}</p>
@@ -67,8 +67,9 @@ function useRested(key: string | undefined, ms = PEEK_REST): string | undefined 
   return rested;
 }
 
-export function Peek({ at, machines, acts = [] }: { at: Destination | undefined; machines: MachineView[]; acts?: Act[] }) {
+export function Peek({ at, machines, acts = [], below = false }: { at: Destination | undefined; machines: MachineView[]; acts?: Act[]; below?: boolean }) {
   const rested = useRested(at?.key);
+  const Shell = below ? Above : Beside;
   if (!at) return <Shell>{null}</Shell>;
   const ready = rested === at.key;
   if (at.kind === "terminal") {
@@ -82,7 +83,7 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
   if (at.kind === "settled") {
     return (
       <Shell label={`Preview of ${at.title}`}>
-        <SettledPreview at={at} machines={machines} read={ready} />
+        <SettledPreview at={at} machines={machines} read={ready} below={below} />
         <TabLists acts={acts} />
       </Shell>
     );
@@ -168,7 +169,7 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
           <h3 className="text-base font-semibold text-neutral-50">{at.title}</h3>
         </header>
         <UnderWay card={at.card} many={machines.length > 1} />
-        <p className="text-xs leading-5 text-neutral-400">{at.card.kind === "ready" ? "Opens the issue on GitHub in a new tab." : "Opens the Flow board with this card selected."}</p>
+        {!below && <p className="text-xs leading-5 text-neutral-400">{at.card.kind === "ready" ? "Opens the issue on GitHub in a new tab." : "Opens the Flow board with this card selected."}</p>}
         <TabLists acts={acts} />
       </Shell>
     );
@@ -206,7 +207,7 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
           <p className="truncate font-mono text-[11px] text-neutral-500">{at.item.url.replace(/^https?:\/\//, "")}</p>
         </header>
         {at.free && <p className="text-xs leading-5 text-neutral-300">Nothing on the Flow board works on it yet.</p>}
-        <p className="text-xs leading-5 text-neutral-400">Opens it on GitHub in a new tab.</p>
+        {!below && <p className="text-xs leading-5 text-neutral-400">Opens it on GitHub in a new tab.</p>}
         <TabLists acts={acts} />
       </Shell>
     );
@@ -227,9 +228,11 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
           </span>
         </p>
       )}
-      <p className="text-xs leading-5 text-neutral-400">
-        {`Opens the task box with this as Claude's task${project ? `, set to ${project.name}` : ""}. Start there makes a workspace for it and lands you in its session, already at work.`}
-      </p>
+      {!below && (
+        <p className="text-xs leading-5 text-neutral-400">
+          {`Opens the task box with this as Claude's task${project ? `, set to ${project.name}` : ""}. Start there makes a workspace for it and lands you in its session, already at work.`}
+        </p>
+      )}
       <TabLists acts={acts} />
     </Shell>
   );
@@ -253,12 +256,12 @@ function TabLists({ acts }: { acts: Act[] }) {
   );
 }
 
-export function resumeText(at: Extract<Destination, { kind: "settled" }>, resuming = false): string {
+function resumeText(at: Extract<Destination, { kind: "settled" }>, resuming = false): string {
   if (resuming) return "Resuming it now.";
   return at.unreachable ? `Its machine, ${at.machine}, is unreachable.` : `You can resume it until ${untilText(at.ended.until)}.`;
 }
 
-function SettledPreview({ at, machines, read }: { at: Extract<Destination, { kind: "settled" }>; machines: MachineView[]; read: boolean }) {
+function SettledPreview({ at, machines, read, below }: { at: Extract<Destination, { kind: "settled" }>; machines: MachineView[]; read: boolean; below: boolean }) {
   const s = at.ended;
   const resuming = !!useTerminalActions()?.resuming.has(s.id);
   const owner = machines.find((m) => m.settled?.some((e) => e.id === s.id));
@@ -289,7 +292,7 @@ function SettledPreview({ at, machines, read }: { at: Extract<Destination, { kin
       {s.archived && <p className="text-xs leading-5 text-neutral-400">Its workspace was archived. Its branch stays.</p>}
       {workspace && (rows(workspace).length > 0 ? <Terminals heading="Its workspace now" workspace={workspace} /> : <p className="text-xs text-neutral-500">Nothing is open in its workspace.</p>)}
       {workspace && owner && owner.status !== "offline" && <Changed workspace={workspace.id} glyphs={rows(workspace).map((r) => r.glyph)} read={read} />}
-      <p className="text-xs leading-5 text-neutral-500">Opens its page. Resume picks up its last conversation in a new terminal.</p>
+      {!below && <p className="text-xs leading-5 text-neutral-500">Opens its page. Resume picks up its last conversation in a new terminal.</p>}
     </>
   );
 }
@@ -351,7 +354,7 @@ export function ClockIcon({ className }: { className?: string }) {
   );
 }
 
-function Shell({ label, children }: { label?: string; children: React.ReactNode }) {
+function Beside({ label, children }: { label?: string; children: React.ReactNode }) {
   return (
     <section
       aria-label={label}
@@ -363,7 +366,16 @@ function Shell({ label, children }: { label?: string; children: React.ReactNode 
   );
 }
 
-function Head({ state, since, name, workspace, machine, many }: { state?: Pick<Located, "glyph" | "label" | "fullLabel">; since?: number; name: string; workspace: WorkspaceView; machine: string; many: boolean }) {
+function Above({ label, children }: { label?: string; children: React.ReactNode }) {
+  if (!label) return null;
+  return (
+    <section aria-label={label} data-peek="above" className="flex max-h-[45dvh] shrink-0 flex-col gap-3 overflow-y-auto border-b border-neutral-800 bg-neutral-950/40 px-4 py-3">
+      {children}
+    </section>
+  );
+}
+
+function Head({ state, since, name, named, workspace, machine, many }: { state?: Pick<Located, "glyph" | "label" | "fullLabel">; since?: number; name: string; named?: string; workspace: WorkspaceView; machine: string; many: boolean }) {
   const work = state && workOf(workspace.factory);
   return (
     <header className="space-y-1">
@@ -381,6 +393,8 @@ function Head({ state, since, name, workspace, machine, many }: { state?: Pick<L
           <>
             <span className="font-flow-mono text-neutral-400">#{work.issue}</span> {work.title}
           </>
+        ) : named ? (
+          named
         ) : state ? (
           <>
             <span className="text-neutral-400">{workspace.name} /</span> {name}
@@ -389,7 +403,7 @@ function Head({ state, since, name, workspace, machine, many }: { state?: Pick<L
           name
         )}
       </h3>
-      {work && (
+      {(work || named) && (
         <p className="truncate font-flow-mono text-xs text-neutral-400">
           {workspace.name} / {name}
         </p>

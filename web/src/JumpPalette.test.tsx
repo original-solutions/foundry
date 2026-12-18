@@ -1180,7 +1180,9 @@ describe("an ended session's actions in the palette", () => {
 
     expect(within(dialog).getByRole("listbox", { name: "Actions for fix login / auth spike" })).toBeDefined();
     expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["Resume", "Open its page", "Changes in fix login", "New session in fix login", "New shell in fix login", "Archive fix login…"]);
-    expect(within(dialog).getByText(/^Ended 2d ago\. You can resume it until .+\.$/)).toBeDefined();
+    const peek = within(dialog).getByRole("region", { name: "Preview of auth spike" });
+    expect(within(peek).getByText("Ended 2d ago")).toBeDefined();
+    expect(within(peek).getByText(/^An opus session\. You can resume it until .+\.$/)).toBeDefined();
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t9"));

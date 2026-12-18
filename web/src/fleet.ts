@@ -153,6 +153,7 @@ export interface SessionView {
   state: SessionState;
   terminal: string;
   title?: string;
+  named?: string;
   now?: Step;
   said?: string;
   since?: number;
@@ -464,6 +465,7 @@ export function fleet(
           state: s.state,
           terminal: s.terminal,
           title: s.name || (briefs[s.id]?.title ?? undefined),
+          ...(s.name && { named: s.name }),
           now: briefs[s.id]?.now ?? undefined,
           said: briefs[s.id]?.said,
           since: s.since ?? undefined,
