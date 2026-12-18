@@ -250,7 +250,7 @@ describe("need you item title and detail", () => {
     const title = "Issue #77 of foundry, feat: add login, is in factory:building under a claim that is not Foundry's";
     const card = await showCard(alertCard(item("foreign_claim", { project: "p0", what: title, title })));
     expect(within(card).getByRole("heading", { name: title })).toBeDefined();
-    expect(reasonOf(card)?.textContent ?? "").toBe("");
+    expect(reasonOf(card)).toBeNull();
   });
 
   it("shows an item's title and its detail apart", async () => {
@@ -315,7 +315,7 @@ describe("need you cards with no item", () => {
   it.each(["idle", "finished"] as const)("an %s manual card has no reason, and Open to its lead session", async (state) => {
     fakeDaemon({});
     const card = await showCard(sessionCard(state, []));
-    expect(reasonOf(card)?.textContent ?? "").toBe("");
+    expect(reasonOf(card)).toBeNull();
     expect(actionsOf(card)).toEqual(["Open"]);
     expect(hrefOf(card, "Open")).toBe("/terminals/t1");
   });
