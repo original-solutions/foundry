@@ -244,6 +244,28 @@ describe("need you item title and detail", () => {
     expect(within(card).getByRole("heading", { name: "Disk is low" })).toBeDefined();
     expect(reasonOf(card)?.textContent).toBe("Disk is low");
   });
+
+  it("shows an item's title whole, with no reason line, when it has a title and no detail", async () => {
+    fakeDaemon({});
+    const title = "Issue #77 of foundry, feat: add login, is in factory:building under a claim that is not Foundry's";
+    const card = await showCard(alertCard(item("foreign_claim", { project: "p0", what: title, title })));
+    expect(within(card).getByRole("heading", { name: title })).toBeDefined();
+    expect(reasonOf(card)).toBeNull();
+  });
+
+  it("shows an item's title and its detail apart", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("factory_idle", { project: "p0", what: "Issue #5, fix: a, is idle: no word", title: "Issue #5, fix: a, is idle", detail: "no word" })));
+    expect(within(card).getByRole("heading", { name: "Issue #5, fix: a, is idle" })).toBeDefined();
+    expect(reasonOf(card)?.textContent).toBe("no word");
+  });
+
+  it("shows the what of a joined card's item as its reason when the item has a title and no detail", async () => {
+    fakeDaemon({});
+    const what = "The setup of fac-42-1 on studio failed: exit 1";
+    const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: "t1", what, title: what })]));
+    expect(reasonOf(card)?.textContent).toBe(what);
+  });
 });
 
 describe("need you alert head", () => {

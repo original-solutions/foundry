@@ -4461,7 +4461,8 @@ mod tests {
             let what = what(1, 4);
             assert!(
                 what.ends_with(
-                    ": no machine holds review-gate; it failed once and tries again in 4 passes"
+                    "the gate could not run because no machine holds review-gate; it failed once and tries \
+                     again in 4 passes"
                 ),
                 "{what}"
             );
@@ -4472,7 +4473,8 @@ mod tests {
             let what = what(3, 4);
             assert!(
                 what.ends_with(
-                    ": no machine holds review-gate; it failed 3 times and tries again in 4 passes"
+                    "the gate could not run because no machine holds review-gate; it failed 3 times and \
+                     tries again in 4 passes"
                 ),
                 "{what}"
             );
@@ -7250,6 +7252,128 @@ mod tests {
                     "{kind}: {kinds:?}"
                 );
             }
+        }
+    }
+
+    mod title_and_detail {
+        use foundry_proto::factory::GateInfraDetail;
+
+        use super::*;
+
+        #[test]
+        fn a_foreign_claim_has_its_whole_what_as_its_title_and_no_detail() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.foreign.push(ForeignClaim {
+                issue: 21,
+                title: "feat: add login".into(),
+                state: "building".into(),
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::ForeignClaim);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].title.as_deref(), Some(items[0].what.as_str()));
+            assert_eq!(items[0].detail, None);
+        }
+
+        #[test]
+        fn the_quiet_factory_item_has_its_what_as_its_title_and_no_detail() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let clock = world.keep_freshness();
+            let status = holding(project, 2, 9);
+            world.freshness().received(&status);
+            world.status(world.peer, status);
+            clock.advance(10 * MINUTE);
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].title.as_deref(), Some(items[0].what.as_str()));
+            assert_eq!(items[0].detail, None);
+        }
+
+        #[test]
+        fn a_held_up_stuck_run_splits_its_title_from_its_redacted_reason() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.held_up.push(held_up(
+                12,
+                HeldUpKind::Stuck,
+                "pushed to https://bot:hunter2@github.com/o/foundry",
+            ));
+            world.status(world.peer, status);
+            let items = world.of(Kind::RunStuck);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(
+                item.title.as_deref(),
+                Some("The factory's run of o/foundry#12 is stuck")
+            );
+            let detail = item.detail.clone().unwrap();
+            assert!(!detail.contains("hunter2"), "{detail}");
+            assert!(detail.contains("***@github.com"), "{detail}");
+            assert_eq!(
+                item.what,
+                format!("{}: {detail}", item.title.clone().unwrap())
+            );
+        }
+
+        #[test]
+        fn a_gate_infra_item_with_a_detail_names_the_gate_in_its_detail() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            status.gate_infra_detail.push(GateInfraDetail {
+                run: run(30),
+                reason: "no machine holds review-gate".into(),
+                failures: 1,
+                passes_left: 4,
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::GateInfra);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(
+                items[0].title.as_deref(),
+                Some("A gate of the factory's run of o/foundry#30 could not run at all")
+            );
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some(
+                    "the gate could not run because no machine holds review-gate; it failed \
+                     once and tries again in 4 passes"
+                )
+            );
+        }
+
+        #[test]
+        fn a_gate_infra_item_with_no_detail_has_only_a_title() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            world.status(world.peer, status);
+            let items = world.of(Kind::GateInfra);
+            assert_eq!(items[0].title.as_deref(), Some(items[0].what.as_str()));
+            assert_eq!(items[0].detail, None);
+        }
+
+        #[test]
+        fn the_json_of_an_item_has_no_detail_key_when_it_has_none() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.foreign.push(ForeignClaim {
+                issue: 21,
+                title: "port the gate".into(),
+                state: "building".into(),
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::ForeignClaim);
+            let json = serde_json::to_value(&items[0]).unwrap();
+            assert!(json.get("detail").is_none(), "{json}");
+            assert!(json.get("title").is_some(), "{json}");
         }
     }
 }

@@ -1825,3 +1825,60 @@ mod typed_answers {
         assert_eq!(said, "fix was made on vps, but its id could not be read");
     }
 }
+
+mod title_and_detail {
+    use super::*;
+
+    fn items(queue: &Queue, me: MachineId) -> Vec<Item> {
+        queue.items(&Fleet {
+            me,
+            records: Vec::new(),
+            settings: SharedSettings::default(),
+            online: BTreeSet::from([me]),
+        })
+    }
+
+    fn want(name: &str) -> Want {
+        Want {
+            project: ProjectId::random(),
+            base: "main".into(),
+            name: name.into(),
+            model: "opus".into(),
+            prompt: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waiting_for_a_machine_splits_its_title_from_why() {
+        let me = MachineId::random();
+        let queue = Queue::new(me);
+        queue.wait(want("fix login"), vec!["studio: load 1.8 over limit 1.0".into()]);
+        tokio::time::advance(Duration::from_secs(6 * 60)).await;
+        let items = items(&queue, me);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(
+            items[0].title.as_deref(),
+            Some("fix login has waited 6 minutes for a machine")
+        );
+        assert_eq!(
+            items[0].detail.as_deref(),
+            Some("studio: load 1.8 over limit 1.0")
+        );
+        assert_eq!(
+            items[0].what,
+            "fix login has waited 6 minutes for a machine: studio: load 1.8 over limit 1.0"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_was_not_placed_splits_its_title_from_its_error() {
+        let me = MachineId::random();
+        let queue = Queue::new(me);
+        queue.fail_on_vims(want("fix login"), "Vims said no".into());
+        tokio::time::advance(Duration::from_secs(6 * 60)).await;
+        let items = items(&queue, me);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].title.as_deref(), Some("fix login was not placed"));
+        assert_eq!(items[0].detail.as_deref(), Some("Vims said no"));
+    }
+}

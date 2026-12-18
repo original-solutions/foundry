@@ -1780,4 +1780,47 @@ mod tests {
         assert_eq!(reader.health(), None);
         assert!(reader.items(&machine.fleet()).is_empty());
     }
+
+    mod title_and_detail {
+        use super::*;
+
+        #[tokio::test]
+        async fn an_unanswered_gateway_splits_its_title_from_why() {
+            let machine = Machine::new(Some(KEY));
+            let url = refusing();
+            let items = machine.items(Some(url.clone())).await;
+            let item = one(&items);
+            let title = item.title.clone().unwrap();
+            let detail = item.detail.clone().unwrap();
+            assert_eq!(title, format!("The gateway at {url} does not answer"));
+            assert!(!detail.is_empty());
+            assert_eq!(item.what, format!("{title}: {detail}"));
+        }
+
+        #[tokio::test]
+        async fn a_missing_key_splits_its_title_from_its_detail() {
+            let machine = Machine::new(None);
+            let items = machine.items(Some(refusing())).await;
+            let item = one(&items);
+            assert_eq!(
+                item.title.as_deref(),
+                Some("The gateway cannot be checked")
+            );
+            assert_eq!(
+                item.detail,
+                Some(format!("the secret {GATEWAY_MANAGEMENT} is not set"))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_gateway_with_no_account_has_its_what_as_its_title_and_no_detail() {
+            let machine = Machine::new(Some(KEY));
+            let disabled = serde_json::json!({ "name": "b.json", "disabled": true, "cooldowns": [] });
+            let url = gateway(serde_json::json!([disabled])).await;
+            let items = machine.items(Some(url)).await;
+            let item = one(&items);
+            assert_eq!(item.title.as_deref(), Some(item.what.as_str()));
+            assert_eq!(item.detail, None);
+        }
+    }
 }
