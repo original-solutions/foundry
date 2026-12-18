@@ -6,15 +6,17 @@ use std::time::Duration;
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 
-use super::arbiter::{Look, names_head, plain_factory, remove_stale, write_new};
-use super::jobs::Jobs;
+use super::arbiter::names_head;
+use super::session_job::{
+    self, Kind, LiveHost, Running, plain_factory, remove_stale, write_new, write_result,
+};
+pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
 use crate::factory::messages::Message;
 use crate::factory::worker::{DirectorCitation, DirectorResult, DirectorStart};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
-use crate::workspaces::{WorkspaceError, Workspaces};
 
 pub(super) const RESULT_PATH: &str = crate::factory::worker::FactoryFile::DirectorResult.path();
 const RESULT_WRITING: &str = ".factory/director-result.txt.part";
@@ -25,12 +27,6 @@ pub(crate) struct Files {
     pub(super) head: String,
     pub(super) run: String,
     pub(super) body: String,
-}
-
-#[derive(Debug)]
-pub(crate) struct Unprepared {
-    worktree: Option<PathBuf>,
-    why: String,
 }
 
 pub(crate) trait DirectorHost: Send + Sync + 'static {
@@ -53,71 +49,43 @@ pub(crate) trait DirectorHost: Send + Sync + 'static {
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
-pub(crate) struct LiveHost {
-    workspaces: Arc<Workspaces>,
-    sessions: Arc<Sessions>,
-}
+#[derive(Default)]
+pub(crate) struct Director;
 
-impl LiveHost {
-    pub(crate) fn new(workspaces: Arc<Workspaces>, sessions: Arc<Sessions>) -> Self {
-        Self {
-            workspaces,
-            sessions,
-        }
+impl Kind for Director {
+    type Files = Files;
+
+    const RESULT_PATH: &'static str = RESULT_PATH;
+    const RESULT_WRITING: &'static str = RESULT_WRITING;
+    const STOPPED: &'static str = "the director's job was stopped";
+    const STOPPED_NOT_ENDED: &'static str = "a stopped director session did not end";
+    const NOT_ENDED: &'static str = "a director session did not end";
+
+    async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
+        write_files(worktree, files).await
+    }
+
+    async fn start_session(
+        &self,
+        sessions: &Sessions,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: ArbiterStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        sessions
+            .start_director_session(workspace, worktree, start, first)
+            .await
     }
 }
 
-enum Failed {
-    Workspace(WorkspaceError),
-    Session(SessionError),
-    Unwritten(PathBuf, String),
-    Stopped,
-}
-
-impl From<WorkspaceError> for Failed {
-    fn from(error: WorkspaceError) -> Self {
-        Failed::Workspace(error)
-    }
-}
-
-impl Failed {
-    fn said(&self) -> String {
-        match self {
-            Failed::Workspace(error) => redact(&error.to_string()),
-            Failed::Session(error) => redact(&error.to_string()),
-            Failed::Unwritten(_, why) => why.clone(),
-            Failed::Stopped => "the director's job was stopped".to_owned(),
-        }
-    }
-}
-
-impl DirectorHost for LiveHost {
+impl DirectorHost for LiveHost<Director> {
     fn prepare(
         &self,
         workspace: WorkspaceId,
         files: Files,
     ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
-        let workspaces = self.workspaces.clone();
-        Box::pin(async move {
-            workspaces
-                .start_in(workspace, move |worktree| async move {
-                    match write_files(&worktree, &files).await {
-                        Ok(()) => Ok(worktree),
-                        Err(why) => Err(Failed::Unwritten(worktree, why)),
-                    }
-                })
-                .await
-                .map_err(|failed: Failed| match failed {
-                    Failed::Unwritten(worktree, why) => Unprepared {
-                        worktree: Some(worktree),
-                        why,
-                    },
-                    other => Unprepared {
-                        worktree: None,
-                        why: other.said(),
-                    },
-                })
-        })
+        self.prepare_files(workspace, files)
     }
 
     fn start(
@@ -127,54 +95,15 @@ impl DirectorHost for LiveHost {
         first: Message,
         stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>> {
-        let workspaces = self.workspaces.clone();
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            workspaces
-                .start_in(workspace, move |worktree| async move {
-                    if stopped.load(Ordering::SeqCst) {
-                        return Err(Failed::Stopped);
-                    }
-                    let session = sessions
-                        .start_director_session(workspace, &worktree, start, first)
-                        .await
-                        .map_err(Failed::Session)?;
-                    if stopped.load(Ordering::SeqCst) {
-                        if let Err(error) = sessions.end_factory(workspace).await {
-                            tracing::warn!(%workspace, error = %redact(&error.to_string()), "a stopped director session did not end");
-                        }
-                        return Err(Failed::Stopped);
-                    }
-                    Ok(session)
-                })
-                .await
-                .map_err(|failed: Failed| failed.said())
-        })
+        self.open_session(workspace, start, first, stopped)
     }
 
     fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            if let Some(turn) = sessions.turn_text(session, 1).await {
-                return Look::Ended(turn.message);
-            }
-            if sessions.all_factory_sessions().contains(&session) {
-                return Look::Running;
-            }
-            match sessions.turn_text(session, 1).await {
-                Some(turn) => Look::Ended(turn.message),
-                None => Look::Gone,
-            }
-        })
+        self.look_session(session)
     }
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            if let Err(error) = sessions.end_factory(workspace).await {
-                tracing::warn!(%workspace, error = %redact(&error.to_string()), "a director session did not end");
-            }
-        })
+        self.end_sessions(workspace)
     }
 }
 
@@ -274,7 +203,7 @@ fn failed(code: &str) -> DirectorResult {
 #[derive(Clone)]
 pub(crate) struct Directors {
     host: Arc<dyn DirectorHost>,
-    jobs: Jobs<(String, String), Arc<AtomicBool>>,
+    jobs: Running,
     look_every: Duration,
     limit: Duration,
 }
@@ -283,7 +212,7 @@ impl Directors {
     pub(crate) fn new(host: Arc<dyn DirectorHost>) -> Self {
         Self {
             host,
-            jobs: Jobs::default(),
+            jobs: Running::default(),
             look_every: LOOK_EVERY,
             limit: director::TIME_LIMIT,
         }
@@ -303,45 +232,17 @@ impl Directors {
 
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: DirectorStart) {
         let key = (start.run.clone(), start.head.clone());
-        let done = Arc::new(AtomicBool::new(false));
-        let finished = done.clone();
-        self.jobs.begin(workspace, key, done, |stopped| {
-            let job = Job {
+        session_job::begin(&self.jobs, workspace, key, |stopped| {
+            Job {
                 workspace,
                 start,
                 host: self.host.clone(),
                 look_every: self.look_every,
                 limit: self.limit,
-                stopped: stopped.clone(),
-            };
-            let jobs = self.jobs.clone();
-            tokio::spawn(async move {
-                let mut forget = Forget {
-                    jobs,
-                    workspace,
-                    mine: stopped,
-                    armed: true,
-                };
-                let recorded = job.run().await;
-                finished.store(true, Ordering::SeqCst);
-                forget.armed = !recorded;
-            })
+                stopped,
+            }
+            .run()
         });
-    }
-}
-
-struct Forget {
-    jobs: Jobs<(String, String), Arc<AtomicBool>>,
-    workspace: WorkspaceId,
-    mine: Arc<AtomicBool>,
-    armed: bool,
-}
-
-impl Drop for Forget {
-    fn drop(&mut self) {
-        if self.armed {
-            self.jobs.forget(self.workspace, &self.mine);
-        }
     }
 }
 
@@ -423,7 +324,7 @@ impl Job {
             }
         };
         let text = format!("{}{json}\n", first_lines(&self.start.head, &self.start.run));
-        match write_result(worktree, &text).await {
+        match write_result::<Director>(worktree, &text).await {
             Ok(()) => true,
             Err(error) => {
                 let workspace = self.workspace;
@@ -547,14 +448,6 @@ impl Job {
             }
         }
     }
-}
-
-async fn write_result(worktree: &Path, result: &str) -> Result<(), String> {
-    plain_factory(worktree).await?;
-    write_new(worktree, RESULT_WRITING, result.as_bytes()).await?;
-    tokio::fs::rename(worktree.join(RESULT_WRITING), worktree.join(RESULT_PATH))
-        .await
-        .map_err(|error| format!("{RESULT_PATH} cannot be written: {error}"))
 }
 
 #[cfg(test)]
