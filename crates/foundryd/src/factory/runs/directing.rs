@@ -417,27 +417,35 @@ pub fn waits_for_room(reason: &str) -> bool {
     reason == NO_SLOT || reason.starts_with(BUSY)
 }
 
-pub fn drafting(store: &Mutex<Store>, repo: &str) -> u32 {
+pub fn records_of(store: &Mutex<Store>, repo: &str) -> Vec<StoredDirector> {
     let read = store
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .director_records(repo);
     match read {
-        Ok(records) => u32::try_from(
-            records
-                .iter()
-                .filter(|held| matches!(held.record.state, DirectorState::Drafting { .. }))
-                .count(),
-        )
-        .unwrap_or(u32::MAX),
+        Ok(records) => records,
         Err(error) => {
             tracing::warn!(
                 repo = %repo,
                 "factory: the director records could not be read, so no drafting session is counted: {error}"
             );
-            0
+            Vec::new()
         }
     }
+}
+
+pub fn count_drafting(records: &[StoredDirector]) -> u32 {
+    u32::try_from(
+        records
+            .iter()
+            .filter(|held| matches!(held.record.state, DirectorState::Drafting { .. }))
+            .count(),
+    )
+    .unwrap_or(u32::MAX)
+}
+
+pub fn drafting(store: &Mutex<Store>, repo: &str) -> u32 {
+    count_drafting(&records_of(store, repo))
 }
 
 pub trait Room {
@@ -479,29 +487,19 @@ pub struct Drafter<'a> {
 }
 
 impl Drafter<'_> {
-    pub fn drafting(&self) -> Vec<DirectorRecord> {
-        let read = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_records(&self.project.repo);
-        match read {
-            Ok(records) => records
-                .into_iter()
-                .map(|held| held.record)
-                .filter(|record| {
-                    matches!(record.state, DirectorState::Drafting { .. })
-                        && matches!(record.stop, DirectorStop::NeedsInfo { .. })
-                })
-                .collect(),
-            Err(error) => {
-                tracing::warn!(
-                    project = %self.project.id,
-                    "factory: the director records could not be read, so no drafting one is checked against its label: {error}"
-                );
-                Vec::new()
-            }
-        }
+    pub fn records(&self) -> Vec<StoredDirector> {
+        records_of(self.store, &self.project.repo)
+    }
+
+    pub fn drafting(&self, records: &[StoredDirector]) -> Vec<DirectorRecord> {
+        records
+            .iter()
+            .map(|held| held.record.clone())
+            .filter(|record| {
+                matches!(record.state, DirectorState::Drafting { .. })
+                    && matches!(record.stop, DirectorStop::NeedsInfo { .. })
+            })
+            .collect()
     }
 
     pub fn draft(&self, run: &RunId, seen: &Seen, ready: bool) -> Result<(), LeaseLost> {
@@ -536,14 +534,21 @@ impl Drafter<'_> {
         }
     }
 
-    pub fn unvisited(&self, visited: &BTreeSet<RunId>) -> Result<(), LeaseLost> {
-        for record in self.drafting() {
+    pub fn unvisited(
+        &self,
+        records: &[StoredDirector],
+        visited: &BTreeSet<RunId>,
+    ) -> Result<Vec<RunId>, LeaseLost> {
+        let mut ended = Vec::new();
+        for record in self.drafting(records) {
             if !visited.contains(&record.run) {
                 self.guard.check()?;
-                self.unread(&record.run, &record.state)?;
+                if self.unread_ended(&record.run, &record.state)? {
+                    ended.push(record.run);
+                }
             }
         }
-        Ok(())
+        Ok(ended)
     }
 
     pub fn sweep(
@@ -575,25 +580,10 @@ impl Drafter<'_> {
         Ok(())
     }
 
-    pub fn cleanup(&self) -> Result<(), LeaseLost> {
-        let read = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_records(&self.project.repo);
-        let records = match read {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(
-                    project = %self.project.id,
-                    "factory: the director records could not be read, so no director workspace is archived: {error}"
-                );
-                return Ok(());
-            }
-        };
+    pub fn cleanup(&self, records: &[StoredDirector]) -> Result<(), LeaseLost> {
         for held in records {
-            let keep = match held.record.state {
-                DirectorState::Drafting { workspace, .. } => Some(workspace),
+            let keep = match &held.record.state {
+                DirectorState::Drafting { workspace, .. } => Some(*workspace),
                 _ => None,
             };
             self.retire(&held.record.run, keep)?;
@@ -1136,6 +1126,10 @@ impl Drafter<'_> {
     }
 
     fn unread(&self, run: &RunId, from: &DirectorState) -> Result<(), LeaseLost> {
+        self.unread_ended(run, from).map(|_| ())
+    }
+
+    fn unread_ended(&self, run: &RunId, from: &DirectorState) -> Result<bool, LeaseLost> {
         let passes = {
             let mut unseen = self.unseen.lock().unwrap_or_else(PoisonError::into_inner);
             let passes = unseen.entry(run.clone()).or_insert(0);
@@ -1147,9 +1141,9 @@ impl Drafter<'_> {
             let reason = format!(
                 "The director session's state could not be read for {UNSEEN_PASSES} passes."
             );
-            self.write(run, from, DirectorState::LeftForPerson, Some(reason), None)?;
+            return self.write(run, from, DirectorState::LeftForPerson, Some(reason), None);
         }
-        Ok(())
+        Ok(false)
     }
 }
 

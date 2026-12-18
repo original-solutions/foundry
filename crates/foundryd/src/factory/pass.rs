@@ -238,6 +238,7 @@ use super::stuck_rounds;
 use super::worker::{FleetView, Guard, HostPlace, HostState, Target, Turn, Worker};
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
+use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
 pub use book::Book;
 use book::{Booking, Held, Placing, Queueing, Step, Ticket, Waited};
@@ -721,6 +722,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         notes: BTreeMap::new(),
         ticket,
         claimed_on: None,
+        drafts: directing::records_of(world.store, &world.project.repo),
     };
     match one.go() {
         Ok(()) => {
@@ -1035,6 +1037,7 @@ struct Pass<'a, 'w> {
     /// The pass's hold on the book, taken before the lease was checked.
     ticket: Ticket,
     claimed_on: Option<HostKind>,
+    drafts: Vec<StoredDirector>,
 }
 
 const NOTE_CHARS: usize = 200;
@@ -1307,7 +1310,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.world.project.id,
             Some(self.world.view),
             Some(self.world.worker),
-            directing::drafting(self.world.store, &self.world.project.repo),
+            directing::count_drafting(&self.drafts),
         );
         self.world.book.update(self.ticket, held);
         Ok(())
@@ -1398,7 +1401,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             world.project.id,
             Some(world.view),
             Some(world.worker),
-            directing::drafting(world.store, &world.project.repo),
+            directing::count_drafting(&self.drafts),
         );
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
@@ -1537,7 +1540,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 world.project.id,
                 Some(world.view),
                 Some(world.worker),
-                directing::drafting(world.store, &world.project.repo),
+                directing::count_drafting(&self.drafts),
             ),
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
@@ -2726,7 +2729,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let mut left_waiting = directing.map(Director::waiting).unwrap_or_default();
             let mut drafting_now = Vec::new();
             if kind == HeldUpKind::NeedsInfo {
-                drafting_now = drafter.drafting();
+                drafting_now = drafter.drafting(&self.drafts);
                 left_waiting.extend(drafting_now.iter().cloned());
             }
             if of_kind.is_empty() && left_waiting.is_empty() {
@@ -2828,8 +2831,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .sweep(&drafting_now, &labelled, &newest)
                 .map_err(|_| Ended::Lost)?;
         }
-        drafter.unvisited(&visited).map_err(|_| Ended::Lost)?;
-        drafter.cleanup().map_err(|_| Ended::Lost)?;
+        let mut records = drafter.records();
+        let ended = drafter
+            .unvisited(&records, &visited)
+            .map_err(|_| Ended::Lost)?;
+        drafter.cleanup(&records).map_err(|_| Ended::Lost)?;
+        records.retain(|held| !ended.contains(&held.record.run));
+        self.drafts = records;
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
