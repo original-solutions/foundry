@@ -7292,6 +7292,27 @@ mod tests {
         }
 
         #[test]
+        fn an_update_refused_item_splits_its_title_from_why_it_rolled_back() {
+            let mut world = World::new();
+            world.sample(world.peer, 100 * GB, Some("v0.3.0"));
+            let items = world.of(Kind::UpdateRefused);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let name = &items[0].machine_name;
+            assert_eq!(
+                items[0].title.as_deref(),
+                Some(format!("{name} rolled back v0.3.0").as_str())
+            );
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some("it did not become healthy")
+            );
+            assert_eq!(
+                items[0].what,
+                format!("{name} rolled back v0.3.0: it did not become healthy")
+            );
+        }
+
+        #[test]
         fn the_quiet_factory_item_has_its_what_as_its_title_and_no_detail() {
             let mut world = World::new();
             let project = world.factory_project(true);
