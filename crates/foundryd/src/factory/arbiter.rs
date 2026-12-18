@@ -229,7 +229,7 @@ pub fn end(rulings: &[Ruling]) -> End {
     }
 }
 
-fn for_github(text: &str) -> String {
+pub(crate) fn for_github(text: &str) -> String {
     sanitize(text, false)
         .replace('@', "@\u{200b}")
         .replace("<!--", "<\u{200b}!--")
