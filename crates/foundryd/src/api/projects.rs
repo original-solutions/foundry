@@ -147,7 +147,7 @@ async fn remove(
         .collect();
     if !names.is_empty() {
         return Err(conflict(format!(
-            "{} still has live workspaces: {}; archive them first",
+            "{} still has live workspaces: {}; archive them first: type each name in Jump to anything and choose Archive",
             project.name,
             names.join(", ")
         )));
