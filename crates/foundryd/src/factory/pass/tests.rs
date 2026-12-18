@@ -62,6 +62,7 @@ struct Watched {
     after_archive: Mutex<Option<ArchiveHook>>,
     place_from: Mutex<Option<PlaceHook>>,
     host_create: Mutex<std::collections::VecDeque<Result<WorkspaceId, WorkerError>>>,
+    machine_create: Mutex<std::collections::VecDeque<Result<WorkspaceId, WorkerError>>>,
     no_host: AtomicBool,
     director_start: Mutex<std::collections::VecDeque<Result<(), WorkerError>>>,
     director_reads: Mutex<
@@ -84,7 +85,12 @@ impl Worker for Watched {
         let made = self.inner.create(m, r);
         match m {
             Target::Host(_) => self.host_create.lock().unwrap().pop_front().unwrap_or(made),
-            Target::Machine(_) => made,
+            Target::Machine(_) => self
+                .machine_create
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(made),
         }
     }
     fn start_session(
@@ -413,6 +419,7 @@ impl Rig {
                 after_archive: Mutex::new(None),
                 place_from: Mutex::new(None),
                 host_create: Mutex::default(),
+                machine_create: Mutex::default(),
                 no_host: AtomicBool::new(false),
                 director_start: Mutex::default(),
                 director_reads: Mutex::default(),
@@ -10649,6 +10656,313 @@ mod director {
             );
             directed(&mut rig, DIRECTOR);
             assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+        }
+
+        fn busy_fleet() -> StoreView {
+            StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0).with(|s| s.load_per_core = 5.0))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .speaks(builder_machine(), DIRECTOR_SINCE)
+                .build()
+        }
+
+        fn second_stop(rig: &Rig) -> RunId {
+            rig.hub.issue(6, &["factory:needs-info"]);
+            stopped(rig, 6, 1, Stop::default())
+        }
+
+        fn states(rig: &Rig, runs: &[&RunId]) -> Vec<Option<(&'static str, Option<String>)>> {
+            runs.iter().map(|run| state_of(rig, run)).collect()
+        }
+
+        fn one_drafts_and_the_other(
+            rig: &Rig,
+            first: &RunId,
+            second: &RunId,
+        ) -> Option<(&'static str, Option<String>)> {
+            let both = states(rig, &[first, second]);
+            let drafting = both
+                .iter()
+                .filter(|s| s.as_ref().map(|s| s.0) == Some("drafting"))
+                .count();
+            assert_eq!(drafting, 1, "{both:?}");
+            both.into_iter()
+                .find(|s| s.as_ref().map(|s| s.0) != Some("drafting"))
+                .unwrap()
+        }
+
+        #[test]
+        fn a_workspace_that_cannot_be_created_leaves_the_stop_for_a_person_and_gives_the_slot_back()
+        {
+            let mut rig = Rig::new();
+            let first = ready(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 1);
+            let second = second_stop(&rig);
+            rig.worker
+                .machine_create
+                .lock()
+                .unwrap()
+                .push_back(Err(WorkerError::Failed("no disk".into())));
+            directed(&mut rig, DIRECTOR);
+            let other = one_drafts_and_the_other(&rig, &first, &second);
+            assert_eq!(other, Some(("left_for_person", Some(NO_MACHINE.into()))));
+        }
+
+        #[test]
+        fn a_machine_that_cannot_be_reached_to_create_the_workspace_leaves_the_stop_waiting_and_gives_the_slot_back()
+         {
+            let mut rig = Rig::new();
+            let first = ready(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 1);
+            let second = second_stop(&rig);
+            rig.worker
+                .machine_create
+                .lock()
+                .unwrap()
+                .push_back(Err(WorkerError::Unreachable("down".into())));
+            directed(&mut rig, DIRECTOR);
+            let other = one_drafts_and_the_other(&rig, &first, &second);
+            assert_eq!(other.map(|s| s.0), Some("waiting"));
+        }
+
+        #[test]
+        fn a_start_the_session_refuses_leaves_the_stop_for_a_person_and_gives_the_slot_back() {
+            let mut rig = Rig::new();
+            let first = ready(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 1);
+            let second = second_stop(&rig);
+            rig.worker
+                .director_start
+                .lock()
+                .unwrap()
+                .push_back(Err(WorkerError::Failed("refused".into())));
+            directed(&mut rig, DIRECTOR);
+            let other = one_drafts_and_the_other(&rig, &first, &second);
+            assert_eq!(other, Some(("left_for_person", Some(NO_MACHINE.into()))));
+        }
+
+        #[test]
+        fn a_start_sent_to_a_machine_that_cannot_be_reached_is_still_drafting() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            rig.worker
+                .director_start
+                .lock()
+                .unwrap()
+                .push_back(Err(WorkerError::Unreachable("down".into())));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+        }
+
+        #[test]
+        fn a_stop_waits_with_the_busy_reason_while_the_only_machine_is_busy_and_starts_when_it_frees()
+         {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            rig.view = busy_fleet();
+            directed(&mut rig, DIRECTOR);
+            let (name, reason) = state_of(&rig, &run).expect("a record");
+            assert_eq!(name, "waiting");
+            assert!(
+                reason
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with(crate::factory::runs::directing::BUSY)),
+                "{reason:?}"
+            );
+            assert!(sends(&rig).is_empty());
+            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+        }
+
+        #[test]
+        fn a_director_paused_mid_draft_still_ends_the_draft_drafted() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            show(&mut rig, &run, None);
+            rig.shared.director.paused = true;
+            script(&rig, done(answer()));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafted"));
+        }
+
+        #[test]
+        fn needs_info_turned_off_mid_draft_still_ends_the_draft_drafted() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            show(&mut rig, &run, None);
+            rig.shared.director.needs_info = NeedsInfoMode::Off;
+            script(&rig, done(answer()));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafted"));
+        }
+
+        #[test]
+        fn a_draft_whose_stop_is_taken_over_by_a_newer_attempt_dies_with_the_newer_reason_and_its_workspace_is_archived()
+         {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            let (_, workspace) = session_of(&rig, &run);
+            show(&mut rig, &run, None);
+            let newer = stopped(&rig, 5, 2, Stop::default());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            script(&rig, Ok(DirectorRead::from(Seen::Running)));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("dead", Some(crate::factory::runs::directing::NEWER.into())))
+            );
+            assert_ne!(run, newer);
+            let calls = rig.worker.inner.calls();
+            assert!(calls.contains(&Call::EndSessions { workspace }));
+            assert!(calls.contains(&Call::Archive { workspace }));
+        }
+
+        #[test]
+        fn a_lost_session_whose_start_cannot_be_sent_again_is_left_for_a_person() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            show(&mut rig, &run, None);
+            rig.worker
+                .director_start
+                .lock()
+                .unwrap()
+                .push_back(Err(WorkerError::Failed("refused".into())));
+            script(&rig, Ok(DirectorRead::from(Seen::Lost)));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("left_for_person", Some(NO_ANSWER.into())))
+            );
+            assert_eq!(sends(&rig).len(), 2);
+        }
+
+        #[test]
+        fn a_workspace_missing_from_the_fleet_for_six_passes_leaves_the_stop_for_a_person() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            for _ in 0..5 {
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            }
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("left_for_person", Some(UNREAD.into())))
+            );
+        }
+
+        #[test]
+        fn a_building_run_waits_for_its_gate_while_a_draft_holds_the_only_slot_and_starts_it_once_drafted()
+         {
+            use super::super::following_a_building_run::building_with_report;
+            let mut rig = Rig::new();
+            drafting(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 1);
+            rig.hub.issue(6, &["factory:needs-info"]);
+            let stop = stopped(&rig, 6, 1, Stop::default());
+            let building = building_with_report(&mut rig);
+            let workspace = WorkspaceId::random();
+            put(
+                &rig,
+                me(),
+                held(
+                    &stop,
+                    0,
+                    DirectorState::Drafting {
+                        machine: builder_machine(),
+                        workspace,
+                    },
+                ),
+            );
+            let mut record =
+                workspace_record(builder_machine(), workspace, &gate::director_name(&stop));
+            record.body.branch = String::new();
+            record.body.base = SHA.into();
+            let build_workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+            let session = SessionId(uuid::Uuid::from_u128(0x56));
+            rig.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 1))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .speaks(builder_machine(), DIRECTOR_SINCE)
+                .workspace(workspace_record(
+                    builder_machine(),
+                    build_workspace,
+                    "fac/5-1",
+                ))
+                .workspace(record)
+                .session(
+                    session_record(
+                        builder_machine(),
+                        session,
+                        build_workspace,
+                        SessionState::Idle,
+                    )
+                    .at(2),
+                )
+                .turn(SessionTurn {
+                    session,
+                    workspace: build_workspace,
+                    project: project_id(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                })
+                .build();
+            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                question: None,
+                api_error: None,
+            }));
+            script(&rig, Ok(DirectorRead::from(Seen::Running)));
+            let report = directed(&mut rig, DIRECTOR);
+            let said: Vec<&String> = report
+                .runs
+                .iter()
+                .filter(|(r, _)| *r == building)
+                .map(|(_, s)| s)
+                .collect();
+            assert!(said.iter().any(|s| s.contains("gate: Queued")), "{said:?}");
+            script(&rig, done(answer()));
+            let report = directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &stop).map(|s| s.0), Some("drafted"));
+            let mut said: Vec<String> = report
+                .runs
+                .iter()
+                .filter(|(r, _)| *r == building)
+                .map(|(_, s)| s.clone())
+                .collect();
+            let next = directed(&mut rig, DIRECTOR);
+            said.extend(
+                next.runs
+                    .iter()
+                    .filter(|(r, _)| *r == building)
+                    .map(|(_, s)| s.clone()),
+            );
+            assert!(
+                said.iter()
+                    .any(|s| s.contains("gate: ") && !s.contains("gate: Queued")),
+                "{said:?}"
+            );
         }
     }
 
