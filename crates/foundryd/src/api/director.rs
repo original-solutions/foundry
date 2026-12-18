@@ -345,6 +345,31 @@ impl Drop for Forget {
     }
 }
 
+struct Ending {
+    host: Arc<dyn DirectorHost>,
+    workspace: WorkspaceId,
+    ended: bool,
+}
+
+impl Ending {
+    fn skip(mut self) {
+        self.ended = true;
+    }
+
+    async fn end(mut self) {
+        self.ended = true;
+        let _ = tokio::spawn(self.host.end(self.workspace)).await;
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if !self.ended {
+            tokio::spawn(self.host.end(self.workspace));
+        }
+    }
+}
+
 struct Job {
     workspace: WorkspaceId,
     start: DirectorStart,
@@ -470,6 +495,11 @@ impl Job {
             line: director::first_message(),
             body: None,
         };
+        let ending = Ending {
+            host: self.host.clone(),
+            workspace,
+            ended: false,
+        };
         let session = match self
             .host
             .start(workspace, start, first, self.stopped.clone())
@@ -477,12 +507,13 @@ impl Job {
         {
             Ok(session) => session,
             Err(why) => {
+                ending.skip();
                 tracing::warn!(%workspace, why = %redact(&why), "a director session did not start");
                 return failed("session-not-started");
             }
         };
         let looked = tokio::time::timeout(self.limit, self.watch(session)).await;
-        self.host.end(workspace).await;
+        ending.end().await;
         let message = match looked {
             Err(_) => return failed("timed-out"),
             Ok(Look::Ended(message)) if !message.trim().is_empty() => message,
@@ -1102,6 +1133,46 @@ mod tests {
                 )
             );
             assert_eq!(rig.host.starts(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_stopped_job_ends_the_session_it_started() {
+            let rig = rig(Script::RunsOn);
+            rig.directors.begin(WS, start());
+            rig.wait_for_start(1).await;
+
+            rig.directors.begin(
+                WS,
+                DirectorStart {
+                    run: "9-2-d1".into(),
+                    ..start()
+                },
+            );
+            rig.wait_for_start(2).await;
+
+            for _ in 0..2000 {
+                if rig.host.ended.load(Ordering::SeqCst) > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+            assert!(rig.directors.running(WS, "9-2-d1", HEAD));
+        }
+
+        #[tokio::test]
+        async fn a_body_that_cannot_be_written_leaves_that_failure_and_starts_no_session() {
+            let rig = rig(Script::EndsWith(passing()));
+            std::fs::create_dir_all(rig.tree.path.join(BODY_PATH)).unwrap();
+
+            assert_eq!(
+                rig.result(start()).await,
+                DirectorResult::Failed {
+                    code: "files-not-written".into()
+                }
+            );
+            assert_eq!(rig.host.starts(), 0);
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 0);
         }
 
         #[tokio::test]
