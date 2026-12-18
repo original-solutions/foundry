@@ -216,6 +216,14 @@ mod tests {
         }
 
         async fn post(&self, body: &Value) -> (u16, Value) {
+            let mut body = body.clone();
+            if body.get("loaded").is_none() {
+                body["loaded"] = serde_json::to_value(&self.settings().director).unwrap();
+            }
+            self.send(&body).await
+        }
+
+        async fn send(&self, body: &Value) -> (u16, Value) {
             let body = body.to_string();
             let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
             let request = format!(
@@ -299,38 +307,25 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_save_equal_to_the_copy_here_still_lands_on_the_coordinator_whole() {
+        async fn a_save_without_the_values_the_page_loaded_is_422_and_sends_nothing() {
             let served = Served::new().await;
-            let held: DirectorSettings = serde_json::from_value(serde_json::json!({
-                "needs_info": "off",
-                "stuck_retry": "",
-                "answers_per_issue": 2,
-                "paused": true,
-                "budget": 4,
-            }))
-            .unwrap();
-            served.hold(held.clone());
+            served.hold(DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(1).unwrap(),
+                true,
+            ));
             let before = served.settings();
-            let stamp = |settings: &SharedSettings| {
-                settings
-                    .stamps
-                    .iter()
-                    .find(|(key, _)| key.setting().is_director())
-                    .map(|(_, stamp)| *stamp)
-            };
 
-            let body = serde_json::to_value(&held).unwrap();
-            let (status, answer) = served.post(&body).await;
+            let body = whole("answers_per_issue", Value::from(2));
+            let (status, answer) = served.send(&body).await;
 
-            assert_eq!(status, 200, "{answer}");
-            assert_eq!(answer, serde_json::json!({ "settings": body }));
+            assert_eq!(status, 422, "{answer}");
+            let error = answer["error"].as_str().unwrap_or_default();
+            assert!(error.starts_with("loaded is missing"), "{error}");
             let after = served.settings();
-            assert!(
-                after.seq > before.seq,
-                "{body} was not sent to the coordinator"
-            );
-            assert_ne!(stamp(&after), stamp(&before));
-            assert_eq!(serde_json::to_value(&after.director).unwrap(), body);
+            assert_eq!(after.seq, before.seq, "{body} was sent");
+            assert_eq!(after.director, before.director);
         }
 
         fn loaded(body: Value, loaded: Value) -> Value {
