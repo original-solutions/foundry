@@ -470,6 +470,18 @@ mod tests {
         tailscale.interfaces = Box::new(move || held.clone());
     }
 
+    fn also_serving(tailscale: &mut Tailscale, addr: SocketAddr) {
+        let server = tailscale.servers.spawn(async move {
+            std::future::pending::<()>().await;
+            addr
+        });
+        tailscale.served.insert(addr, server);
+    }
+
+    fn on_interfaces_that_cannot_be_listed(tailscale: &mut Tailscale) {
+        tailscale.interfaces = Box::new(|| None);
+    }
+
     async fn stopped(mut tailscale: Tailscale) -> bool {
         let ended = tokio::time::timeout(Duration::from_secs(5), tailscale.servers.join_next())
             .await
@@ -619,6 +631,66 @@ mod tests {
         );
         assert!(!warnings[0].contains("stay"), "{warnings:?}");
         assert!(stopped(tailscale).await);
+    }
+
+    #[tokio::test]
+    async fn an_ask_that_times_out_stops_only_the_served_address_no_interface_has() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let kept = addr("100.101.102.103:7433");
+        let gone = addr("100.64.0.9:7433");
+        let mut tailscale = serving(kept);
+        also_serving(&mut tailscale, gone);
+        on_interfaces(&mut tailscale, ["100.101.102.103"]);
+
+        tailscale.scan(false, timed_out()).await;
+
+        assert!(tailscale.served.contains_key(&kept));
+        assert!(!tailscale.served.contains_key(&gone));
+        assert!(!tailscale.away.load(Ordering::Relaxed));
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("stay"), "{warnings:?}");
+        let ended = tokio::time::timeout(Duration::from_secs(5), tailscale.servers.join_next())
+            .await
+            .expect("the server on the address no interface has was not stopped")
+            .unwrap();
+        assert!(ended.is_err_and(|error| error.is_cancelled()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), tailscale.servers.join_next())
+                .await
+                .is_err(),
+            "the server on the address an interface has was aborted"
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_that_time_out_while_the_interfaces_cannot_be_listed_keep_every_server() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let kept = addr("100.101.102.103:7433");
+        let mut tailscale = serving(kept);
+        on_interfaces_that_cannot_be_listed(&mut tailscale);
+
+        tailscale.scan(false, timed_out()).await;
+        tailscale.scan(false, timed_out()).await;
+
+        assert!(tailscale.served.contains_key(&kept));
+        assert!(!tailscale.away.load(Ordering::Relaxed));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), tailscale.servers.join_next())
+                .await
+                .is_err(),
+            "none aborted"
+        );
+        assert!(
+            !logged.text().contains("stopped listening"),
+            "{}",
+            logged.text()
+        );
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("stay"), "{warnings:?}");
     }
 
     #[tokio::test]
