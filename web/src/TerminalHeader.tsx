@@ -52,7 +52,7 @@ export function TerminalHeader({
   located?: Located;
   onJump: () => void;
   onChanges: (workspace: string) => void;
-  onSteps?: () => void;
+  onSteps?: (keyboard: boolean) => void;
   stepsOpen?: boolean;
   onFind?: () => void;
   finding?: boolean;
@@ -117,7 +117,7 @@ export function TerminalHeader({
               aria-label="Steps"
               aria-pressed={stepsOpen}
               title="Every prompt, tool and question of this session, turn by turn"
-              onClick={onSteps}
+              onClick={(event) => onSteps(event.detail === 0)}
               className={`flex shrink-0 items-center gap-1.5 ${button} ${pressed}`}
             >
               <StepsIcon className="size-3.5" />

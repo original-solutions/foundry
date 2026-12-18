@@ -158,6 +158,8 @@ pub(super) enum Worker {
     ReviewState(WorkspaceId),
     Arbiter(WorkspaceId),
     ArbiterState(WorkspaceId),
+    Director(WorkspaceId),
+    DirectorState(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),
     /// A read of a factory session's turn.
@@ -168,7 +170,7 @@ pub(super) enum Worker {
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 11] = [
+pub(super) const WORKER_ROUTES: [&str; 13] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -177,6 +179,8 @@ pub(super) const WORKER_ROUTES: [&str; 11] = [
     "/api/workspaces/{id}/factory/review/state",
     "/api/workspaces/{id}/factory/arbiter",
     "/api/workspaces/{id}/factory/arbiter/state",
+    "/api/workspaces/{id}/factory/director",
+    "/api/workspaces/{id}/factory/director/state",
     "/api/sessions/{id}/factory/message",
     "/api/sessions/{id}/factory/turn",
     "/api/terminals/{id}/tail",
@@ -252,6 +256,12 @@ fn target(path: &str) -> Option<Target> {
         ))),
         ["workspaces", id, "factory", "arbiter", "state"] => Some(Target::Worker(
             Worker::ArbiterState(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "director"] => Some(Target::Worker(Worker::Director(
+            WorkspaceId(id.parse().ok()?),
+        ))),
+        ["workspaces", id, "factory", "director", "state"] => Some(Target::Worker(
+            Worker::DirectorState(WorkspaceId(id.parse().ok()?)),
         )),
         ["sessions", id, "factory", "message"] => {
             Some(Target::Worker(Worker::Message(SessionId(id.parse().ok()?))))
@@ -460,7 +470,9 @@ pub(super) async fn worker_owner(
         | Worker::Review(id)
         | Worker::ReviewState(id)
         | Worker::Arbiter(id)
-        | Worker::ArbiterState(id) => on_store(&api.store, move |store| store.workspace(id))
+        | Worker::ArbiterState(id)
+        | Worker::Director(id)
+        | Worker::DirectorState(id) => on_store(&api.store, move |store| store.workspace(id))
             .await?
             .map(|record| (record.owner, record.deleted)),
         // A deleted session record names no owner, as it never did: the call is refused until
@@ -773,7 +785,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 11);
+        assert_eq!(WORKER_ROUTES.len(), 13);
     }
 
     #[test]
@@ -1876,7 +1888,7 @@ mod tests {
         fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
-            assert_eq!(WORKER_ROUTES.len(), 11);
+            assert_eq!(WORKER_ROUTES.len(), 13);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/arbiter")),
@@ -1897,6 +1909,40 @@ mod tests {
                 format!("/api/workspaces/{id}/factory/arbiter/state/more"),
                 format!("/api/workspaces/{id}/factory/arbiter/more"),
                 format!("/api/workspaces/{id}/factory/arbiter?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
+    mod director {
+        use super::super::*;
+
+        #[test]
+        fn the_director_routes_are_mounted_and_read_as_their_workers() {
+            assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director"));
+            assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director/state"));
+            assert_eq!(WORKER_ROUTES.len(), 13);
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/director")),
+                Some(Worker::Director(WorkspaceId(id)))
+            );
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/director/state")),
+                Some(Worker::DirectorState(WorkspaceId(id)))
+            );
+        }
+
+        #[test]
+        fn a_director_path_with_a_bad_id_or_more_parts_is_no_route() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                "/api/workspaces/not-an-id/factory/director".to_owned(),
+                "/api/workspaces/not-an-id/factory/director/state".to_owned(),
+                format!("/api/workspaces/{id}/factory/director/state/more"),
+                format!("/api/workspaces/{id}/factory/director/more"),
+                format!("/api/workspaces/{id}/factory/director?token=x"),
             ] {
                 assert!(!carries(&path), "{path}");
             }

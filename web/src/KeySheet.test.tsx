@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeySheet, keyGroups, useHelpKey } from "./KeySheet";
 import { SettingsKeyboard } from "./SettingsKeyboard";
 import { pageProps } from "./test-utils";
@@ -93,6 +93,37 @@ describe("keyGroups", () => {
   it("lists ⌘, for Settings under Anywhere", () => {
     const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
     expect(anywhere.keys.find(([, what]) => what === "Settings")?.[0].slice(1)).toEqual([","]);
+  });
+});
+
+describe("keyGroups for a terminal", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function groupsOn(platform: string) {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    vi.resetModules();
+    return (await import("./KeySheet")).keyGroups;
+  }
+
+  it("holds a group A terminal right after Anywhere, whose one row says Tab goes to the program and ⌘K takes the keyboard out on a Mac", async () => {
+    const groups = await groupsOn("MacIntel");
+    const at = groups.findIndex((g) => g.where === "A terminal");
+    expect(at).toBe(groups.findIndex((g) => g.where === "Anywhere") + 1);
+    expect(groups[at].keys).toEqual([[["Tab"], "Goes to the program, as every key does in a terminal but the ⌘ ones above; ⌘K takes the keyboard out"]]);
+  });
+
+  it("says off a Mac that Tab goes to the program, Ctrl keys included", async () => {
+    const groups = await groupsOn("Linux x86_64");
+    expect(groups.find((g) => g.where === "A terminal")?.keys).toEqual([[["Tab"], "Goes to the program, as every key does in a terminal, Ctrl ones included"]]);
+  });
+
+  it("shows the group in the ? sheet", () => {
+    render(<Harness />);
+    fireEvent.keyDown(document.body, { key: "?" });
+    expect(screen.getByRole("heading", { name: "A terminal" })).toBeDefined();
   });
 });
 

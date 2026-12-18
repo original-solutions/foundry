@@ -53,7 +53,7 @@ function appUrl(): string {
   return url;
 }
 
-const VERSIONS: Record<Frame, string> = { pipeline: "v2", peek: "v3" };
+const VERSIONS: Record<Frame, string> = { pipeline: "v3", peek: "v4" };
 
 function referenceHtml(frame: Frame): string {
   const html = readFileSync(path.join(references, `${frame}-${VERSIONS[frame]}.html`), "utf8");
@@ -253,7 +253,7 @@ test("a test whose page makes a request the fixture does not answer fails when i
 });
 
 test("the fixture's terminal bytes draw the reference's live tail, line for line and colour for colour", () => {
-  const html = readFileSync(path.join(references, "peek-v3.html"), "utf8");
+  const html = readFileSync(path.join(references, "peek-v4.html"), "utf8");
   const tail = [...html.matchAll(/data-pencil-name="Tail Line"\s+style='[^']*?color: (#[0-9A-Fa-f]{6});[^']*'\s*>\s*([^<]*?)\s*</g)].map(([, color, text]) => ({ color: color.toLowerCase(), text }));
   const css = readFileSync(path.resolve(import.meta.dirname, "../src/flow/flow.css"), "utf8");
   const plain = /--flow-term-text: (#[0-9A-Fa-f]{6});/.exec(css)?.[1].toLowerCase();
@@ -446,6 +446,33 @@ for (const [change, apply] of CONTROLS) {
     await expect(page, `the app with ${change}`).not.toHaveScreenshot(name, MATCH);
   });
 }
+
+test.describe("on a narrow desktop", () => {
+  test.use({ viewport: { width: 800, height: 900 } });
+
+  test("the Slots strip wraps to hold the selects, with no horizontal scroll and nothing over the machines", async ({ page, guard }) => {
+    await page.goto(`${appUrl()}/`);
+    const slots = page.getByRole("region", { name: "Slots" });
+    await expect(slots).toContainText("16/16");
+    await expect(page.getByRole("region", { name: "Need you", exact: true }).getByRole("article")).toHaveCount(3);
+    const filter = page.getByRole("region", { name: "Filter" });
+    const machines = slots.getByRole("list", { name: "Machines" });
+    await expect(filter).toBeVisible();
+    await expect(machines).toBeVisible();
+    await settle(page, guard);
+    const scroll = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(scroll, "the page's scroll width").toBe(800);
+    const strip = await box(slots);
+    const area = await box(filter);
+    const list = await box(machines);
+    expect(area.x, "the Filter's left edge").toBeGreaterThanOrEqual(strip.x);
+    expect(area.y, "the Filter's top edge").toBeGreaterThanOrEqual(strip.y);
+    expect(area.x + area.width, "the Filter's right edge").toBeLessThanOrEqual(strip.x + strip.width);
+    expect(area.y + area.height, "the Filter's bottom edge").toBeLessThanOrEqual(strip.y + strip.height);
+    const apart = area.x >= list.x + list.width || list.x >= area.x + area.width || area.y >= list.y + list.height || list.y >= area.y + area.height;
+    expect(apart, `the Filter at ${JSON.stringify(area)} and Machines at ${JSON.stringify(list)} do not overlap`).toBe(true);
+  });
+});
 
 const PHONE_ORDER = ["Need you", "Ready for merge", "Up next", "Building", "Gate"];
 

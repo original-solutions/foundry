@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef } from "react";
 import { Modal } from "./Modal";
 import { typing } from "./shortcut";
 
-const mod = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const mod = mac ? "⌘" : "Ctrl";
 
 export const keyGroups: { where: string; keys: [string[], string][] }[] = [
   {
@@ -16,6 +17,10 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
       [["Esc"], "Close what is on top: a dialog, sheet or card"],
       [["?"], "This list, while the keyboard is not in a field or a terminal"],
     ],
+  },
+  {
+    where: "A terminal",
+    keys: [[["Tab"], mac ? "Goes to the program, as every key does in a terminal but the ⌘ ones above; ⌘K takes the keyboard out" : "Goes to the program, as every key does in a terminal, Ctrl ones included"]],
   },
   {
     where: "The Flow board, with a card selected",

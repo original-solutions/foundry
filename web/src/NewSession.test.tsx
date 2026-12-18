@@ -462,11 +462,15 @@ describe("the model picker", () => {
     const provider = popover.getByTestId("provider").parentElement!;
     expect(classes(provider)).toEqual(expect.arrayContaining(["max-md:h-auto", "max-md:w-[calc(100%-12px)]", "max-md:border-r-0", "max-md:border-b"]));
     expect(classes(provider.nextElementSibling!)).toContain("max-md:w-full");
+    const fillsItsColumn = (el: Element) => {
+      expect(classes(el)).toContain("w-full");
+      expect(classes(el).filter((c) => c === "box-content" || /^(max-md:)?[wh]-\[/.test(c))).toEqual([]);
+    };
     const search = popover.getByLabelText("Search models").parentElement!;
-    expect(classes(search)).toContain("max-md:w-[calc(100%-24px)]");
-    expect(classes(search.parentElement!)).toContain("max-md:w-full");
+    fillsItsColumn(search);
+    fillsItsColumn(search.parentElement!);
     const efforts = popover.getByRole("radiogroup", { name: "Effort" });
-    expect(classes(efforts.parentElement!)).toEqual(expect.arrayContaining(["max-md:w-[calc(100%-24px)]", "max-md:h-auto"]));
+    fillsItsColumn(efforts.parentElement!);
     expect(classes(efforts)).toContain("max-md:flex-wrap");
   });
 

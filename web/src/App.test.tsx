@@ -2199,6 +2199,121 @@ describe("App", () => {
     expect(screen.queryByRole("complementary", { name: "Steps" })).toBeNull();
   });
 
+  describe("Steps from the keyboard", () => {
+    const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    const stepsButton = () => within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "Steps" });
+
+    function press(el: HTMLElement, key: "Enter" | " ") {
+      el.focus();
+      fireEvent.keyDown(el, { key });
+      if (key === "Enter") fireEvent.click(el, { detail: 0 });
+      fireEvent.keyUp(el, { key });
+      if (key === " ") fireEvent.click(el, { detail: 0 });
+    }
+
+    for (const [name, key] of [["Enter", "Enter"], ["Space", " "]] as const) {
+      it(`opens Steps with the keyboard on Close steps when ${name} is pressed on the Steps button`, async () => {
+        mockActions(json(200, { steps: [] }));
+        await open("/terminals/t1", live);
+
+        press(stepsButton(), key);
+
+        const panel = screen.getByRole("complementary", { name: "Steps" });
+        await waitFor(() => expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "Close steps" })));
+        expect(stepsButton().getAttribute("aria-pressed")).toBe("true");
+      });
+    }
+
+    it("leaves the keyboard on the Steps button when the pointer opens Steps", async () => {
+      mockActions(json(200, { steps: [] }));
+      await open("/terminals/t1", live);
+      const steps = stepsButton();
+
+      fireEvent.pointerDown(steps);
+      fireEvent.mouseDown(steps, { detail: 1 });
+      steps.focus();
+      fireEvent.mouseUp(steps, { detail: 1 });
+      fireEvent.click(steps, { detail: 1 });
+      await settled();
+
+      expect(screen.getByRole("complementary", { name: "Steps" })).toBeDefined();
+      expect(document.activeElement).toBe(steps);
+    });
+
+    it("closes Steps on Enter on Close steps and gives the keyboard back to the terminal", async () => {
+      mockActions(json(200, { steps: [] }));
+      await open("/terminals/t1", live);
+      press(stepsButton(), "Enter");
+      const close = within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" });
+      await waitFor(() => expect(document.activeElement).toBe(close));
+      const focus = vi.spyOn(Terminal.prototype, "focus");
+      try {
+        press(close, "Enter");
+
+        expect(screen.queryByRole("complementary", { name: "Steps" })).toBeNull();
+        await waitFor(() => expect(focus).toHaveBeenCalled());
+      } finally {
+        focus.mockRestore();
+      }
+    });
+
+    it("does not take the keyboard from the terminal when Steps, opened from the keyboard, follows the terminal you open", async () => {
+      mockActions(json(200, { steps: [] }));
+      const router = await open("/terminals/t1", live);
+      press(stepsButton(), "Enter");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close steps" })));
+      const elsewhere = document.body.appendChild(document.createElement("input"));
+      try {
+        elsewhere.focus();
+        await router.navigate({ to: "/terminals/$terminalId", params: { terminalId: "t2" } });
+        await waitFor(() => expect(within(screen.getByRole("complementary", { name: "Steps" })).getByText(/shell has no hooks/i)).toBeDefined());
+        await router.navigate({ to: "/terminals/$terminalId", params: { terminalId: "t1" } });
+        await settled();
+
+        expect(document.activeElement).not.toBe(screen.getByRole("button", { name: "Close steps" }));
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it("puts the keyboard on Close steps once, so Steps showing a newer session of the terminal leaves the keyboard where it went", async () => {
+      mockActions(json(200, { steps: [] }));
+      await open("/terminals/t1", live);
+      press(stepsButton(), "Enter");
+      const first = within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" });
+      await waitFor(() => expect(document.activeElement).toBe(first));
+      const elsewhere = document.body.appendChild(document.createElement("input"));
+      try {
+        elsewhere.focus();
+        const events = sockets("/api/events").at(-1)!;
+        act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "working", { model: "sonnet", deleted: true, version: 2 }) })));
+        act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s2", "w1", "t1", "working", { model: "sonnet" }) })));
+        await waitFor(() => expect(within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" })).not.toBe(first));
+        await settled();
+
+        expect(document.activeElement).toBe(elsewhere);
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it("does not put the keyboard on Close steps when the menu opens Steps after an earlier keyboard open was closed by a click", async () => {
+      mockActions(json(200, { steps: [] }));
+      await open("/terminals/t1", live);
+      press(stepsButton(), "Enter");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close steps" })));
+      fireEvent.click(screen.getByRole("button", { name: "Close steps" }), { detail: 1 });
+      expect(screen.queryByRole("complementary", { name: "Steps" })).toBeNull();
+
+      fireEvent.keyDown(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Steps" }));
+      await settled();
+
+      const close = within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" });
+      expect(document.activeElement).not.toBe(close);
+    });
+  });
+
   it("renames a session from its tab: a double-click swaps the name for a field, Enter saves, and the name the owner writes shows everywhere", async () => {
     const { calls } = daemonActions({ "/api/briefs": () => json(200, { s1: { title: "fix the login redirect", now: null } } satisfies Briefs) }, new Response(null, { status: 204 }));
     await open("/terminals/t1", live);

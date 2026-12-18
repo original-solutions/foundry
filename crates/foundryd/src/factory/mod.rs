@@ -1550,6 +1550,21 @@ impl Worker for NoWorker {
     ) -> Result<worker::RulingRead, worker::WorkerError> {
         Err(Self::refused())
     }
+    fn start_director(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+        _: worker::DirectorStart,
+    ) -> Result<(), worker::WorkerError> {
+        Err(Self::refused())
+    }
+    fn director_state(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+        _: &str,
+        _: &str,
+    ) -> Result<worker::DirectorRead, worker::WorkerError> {
+        Err(Self::refused())
+    }
     fn send(
         &self,
         _: foundry_proto::ids::SessionId,
