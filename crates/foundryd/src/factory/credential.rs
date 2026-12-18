@@ -396,9 +396,8 @@ impl Trackers {
         if login.is_empty() {
             return Err(no_director_login());
         }
-        let name = format!("{}{login}", crate::secrets::GITHUB_PREFIX);
-        match self.secrets.names() {
-            Ok(names) if crate::secrets::is_login(login) && names.contains(&name) => Ok(()),
+        match crate::secrets::github_logins(&*self.secrets) {
+            Ok(held) if held.iter().any(|held| held == login) => Ok(()),
             Ok(_) => Err(no_director_secret(login)),
             Err(_) => Err(unreadable_store()),
         }
