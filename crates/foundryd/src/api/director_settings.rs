@@ -41,18 +41,23 @@ async fn save(
         .director;
     let mut words = Map::from(kept.clone());
     let loaded = match sent.remove("loaded") {
-        None => None,
-        Some(Value::Object(loaded)) => Some(loaded),
+        Some(Value::Object(loaded)) => loaded,
+        None => {
+            return Err(unprocessable(
+                "loaded is missing; send the Director values the page loaded beside the ones \
+                 it saves"
+                    .to_owned(),
+            ));
+        }
         Some(other) => {
             return Err(unprocessable(format!(
                 "loaded takes the Director values the page loaded, not {other}"
             )));
         }
     };
-    let base = loaded.as_ref().unwrap_or(&words);
-    let changed: Vec<(&'static str, Value)> = values(base, &sent)?
+    let changed: Vec<(&'static str, Value)> = values(&loaded, &sent)?
         .into_iter()
-        .filter(|(name, value)| loaded.is_none() || base.get(*name) != Some(value))
+        .filter(|(name, value)| loaded.get(*name) != Some(value))
         .collect();
     if changed.is_empty() {
         return Ok(Json(DirectorSaved { settings: kept }).into_response());
