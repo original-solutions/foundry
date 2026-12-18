@@ -2608,7 +2608,6 @@ impl<'a, 'w> Pass<'a, 'w> {
             project: world.project,
             guard: world.guard,
             ledger: self.ledger,
-            me: world.me,
             tracker: world.tracker,
             settings: &world.shared.director,
             refusal: config::director_refusal(

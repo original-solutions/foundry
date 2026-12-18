@@ -7,7 +7,7 @@ use foundry_proto::factory::{
     DirectorStop, HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry,
     HostKind, RunId,
 };
-use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings};
 
 use super::RunProject;
@@ -90,8 +90,6 @@ pub struct First<'a> {
 
 pub fn settle(
     records: &DirectorRecords,
-    me: MachineId,
-    generation: u64,
     first: &First<'_>,
     state: DirectorState,
     reason: Option<String>,
@@ -112,11 +110,7 @@ pub fn settle(
         })?;
         return Ok(true);
     };
-    if held.owner == me
-        && held.record.generation == generation
-        && held.record.state == state
-        && held.record.reason == reason
-    {
+    if records.holds(&held, &state, reason.as_deref()) {
         return Ok(false);
     }
     moved(records.move_to(
@@ -166,7 +160,6 @@ pub struct Director<'a> {
     pub project: &'a RunProject,
     pub guard: &'a dyn Guard,
     pub ledger: &'a Ledger,
-    pub me: MachineId,
     pub tracker: &'a dyn Commenting,
     pub settings: &'a DirectorSettings,
     pub refusal: Option<String>,
@@ -249,8 +242,8 @@ impl Director<'_> {
             seen,
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
-        let (records, generation) = self.records()?;
-        if let Err(error) = settle(&records, self.me, generation, &first, state, reason) {
+        let records = self.records()?;
+        if let Err(error) = settle(&records, &first, state, reason) {
             tracing::warn!(
                 project = %self.project.id,
                 run = %run,
@@ -278,7 +271,7 @@ impl Director<'_> {
             } else {
                 continue;
             };
-            let (records, _) = self.records()?;
+            let records = self.records()?;
             if let Err(error) = bury(&records, &record.run, reason) {
                 tracing::warn!(
                     project = %self.project.id,
@@ -290,9 +283,9 @@ impl Director<'_> {
         Ok(())
     }
 
-    fn records(&self) -> Result<(DirectorRecords, u64), LeaseLost> {
+    fn records(&self) -> Result<DirectorRecords, LeaseLost> {
         let generation = self.guard.check()?;
-        Ok((self.ledger.at(generation).director_records(), generation))
+        Ok(self.ledger.at(generation).director_records())
     }
 
     fn held(&self, issue: u64) -> Option<String> {
@@ -442,16 +435,13 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::OnceCell;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::factory::{DirectorState, RunId};
     use foundry_proto::ids::MachineId;
-    use foundry_proto::settings::NeedsInfoMode;
-
-    use std::cell::OnceCell;
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use foundry_proto::settings::DirectorSettings;
+    use foundry_proto::settings::{DirectorSettings, NeedsInfoMode};
 
     use super::{Director, First, LEFT_LABEL, NEWER, Rounds, bury, settle};
     use crate::factory::director_records::{DirectorRecordError, DirectorRecords};
@@ -505,25 +495,13 @@ mod tests {
         assert!(
             settle(
                 &records,
-                me,
-                3,
                 &first(&run, &seen),
                 DirectorState::LeftForPerson,
                 Some("held".into())
             )
             .unwrap()
         );
-        assert!(
-            !settle(
-                &records,
-                me,
-                3,
-                &first(&run, &seen),
-                DirectorState::Waiting,
-                None
-            )
-            .unwrap()
-        );
+        assert!(!settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
         assert!(!bury(&records, &run, "gone").unwrap());
         let held = held(&store, &run);
         assert_eq!(held.record.state, DirectorState::LeftForPerson);
@@ -537,23 +515,11 @@ mod tests {
         let run = run();
         let seen = approved();
         let newer = records(&store, me, 4);
-        assert!(
-            settle(
-                &newer,
-                me,
-                4,
-                &first(&run, &seen),
-                DirectorState::Waiting,
-                None
-            )
-            .unwrap()
-        );
+        assert!(settle(&newer, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
         let older = records(&store, me, 3);
         assert!(
             !settle(
                 &older,
-                me,
-                3,
                 &first(&run, &seen),
                 DirectorState::Waiting,
                 Some("paused".into())
@@ -578,7 +544,7 @@ mod tests {
             text: None,
             ..first(&run, &seen)
         };
-        assert!(!settle(&records, me, 3, &unread, DirectorState::Waiting, None).unwrap());
+        assert!(!settle(&records, &unread, DirectorState::Waiting, None).unwrap());
         assert!(
             store
                 .lock()
@@ -600,8 +566,6 @@ mod tests {
         assert!(
             settle(
                 &three,
-                me,
-                3,
                 &first(&run, &seen),
                 DirectorState::Waiting,
                 paused()
@@ -612,8 +576,6 @@ mod tests {
         assert!(
             !settle(
                 &three,
-                me,
-                3,
                 &first(&run, &seen),
                 DirectorState::Waiting,
                 paused()
@@ -624,8 +586,6 @@ mod tests {
         assert!(
             settle(
                 &three,
-                me,
-                3,
                 &first(&run, &seen),
                 DirectorState::Waiting,
                 Some("refused".into())
@@ -639,8 +599,6 @@ mod tests {
         assert!(
             settle(
                 &later,
-                me,
-                4,
                 &first(&run, &seen),
                 DirectorState::Waiting,
                 Some("refused".into())
@@ -657,17 +615,7 @@ mod tests {
         let run = run();
         let seen = approved();
         let records = records(&store, me, 3);
-        assert!(
-            settle(
-                &records,
-                me,
-                3,
-                &first(&run, &seen),
-                DirectorState::Waiting,
-                None
-            )
-            .unwrap()
-        );
+        assert!(settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
         let written = held(&store, &run);
         assert_eq!(written.owner, me);
         assert_eq!(written.record.approved_by, "tomkaczocha");
@@ -675,8 +623,6 @@ mod tests {
         assert!(
             settle(
                 &records,
-                me,
-                3,
                 &first(&run, &seen),
                 DirectorState::LeftForPerson,
                 Some("held".into())
@@ -695,15 +641,7 @@ mod tests {
         let run = run();
         let seen = approved();
         let records = records(&store, me, 3);
-        settle(
-            &records,
-            me,
-            3,
-            &first(&run, &seen),
-            DirectorState::Waiting,
-            None,
-        )
-        .unwrap();
+        settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap();
         assert!(bury(&records, &run, NEWER).unwrap());
         let buried = held(&store, &run);
         assert_eq!(buried.record.state, DirectorState::Dead);
@@ -721,8 +659,6 @@ mod tests {
         let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
         settle(
             &records,
-            me,
-            3,
             &first(&run, &seen),
             DirectorState::Waiting,
             Some(format!("token {TOKEN} refused")),
@@ -732,8 +668,6 @@ mod tests {
         assert!(!first_reason.contains(TOKEN), "{first_reason}");
         settle(
             &records,
-            me,
-            3,
             &first(&run, &seen),
             DirectorState::LeftForPerson,
             Some(format!("held by {TOKEN}")),
@@ -754,8 +688,6 @@ mod tests {
         assert!(
             settle(
                 &records,
-                me,
-                3,
                 &first(&run, &seen),
                 DirectorState::Waiting,
                 reason()
@@ -766,8 +698,6 @@ mod tests {
         assert!(
             !settle(
                 &records,
-                me,
-                3,
                 &first(&run, &seen),
                 DirectorState::Waiting,
                 reason()
@@ -786,8 +716,6 @@ mod tests {
         let seen = approved();
         settle(
             &records(&store, owner, 3),
-            owner,
-            3,
             &first(&run, &seen),
             DirectorState::Waiting,
             None,
@@ -796,8 +724,6 @@ mod tests {
         let before = held(&store, &run);
         let error = settle(
             &records(&store, me, 3),
-            me,
-            3,
             &first(&run, &seen),
             DirectorState::Waiting,
             None,
@@ -826,8 +752,6 @@ mod tests {
         let seen = approved();
         settle(
             &records(&store, me, 3),
-            me,
-            3,
             &first(&run, &seen),
             DirectorState::Waiting,
             None,
@@ -835,7 +759,7 @@ mod tests {
         .unwrap();
         let waiting = vec![held(&store, &run).record];
         let ledger = Ledger::new(store.clone(), me, 2, shown());
-        let tracker = FakeGitHub::new("fleet", std::sync::Arc::new(|text: &str| text.to_owned()));
+        let tracker = FakeGitHub::new("fleet", Arc::new(|text: &str| text.to_owned()));
         let settings = DirectorSettings::default();
         let project = RunProject {
             id: crate::factory::runs::testing::project_id(),
@@ -852,7 +776,6 @@ mod tests {
             project: &project,
             guard: &AlwaysHeld(5),
             ledger: &ledger,
-            me,
             tracker: &tracker,
             settings: &settings,
             refusal: None,

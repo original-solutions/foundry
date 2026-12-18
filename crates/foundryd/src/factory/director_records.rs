@@ -225,6 +225,18 @@ impl DirectorRecords {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn holds(
+        &self,
+        held: &StoredDirector,
+        state: &DirectorState,
+        reason: Option<&str>,
+    ) -> bool {
+        held.owner == self.me
+            && held.record.generation == self.generation
+            && held.record.state == *state
+            && held.record.reason == reason.map(|reason| self.hidden(reason))
+    }
+
     fn hidden(&self, text: &str) -> String {
         (self.hide)(text)
     }
@@ -1025,5 +1037,36 @@ mod tests {
             panic!("no answer: {json}");
         };
         assert!(text.starts_with("Set the token to "), "{text}");
+    }
+
+    mod holds {
+        use foundry_proto::factory::DirectorState;
+        use foundry_proto::ids::MachineId;
+
+        use super::super::DirectorRecords;
+        use super::{TOKEN, new, setup};
+        use crate::factory::ledger::testing::hiding;
+
+        #[test]
+        fn a_record_holds_its_own_state_and_reason_as_hidden_at_its_own_generation() {
+            let (_dir, store, me, stopped) = setup();
+            let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
+            let reason = format!("token {TOKEN} refused");
+            records
+                .write(super::New {
+                    reason: Some(&reason),
+                    ..new(stopped.clone())
+                })
+                .unwrap();
+            let held = records.read(&stopped).unwrap().unwrap();
+            assert!(records.holds(&held, &DirectorState::Waiting, Some(&reason)));
+            assert!(!records.holds(&held, &DirectorState::Waiting, Some("paused")));
+            assert!(!records.holds(&held, &DirectorState::Waiting, None));
+            assert!(!records.holds(&held, &DirectorState::LeftForPerson, Some(&reason)));
+            let later = DirectorRecords::new(store.clone(), me, 4, hiding(TOKEN));
+            assert!(!later.holds(&held, &DirectorState::Waiting, Some(&reason)));
+            let other = DirectorRecords::new(store.clone(), MachineId::random(), 3, hiding(TOKEN));
+            assert!(!other.holds(&held, &DirectorState::Waiting, Some(&reason)));
+        }
     }
 }
