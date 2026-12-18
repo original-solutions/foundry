@@ -7319,3 +7319,118 @@ mod a_claim_placed_away_from_its_archived_workspace {
         );
     }
 }
+
+mod director {
+    use foundry_proto::factory::{
+        DirectorDecision, DirectorDraft, DirectorState, DirectorStateName, DirectorStop,
+    };
+    use foundry_proto::settings::NeedsInfoMode;
+
+    use super::*;
+    use crate::factory::director::Sent;
+    use crate::factory::director_records::{Move, New};
+
+    const ANSWER: &str = "Use the second option.";
+
+    fn answered(rig: &Rig, stopped: &RunId, attempt: u32) {
+        let director = rig.ctx().director;
+        director
+            .write(New {
+                run: stopped.clone(),
+                stop: DirectorStop::NeedsInfo {
+                    mode: NeedsInfoMode::Draft,
+                },
+                title: "Make it faster",
+                body: "Do the thing.",
+                approved_at: LABELED_AT,
+                approved_by: "tom",
+                state: DirectorState::Waiting,
+                reason: None,
+            })
+            .unwrap();
+        director
+            .move_to(
+                stopped,
+                DirectorStateName::Waiting,
+                Move {
+                    draft: Some(DirectorDraft::Answer {
+                        text: ANSWER.into(),
+                        citations: vec![],
+                        learnings: vec![],
+                    }),
+                    ..Move::to(DirectorState::Drafted)
+                },
+            )
+            .unwrap();
+        director
+            .move_to(
+                stopped,
+                DirectorStateName::Drafted,
+                Move {
+                    decision: Some(DirectorDecision::Sent { machine: m1() }),
+                    ..Move::to(DirectorState::Readied { attempt })
+                },
+            )
+            .unwrap();
+    }
+
+    fn first_message(rig: &Rig) -> messages::Message {
+        match start_calls(rig).pop() {
+            Some(Call::StartSession { first, .. }) => first,
+            other => panic!("expected a start, got {other:?}"),
+        }
+    }
+
+    fn resumed_to_the_end(director_accepted: bool) -> (Rig, RunId, RunId) {
+        let mut rig = Rig::on_fake();
+        rig.settings.machines = vec![named_machine(m1(), "foundry-w2")];
+        let stopped = run_id(1);
+        let run = run_id(2);
+        answered(&rig, &stopped, 2);
+        building(&rig, &run);
+        if director_accepted {
+            rig.step(&run, &format!("director-accepted {stopped}"));
+        }
+        never_written(&rig);
+        rig.view = gone();
+        rig.fake.set_tip(REPO, BRANCH, SHA);
+        pass_one(&rig, &run);
+        rig.view = archived();
+        assert!(matches!(pass(&rig, &run), ResumeStep::NeedsMachine(_)));
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(
+            placed_on(&rig, &run, m2()),
+            ResumeStep::Waiting(Wait::Workspace)
+        );
+        rig.view = with_resume_workspace("fac/8-2-r1", None).build();
+        assert!(matches!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started { .. }
+        ));
+        (rig, run, stopped)
+    }
+
+    #[test]
+    fn an_in_attempt_resume_carries_the_director_s_answer_again() {
+        let (rig, run, stopped) = resumed_to_the_end(true);
+        let paragraph = messages::director_paragraph(
+            REPO,
+            ISSUE,
+            &stopped,
+            &Sent::Person {
+                machine: "foundry-w2",
+            },
+            ANSWER,
+        );
+        assert_eq!(
+            first_message(&rig),
+            messages::directed(resumed_message(&run, BRANCH), Some(&paragraph))
+        );
+    }
+
+    #[test]
+    fn a_resume_of_a_run_the_director_did_not_ready_carries_no_answer() {
+        let (rig, run, _) = resumed_to_the_end(false);
+        assert_eq!(first_message(&rig), resumed_message(&run, BRANCH));
+    }
+}

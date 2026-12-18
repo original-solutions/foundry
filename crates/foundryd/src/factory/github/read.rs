@@ -9346,6 +9346,28 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_with_the_director_s_marker_by_an_instructor_s_login_is_never_feedback() {
+        let marker = "<!-- foundry-director owner__repo__6__1 -->";
+        let got = read_feedback(&feedback_reply(
+            &[review_node(
+                11,
+                "COMMENTED",
+                &format!("Use the second option.\n\n{marker}"),
+                Some("2026-10-04T11:00:00Z"),
+                "rawphp",
+                &[],
+            )],
+            &[pr_comment_node(
+                21,
+                &format!("Use the second option.\n\n{marker}"),
+                "2026-10-04T11:00:00Z",
+                "rawphp",
+            )],
+        ));
+        assert_eq!(got, vec![]);
+    }
+
+    #[test]
     fn an_approval_is_feedback_only_with_inline_comments_a_dismissed_review_with_words_or_inline_comments_is_too()
      {
         // softfac also counts an approval with a body, so approving with "LGTM!" would send the
