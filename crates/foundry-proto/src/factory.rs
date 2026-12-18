@@ -1592,8 +1592,12 @@ pub struct HeldAnswer {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HeldCitation {
-    Learning { number: u64 },
-    Read { path: String },
+    Learning {
+        number: u64,
+    },
+    Read {
+        path: String,
+    },
     Issue,
     #[serde(other)]
     Unknown,
