@@ -2259,7 +2259,7 @@ describe("App", () => {
       try {
         elsewhere.focus();
         const events = sockets("/api/events").at(-1)!;
-        act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "ended", { model: "sonnet", deleted: true, version: 2 }) })));
+        act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "working", { model: "sonnet", deleted: true, version: 2 }) })));
         act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s2", "w1", "t1", "working", { model: "sonnet" }) })));
         await waitFor(() => expect(within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" })).not.toBe(first));
         await settled();
