@@ -393,6 +393,9 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                         .into_iter()
                         .map(|cited| match cited {
                             DirectorCitation::Read(path) => DirectorCitation::Read(redact(&path)),
+                            DirectorCitation::Unknown(_) => {
+                                DirectorCitation::Unknown(serde_json::Value::Null)
+                            }
                             other => other,
                         })
                         .collect(),
@@ -400,7 +403,7 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                 DirectorResult::Person { reason } => DirectorResult::Person {
                     reason: redact(&reason),
                 },
-                failed @ DirectorResult::Failed { .. } => failed,
+                other @ (DirectorResult::Failed { .. } | DirectorResult::Unknown) => other,
             },
         },
         other => other,
@@ -1743,6 +1746,60 @@ mod tests {
                 director_state_read(&answer(200, "not json")),
                 Err(WorkerError::Failed(_))
             ));
+        }
+
+        #[test]
+        fn a_later_builds_state_result_or_citation_reads_as_unknown() {
+            assert_eq!(
+                director_state_read(&answer(200, r#"{"state":"queued","head":"x"}"#)),
+                Ok(DirectorRead {
+                    head: "x".into(),
+                    ..DirectorRead::from(DirectorState::Unknown)
+                })
+            );
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {"kind": "deferred", "until": 3},
+            })
+            .to_string();
+            assert_eq!(
+                director_state_read(&answer(200, &body)),
+                Ok(DirectorRead::from(DirectorState::Done {
+                    result: DirectorResult::Unknown
+                }))
+            );
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {
+                    "kind": "answer",
+                    "text": "Turn it left.",
+                    "citations": [
+                        {"pull_request": "ghs_secret0123"},
+                        "commit",
+                        {"learning": 2},
+                    ],
+                },
+            })
+            .to_string();
+            let read = director_state_read(&answer(200, &body)).unwrap();
+            assert!(
+                !serde_json::to_string(&read)
+                    .unwrap()
+                    .contains("ghs_secret0123")
+            );
+            assert_eq!(
+                read.state,
+                DirectorState::Done {
+                    result: DirectorResult::Answer {
+                        text: "Turn it left.".into(),
+                        citations: vec![
+                            DirectorCitation::Unknown(serde_json::Value::Null),
+                            DirectorCitation::Unknown(serde_json::Value::Null),
+                            DirectorCitation::Learning(2),
+                        ],
+                    }
+                }
+            );
         }
 
         #[test]

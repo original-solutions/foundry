@@ -262,6 +262,8 @@ pub enum DirectorCitation {
     Learning(u64),
     Read(String),
     Issue,
+    #[serde(untagged)]
+    Unknown(serde_json::Value),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +279,8 @@ pub enum DirectorResult {
     Failed {
         code: String,
     },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,7 +288,11 @@ pub enum DirectorResult {
 pub enum DirectorState {
     Running,
     Lost,
-    Done { result: DirectorResult },
+    Done {
+        result: DirectorResult,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
