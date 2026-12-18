@@ -259,3 +259,143 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
         DirectorCitation::Issue => HeldCitation::Issue,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use foundry_proto::factory::{DirectorState, RunId};
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::NeedsInfoMode;
+
+    use super::{First, Writer};
+    use crate::factory::ledger::testing::open_store;
+    use crate::factory::runs::progress::Seen;
+
+    fn run() -> RunId {
+        RunId::new("acme/app", 5, 1).unwrap()
+    }
+
+    fn approved() -> Seen {
+        Seen {
+            approved_at: Some("2026-12-18T09:00:00Z".into()),
+            approved_by: Some("tomkaczocha".into()),
+            ..Seen::default()
+        }
+    }
+
+    fn first<'a>(run: &'a RunId, seen: &'a Seen) -> First<'a> {
+        First {
+            run,
+            mode: NeedsInfoMode::Draft,
+            text: Some(("Add the director record", "## Outcome")),
+            seen,
+        }
+    }
+
+    #[test]
+    fn a_record_past_waiting_is_neither_resettled_nor_buried() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let writer = Writer {
+            store: &store,
+            me,
+            generation: 3,
+        };
+        assert!(
+            writer
+                .settle(
+                    &first(&run, &seen),
+                    DirectorState::LeftForPerson,
+                    Some("held".into())
+                )
+                .unwrap()
+        );
+        assert!(
+            !writer
+                .settle(&first(&run, &seen), DirectorState::Waiting, None)
+                .unwrap()
+        );
+        assert!(!writer.bury(&run, "gone").unwrap());
+        let held = store
+            .lock()
+            .unwrap()
+            .director_record(&run)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.record.state, DirectorState::LeftForPerson);
+        assert_eq!(held.record.reason.as_deref(), Some("held"));
+    }
+
+    #[test]
+    fn a_record_of_a_newer_generation_is_neither_resettled_nor_buried() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let newer = Writer {
+            store: &store,
+            me,
+            generation: 4,
+        };
+        assert!(
+            newer
+                .settle(&first(&run, &seen), DirectorState::Waiting, None)
+                .unwrap()
+        );
+        let older = Writer {
+            store: &store,
+            me,
+            generation: 3,
+        };
+        assert!(
+            !older
+                .settle(
+                    &first(&run, &seen),
+                    DirectorState::Waiting,
+                    Some("paused".into())
+                )
+                .unwrap()
+        );
+        assert!(!older.bury(&run, "gone").unwrap());
+        let held = store
+            .lock()
+            .unwrap()
+            .director_record(&run)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.record.generation, 4);
+        assert_eq!(held.record.state, DirectorState::Waiting);
+        assert_eq!(held.record.reason, None);
+    }
+
+    #[test]
+    fn a_stop_whose_issue_is_not_in_the_snapshot_writes_no_first_record() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let writer = Writer {
+            store: &store,
+            me,
+            generation: 3,
+        };
+        let unread = First {
+            text: None,
+            ..first(&run, &seen)
+        };
+        assert!(
+            !writer
+                .settle(&unread, DirectorState::Waiting, None)
+                .unwrap()
+        );
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .director_record(&run)
+                .unwrap()
+                .is_none()
+        );
+    }
+}

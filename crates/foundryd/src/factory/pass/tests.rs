@@ -10027,6 +10027,38 @@ mod director {
     }
 
     #[test]
+    fn the_waiting_reason_is_the_pause_then_the_refusal_then_the_poster_that_can_never_post() {
+        let mut rig = Rig::new();
+        rig.shared.director.needs_info = NeedsInfoMode::Draft;
+        rig.shared.director.paused = true;
+        not_posting(&mut rig, true);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, "");
+        assert_eq!(state_of(&rig, &run), Some(("waiting", Some(PAUSED.into()))));
+        rig.shared.director.paused = false;
+        directed(&mut rig, "");
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some("the project names no Director login".into())
+            ))
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some("the App is not installed on the repo".into())
+            ))
+        );
+        posting(&mut rig);
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
     fn a_refused_director_login_leaves_the_stop_waiting_until_one_is_named() {
         let mut rig = Rig::new();
         drafting(&mut rig);
