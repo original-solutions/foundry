@@ -46,9 +46,9 @@ describe("rootSearch", () => {
   });
 
   describe("blocked", () => {
-    it("keeps blocked as the string 1 when given 1 or \"1\"", () => {
-      expect(rootSearch({ blocked: 1 }).blocked).toBe("1");
-      expect(rootSearch({ blocked: "1" }).blocked).toBe("1");
+    it("keeps blocked as the number 1 when given 1 or \"1\"", () => {
+      expect(rootSearch({ blocked: 1 }).blocked).toBe(1);
+      expect(rootSearch({ blocked: "1" }).blocked).toBe(1);
     });
 
     it("leaves blocked undefined when absent", () => {
@@ -80,14 +80,14 @@ describe("the root route's search", () => {
     it("writes blocked as 1 in the app's router", async () => {
       const app = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
       await app.load();
-      await app.navigate({ to: ".", search: (s) => ({ ...s, blocked: "1" }) });
+      await app.navigate({ to: ".", search: (s) => ({ ...s, blocked: 1 }) });
       expect(app.state.location.href).toBe("/?blocked=1");
-      expect(app.state.matches[0].search).toMatchObject({ blocked: "1" });
+      expect(app.state.matches[0].search).toMatchObject({ blocked: 1 });
     });
 
     it("writes blocked as 1 in renderApp's router", async () => {
       const { router: app } = await renderApp(createElement("p"), "/?share=x");
-      await app.navigate({ to: ".", search: (s) => ({ ...s, blocked: "1" }) });
+      await app.navigate({ to: ".", search: (s) => ({ ...s, blocked: 1 }) });
       expect(app.state.location.href).toBe("/?share=x&blocked=1");
     });
 

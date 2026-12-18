@@ -1794,6 +1794,40 @@ describe("flow board on a phone", () => {
         expect(document.activeElement).toBe(blockedRow());
       });
 
+      it("goes back one history entry when Back is pressed twice before the location changes, and again once the view is reopened", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        const was = index(router);
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const back = vi.spyOn(router.history, "back").mockImplementation(() => {});
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        expect(back).toHaveBeenCalledTimes(1);
+        back.mockRestore();
+        act(() => router.history.back());
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(index(router)).toBe(was);
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(router.state.location.href).toBe("/");
+        expect(index(router)).toBe(was);
+      });
+
+      it("drops the param once when Back is pressed twice on a page loaded at /?blocked=1", async () => {
+        phone();
+        const { router } = await showBlockedAt("/?blocked=1");
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const replaced = vi.spyOn(router.history, "replace");
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(replaced).toHaveBeenCalledTimes(1);
+        expect(router.history.length).toBe(1);
+      });
+
       it("opens the view on a page loaded at /?blocked=1, and its Back drops the param with a replace", async () => {
         phone();
         const { router } = await showBlockedAt("/?blocked=1");
