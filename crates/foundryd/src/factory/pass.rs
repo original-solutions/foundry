@@ -396,6 +396,7 @@ pub struct Memo {
     /// run after it, so a run that always fails does not keep the runs after it unswept.
     sweep_after: Option<RunId>,
     unseen: Mutex<BTreeMap<RunId, u32>>,
+    resent: Mutex<BTreeSet<RunId>>,
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
     finished: BTreeMap<RunId, Option<Done>>,
@@ -2708,7 +2709,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             instructors: &self.config.instructors,
             room: &room,
             unseen: &self.memo.unseen,
+            resent: &self.memo.resent,
         };
+        let mut visited: BTreeSet<RunId> = BTreeSet::new();
         for (kind, state) in [
             (HeldUpKind::Stuck, State::Stuck),
             (HeldUpKind::NeedsInfo, State::NeedsInfo),
@@ -2767,6 +2770,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                         })
                         .map(|events| read_progress(&events))
                         .ok();
+                    if kind == HeldUpKind::NeedsInfo && progress.is_some() {
+                        visited.insert(done.run.run.clone());
+                    }
                     if let (Some(director), Some(seen)) = (directing, &progress) {
                         let ready = director
                             .direct(&done.run.run, seen)
@@ -2821,6 +2827,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .sweep(&drafting_now, &labelled, &newest)
                 .map_err(|_| Ended::Lost)?;
         }
+        drafter.unvisited(&visited).map_err(|_| Ended::Lost)?;
         drafter.cleanup().map_err(|_| Ended::Lost)?;
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.

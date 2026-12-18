@@ -527,6 +527,7 @@ pub struct Drafter<'a> {
     pub instructors: &'a [String],
     pub room: &'a dyn Room,
     pub unseen: &'a Mutex<BTreeMap<RunId, u32>>,
+    pub resent: &'a Mutex<BTreeSet<RunId>>,
 }
 
 impl Drafter<'_> {
@@ -581,10 +582,20 @@ impl Drafter<'_> {
                 self.follow(run, seen, &record, machine, workspace)
             }
             _ => {
-                self.forget(run);
+                self.finished(run);
                 Ok(())
             }
         }
+    }
+
+    pub fn unvisited(&self, visited: &BTreeSet<RunId>) -> Result<(), LeaseLost> {
+        for record in self.drafting() {
+            if !visited.contains(&record.run) {
+                self.guard.check()?;
+                self.unread(&record.run, &record.state)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn sweep(
@@ -633,35 +644,50 @@ impl Drafter<'_> {
             }
         };
         for held in records {
-            if matches!(held.record.state, DirectorState::Drafting { .. }) {
-                continue;
+            let keep = match held.record.state {
+                DirectorState::Drafting { workspace, .. } => Some(workspace),
+                _ => None,
+            };
+            self.retire(&held.record.run, keep)?;
+        }
+        Ok(())
+    }
+
+    fn retire(&self, run: &RunId, keep: Option<WorkspaceId>) -> Result<(), LeaseLost> {
+        let name = gate::director_name(run);
+        let ids: Vec<WorkspaceId> = self
+            .view
+            .workspaces_named(self.project.id, &name)
+            .into_iter()
+            .map(|record| record.body.id)
+            .filter(|id| Some(*id) != keep)
+            .collect();
+        for id in ids {
+            self.guard.check()?;
+            if let Err(error) = self.worker.end_sessions(id) {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: a director session was not ended: {error}"
+                );
             }
-            let name = gate::director_name(&held.record.run);
-            let ids: Vec<WorkspaceId> = self
-                .view
-                .workspaces_named(self.project.id, &name)
-                .into_iter()
-                .map(|record| record.body.id)
-                .collect();
-            for id in ids {
-                self.guard.check()?;
-                if let Err(error) = self.worker.end_sessions(id) {
-                    tracing::warn!(
-                        project = %self.project.id,
-                        run = %held.record.run,
-                        "factory: a director session was not ended: {error}"
-                    );
-                }
-                if let Err(error) = self.worker.archive(id) {
-                    tracing::warn!(
-                        project = %self.project.id,
-                        run = %held.record.run,
-                        "factory: a director workspace was not archived: {error}"
-                    );
-                }
+            if let Err(error) = self.worker.archive(id) {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: a director workspace was not archived: {error}"
+                );
             }
         }
         Ok(())
+    }
+
+    fn finished(&self, run: &RunId) {
+        self.forget(run);
+        self.resent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run);
     }
 
     fn forget(&self, run: &RunId) {
@@ -779,6 +805,7 @@ impl Drafter<'_> {
             return Ok(Launched::Later);
         };
         let target = Target::Machine(machine);
+        self.retire(run, None)?;
         self.guard.check()?;
         let created = self.worker.create(
             target,
@@ -853,13 +880,23 @@ impl Drafter<'_> {
 
     fn commit(&self, run: &RunId, seen: &Seen) -> Option<String> {
         let repo = &self.project.repo;
-        let own = seen
+        if let Some(branch) = seen
             .last_branch
             .as_deref()
             .filter(|branch| !branch.is_empty())
-            .and_then(|branch| self.tracker.branch_tip(repo, branch).ok());
-        if own.is_some() {
-            return own;
+        {
+            match self.tracker.branch_tip(repo, branch) {
+                Ok(tip) => return Some(tip),
+                Err(crate::factory::github::TrackerError::NotFound { .. }) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        project = %self.project.id,
+                        run = %run,
+                        "factory: the tip of the stop's branch could not be read, so the stop is not drafted this pass: {error}"
+                    );
+                    return None;
+                }
+            }
         }
         let read = self
             .tracker
@@ -1012,6 +1049,21 @@ impl Drafter<'_> {
         match read.state {
             Reading::Running | Reading::Unknown => Ok(()),
             Reading::Lost => {
+                let resent = self
+                    .resent
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(run);
+                if resent {
+                    self.write(
+                        run,
+                        from,
+                        DirectorState::LeftForPerson,
+                        Some(NO_ANSWER.into()),
+                        None,
+                    )?;
+                    return Ok(());
+                }
                 let Some(request) = self.request(run, seen) else {
                     return Ok(());
                 };
@@ -1031,6 +1083,10 @@ impl Drafter<'_> {
                         None,
                     )?;
                 } else {
+                    self.resent
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(run.clone());
                     self.write_text(run, from, from.clone(), None, None, Some(digests))?;
                 }
                 Ok(())
