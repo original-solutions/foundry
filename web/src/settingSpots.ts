@@ -9,7 +9,7 @@ import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
 import type { Spot } from "./landing";
 import { limitFields } from "./machineLimits";
 import { notifyChoices, type Notify } from "./notify";
-import { useTheme, type Theme } from "./theme";
+import { useThemeChoice, type ThemeChoice } from "./theme";
 
 let picks = 0;
 
@@ -33,10 +33,12 @@ export interface FindInput {
   host?: SharedSettings["host"];
   notify: Notify;
   desktop: DesktopStatus;
-  theme: Theme;
+  theme: ThemeChoice;
 }
 
 const notifyKeys = ["cards", "desktop", "away"] as const;
+
+const themeLabels: Record<ThemeChoice, string> = { dark: "Dark", light: "Light", system: "System" };
 
 const spots = {
   factory: factoryFields.map((f) => f.key),
@@ -83,17 +85,17 @@ export function settingsToFind(input: FindInput): Setting[] {
     {
       label: "Theme",
       where: "Appearance",
-      help: "Dark or light, kept in this browser.",
-      value: input.theme === "dark" ? "Dark" : "Light",
+      help: "Dark, light or system, kept in this browser.",
+      value: themeLabels[input.theme],
       href: "/settings/appearance",
-      words: "Theme Appearance Dark or light, kept in this browser. colour color",
+      words: "Theme Appearance Dark, light or system, kept in this browser. colour color device",
     },
   ];
 }
 
 export function useSettingsToFind(input: Omit<FindInput, "factory" | "theme">): Setting[] {
   const { data } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, enabled: false, retry: false });
-  const theme = useTheme();
+  const theme = useThemeChoice();
   const factory = data?.settings;
   const { machines, host, notify, desktop } = input;
   return useMemo(() => settingsToFind({ factory, machines, host, notify, desktop, theme }), [factory, machines, host, notify, desktop, theme]);

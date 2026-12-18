@@ -5,7 +5,10 @@ import { SettingsPage } from "./SettingsPage";
 import { settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
 
 const overview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
 
@@ -273,5 +276,18 @@ describe("SettingsPage's one frame", () => {
     const heads = [head(page), ...page.querySelectorAll("section > header"), ...page.querySelectorAll("[data-row] > div:first-child")];
     const classes = heads.flatMap((element) => [element, ...element.querySelectorAll("*")]).map((element) => element.getAttribute("class") ?? "");
     expect(classes.filter((c) => /neutral-/.test(c))).toEqual([]);
+  });
+});
+
+describe("SettingsPage theme choice", () => {
+  it.each([
+    ["system", "system"],
+    ["dark", "dark"],
+    ["light", "light"],
+  ])("reads the Appearance link as the choice when %s is stored", async (kept, summary) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-color-scheme: light)", media: query }));
+    localStorage.setItem("foundry.theme", kept);
+    await at("/settings/notifications");
+    expect(within(nav()).getByRole("link", { name: /^Appearance/ }).textContent).toMatch(new RegExp(`^Appearance\\s*${summary}$`));
   });
 });

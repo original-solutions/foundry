@@ -164,6 +164,7 @@ describe("navEntries", () => {
   it("summarises Appearance as the theme, and Keyboard as nothing", () => {
     expect(entry("appearance").summary).toBe("dark");
     expect(entry("appearance", { theme: "light" }).summary).toBe("light");
+    expect(entry("appearance", { theme: "system" }).summary).toBe("system");
     expect(entry("keyboard").summary).toBeUndefined();
   });
 

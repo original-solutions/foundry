@@ -10,7 +10,7 @@ export default defineConfig({
   reporter: "list",
   updateSnapshots: "none",
   globalSetup: "./e2e/global-setup.ts",
-  use: { channel: "chrome", trace: "retain-on-failure", launchOptions: { args: ["--disable-webgl"] } },
+  use: { channel: "chrome", colorScheme: "dark", trace: "retain-on-failure", launchOptions: { args: ["--disable-webgl"] } },
   projects: [
     { name: "flow-visual", testMatch: "flow-visual.spec.ts", snapshotPathTemplate: "test-results/flow-visual/{arg}{ext}" },
     { name: "accounts-visual", testMatch: "accounts-visual.spec.ts", snapshotPathTemplate: "test-results/accounts-visual/{arg}{ext}" },

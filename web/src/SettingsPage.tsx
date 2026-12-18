@@ -18,14 +18,14 @@ import { SettingsSkills } from "./SettingsSkills";
 import { AllSettings, NavGroups } from "./SettingsMap";
 import { categoryOf, navEntries, type Category } from "./settingsNav";
 import { spotOn } from "./settingSpots";
-import { useTheme } from "./theme";
+import { useThemeChoice } from "./theme";
 
 const nowhere = () => undefined;
 
 export function SettingsPage({ notify, machines, here, state, onSchedule }: PageProps) {
   const { category: named, machine, integration } = useParams({ strict: false });
   const category: Category = machine !== undefined ? "machines" : integration !== undefined ? "integrations" : categoryOf(named);
-  const theme = useTheme();
+  const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
 
   const groups = navEntries({
