@@ -503,7 +503,7 @@ describe("GitHub search in the palette", () => {
     { id: "p1", name: "demo", repo: "https://github.com/o/r" },
     { id: "p2", name: "other", repo: "https://github.com/o/s" },
   ];
-  const card: FlowCard = { key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, issue: 1285 };
+  const card: FlowCard = { key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, issue: 1285, issueUrl: "https://github.com/o/r/issues/1285" };
   const board: FlowBoard = { columns: { need: [], next: [], building: [card], gate: [], merge: [] }, offBoard: [] };
   const headings = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
   const merged: FoundIssue = { project: "p1", number: 1485, title: "the palette finds merged work", url: "https://github.com/o/r/pull/1485", kind: "pull_request", state: "merged" };
@@ -518,12 +518,13 @@ describe("GitHub search in the palette", () => {
 
   async function palette(extra: { besideOnly?: boolean; current?: string } = {}) {
     const onCreate = vi.fn();
+    const onNewTask = vi.fn();
     const setOpen: { to?: (open: boolean) => void } = {};
     function Shown() {
       const [open, set] = useState(true);
       setOpen.to = set;
       return (
-        <TerminalActions current={extra.current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+        <TerminalActions current={extra.current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()} onNewTask={onNewTask}>
           <JumpPalette
             machines={machines}
             open={open}
@@ -554,7 +555,7 @@ describe("GitHub search in the palette", () => {
       act(() => setOpen.to?.(true));
       await wait(0);
     };
-    return { dialog, input: within(dialog).getByRole("combobox"), onCreate, router, type, wait, reopen };
+    return { dialog, input: within(dialog).getByRole("combobox"), onCreate, onNewTask, router, type, wait, reopen };
   }
 
   const options = (dialog: HTMLElement) => listed(dialog).queryAllByRole("option").map((o) => o.textContent ?? "");
@@ -692,14 +693,49 @@ describe("GitHub search in the palette", () => {
       expect.stringContaining("New task “palette”"),
     ]);
     fireEvent.keyDown(input, { key: "ArrowUp" });
-    fireEvent.keyDown(input, { key: "Tab" });
-    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
 
     expect(opened).toHaveBeenCalledWith("https://github.com/o/r/pull/1485", "_blank", "noopener,noreferrer");
     expect(router.state.location.pathname).toBe("/machines");
     await wait(0);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lists what can be done with a GitHub row on Tab, a Claude session or a shell for it and its link, and goes back on Escape", async () => {
+    daemon();
+    const issue: FoundIssue = { project: "p1", number: 1286, title: "the palette finds an issue", url: "https://github.com/o/r/issues/1286", kind: "issue", state: "open" };
+    searched.mockResolvedValue({ items: [issue, merged], skipped: [] });
+    const { dialog, input, onNewTask, type, wait } = await palette();
+    type("palette");
+    await wait(300);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Tab" });
+
+    expect(within(dialog).getByRole("listbox", { name: "Actions for #1286 the palette finds an issue" })).toBeDefined();
+    expect(within(dialog).getByRole("button", { name: "Back to the list (Esc)" }).textContent).toBe("#1286 the palette finds an issue");
+    expect(options(dialog)).toEqual(["New Claude session for #1286", "New shell for #1286", "Open #1286 on GitHub", "Copy link to #1286"]);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect((input as HTMLInputElement).value).toBe("palette");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Actions for #1485 the palette finds merged work" }));
+    expect(options(dialog)).toEqual(["Open PR #1485 on GitHub", "Copy link to PR #1485"]);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "Tab" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onNewTask).toHaveBeenCalledWith({ project: "p1", task: "Issue #1286: https://github.com/o/r/issues/1286\n\n", name: "issue-1286" });
+    await wait(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lists what the card menu offers for a Flow card on Tab, without Stop", async () => {
+    daemon();
+    const { dialog, input, type } = await palette();
+    type("1285");
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(within(dialog).getByRole("listbox", { name: "Actions for #1285 jump to an issue" })).toBeDefined();
+    expect(options(dialog)).toEqual(["New Claude session for #1285", "New shell for #1285", "Open #1285 on GitHub", "Copy link to #1285"]);
   });
 
   it("leaves out an item a shown card has", async () => {

@@ -4,7 +4,7 @@ import type { Project } from "../api";
 import { prNumber } from "../factory";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
-import { type Act, ActItems, claimPress, menu, type NewTaskFrom, SESSION_ICON, SHELL_ICON, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
+import { type Act, ActItems, claimPress, type Context, menu, type NewTaskFrom, SESSION_ICON, SHELL_ICON, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
 import { copyText } from "./CopyLink";
 import { type FlowCard, issueOf, stoppable } from "./place";
 
@@ -12,7 +12,7 @@ const STOP_ICON = "M4 4h8v8H4z";
 const OPEN_ICON = "M9 2.5h4.5V7M13.5 2.5L7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3";
 const COPY_ICON = "M5.5 5.5h8.5v8.5H5.5zM10.5 5.5v-2A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2";
 
-function linkActs(key: string, what: string, url: string): Act[] {
+export function linkActs(key: string, what: string, url: string): Act[] {
   return [
     { key: `open-${key}`, label: `Open ${what} on GitHub`, icon: OPEN_ICON, run: () => void window.open(url, "_blank", "noopener"), group: "link" },
     { key: `copy-${key}`, label: `Copy link to ${what}`, icon: COPY_ICON, run: () => void copyText(url), group: "link" },
@@ -35,20 +35,21 @@ function cardLinks(card: FlowCard, projects: Project[]): Act[] {
   return cardLinkTargets(card, projects).flatMap((link) => linkActs(link.key, link.what, link.url));
 }
 
-export function useFleetActs(card: FlowCard): Act[] {
-  const at = useTerminalActions();
+function fleetActs(card: FlowCard, at: Context | undefined): Act[] {
   const first = card.workspaces[0];
   const onFleet = first?.machine?.workspaces.some((w) => w.id === first.workspace.id) === true;
   return at && first?.machine && onFleet ? workspaceActs(first.workspace, first.machine, at) : [];
 }
 
-export function newWorkFrom(card: FlowCard, projects: Project[]): { ref: string; from: NewTaskFrom } | undefined {
-  const project = projects.find((p) => p.id === card.project)?.id;
-  if (card.kind === "alert" || project === undefined) return undefined;
-  const found = issueOf(card, projects);
-  const issue = found?.url ? { number: found.issue, url: found.url } : undefined;
-  const number = prNumber(card.prUrl);
-  const pr = number !== undefined && card.prUrl ? { number, url: card.prUrl } : undefined;
+export function useFleetActs(card: FlowCard): Act[] {
+  return fleetActs(card, useTerminalActions());
+}
+
+type Linked = { number: number; url: string };
+
+export type NewWork = { ref: string; from: NewTaskFrom };
+
+export function workFor(project: string, issue: Linked | undefined, pr: Linked | undefined): NewWork | undefined {
   if (!issue && !pr) return undefined;
   const lines = [...(issue ? [`Issue #${issue.number}: ${issue.url}`] : []), ...(pr ? [`PR #${pr.number}: ${pr.url}`] : [])];
   const task = `${lines.join("\n")}\n\n`;
@@ -58,9 +59,17 @@ export function newWorkFrom(card: FlowCard, projects: Project[]): { ref: string;
   return { ref: issue ? `#${issue.number}` : `PR #${pr?.number}`, from };
 }
 
-function useFromActs(card: FlowCard, projects: Project[]): Act[] {
-  const at = useTerminalActions();
-  const work = newWorkFrom(card, projects);
+export function newWorkFrom(card: FlowCard, projects: Project[]): NewWork | undefined {
+  const project = projects.find((p) => p.id === card.project)?.id;
+  if (card.kind === "alert" || project === undefined) return undefined;
+  const found = issueOf(card, projects);
+  const issue = found?.url ? { number: found.issue, url: found.url } : undefined;
+  const number = prNumber(card.prUrl);
+  const pr = number !== undefined && card.prUrl ? { number, url: card.prUrl } : undefined;
+  return workFor(project, issue, pr);
+}
+
+export function fromActs(work: NewWork | undefined, at: Context | undefined): Act[] {
   const newTask = at?.onNewTask;
   if (!at || !newTask || !work) return [];
   const { ref, from } = work;
@@ -70,17 +79,21 @@ function useFromActs(card: FlowCard, projects: Project[]): Act[] {
   ];
 }
 
-export function useCardActs(card: FlowCard, projects: Project[], onStop: () => void): Act[] {
-  const shared = useFleetActs(card);
-  const from = useFromActs(card, projects);
+export function cardActs(card: FlowCard, projects: Project[], at: Context | undefined, onStop?: () => void): Act[] {
+  const shared = fleetActs(card, at);
+  const from = fromActs(newWorkFrom(card, projects), at);
   if (card.kind === "ready") return from;
   return [
     ...shared.filter((act) => act.group !== "end"),
     ...from,
     ...cardLinks(card, projects),
     ...shared.filter((act) => act.group === "end"),
-    ...(stoppable(card) ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : []),
+    ...(onStop && stoppable(card) ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : []),
   ];
+}
+
+export function useCardActs(card: FlowCard, projects: Project[], onStop: () => void): Act[] {
+  return cardActs(card, projects, useTerminalActions(), onStop);
 }
 
 export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x: number; y: number } | undefined; onClose: () => void; onEscape: () => void }) {

@@ -174,7 +174,7 @@ export function RowBody({ d, child, lead, words, wide, many }: { d: Destination;
   );
 }
 
-function HashIcon({ className }: { className?: string }) {
+export function HashIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <path d="M6.5 2.5l-1.5 11M11 2.5l-1.5 11M3 6h10.5M2.5 10H13" strokeLinecap="round" />

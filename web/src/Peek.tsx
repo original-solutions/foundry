@@ -13,6 +13,7 @@ import { Now } from "./Now";
 import { BOARD_BUSY_EVERY, gone, pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { StepRow, useNow } from "./StepsPanel";
+import { Icon, type Act } from "./TerminalMenu";
 import { bars, heading } from "./spans";
 import { agoText, tally, took, untilText } from "./trail";
 import { STEPS_EVERY, trailQuery } from "./trailRead";
@@ -64,7 +65,7 @@ function useRested(key: string | undefined, ms = PEEK_REST): string | undefined 
   return rested;
 }
 
-export function Peek({ at, machines }: { at: Destination | undefined; machines: MachineView[] }) {
+export function Peek({ at, machines, acts = [] }: { at: Destination | undefined; machines: MachineView[]; acts?: Act[] }) {
   const rested = useRested(at?.key);
   const { data: here } = useQuery(machineQuery);
   if (!at) return <Shell>{null}</Shell>;
@@ -165,6 +166,22 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
           <h3 className="text-base font-semibold text-neutral-50">{at.title}</h3>
         </header>
         <p className="text-xs leading-5 text-neutral-400">{at.card.kind === "ready" ? "Opens the issue on GitHub in a new tab." : "Opens the Flow board with this card selected."}</p>
+        <TabLists acts={acts} />
+      </Shell>
+    );
+  }
+  if (at.kind === "found") {
+    return (
+      <Shell label={`Preview of ${at.title}`}>
+        <header className="space-y-1.5">
+          <p className="text-[11px] font-medium tracking-wide text-neutral-500 uppercase">{at.subtitle}</p>
+          <h3 className="text-base font-semibold text-neutral-50">
+            <span className="font-flow-mono text-neutral-400">#{at.item.number}</span> {at.item.title}
+          </h3>
+          <p className="truncate font-mono text-[11px] text-neutral-500">{at.item.url.replace(/^https?:\/\//, "")}</p>
+        </header>
+        <p className="text-xs leading-5 text-neutral-400">Opens it on GitHub in a new tab.</p>
+        <TabLists acts={acts} />
       </Shell>
     );
   }
@@ -173,6 +190,24 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
       <p className="line-clamp-4 text-sm break-words text-neutral-200">{at.title}</p>
       <p className="text-xs leading-5 text-neutral-400">Opens the task box with this as Claude's task. Start makes a workspace for it and lands you in its session, already at work.</p>
     </Shell>
+  );
+}
+
+function TabLists({ acts }: { acts: Act[] }) {
+  if (acts.length === 0) return null;
+  return (
+    <Part heading="Tab lists">
+      <ul aria-label="Tab lists" className="space-y-1">
+        {acts.map((a) => (
+          <li key={a.key} className="flex items-center gap-2 text-xs text-neutral-300">
+            <span className="flex w-4 justify-center text-neutral-500">
+              <Icon d={a.icon} />
+            </span>
+            {a.label}
+          </li>
+        ))}
+      </ul>
+    </Part>
   );
 }
 

@@ -9,14 +9,15 @@ import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
 import { destinations, foundRows, leadOf, newWorkspace, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
 import { typed } from "./jumpMatch";
-import { RowBody } from "./JumpRow";
+import { hasActs, rowActs } from "./jumpActs";
+import { HashIcon, RowBody } from "./JumpRow";
 import { brief, section, tally } from "./jumpBrief";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { Peek, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
 import { pickSetting, type Setting } from "./settingSpots";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
-import { actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
+import { Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
 const SEARCH_AT_MOST = 200;
 
@@ -125,7 +126,7 @@ function Panel({
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<Highlight>({ index: 0 });
-  const [acting, setActing] = useState<{ terminal: string; query: string; active: Highlight }>();
+  const [acting, setActing] = useState<{ d: Destination; query: string; active: Highlight }>();
   const [project, setProject] = useState("");
   const [state, setState] = useState<FoundState | "any">("any");
   const [scope, setScope] = useState<Scope>("all");
@@ -134,7 +135,6 @@ function Panel({
   const narrow = useMemo(() => ({ project: (issues && project) || undefined, state: issues && state !== "any" ? state : undefined }), [issues, project, state]);
   const terminals = useTerminalActions();
   const actable = !!terminals && !besideOnly;
-  const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
   const all = useMemo(
     () => [
       ...destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
@@ -189,9 +189,13 @@ function Panel({
   const short = q === "" && !acting && !besideOnly && scope === "all";
   const shown = useMemo(() => (short ? brief(whole, opened) : whole), [whole, short, opened]);
   const sorted = shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found") || new Set(shown.map(section).filter(Boolean)).size > 1;
-  const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
+  const subject = acting && (all.find((d) => d.key === acting.d.key) ?? acting.d);
+  const target = subject?.kind === "terminal" ? locate(machines, subject.terminal) : undefined;
+  const acts = terminals && subject ? rowActs(subject, terminals, machines, projects) : undefined;
+  const actsOn = (d: Destination | undefined) => actable && !!terminals && hasActs(d, terminals, machines, projects);
   const filtered = projects.find((p) => p.id === narrow.project)?.name;
-  const rowKeys = acts ? acts.map((a) => a.key) : shown.map((d) => d.key);
+  const doing = acts && actsMatching(acts, query);
+  const rowKeys = doing ? doing.map((a) => a.key) : shown.map((d) => d.key);
   const count = rowKeys.length;
   const held = active.key === undefined ? -1 : rowKeys.indexOf(active.key);
   const at = held >= 0 ? held : Math.min(active.index, Math.max(count - 1, 0));
@@ -204,8 +208,8 @@ function Panel({
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [at, shown, acting]);
 
-  const act = (terminal: string, from: number) => {
-    setActing({ terminal, query, active: { index: from, key: shown[from]?.key } });
+  const act = (d: Destination, from: number) => {
+    setActing({ d, query, active: { index: from, key: shown[from]?.key } });
     setQuery("");
     setActive({ index: 0 });
   };
@@ -291,28 +295,29 @@ function Panel({
       }
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (acts) run(acts[at]);
+      if (doing) run(doing[at]);
       else go(shown[at], event.shiftKey);
-    } else if (event.key === "Tab" && acts) {
+    } else if (event.key === "Tab" && doing) {
       event.preventDefault();
       if (event.shiftKey) leave();
-    } else if (event.key === "Tab" && !event.shiftKey && actable && shown[at]?.kind === "terminal") {
+    } else if (event.key === "Tab" && !event.shiftKey && actsOn(shown[at])) {
       event.preventDefault();
-      act(shown[at].terminal, at);
-    } else if (event.key === "Backspace" && acts && event.currentTarget.value === "") {
+      act(shown[at], at);
+    } else if (event.key === "Backspace" && doing && event.currentTarget.value === "") {
       event.preventDefault();
       leave();
     }
   };
 
-  const title = target && `${target.workspace.name} / ${target.name}`;
+  const title = doing && (target ? `${target.workspace.name} / ${target.name}` : subject?.title);
   const label = title ? `Actions for ${title}` : heading;
   const optionId = (key: string) => `jump-${key}`;
-  const picked = acts ? acts[at]?.key : shown[at]?.key;
+  const picked = doing ? doing[at]?.key : shown[at]?.key;
+  const peeked = subject ?? (shown[at]?.kind === "more" ? undefined : shown[at]);
   return (
     <>
-      <div className={`flex items-center gap-3 border-b border-neutral-800 ${target ? "pl-2.5 pr-4" : "px-4"}`}>
-        {target ? (
+      <div className={`flex items-center gap-3 border-b border-neutral-800 ${title ? "pl-2.5 pr-4" : "px-4"}`}>
+        {title ? (
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
@@ -324,8 +329,8 @@ function Panel({
             <svg viewBox="0 0 16 16" className="size-3 shrink-0 text-neutral-400" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <path d="M10 3.5L5.5 8l4.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <StateGlyph glyph={target.glyph} />
-            <span className="truncate">{target.title ? `${title} ${target.title}` : title}</span>
+            {target ? <StateGlyph glyph={target.glyph} /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
+            <span className="truncate">{target?.title ? `${title} ${target.title}` : title}</span>
           </button>
         ) : (
           <SearchIcon className="size-4 shrink-0 text-neutral-500" />
@@ -344,7 +349,7 @@ function Panel({
             setActive({ index: 0 });
           }}
           onKeyDown={keys}
-          placeholder={target ? "Do what…" : placeholder}
+          placeholder={title ? "Do what…" : placeholder}
           className="h-12 min-w-0 flex-1 bg-transparent text-base text-neutral-100 outline-none placeholder:text-neutral-500"
         />
         <kbd className="hidden rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-400 sm:block">Esc</kbd>
@@ -394,9 +399,9 @@ function Panel({
               })}
             </nav>
           )}
-          {acts ? (
+          {doing ? (
             <ul id="jump-list" ref={list} role="listbox" aria-label={label} className="min-h-0 flex-1 overflow-y-auto p-1.5">
-              {acts.map((a, i) => (
+              {doing.map((a, i) => (
                 <li
                   key={a.key}
                   id={optionId(a.key)}
@@ -404,7 +409,7 @@ function Panel({
                   aria-selected={i === at}
                   onMouseMove={() => i !== at && setActive({ index: i, key: a.key })}
                   onClick={() => run(a)}
-                  className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i > 0 && a.group !== acts[i - 1].group ? "mt-1.5" : ""} ${
+                  className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i > 0 && a.group !== doing[i - 1].group ? "mt-1.5" : ""} ${
                     a.danger ? (i === at ? "bg-red-400/10 text-red-300" : "text-red-400") : i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"
                   }`}
                 >
@@ -437,16 +442,16 @@ function Panel({
                       className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 ${d.kind === "more" && i !== at ? "!text-neutral-400" : ""} ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
                     >
                       <RowBody d={d} child={child} lead={child ? shown[leadOf(shown, i)] : undefined} words={words} wide={wide} many={many} />
-                      {actable && d.kind === "terminal" && (
+                      {actsOn(d) && (
                         <button
                           type="button"
                           tabIndex={-1}
-                          aria-label={`Actions for ${d.path}`}
+                          aria-label={`Actions for ${d.kind === "terminal" ? d.path : d.title}`}
                           title="What can be done with it (Tab)"
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={(event) => {
                             event.stopPropagation();
-                            act(d.terminal, i);
+                            act(d, i);
                           }}
                           className={`-my-1 -mr-1.5 shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-700 hover:text-neutral-100 ${i === at ? "" : "pointer-fine:invisible pointer-fine:group-hover:visible"}`}
                         >
@@ -459,8 +464,8 @@ function Panel({
               })}
             </ul>
           )}
-          {acts && acts.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">No action matches “{said}”. ⌫ goes back.</p>}
-          {!acts &&
+          {doing && doing.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">No action matches “{said}”. ⌫ goes back.</p>}
+          {!doing &&
             missing !== undefined &&
             (searching ? (
               <p role="status" className="px-4 pb-4 pt-1 text-neutral-500">{`Searching GitHub for #${missing}…`}</p>
@@ -469,29 +474,29 @@ function Panel({
             ) : (
               <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} in ${filtered ?? "any project"}.`}</p>
             ))}
-          {!acts && scoped.length === 0 && missing === undefined && !(searching && githubShown) && (
+          {!doing && scoped.length === 0 && missing === undefined && !(searching && githubShown) && (
             <p className="break-words px-4 pb-4 pt-1 text-neutral-500">
               {scope === "all" ? `Nothing matches “${said}”.` : q === "" ? `Nothing under ${named}.` : `Nothing under ${named} matches “${said}”.`}
               {q !== "" && " ↵ makes it a task for Claude."}
             </p>
           )}
-          {!acts && githubShown && searching && missing === undefined && (
+          {!doing && githubShown && searching && missing === undefined && (
             <p role="status" className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               Searching GitHub…
             </p>
           )}
-          {!acts && githubShown && failed && (
+          {!doing && githubShown && failed && (
             <p role="alert" className="px-4 pb-3 pt-1 text-xs text-red-400">
               {couldNot("search GitHub", github.error)}
             </p>
           )}
-          {!acts && githubShown && skipped.length > 0 && (
+          {!doing && githubShown && skipped.length > 0 && (
             <p title={skipped.map((s) => `${s.name}: ${s.reason}`).join("\n")} className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               {`Not searched: ${skipped.map((s) => s.name).join(", ")}.`}
             </p>
           )}
         </div>
-        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "found" || shown[at]?.kind === "more" ? undefined : shown[at]} machines={machines} />}
+        {wide && <Peek at={peeked} machines={machines} acts={peeked?.kind !== "terminal" && terminals && actsOn(peeked) ? rowActs(peeked, terminals, machines, projects) : undefined} />}
       </div>
       {shell.isPending && <p className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">Starting a shell…</p>}
       {shell.isError && (
@@ -501,7 +506,7 @@ function Panel({
       )}
       <div className="hidden gap-4 border-t border-neutral-800 px-4 py-2 text-[11px] text-neutral-500 sm:flex">
         <span>↑↓ move</span>
-        {acts ? (
+        {doing ? (
           <>
             <span>↵ do it</span>
             <span>esc back</span>

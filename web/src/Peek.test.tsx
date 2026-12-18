@@ -1,7 +1,7 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { machineQuery, type AnyRecord, type Briefs, type Changes, type Mark } from "./api";
+import { machineQuery, type AnyRecord, type Briefs, type Changes, type FoundIssue, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import type { FlowBoard, FlowCard } from "./flow/place";
 import { useState } from "react";
@@ -49,10 +49,12 @@ const changes: Changes = {
 
 let urls: string[];
 let wide: boolean;
+let onGithub: FoundIssue[];
 
 beforeEach(() => {
   urls = [];
   wide = true;
+  onGithub = [];
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query === "(min-width: 768px)" && wide,
     addEventListener: () => {},
@@ -65,6 +67,7 @@ beforeEach(() => {
       if (url === "/api/sessions/s1/trail") return json(200, { steps: trail });
       if (url === "/api/sessions/s3/trail") return json(200, { steps: [] });
       if (url.endsWith("/changes")) return json(200, changes);
+      if (url === "/api/issues/search") return json(200, { items: onGithub, skipped: [] });
       throw new Error(`unexpected ${url}`);
     }),
   );
@@ -369,6 +372,46 @@ describe("the jump palette's preview", () => {
       const peek = within(dialog).getByRole("region", { name: "Preview of #1285 jump to an issue" });
       expect(within(peek).getByText("demo · Building · PR #1300")).toBeDefined();
       expect(within(peek).getByText("Opens the Flow board with this card selected.")).toBeDefined();
+    });
+
+    async function showActable() {
+      const view = await renderApp(
+        withFleet(
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()} onNewTask={vi.fn()}>
+            <JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={() => {}} board={board} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />
+          </TerminalActions>,
+          { machines },
+        ),
+      );
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      return { dialog, input: within(dialog).getByRole("combobox") };
+    }
+
+    it("previews what GitHub found: its project, kind and state, its title and address, and what Enter and Tab do", async () => {
+      onGithub = [{ project: "p1", number: 1760, title: "Cart badge shows 0 after a page reload", url: "https://github.com/o/r/issues/1760", kind: "issue", state: "open" }];
+      const { dialog, input } = await showActable();
+      fireEvent.change(input, { target: { value: "cart badge" } });
+      await within(dialog).findByRole("option", { name: /^#1760/ }, { timeout: 2000 });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      const peek = within(dialog).getByRole("region", { name: "Preview of #1760 Cart badge shows 0 after a page reload" });
+      expect(within(peek).getByText("demo · Issue · Open")).toBeDefined();
+      expect(within(peek).getByRole("heading", { name: "#1760 Cart badge shows 0 after a page reload" })).toBeDefined();
+      expect(within(peek).getByText("github.com/o/r/issues/1760")).toBeDefined();
+      expect(within(peek).getByText("Opens it on GitHub in a new tab.")).toBeDefined();
+      expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+        "New Claude session for #1760",
+        "New shell for #1760",
+        "Open #1760 on GitHub",
+        "Copy link to #1760",
+      ]);
+    });
+
+    it("names what Tab lists for a card", async () => {
+      const { dialog, input } = await showActable();
+      fireEvent.change(input, { target: { value: "#1290" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of #1290 a ready issue" });
+      expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["New Claude session for #1290", "New shell for #1290"]);
     });
 
     it("says a ready issue opens on GitHub in a new tab", async () => {

@@ -41,7 +41,7 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
       [["Enter"], "Open"],
       [["Shift", "Enter"], "Open beside the open terminal"],
       [["↑", "↓"], "Move through the list"],
-      [["Tab"], "What can be done with the picked terminal"],
+      [["Tab"], "What can be done with the picked terminal, card or GitHub row"],
       [["Shift", "Tab"], "Back from what can be done to the list"],
       [["⌫"], "Back to the list too, from an empty box"],
       [[alt, "1–5"], "Show all, or only sessions, ended sessions, issues or actions"],
