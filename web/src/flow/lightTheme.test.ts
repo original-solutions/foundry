@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { cssBlocks, cssDeclarations } from "./cssBlocks";
+import { cssBlocks, cssDeclarations } from "./test-css";
 
 const flowDir = import.meta.dirname;
 const css = readFileSync(join(flowDir, "flow.css"), "utf8");

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { cssBlocks as blocks, cssDeclarations as declarations } from "./cssBlocks";
+import { cssBlocks as blocks, cssDeclarations as declarations } from "./test-css";
 
 const flowDir = import.meta.dirname;
 const fontsDir = join(flowDir, "..", "fonts");
