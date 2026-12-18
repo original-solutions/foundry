@@ -314,6 +314,141 @@ pub fn create_issue_comment<G: Gh + ?Sized>(
     call(gh, &args)
 }
 
+pub struct GhDirector<G: Gh> {
+    login: String,
+    token: String,
+    gh: G,
+}
+
+impl<G: Gh> GhDirector<G> {
+    pub fn new(login: impl Into<String>, token: impl Into<String>, gh: G) -> Self {
+        Self {
+            login: login.into(),
+            token: token.into(),
+            gh,
+        }
+    }
+
+    fn hide(&self, text: &str) -> String {
+        if self.token.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(&self.token, "***")
+        }
+    }
+
+    fn without_token(&self, error: TrackerError) -> TrackerError {
+        match error {
+            TrackerError::Timeout { command, seconds } => TrackerError::Timeout {
+                command: self.hide(&command),
+                seconds,
+            },
+            TrackerError::Auth { command, stderr } => TrackerError::Auth {
+                command: self.hide(&command),
+                stderr: self.hide(&stderr),
+            },
+            TrackerError::RateLimited { command, stderr } => TrackerError::RateLimited {
+                command: self.hide(&command),
+                stderr: self.hide(&stderr),
+            },
+            TrackerError::Paused {
+                login,
+                budget,
+                until,
+            } => TrackerError::Paused {
+                login: self.hide(&login),
+                budget,
+                until: self.hide(&until),
+            },
+            TrackerError::NotFound {
+                command,
+                status,
+                stderr,
+            } => TrackerError::NotFound {
+                command: self.hide(&command),
+                status,
+                stderr: self.hide(&stderr),
+            },
+            TrackerError::Other { kind, message } => TrackerError::Other {
+                kind,
+                message: self.hide(&message),
+            },
+        }
+    }
+}
+
+impl<G: Gh> std::fmt::Debug for GhDirector<G> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GhDirector")
+            .field("login", &self.login)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<G: Gh> super::DirectorPoster for GhDirector<G> {
+    fn login(&self) -> &str {
+        &self.login
+    }
+
+    fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/issues/{issue}/comments"),
+            "--method".into(),
+            "POST".into(),
+            "--raw-field".into(),
+            format!("body={}", self.hide(text)),
+            "--jq".into(),
+            ".html_url".into(),
+        ];
+        let url = self
+            .gh
+            .gh(&args)
+            .map_err(|error| self.without_token(error))?;
+        match url.trim() {
+            "" => Err(TrackerError::Other {
+                kind: OtherKind::Parse,
+                message: format!("gh answered no URL for the comment on {repo}#{issue}"),
+            }),
+            url => Ok(self.hide(url)),
+        }
+    }
+
+    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        let comments =
+            issue_comments(&self.gh, repo, issue).map_err(|error| self.without_token(error))?;
+        Ok(comments
+            .into_iter()
+            .map(|comment| IssueComment {
+                author: comment.author.map(|author| self.hide(&author)),
+                body: self.hide(&comment.body),
+                created_at: self.hide(&comment.created_at),
+                ..comment
+            })
+            .collect())
+    }
+
+    fn move_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        from: State,
+        to: State,
+    ) -> Result<(), TrackerError> {
+        if from == to {
+            return Ok(());
+        }
+        let mut args = repo_args(&["issue", "edit", &issue.to_string()], repo);
+        args.extend([
+            "--add-label".to_string(),
+            to.label().to_string(),
+            "--remove-label".to_string(),
+            from.label().to_string(),
+        ]);
+        call(&self.gh, &args).map_err(|error| self.without_token(error))
+    }
+}
+
 pub fn create_pr_comment<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,

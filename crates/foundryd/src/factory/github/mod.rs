@@ -28,7 +28,7 @@ use super::lifecycle::State;
 use super::lifecycle::approval::{Approval, TextCheck};
 use super::worker::Target;
 
-pub use fake::{FakeGitHub, FakeIssue, FakePull, FakeTracker};
+pub use fake::{DirectorCall, FakeGitHub, FakeIssue, FakePull, FakeTracker};
 pub use gh::{
     Answer, Budget, Budgets, GhCli, LoginBudget, Quota, Spent, UNKNOWN_RESET_WAIT, budget_of,
     command_key, label_write_of,
@@ -40,8 +40,8 @@ pub use read::{
     SnapshotIssue,
 };
 pub use write::{
-    Claim, CommentBody, IssueComment, MARKER, OwnComment, Retried, STATUS_MARKER, as_posted_body,
-    claim_comment, claim_comment_in, claim_marker, newest_claim,
+    Claim, CommentBody, GhDirector, IssueComment, MARKER, OwnComment, Retried, STATUS_MARKER,
+    as_posted_body, claim_comment, claim_comment_in, claim_marker, newest_claim,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -56,6 +56,7 @@ pub struct Hiding {
     hider: Hider,
     poster: Option<Posting>,
     arbiter: Option<ArbiterPosting>,
+    director: Option<DirectorPosting>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -111,6 +112,28 @@ pub type Posting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync>;
 
 pub type ArbiterPosting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync>;
 
+pub trait DirectorPoster: Send + Sync + std::fmt::Debug {
+    fn login(&self) -> &str;
+
+    fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError>;
+
+    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError>;
+
+    fn move_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        from: State,
+        to: State,
+    ) -> Result<(), TrackerError>;
+}
+
+pub type DirectorPosting = Arc<dyn Fn() -> Result<Arc<dyn DirectorPoster>, NoPoster> + Send + Sync>;
+
+pub trait DirectorPostings: Send + Sync {
+    fn director_posting(&self, login: &str) -> DirectorPosting;
+}
+
 impl Hiding {
     /// `tracker` with every comment body it posts also through `hider`.
     pub fn new(tracker: Arc<dyn Tracker>, hider: Hider) -> Self {
@@ -119,6 +142,7 @@ impl Hiding {
             hider,
             poster: None,
             arbiter: None,
+            director: None,
         }
     }
 
@@ -129,6 +153,11 @@ impl Hiding {
 
     pub fn with_arbiter_poster(mut self, arbiter: ArbiterPosting) -> Self {
         self.arbiter = Some(arbiter);
+        self
+    }
+
+    pub fn with_director_poster(mut self, director: DirectorPosting) -> Self {
+        self.director = Some(director);
         self
     }
 
@@ -178,7 +207,16 @@ impl Commenting for Hiding {
             )),
         }
     }
+
+    fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
+        match &self.director {
+            Some(director) => director(),
+            None => Err(NoPoster::Never(NO_DIRECTOR.into())),
+        }
+    }
 }
+
+const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
@@ -979,6 +1017,10 @@ pub trait Commenting: Tracker {
         Err(NoPoster::Never(
             "this tracker names no arbiter to post a ruling".into(),
         ))
+    }
+
+    fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
+        Err(NoPoster::Never(NO_DIRECTOR.into()))
     }
 
     /// Posts a comment on the issue, hidden, ending with [`MARKER`].

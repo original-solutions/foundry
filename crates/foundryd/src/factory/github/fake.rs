@@ -8,7 +8,7 @@
 //! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunId, TurnMode};
@@ -23,8 +23,8 @@ use super::read::{
 };
 use super::write::{IssueComment, OwnComment, Retried};
 use super::{
-    CommentBody, Commenting, Gh, Hider, OtherKind, TextCheck, Tracker, TrackerError,
-    forward_tracker,
+    CommentBody, Commenting, DirectorPoster, Gh, Hider, NoPoster, OtherKind, TextCheck, Tracker,
+    TrackerError, forward_tracker,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::Approval;
@@ -526,6 +526,107 @@ struct Hub {
     fail_at: Option<(usize, bool)>,
     close_after: Option<(String, u64, Op, usize)>,
     quiet: Option<std::thread::ThreadId>,
+    director: Option<String>,
+    director_calls: Vec<DirectorCall>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirectorCall {
+    Post {
+        login: String,
+        repo: String,
+        issue: u64,
+        text: String,
+    },
+    MoveLabel {
+        login: String,
+        repo: String,
+        issue: u64,
+        from: State,
+        to: State,
+    },
+}
+
+#[derive(Debug)]
+struct FakeDirector {
+    login: String,
+    hub: Arc<Mutex<Hub>>,
+}
+
+impl FakeDirector {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Hub> {
+        self.hub.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl DirectorPoster for FakeDirector {
+    fn login(&self) -> &str {
+        &self.login
+    }
+
+    fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+        let mut hub = self.lock();
+        hub.repo(repo)?;
+        let id = hub.comment_id();
+        hub.director_calls.push(DirectorCall::Post {
+            login: self.login.clone(),
+            repo: repo.to_owned(),
+            issue,
+            text: text.to_owned(),
+        });
+        hub.repos
+            .entry(key(repo))
+            .or_default()
+            .comments
+            .entry(issue)
+            .or_default()
+            .push(IssueComment {
+                id,
+                author: Some(self.login.clone()),
+                body: text.to_owned(),
+                created_at: stamp(id),
+            });
+        Ok(format!(
+            "https://github.com/{repo}/issues/{issue}#issuecomment-{id}"
+        ))
+    }
+
+    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        let hub = self.lock();
+        Ok(hub
+            .repo(repo)?
+            .comments
+            .get(&issue)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn move_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        from: State,
+        to: State,
+    ) -> Result<(), TrackerError> {
+        let mut hub = self.lock();
+        hub.director_calls.push(DirectorCall::MoveLabel {
+            login: self.login.clone(),
+            repo: repo.to_owned(),
+            issue,
+            from,
+            to,
+        });
+        let known = hub
+            .repos
+            .get_mut(&key(repo))
+            .and_then(|at| at.issues.get_mut(&issue))
+            .ok_or_else(not_found)?;
+        known.labels.retain(|label| label != from.label());
+        if !known.labels.iter().any(|label| label == to.label()) {
+            known.labels.push(to.label().to_owned());
+        }
+        Ok(())
+    }
 }
 
 impl Hub {
@@ -638,7 +739,7 @@ fn checks_named(known: Option<&Vec<CheckStatus>>, names: &[String]) -> Vec<Check
 pub struct FakeGitHub {
     login: String,
     hider: Hider,
-    hub: Mutex<Hub>,
+    hub: Arc<Mutex<Hub>>,
 }
 
 impl std::fmt::Debug for FakeGitHub {
@@ -654,7 +755,7 @@ impl FakeGitHub {
         Self {
             login: login.to_owned(),
             hider,
-            hub: Mutex::default(),
+            hub: Arc::default(),
         }
     }
 
@@ -701,6 +802,14 @@ impl FakeGitHub {
         self.edit(repo, |at| {
             at.actions_checks.insert(sha.to_owned(), checks);
         });
+    }
+
+    pub fn set_director(&self, login: Option<&str>) {
+        self.lock().director = login.map(str::to_owned);
+    }
+
+    pub fn director_calls(&self) -> Vec<DirectorCall> {
+        self.lock().director_calls.clone()
     }
 
     pub fn add_comment(&self, repo: &str, issue: u64, author: Option<&str>, body: &str) {
@@ -1501,6 +1610,18 @@ impl Tracker for FakeGitHub {
 impl Commenting for FakeGitHub {
     fn hide(&self, text: &str) -> String {
         (self.hider)(text)
+    }
+
+    fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
+        match self.lock().director.clone() {
+            Some(login) => Ok(Arc::new(FakeDirector {
+                login,
+                hub: self.hub.clone(),
+            })),
+            None => Err(NoPoster::Never(
+                "this fake names no director to post as".into(),
+            )),
+        }
     }
 
     fn post_comment(&self, repo: &str, issue: u64, body: &str) -> Result<(), TrackerError> {

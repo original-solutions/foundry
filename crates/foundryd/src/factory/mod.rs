@@ -1661,11 +1661,13 @@ impl Host for Daemon {
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
         let arbiter = self.trackers.arbiter_posting(&watched.arbiter);
+        let director = self.trackers.director_posting(&watched.director);
         Some((
             Arc::new(
                 github::Hiding::new(Arc::new(gh), self.hide())
                     .with_poster(poster)
-                    .with_arbiter_poster(arbiter),
+                    .with_arbiter_poster(arbiter)
+                    .with_director_poster(director),
             ),
             acting,
         ))

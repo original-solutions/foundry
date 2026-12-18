@@ -879,6 +879,12 @@ impl Retrier for FactoryRetrier {
     }
 }
 
+impl crate::factory::github::DirectorPostings for FactoryRetrier {
+    fn director_posting(&self, login: &str) -> crate::factory::github::DirectorPosting {
+        self.trackers.director_posting(login)
+    }
+}
+
 impl api::search::Searcher for FactoryRetrier {
     fn gh(
         &self,
@@ -1322,7 +1328,6 @@ mod tests {
     mod the_director_posting {
         use super::*;
         use crate::factory::github::{DirectorPostings as _, NoPoster};
-        use crate::secrets::Secrets as _;
 
         fn retrier() -> FactoryRetrier {
             let secrets = crate::secrets::MemorySecrets::default();

@@ -383,6 +383,49 @@ impl Trackers {
         Arc::new(move || trackers.arbiter_poster(&login))
     }
 
+    pub(crate) fn director_posting(&self, login: &str) -> github::DirectorPosting {
+        let (trackers, login) = (self.clone(), login.to_owned());
+        Arc::new(move || trackers.director_poster(&login))
+    }
+
+    fn director_poster(
+        &self,
+        login: &str,
+    ) -> Result<Arc<dyn github::DirectorPoster>, github::NoPoster> {
+        if login.is_empty() {
+            return Err(github::NoPoster::Never(
+                "the project names no director login in Settings → Projects".into(),
+            ));
+        }
+        let token = match usable_token(&*self.secrets, login) {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                return Err(github::NoPoster::Never(format!(
+                    "the fleet holds no secret github:{login} for the director"
+                )));
+            }
+            Err(_) => {
+                return Err(github::NoPoster::Later(github::TrackerError::Other {
+                    kind: github::OtherKind::NoAnswer,
+                    message: "the secret store could not be read".into(),
+                }));
+            }
+        };
+        let gh = github::GhCli::new(
+            login.to_owned(),
+            token.clone(),
+            self.clock.clone(),
+            self.budgets.of(login),
+        )
+        .with_wall(self.wall.clone());
+        #[cfg(test)]
+        let gh = match &self.program {
+            Some(program) => gh.with_program(program),
+            None => gh,
+        };
+        Ok(Arc::new(github::GhDirector::new(login, token, gh)))
+    }
+
     fn arbiter_poster(&self, login: &str) -> Result<github::Poster, github::NoPoster> {
         if login.is_empty() {
             return Err(github::NoPoster::Never(
