@@ -92,7 +92,7 @@ describe("keyGroups", () => {
 
   it("lists ⌘, for Settings under Anywhere", () => {
     const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
-    expect(anywhere.keys.find(([, what]) => what === "Settings")?.[0].slice(1)).toEqual([","]);
+    expect(anywhere.keys.find(([, what]) => what === "Settings, while the keyboard is not in a field or a terminal")?.[0].slice(1)).toEqual([","]);
   });
 });
 
@@ -131,7 +131,7 @@ describe("SettingsKeyboard", () => {
   it("renders every group of keyGroups, read-only", () => {
     render(<SettingsKeyboard {...pageProps()} />);
     for (const group of keyGroups) expect(screen.getByRole("heading", { name: group.where })).toBeDefined();
-    expect(screen.getByText("Settings")).toBeDefined();
+    expect(screen.getByText("Settings, while the keyboard is not in a field or a terminal")).toBeDefined();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
