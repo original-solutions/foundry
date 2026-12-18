@@ -34,7 +34,7 @@ describe("issueNumber", () => {
     expect(issueNumber(url)).toBe(n);
   });
 
-  it.each([null, undefined, "", "https://gitlab.com/o/r/-/issues/3", "https://github.com/o/r/pull/7", "https://github.com/o/issues/7", "https://github.com/o/r/issues/7/comments", "https://github.com/o/r/issues/x", "http://github.com/o/r/issues/7", "https://example.com/github.com/o/r/issues/7"])("gives undefined for %s", (url) => {
+  it.each([null, undefined, "", "https://gitlab.com/o/r/-/issues/3", "https://github.com/o/r/pull/7", "https://github.com/o/issues/7", "https://github.com/o/r/issues/7/comments", "https://github.com/o/r/issues/x", "http://github.com/o/r/issues/7", "https://example.com/github.com/o/r/issues/7", "https://example.com/?to=https://github.com/o/r/issues/7"])("gives undefined for %s", (url) => {
     expect(issueNumber(url)).toBeUndefined();
   });
 });
