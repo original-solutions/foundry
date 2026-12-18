@@ -7,10 +7,10 @@ import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, type Command, type Destination } from "./jump";
+import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, standingHeading, type Command, type Destination } from "./jump";
 import { Peek, useWide } from "./Peek";
 import { pickSetting, type Setting } from "./settingSpots";
-import { StateGlyph, StateLabel } from "./StateGlyph";
+import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { ARCHIVE_ICON, actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
 import { SettingsIcon } from "./ThemeButton";
 
@@ -181,7 +181,7 @@ function Panel({
     () => (besideOnly ? found : [...(strip ? found.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : found), ...(missing === undefined ? newWorkspace(query) : [])]),
     [found, query, besideOnly, strip, missing],
   );
-  const sorted = shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found");
+  const sorted = shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found") || new Set(shown.map(section).filter(Boolean)).size > 1;
   const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
   const filters = q !== "" && !besideOnly && !acts;
   const filtered = projects.find((p) => p.id === project)?.name;
@@ -424,8 +424,9 @@ function Panel({
               {shown.map((d, i) => (
                 <Fragment key={d.key}>
                   {sorted && section(d) !== undefined && section(d) !== section(shown[i - 1]) && (
-                    <li role="presentation" aria-hidden="true" className="px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider text-neutral-500 uppercase first:pt-1.5">
+                    <li role="presentation" aria-hidden="true" className={`flex items-baseline gap-1.5 px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider uppercase first:pt-1.5 ${headTone(d)}`}>
                       {section(d)}
+                      {d.kind === "terminal" && <span className="font-flow-mono tabular-nums text-neutral-500">{runLength(shown, i)}</span>}
                     </li>
                   )}
                   <li
@@ -558,7 +559,7 @@ function Panel({
 function section(d: Destination | undefined): string | undefined {
   if (!d) return undefined;
   if (d.kind === "command") return d.command.group;
-  if (d.kind === "terminal") return "Sessions and shells";
+  if (d.kind === "terminal") return standingHeading[d.standing];
   if (d.kind === "settled") return "Ended sessions";
   if (d.kind === "shell") return "New shell";
   if (d.kind === "archive") return "Archive";
@@ -566,6 +567,20 @@ function section(d: Destination | undefined): string | undefined {
   if (d.kind === "found") return "On GitHub";
   if (d.kind === "setting") return d.loose ? "More settings" : "Settings";
   return undefined;
+}
+
+function headTone(d: Destination): string {
+  if (d.kind !== "terminal") return "text-neutral-500";
+  if (d.standing === "need") return glyphText.waiting;
+  if (d.standing === "busy") return glyphText.working;
+  return "text-neutral-500";
+}
+
+function runLength(shown: Destination[], from: number): number {
+  const head = section(shown[from]);
+  let end = from;
+  while (end < shown.length && section(shown[end]) === head) end++;
+  return end - from;
 }
 
 function actsMatching(acts: Act[], query: string): Act[] {

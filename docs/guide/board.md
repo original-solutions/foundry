@@ -102,6 +102,7 @@ The jump palette is how you reach any session or shell, and any view or action o
 
 Type a few words. A row matches when it holds every word, in any of its workspace name, session or shell name, first prompt, state, project, branch or machine. So `storefront working` finds working sessions in that project.
 
+- The sessions and shells come first, grouped by what they need, whatever machine runs them: **Needs you** (waiting for you, stuck or failed, the ones waiting for you first), then **Working**, **Idle** and **Unreachable**. Each heading says how many it holds, and the first session that needs you is picked when the palette opens. A session in a live factory run never needs you, as on the board, so it sits under Working or Idle.
 - `Up` and `Down` move through the list and `Enter` opens the picked terminal.
 - `Shift+Enter`, or `Shift` and a click, opens it beside the terminal you already have open, in a split. See [Two terminals side by side](sessions.md#two-terminals-side-by-side).
 - `Tab` lists what you can do with the picked terminal, as its right-click menu does, **Archive** its workspace included. Type to narrow that list and press `Enter` to do the picked one. `Esc`, `Shift+Tab` or `Backspace` in an empty box goes back.

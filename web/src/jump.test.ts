@@ -48,6 +48,43 @@ describe("destinations", () => {
     expect(search(destinations(run), "failed").map((d) => [d.key, d.kind === "terminal" && d.label])).toEqual([["t2", "Building"]]);
   });
 
+  it("lists what needs you first, then what works, then what rests, then what cannot be reached, whatever machine holds it", () => {
+    const records = [
+      sample(ME, 1),
+      sample(OTHER, 1),
+      workspace(ME, "w1", "quiet one"),
+      terminal(ME, "t1", "w1", "running"),
+      session(ME, "s1", "w1", "t1", "idle"),
+      terminal(ME, "t2", "w1", "running"),
+      workspace(ME, "w2", "busy one"),
+      terminal(ME, "t3", "w2", "running"),
+      session(ME, "s3", "w2", "t3", "working"),
+      terminal(ME, "t4", "w2", "exited", { exit_code: 1 }),
+      workspace(ME, "w3", "asking one"),
+      terminal(ME, "t5", "w3", "running"),
+      session(ME, "s5", "w3", "t5", "waiting_for_you"),
+      workspace(OTHER, "w4", "far one"),
+      terminal(OTHER, "t6", "w4", "unreachable"),
+      session(OTHER, "s6", "w4", "t6", "unreachable"),
+    ];
+    const listed = destinations(fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "mini", address: "b", key: "" }] }), {}, [ME]));
+    const live = listed.flatMap((d) => (d.kind === "terminal" ? [[d.title, d.standing]] : []));
+    expect(live).toEqual([
+      ["asking one / opus", "need"],
+      ["busy one / shell", "need"],
+      ["busy one / opus", "busy"],
+      ["quiet one / opus", "rest"],
+      ["quiet one / shell", "rest"],
+      ["far one / opus", "away"],
+    ]);
+  });
+
+  it("leaves a session the factory tends out of what needs you, as the board does", () => {
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "stuck")];
+    const run = withFactory(fleet(records, settings()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }));
+    expect(destinations(run)[0]).toMatchObject({ terminal: "t1", standing: "busy" });
+  });
+
   it("lists every terminal in the fleet with its workspace, name, state and machine, then a new shell per workspace", () => {
     const all = destinations(machines());
     expect(all.map((d) => d.title)).toEqual(["fix login / sonnet", "fix login / shell", "tidy readme / opus", "New shell in fix login", "New shell in tidy readme"]);

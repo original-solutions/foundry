@@ -116,3 +116,4 @@
 - [114. A link below the protocol floor is refused at the hello](0114-a-link-below-the-protocol-floor-is-refused.md)
 - [115. A theme preview draws with that theme's own tokens](0115-a-theme-preview-draws-with-that-themes-own-tokens.md)
 - [116. Every Settings page shares one frame](0116-every-settings-page-shares-one-frame.md)
+- [117. The palette lists live terminals by what they need](0117-the-palette-lists-live-terminals-by-what-they-need.md)

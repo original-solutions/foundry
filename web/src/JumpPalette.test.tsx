@@ -162,6 +162,43 @@ describe("JumpPalette", () => {
   });
 });
 
+describe("live terminals by what they need", () => {
+  const mixed = fleet(
+    [
+      sample(ME, 1),
+      workspace(ME, "w1", "quiet one"),
+      terminal(ME, "t1", "w1", "running"),
+      session(ME, "s1", "w1", "t1", "idle"),
+      workspace(ME, "w2", "busy one"),
+      terminal(ME, "t2", "w2", "running"),
+      session(ME, "s2", "w2", "t2", "working"),
+      workspace(ME, "w3", "asking one"),
+      terminal(ME, "t3", "w3", "running"),
+      session(ME, "s3", "w3", "t3", "waiting_for_you"),
+      terminal(ME, "t4", "w3", "running"),
+    ],
+    settings(),
+    {},
+    [ME],
+  );
+
+  const heads = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).map((h) => h.textContent);
+
+  it("heads them Needs you, Working and Idle with how many each holds, and picks the first that needs you", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, mixed);
+    expect(heads(dialog)).toEqual(["Needs you1", "Working1", "Idle2", "New shell"]);
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t3");
+  });
+
+  it("keeps the heads once something is typed and counts only what matches", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, mixed);
+    fireEvent.change(input, { target: { value: "one opus" } });
+    expect(heads(dialog)).toEqual(["Needs you1", "Working1", "Idle1"]);
+  });
+});
+
 describe("a workspace with nothing open in the palette", () => {
   const quiet = fleet(
     [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), workspace(ME, "w2", "quiet one")],

@@ -74,6 +74,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const toLogin = (input: HTMLElement) => {
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+};
+
 async function open(fleetNow: MachineView[] = machines) {
   const view = await renderApp(<JumpPalette machines={fleetNow} open onOpenChange={() => {}} onCreate={() => {}} />);
   view.client.setQueryData(machineQuery.queryKey, ME);
@@ -119,7 +124,8 @@ describe("the jump palette's preview", () => {
   });
 
   it("shows the highlighted session's state, what it was asked, what Claude said, its last turn and its workspace's changes", async () => {
-    const { dialog } = await open();
+    const { dialog, input } = await open();
+    toLogin(input);
     const peek = within(dialog).getByRole("region", { name: "Preview of fix login / opus" });
     expect(within(peek).getByText("Ready")).toBeDefined();
     expect(within(peek).getByText("“Fix the login redirect”")).toBeDefined();
@@ -135,10 +141,10 @@ describe("the jump palette's preview", () => {
 
   it("follows the highlight, and reads only the row it rests on", async () => {
     const { dialog, input } = await open();
-    await within(dialog).findByText("+3");
+    toLogin(input);
+    await within(dialog).findByText("1 command · 1 edit");
     urls.length = 0;
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
     const peek = within(dialog).getByRole("region", { name: "Preview of tidy docs / opus" });
     expect(within(peek).getByText("Working")).toBeDefined();
     expect(within(peek).getByText("README.md")).toBeDefined();
@@ -167,6 +173,7 @@ describe("the jump palette's preview", () => {
       const view = await renderApp(<Moving />);
       view.client.setQueryData(machineQuery.queryKey, ME);
       const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      toLogin(within(dialog).getByRole("combobox"));
       await within(dialog).findByText("1 command · 1 edit");
       return { input: within(dialog).getByRole("combobox"), change: () => fireEvent.click(screen.getByRole("button", { name: "change state", hidden: true })) };
     }
@@ -184,8 +191,7 @@ describe("the jump palette's preview", () => {
     it("reads a session's trail once when the highlight comes back to it after its state changed", async () => {
       const { input, change } = await shown();
       const before = trailReads();
-      fireEvent.keyDown(input, { key: "ArrowDown" });
-      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "ArrowUp" });
       await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
       change();
       fireEvent.keyDown(input, { key: "ArrowUp" });
@@ -236,12 +242,11 @@ describe("the jump palette's preview", () => {
       view.client.setQueryData(machineQuery.queryKey, ME);
       const dialog = await screen.findByRole("dialog", { name: "Jump to" });
       const input = within(dialog).getByRole("combobox");
+      toLogin(input);
       await waitFor(() => expect(trailReads()).toBe(1));
-      fireEvent.keyDown(input, { key: "ArrowDown" });
-      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "ArrowUp" });
       await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
-      fireEvent.keyDown(input, { key: "ArrowUp" });
-      fireEvent.keyDown(input, { key: "ArrowUp" });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
       await rest();
       act(() => {
         focusManager.setFocused(false);
@@ -258,8 +263,7 @@ describe("the jump palette's preview", () => {
   });
 
   it("says a shell has no steps, and shows how it ended", async () => {
-    const { dialog, input } = await open();
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    const { dialog } = await open();
     const peek = within(dialog).getByRole("region", { name: "Preview of fix login / shell" });
     expect(within(peek).getByText("Failed · exit 1")).toBeDefined();
     expect(within(peek).getByText(/A shell has no steps/)).toBeDefined();

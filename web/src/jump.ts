@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { prNumber } from "./factory";
-import { branchOf, rows, settledUntil, type MachineView, type WorkspaceView } from "./fleet";
+import { branchOf, needsYouIn, rows, settledUntil, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
-import type { Glyph } from "./labels";
+import { busy, urgency, type Glyph } from "./labels";
 import type { FoundIssue, FoundState, Project } from "./api";
 import type { Setting } from "./settingSpots";
 import { agoText } from "./trail";
@@ -20,7 +20,7 @@ export interface Command {
 }
 
 export type Destination =
-  | { kind: "terminal"; key: string; terminal: string; title: string; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; machine: string; words: string }
+  | { kind: "terminal"; key: string; terminal: string; title: string; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string }
   | { kind: "settled"; key: string; terminal: string; title: string; unreachable: boolean; machine: string; words: string }
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
@@ -29,6 +29,23 @@ export type Destination =
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
   | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string };
+
+export type Standing = "need" | "busy" | "rest" | "away";
+
+const STANDINGS: Standing[] = ["need", "busy", "rest", "away"];
+
+export const standingHeading: Record<Standing, string> = { need: "Needs you", busy: "Working", rest: "Idle", away: "Unreachable" };
+
+function standingOf(glyph: Glyph, run: FactoryRun | undefined): Standing {
+  if (needsYouIn(glyph, run)) return "need";
+  if (glyph === "away") return "away";
+  return busy.includes(glyph) ? "busy" : "rest";
+}
+
+function byStanding(open: Destination[]): Destination[] {
+  const rank = (d: Destination) => (d.kind === "terminal" ? STANDINGS.indexOf(d.standing) * urgency.length + (d.standing === "need" ? urgency.indexOf(d.glyph) : 0) : 0);
+  return [...open].sort((a, b) => rank(a) - rank(b));
+}
 
 export interface FlowCards {
   cards: FlowCard[];
@@ -94,14 +111,14 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
       const where = `${w.name} ${w.project} ${branchOf(w)} ${machine.name}`;
       const numbers = numbersOf(w);
       for (const r of rows(w))
-        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: `${w.name} / ${r.name}`, subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers}` });
+        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: `${w.name} / ${r.name}`, subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers}` });
       const title = `New shell in ${w.name}`;
       shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}` });
       if (rows(w).length === 0) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}…`, machine: machine.name, words: where });
     }
   }
   const done: Destination[] = commands.map((c) => ({ kind: "command", key: `command:${c.key}`, command: c, title: c.title, machine: "", words: `${c.title} ${c.also ?? ""}` }));
-  return [...open, ...settled, ...done, ...shells, ...archives, ...(flow ? cardsOf(flow) : [])];
+  return [...byStanding(open), ...settled, ...done, ...shells, ...archives, ...(flow ? cardsOf(flow) : [])];
 }
 
 export function settingRows(settings: Setting[]): Destination[] {
