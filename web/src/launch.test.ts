@@ -247,6 +247,13 @@ describe("makeWorkspace with files", () => {
     expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=a.png", "/api/workspaces/w9/files?name=b.png"]);
   });
 
+  it("ends the sentence with one full stop when the reason a session did not start already ends with one", async () => {
+    stub(json(201, { id: "w9" }), json(503, { error: "Can't reach the daemon. Check your connection, then try again." }));
+    const error = await makeWorkspace(input, new QueryClient()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SessionNotStarted);
+    expect((error as Error).message).toBe("The workspace was made, but its session did not start: Can't reach the daemon. Check your connection, then try again.");
+  });
+
   it("starts the session on the task alone when no files are given", async () => {
     const bodies: unknown[] = [];
     vi.stubGlobal(

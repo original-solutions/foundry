@@ -81,16 +81,24 @@ vi.mock("@xterm/addon-fit", () => ({
   },
 }));
 
-vi.mock("./FlowPeek", () => ({
-  FlowPeek: ({ card, onClose }: { card: { key: string }; onClose: (held: boolean) => void }) => (
-    <aside aria-label="Peek">
-      <span>{card.key}</span>
-      <button type="button" onClick={(event) => onClose(event.currentTarget.parentElement!.contains(document.activeElement))}>
-        Close peek
-      </button>
-    </aside>
-  ),
-}));
+const peekMode = vi.hoisted(() => ({ real: false }));
+
+vi.mock("./FlowPeek", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./FlowPeek")>();
+  return {
+    FlowPeek: (props: Parameters<typeof actual.FlowPeek>[0]) =>
+      peekMode.real ? (
+        <actual.FlowPeek {...props} />
+      ) : (
+        <aside aria-label="Peek">
+          <span>{props.card.key}</span>
+          <button type="button" onClick={(event) => props.onClose(event.currentTarget.parentElement!.contains(document.activeElement))}>
+            Close peek
+          </button>
+        </aside>
+      ),
+  };
+});
 
 const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[0].endsWith(path));
 
@@ -1251,6 +1259,22 @@ describe("selecting a card and the peek", () => {
     dialog.remove();
   });
 
+  it("ignores the keys in an open menu", async () => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    const item = document.createElement("div");
+    item.setAttribute("role", "menuitem");
+    menu.append(item);
+    document.body.append(menu);
+    press("j", item);
+    expect(selected()).toEqual(["one"]);
+    press(" ", item);
+    expect(peeked()).toBe("o__r__1__1");
+    menu.remove();
+  });
+
   it("ignores the keys in a terminal", async () => {
     await showBoard();
     fireEvent.click(card("one"));
@@ -1354,6 +1378,30 @@ describe("selecting a card and the peek", () => {
   });
 });
 
+describe("a long Need you reason", () => {
+  beforeEach(() => {
+    peekMode.real = true;
+  });
+  afterEach(() => {
+    peekMode.real = false;
+  });
+
+  it("opens the card's peek from Whole reason, with the reason whole and unclamped there", async () => {
+    const said = `${"the gate failed again and printed its output: api::machine_add::tests::a_listing_the_coordinator_cannot_read_is_reported_to_the_person ".repeat(30)}`.trim();
+    const factory = { p1: status("p1", { held_up: [heldUp({ run: "o__r__5__1", title: "five", kind: "stuck", reason: said })] }) };
+    await showFlow(fleet({ factory }));
+    const card = await screen.findByRole("article", { name: "five" });
+    expect((card.querySelector("[data-reason]") as HTMLElement).className.split(" ")).toContain("line-clamp-8");
+    expect(screen.queryByRole("complementary")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Whole reason" }));
+    expect(card.getAttribute("aria-current")).toBe("true");
+    const peek = await screen.findByRole("complementary", { name: "Peek at five" });
+    const reason = peek.querySelector("[data-reason]") as HTMLElement;
+    expect(reason.textContent).toBe(said);
+    expect(reason.className).not.toMatch(/line-clamp|truncate/);
+  });
+});
+
 describe("opening a card from the jump palette", () => {
   const studio = () => machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] });
   const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")];
@@ -1420,6 +1468,68 @@ describe("opening a card from the jump palette", () => {
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(selected()).toEqual(["two"]);
     expect(document.activeElement).toBe(held);
+  });
+
+  it("waits for the live board while it draws what this browser remembered, so a card the memory lacks is still selected", async () => {
+    function Waking() {
+      const [live, setLive] = useState(false);
+      const remembered = fleet({ records }, { machines: [studio()], remembering: true, stale: true });
+      return (
+        <>
+          <button type="button" onClick={() => setLive(true)}>
+            Live
+          </button>
+          {withFleet(
+            withBoard(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+            ),
+            live ? fleet({ factory, records }, { machines: [studio()] }) : remembered,
+          )}
+        </>
+      );
+    }
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+    const { router } = await renderApp(<Waking />, "/?card=o__r__2__1");
+    expect(selected()).toEqual([]);
+    expect(router.state.location.search).toEqual({ card: "o__r__2__1" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Live" }));
+    expect(selected()).toEqual(["two"]);
+    expect(peeked()).toBe("o__r__2__1");
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+  });
+
+  it("lands the keyboard on the board's first card when a card leaves while the keyboard is on nothing", async () => {
+    function Leaving() {
+      const [gone, setGone] = useState(false);
+      const statuses = gone ? { p1: status("p1", { runs: [holding(1, ME, { title: "one" })] }) } : factory;
+      return (
+        <>
+          <button type="button" onClick={() => setGone(true)}>
+            Gone
+          </button>
+          {withFleet(
+            withBoard(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+            ),
+            fleet({ factory: statuses, records }, { machines: [studio()] }),
+          )}
+        </>
+      );
+    }
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+    await renderApp(<Leaving />, "/");
+    await screen.findByRole("article", { name: "two" });
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getByRole("button", { name: "Gone" }));
+    await waitFor(() => expect(screen.queryByRole("article", { name: "two" })).toBeNull());
+    expect(document.activeElement?.tagName).toBe("ARTICLE");
+    expect(document.activeElement).toBe(screen.getAllByRole("article")[0]);
   });
 
   it("selects nothing for a key that is not on the board, and still takes card out of the address", async () => {
@@ -1615,12 +1725,13 @@ describe("flow board on a phone", () => {
       expect(opened).toHaveBeenCalledWith(expect.stringContaining("/issues/11"), "_blank", "noopener,noreferrer");
     });
 
-    it("goes back to the board on Back", async () => {
+    it("goes back to the board on Back, with focus on the blocked row it opened from", async () => {
       await openBlocked();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
       expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
       expect(stages()).toBeDefined();
       expect(columns()).toEqual(["Up next", "Building"]);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /blocked, waiting on other issues/ }));
     });
 
     it("goes back to the board when the window widens to md, and stays there when it narrows again", async () => {

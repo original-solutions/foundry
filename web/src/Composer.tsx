@@ -403,7 +403,7 @@ export function Composer({
               <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">
                 {sendKey}
               </kbd>
-              <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1`}>
+              <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1 pointer-coarse:min-h-10 pointer-coarse:px-5`}>
                 {repeating ? "Schedule" : plan ? `Start ${plan.length}` : "Start"}
               </button>
             </span>

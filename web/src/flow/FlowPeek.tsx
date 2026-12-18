@@ -1,6 +1,6 @@
 import { type MutationFilters, useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ComponentType, useRef, useState } from "react";
+import { type ComponentType, type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
@@ -8,6 +8,7 @@ import { ended } from "../ends";
 import { stepStage } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
+import { linksIn } from "../links";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { useNow } from "../StepsPanel";
@@ -284,13 +285,29 @@ function Glance({ card, projects, changes }: { card: Placed; projects: Project[]
   );
 }
 
+function Linked({ text }: { text: string }) {
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (const { start, end, target } of linksIn(text, [])) {
+    parts.push(text.slice(at, start));
+    parts.push(
+      <a key={start} href={target} target="_blank" rel="noopener noreferrer" className="underline">
+        {text.slice(start, end)}
+      </a>,
+    );
+    at = end;
+  }
+  parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
 function NeedPart({ card }: { card: Placed }) {
   const need = needOf(card);
   return (
     <div data-need className="flex flex-col gap-1.5">
       {need && (
-        <p data-reason className={`text-xs leading-[17px] break-words ${TONE[need.tone]}`}>
-          {need.reason}
+        <p data-reason className={`text-xs leading-[17px] break-words whitespace-pre-line ${TONE[need.tone]}`}>
+          <Linked text={need.reason} />
         </p>
       )}
       <NeedActions card={card} />
@@ -339,7 +356,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
               </span>
             )}
           </div>
-          {connected && (
+          {connected && first && (
             <span className="flex shrink-0 items-center gap-1 font-flow-mono text-[10px] text-(--flow-ok)">
               <span aria-hidden className="grid size-3.5 place-items-center">
                 <span data-dot className="size-1.5 rounded-full bg-(--flow-ok)" />

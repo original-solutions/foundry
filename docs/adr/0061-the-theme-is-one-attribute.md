@@ -8,10 +8,13 @@ Every screen should follow the theme without light classes of its own. Programs 
 
 ## Decision
 
-`applyTheme` sets `data-theme` on `<html>`. `index.css` mirrors each colour scale for light and leaves black as it is, so overlays, shadows and the terminal well stay dark. `main.tsx` applies the stored theme before React renders.
+`applyTheme` sets `data-theme` on `<html>`. `index.css` mirrors each colour scale for light and leaves black as it is, so overlays, shadows and the terminal well stay dark.
+
+The attribute is first set by the inline script in `web/index.html`: a classic script at the start of `<head>`, before any stylesheet or module script, that gives the same answer as `storedTheme()`. A module script runs only after the stylesheet can already have painted `:root` dark, so a page on the light theme would open dark for a moment. `main.tsx` still applies the stored theme before React renders, and from then on `theme.ts` owns the attribute.
 
 ## Code
 
+- `web/index.html`: `data-theme`
 - `web/src/theme.ts`: `applyTheme`
 - `web/src/index.css`: `:root[data-theme="light"]`
 - `web/src/main.tsx`: `applyTheme`

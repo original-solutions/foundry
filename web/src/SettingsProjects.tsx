@@ -12,6 +12,7 @@ import { machineName, type MachineView } from "./fleet";
 import type { ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
+import { localTimes } from "./localTimes";
 import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -515,7 +516,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               aria-label={`GitHub logins for ${p.name}`}
                               autoComplete="off"
                               spellCheck={false}
-                              placeholder="the coordinator's default"
+                              placeholder="default login"
                               value={String(values[keyLogins(p.id)])}
                               onChange={(e) => set(p.id, keyLogins(p.id), e.target.value)}
                               className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
@@ -529,6 +530,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               aria-label={`Arbiter login for ${p.name}`}
                               autoComplete="off"
                               spellCheck={false}
+                              placeholder="none"
                               value={String(values[keyArbiter(p.id)])}
                               onChange={(e) => set(p.id, keyArbiter(p.id), e.target.value)}
                               className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
@@ -571,7 +573,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         <td colSpan={8} className="px-3 pb-3">
                           <div data-testid="vims-block" className="mt-1 border-t border-neutral-800 pt-3">
                             <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Vims</h4>
-                            {idle && <p className="mt-2 text-xs text-amber-300">{`Idle: ${idle}`}</p>}
+                            {idle && <p className="mt-2 text-xs text-amber-300">{`Idle: ${localTimes(idle)}`}</p>}
                             <Row
                               label="Overflow to Vims"
                               help="When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on."
@@ -844,7 +846,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
               <p className="break-words text-neutral-200">{run.title}</p>
               <p className="text-neutral-500">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{run.run}</span>}</p>
             </td>
-            <td className={`${childCell} truncate font-mono`}>
+            <td className={`${childCell} break-words font-mono`}>
               <RunPlace run={run} name={name} />
             </td>
             <td className={`${childCell} text-sky-300`}>{run.step}</td>
@@ -865,8 +867,11 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
         return (
           <tr key={item.run} data-child="" className={childRow}>
             <td />
-            <td className={treeCell}>{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{item.run}</span>}</td>
-            <td className={`${childCell} truncate font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
+            <td className={treeCell}>
+              {item.title && <p className="break-words text-neutral-200">{item.title}</p>}
+              <p className="text-neutral-500">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{item.run}</span>}</p>
+            </td>
+            <td className={`${childCell} break-words font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
             <td className={`${childCell} ${stuck ? "text-red-400" : "text-amber-300"}`}>{stuck ? "stuck" : "needs info"}</td>
             <td className={childCell} />
             <td className={childCell}>
