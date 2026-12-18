@@ -1133,6 +1133,29 @@ mod tests {
         assert_eq!(served.settings().projects.len(), 1);
     }
 
+    mod archive_from_jump {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_remove_refused_for_live_workspaces_says_to_archive_each_from_jump_to_anything() {
+            let held = project("foundry", "/srv/foundry.git");
+            let id = held.id;
+            let served = Served::new(move |_, settings| settings.projects.push(held)).await;
+            served.workspace(MachineId::random(), id, "fix login", false);
+            let (status, body) = served
+                .post(&format!("/api/projects/{id}/remove"), None)
+                .await;
+            assert_eq!(status, 409, "{body}");
+            let error = error_of(&body);
+            assert!(
+                error.ends_with(
+                    "; archive them first: type each name in Jump to anything and choose Archive"
+                ),
+                "{error}"
+            );
+        }
+    }
+
     mod factory_config {
         use std::time::{SystemTime, UNIX_EPOCH};
 
