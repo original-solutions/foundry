@@ -667,6 +667,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_limit_at_its_no_limit_value_is_refused_as_every_limit_blank_is() {
+        let served = Served::new(|_, _| {}).await;
+        let seq = served.settings().seq;
+        for body in [
+            json!({ "min_free_disk_gb": 0 }),
+            json!({ "max_sessions": 4294967295u32 }),
+            json!({ "max_load_per_core": f64::MAX }),
+            wanted(json!(4294967295u32), json!(f64::MAX), json!(0)),
+        ] {
+            let (status, answer) = served.limit(served.me, &body).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            let json: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(
+                json["error"], "set at least one limit, or clear the limits",
+                "{body}"
+            );
+            assert_eq!(json.get("field"), None, "{body}: {answer}");
+        }
+        assert_eq!(served.settings().seq, seq);
+        assert!(served.settings().limits.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_given_limit_out_of_range_beside_blank_ones_is_refused_as_before() {
         let served = Served::new(|_, _| {}).await;
         let seq = served.settings().seq;

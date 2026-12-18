@@ -183,6 +183,33 @@ describe("SettingsMachine", () => {
     expect(bar()).toBeNull();
   });
 
+  it("reads a limit saved at its no-limit value back as a blank box that says No limit", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(OTHER);
+
+    type("Min free disk (GB)", "0");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk_gb: 0 } }]);
+    expect(field("Min free disk (GB)").value).toBe("");
+    expect(field("Min free disk (GB)").placeholder).toBe("No limit");
+    expect(field("Max sessions").value).toBe("4");
+  });
+
+  it("shows the daemon's refusal of a lone limit at its no-limit value beside that limit, and keeps the change", async () => {
+    mockFetch(json(422, { error: "set at least one limit, or clear the limits" }));
+    await show(ME);
+
+    type("Min free disk (GB)", "0");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+    await waitFor(() => expect(row("Min free disk (GB)").textContent).toContain("set at least one limit, or clear the limits"));
+    expect(bar()?.textContent).toContain("1 change");
+    expect(field("Min free disk (GB)").value).toBe("0");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(false);
+  });
+
   it("Discard puts the saved values back", async () => {
     await show(OTHER);
     type("Name", "desk");

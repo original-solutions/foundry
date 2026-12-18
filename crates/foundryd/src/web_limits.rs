@@ -178,6 +178,7 @@ fn the_no_limit_values_of_a_machine_limit_reach_the_web() {
     for line in [
         "export const NO_MAX_SESSIONS = 4294967295;",
         "export const NO_MAX_LOAD_PER_CORE = 1.7976931348623157e+308;",
+        "export const NO_MIN_FREE_DISK = 0;",
     ] {
         assert!(text.lines().any(|l| l == line), "{line} in {text}");
     }
