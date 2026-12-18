@@ -10224,6 +10224,65 @@ mod director {
             assert!(calls.contains(&Call::Archive { workspace }));
         }
 
+        #[test]
+        fn a_refused_placement_gives_its_slot_back_in_the_same_pass() {
+            let mut rig = Rig::new();
+            let first = ready(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 1);
+            rig.view = fleet_for(None, vec![], None);
+            rig.hub.issue(6, &["factory:needs-info"]);
+            let second = stopped(&rig, 6, 1, Stop::default());
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &first),
+                Some(("left_for_person", Some(NO_MACHINE.into())))
+            );
+            assert_eq!(
+                state_of(&rig, &second),
+                Some(("left_for_person", Some(NO_MACHINE.into())))
+            );
+        }
+
+        #[test]
+        fn a_drafting_stops_workspace_is_neither_ended_nor_archived_by_a_pass() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig);
+            let (_, workspace) = session_of(&rig, &run);
+            show(&mut rig, &run, None);
+            script(&rig, Ok(DirectorRead::from(Seen::Running)));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            let calls = rig.worker.inner.calls();
+            assert!(!calls.contains(&Call::EndSessions { workspace }));
+            assert!(!calls.contains(&Call::Archive { workspace }));
+        }
+
+        #[test]
+        fn a_stop_waiting_for_a_slot_is_not_rewritten_by_a_pass_that_finds_none() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 0);
+            directed(&mut rig, DIRECTOR);
+            let before = rig
+                .store
+                .lock()
+                .unwrap()
+                .director_record(&run)
+                .unwrap()
+                .unwrap();
+            assert_eq!(before.record.reason.as_deref(), Some(NO_SLOT));
+            rig.clock.advance(SNAPSHOT_EVERY);
+            directed(&mut rig, DIRECTOR);
+            let after = rig
+                .store
+                .lock()
+                .unwrap()
+                .director_record(&run)
+                .unwrap()
+                .unwrap();
+            assert_eq!(after, before);
+        }
+
         const TIP: &str = "feedfeedfeedfeedfeedfeedfeedfeedfeedfeed";
 
         fn digests(rig: &Rig, run: &RunId) -> (String, String) {

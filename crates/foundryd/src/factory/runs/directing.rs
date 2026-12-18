@@ -1328,6 +1328,49 @@ mod tests {
     }
 
     #[test]
+    fn an_older_writer_cannot_advance_a_newer_record() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let newer = Writer {
+            store: &store,
+            me,
+            generation: 4,
+        };
+        assert!(
+            newer
+                .settle(&first(&run, &seen), DirectorState::Waiting, None)
+                .unwrap()
+        );
+        let older = Writer {
+            store: &store,
+            me,
+            generation: 3,
+        };
+        assert!(
+            !older
+                .advance(
+                    &run,
+                    &DirectorState::Waiting,
+                    DirectorState::LeftForPerson,
+                    Some("held".into()),
+                    None
+                )
+                .unwrap()
+        );
+        let held = store
+            .lock()
+            .unwrap()
+            .director_record(&run)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.record.generation, 4);
+        assert_eq!(held.record.state, DirectorState::Waiting);
+        assert_eq!(held.record.reason, None);
+    }
+
+    #[test]
     fn a_stop_whose_issue_is_not_in_the_snapshot_writes_no_first_record() {
         let (_dir, store) = open_store();
         let me = MachineId::random();
