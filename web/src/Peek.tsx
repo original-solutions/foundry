@@ -170,6 +170,28 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
       </Shell>
     );
   }
+  if (at.kind === "family") {
+    return (
+      <Shell label={`Preview of ${at.title}`}>
+        <header className="space-y-1.5">
+          <p className="text-[11px] font-medium tracking-wide text-neutral-500 uppercase">{`${at.members.length} to pick from`}</p>
+          <h3 className="flex items-center gap-2 text-base font-semibold text-neutral-50 [&_svg]:size-4">
+            {at.members[0].kind === "command" && at.members[0].command.icon}
+            {at.title}
+          </h3>
+        </header>
+        <p className="text-xs leading-5 text-neutral-400">Enter lists them here. Type a few letters of one to narrow the list, then Enter opens it.</p>
+        <ul aria-label={`In ${at.title}`} className="space-y-1 text-xs text-neutral-300">
+          {at.names.map((name, i) => (
+            <li key={at.members[i].key} className="truncate">
+              {name}
+              {at.on.includes(name) && <span className="text-neutral-500"> · On</span>}
+            </li>
+          ))}
+        </ul>
+      </Shell>
+    );
+  }
   if (at.kind === "found") {
     return (
       <Shell label={`Preview of ${at.title}`}>

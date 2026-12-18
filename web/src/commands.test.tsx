@@ -156,6 +156,20 @@ describe("flow filter commands", () => {
     expect(await screen.findByText("Do,Do,Do,Do")).toBeDefined();
   });
 
+  it("names the Filter Flow commands and the Settings pages as two families, so the palette can fold each into one row, and leaves Clear Flow filter alone", async () => {
+    function Families() {
+      const commands = useCommands({ screen: "board", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
+      return <p>{commands.map((c) => `${c.title}=${c.family ?? ""}`).join("|")}</p>;
+    }
+    localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+    await renderApp(withFleet(<Families />, { state, sent: state, machines: [machine(ME, "studio")] }));
+    const text = (await screen.findByText(/Filter Flow: studio/)).textContent ?? "";
+    expect(text).toContain("Filter Flow: studio=Filter Flow:");
+    expect(text).toContain("Settings: Factory=Settings:");
+    expect(text).toContain("Clear Flow filter=|");
+    expect(text).toContain("New task=|");
+  });
+
   it("sets the project half and goes to Flow, says On for it, and turns it off when run again", async () => {
     await palette();
     fireEvent.click(await screen.findByRole("button", { name: "Filter Flow: demo" }));

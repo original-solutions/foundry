@@ -58,11 +58,22 @@ function second(d: Destination, wide: boolean): Part[] {
   if (d.kind === "settled") return d.subtitle ? [{ text: d.subtitle }] : [];
   if (d.kind === "command") return wide ? [] : [{ text: d.command.about }];
   if (d.kind === "card" || d.kind === "found") return [{ text: d.subtitle }];
+  if (d.kind === "family") return [{ text: d.names.join(", ") }];
   if (d.kind === "setting") return [{ text: d.setting.where }];
   return [];
 }
 
-function Lead({ d, words }: { d: Destination; words: string[] }) {
+function Lead({ d, words, family }: { d: Destination; words: string[]; family?: string }) {
+  if (family !== undefined && d.title.startsWith(family)) {
+    return (
+      <>
+        <span data-family className="text-neutral-500">
+          <Marked text={family} words={words} />
+        </span>
+        <Marked text={d.title.slice(family.length)} words={words} />
+      </>
+    );
+  }
   if (d.kind === "terminal" && d.work) {
     return (
       <>
@@ -76,7 +87,8 @@ function Lead({ d, words }: { d: Destination; words: string[] }) {
   return <Marked text={d.title} words={d.kind === "workspace" ? [] : words} />;
 }
 
-function RowIcon({ d }: { d: Destination }) {
+export function RowIcon({ d }: { d: Destination }) {
+  if (d.kind === "family") return <RowIcon d={d.members[0]} />;
   if (d.kind === "terminal")
     return (
       <span className="flex w-4 justify-center">
@@ -114,7 +126,7 @@ function stateOf(d: Destination, className: string) {
   return undefined;
 }
 
-export function RowBody({ d, child, lead, words, wide, many }: { d: Destination; child?: string; lead?: Destination; words: string[]; wide: boolean; many: boolean }) {
+export function RowBody({ d, child, lead, words, wide, many, family }: { d: Destination; child?: string; lead?: Destination; words: string[]; wide: boolean; many: boolean; family?: string }) {
   const facets = foundBy(d, words, lead);
   const parts = second(d, wide);
   const onlyMachine = many && facets.every((f) => f.name === "machine");
@@ -146,7 +158,7 @@ export function RowBody({ d, child, lead, words, wide, many }: { d: Destination;
       ) : (
         <span className="min-w-0 flex-1">
           <span data-name className={wide ? "block truncate" : "line-clamp-2 break-words"}>
-            <Lead d={d} words={words} />
+            <Lead d={d} words={words} family={family} />
             {d.kind === "more" && d.names.length > 0 && <span className="text-xs text-neutral-500">{` · ${d.names.join(", ")}`}</span>}
           </span>
           {wide
@@ -192,6 +204,13 @@ export function RowBody({ d, child, lead, words, wide, many }: { d: Destination;
       )}
       {d.kind === "settled" && <span className="w-14 shrink-0 text-right font-flow-mono text-xs leading-5 tabular-nums text-neutral-400">{d.ago}</span>}
       {d.kind === "command" && d.command.hint && <span className={`shrink-0 text-xs leading-5 ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>}
+      {d.kind === "family" && d.on.length > 0 && <span className="max-w-40 shrink-0 truncate text-xs leading-5 text-neutral-200">{`On · ${d.on.join(", ")}`}</span>}
+      {d.kind === "family" && (
+        <span className="flex shrink-0 items-center gap-1 font-flow-mono text-xs leading-5 tabular-nums text-neutral-400">
+          {d.members.length}
+          <ChevronIcon className="size-3.5 -rotate-90 text-neutral-500" />
+        </span>
+      )}
       {d.kind === "command" && d.command.keys && (
         <kbd className="hidden shrink-0 rounded border border-neutral-700 px-1.5 py-0.5 font-sans text-[10px] text-neutral-400 sm:block">{d.command.keys}</kbd>
       )}

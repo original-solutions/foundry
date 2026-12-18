@@ -124,3 +124,4 @@
 - [122. The palette shows why a row matched](0122-the-palette-shows-why-a-row-matched.md)
 - [123. The palette lists what shows the typed words first](0123-the-palette-lists-what-shows-the-typed-words-first.md)
 - [124. The palette's preview reads a session's steps and changes through the machine that runs it](0124-the-palette-preview-reads-through-the-owner.md)
+- [125. The palette folds alike actions into one row until you type](0125-the-palette-folds-alike-actions-into-one-row.md)

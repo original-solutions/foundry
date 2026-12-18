@@ -16,6 +16,7 @@ export interface Command {
   also?: string;
   hint?: string;
   keys?: string;
+  family?: string;
   icon?: ReactNode;
   run: () => void;
 }
@@ -35,7 +36,8 @@ export type Destination =
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
   | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string }
-  | { kind: "more"; key: string; section: string; hidden: number; names: string[]; title: string; machine: string; words: string };
+  | { kind: "more"; key: string; section: string; hidden: number; names: string[]; title: string; machine: string; words: string }
+  | { kind: "family"; key: string; family: string; members: Destination[]; names: string[]; on: string[]; title: string; machine: string; words: string };
 
 export type Ended = Pick<SettledSession, "id" | "name" | "workspace" | "workspaceId" | "model" | "archived"> & { until: number };
 

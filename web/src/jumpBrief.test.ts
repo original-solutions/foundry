@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fleet } from "./fleet";
 import { destinations, search, type Command } from "./jump";
 import { brief, section, tally } from "./jumpBrief";
+import { fold } from "./jumpFamily";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
 const idle = (n: number) => [workspace(ME, `w${n}`, `idle ${n}`), terminal(ME, `t${n}`, `w${n}`), session(ME, `s${n}`, `w${n}`, `t${n}`, "idle")];
@@ -18,8 +19,8 @@ const commands: Command[] = ["one", "two", "three", "four", "five"].map((key) =>
 const all = () => search(destinations(fleet(records, settings()), commands), "");
 
 describe("the palette's short list before anything is typed", () => {
-  it("keeps everything that needs you, and three pieces of work of each other part, with a row that shows the rest", () => {
-    const rows = brief(all(), new Set());
+  it("keeps everything that needs you, and three pieces of work of each other part, with a row that shows the rest, the New shell rows folded into one", () => {
+    const rows = brief(fold(all()), new Set());
     expect(rows.map((d) => [section(d), d.title])).toEqual([
       ["Needs you", "asking 7 / opus"],
       ["Needs you", "asking 8 / opus"],
@@ -34,11 +35,11 @@ describe("the palette's short list before anything is typed", () => {
       ["Do", "Do two"],
       ["Do", "Do three"],
       ["Do", "Show 2 more"],
-      ["New shell", "Show all 10"],
+      ["New shell", "New shell in …"],
     ]);
     expect(rows.find((d) => d.kind === "more" && d.section === "Idle")).toMatchObject({ key: "more:Idle", hidden: 3, names: ["idle 4", "idle 5", "idle 6"] });
     expect(rows.find((d) => d.kind === "more" && d.section === "Do")).toMatchObject({ names: ["Do four", "Do five"] });
-    expect(rows.find((d) => d.kind === "more" && d.section === "New shell")).toMatchObject({ names: ["idle 1", "idle 2", "idle 3", "idle 4", "idle 5", "idle 6", "asking 7", "asking 8", "asking 9", "asking 10"] });
+    expect(rows.find((d) => d.kind === "family")).toMatchObject({ names: ["idle 1", "idle 2", "idle 3", "idle 4", "idle 5", "idle 6", "asking 7", "asking 8", "asking 9", "asking 10"] });
   });
 
   it("shows a part whole when it opened, or when only one piece of work would be left out", () => {

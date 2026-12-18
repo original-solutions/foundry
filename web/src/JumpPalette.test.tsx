@@ -278,7 +278,7 @@ describe("the palette's short list before anything is typed", () => {
     const { dialog, input } = await show(undefined, many);
     expect(Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).map((h) => h.textContent)).toEqual(["Needs you1", "Idle6", "New shell"]);
     expect(listed(dialog).getByRole("option", { name: "Show 3 more under Idle" })).toBeDefined();
-    expect(listed(dialog).getByRole("option", { name: "Show all 7 under New shell" })).toBeDefined();
+    expect(listed(dialog).getByRole("option", { name: "New shell in …, pick one of 7" })).toBeDefined();
     expect(titles(dialog)).not.toContainEqual(expect.stringMatching(/^quiet 4/));
     expect(input.getAttribute("aria-activedescendant")).toBe("jump-t0");
 
@@ -295,12 +295,85 @@ describe("the palette's short list before anything is typed", () => {
   it("shows a part whole on a click on its row, and lists everything that matches once something is typed", async () => {
     daemon();
     const { dialog, input } = await show(undefined, many);
-    fireEvent.click(listed(dialog).getByRole("option", { name: "Show all 7 under New shell" }));
-    expect(titles(dialog).filter((t) => t?.startsWith("New shell in"))).toHaveLength(7);
+    fireEvent.click(listed(dialog).getByRole("option", { name: "Show 3 more under Idle" }));
+    expect(titles(dialog).filter((t) => t?.startsWith("quiet"))).toHaveLength(6);
 
     fireEvent.change(input, { target: { value: "quiet" } });
     expect(listed(dialog).queryByRole("option", { name: /^Show / })).toBeNull();
+    expect(listed(dialog).queryByRole("option", { name: /pick one of/ })).toBeNull();
     expect(titles(dialog).filter((t) => t?.startsWith("quiet"))).toHaveLength(6);
+    expect(titles(dialog).filter((t) => t?.startsWith("New shell in quiet"))).toHaveLength(6);
+  });
+});
+
+describe("alike actions folded into one row before anything is typed", () => {
+  const many = fleet(
+    [sample(ME, 1), ...[1, 2, 3, 4].flatMap((n) => [workspace(ME, `w${n}`, `quiet ${n}`), terminal(ME, `t${n}`, `w${n}`, "running"), session(ME, `s${n}`, `w${n}`, `t${n}`, "idle")])],
+    settings(),
+    {},
+    [ME],
+  );
+  const titles = (dialog: HTMLElement) => listed(dialog).getAllByRole("option").map((o) => o.textContent);
+
+  it("lists every New shell row as one that names them, Enter lists them in place to narrow by typing, Enter opens one and Escape goes back", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, many);
+    fireEvent.keyDown(input, { key: "5", altKey: true, code: "Digit5" });
+    const folded = listed(dialog).getByRole("option", { name: "New shell in …, pick one of 4" });
+    expect(folded.textContent).toContain("quiet 1, quiet 2, quiet 3, quiet 4");
+    expect(titles(dialog).filter((t) => t?.startsWith("New shell in quiet"))).toHaveLength(0);
+
+    while (input.getAttribute("aria-activedescendant") !== folded.id) fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+    expect(within(dialog).getByRole("listbox", { name: "New shell in …" })).toBeDefined();
+    expect(input.getAttribute("aria-label")).toBe("New shell in …");
+    expect(within(dialog).getByRole("button", { name: "Back to the list (Esc)" })).toBeDefined();
+    expect(within(dialog).queryByRole("group", { name: "Show" })).toBeNull();
+    expect(titles(dialog)).toEqual(["New shell in quiet 1", "New shell in quiet 2", "New shell in quiet 3", "New shell in quiet 4"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.querySelector("[data-family]")?.textContent)).toEqual(["New shell in", "New shell in", "New shell in", "New shell in"]);
+
+    fireEvent.change(input, { target: { value: "3" } });
+    expect(titles(dialog)).toEqual(["New shell in quiet 3"]);
+    fireEvent.change(input, { target: { value: "zzz" } });
+    expect(within(dialog).getByText("Nothing in New shell in … matches “zzz”. ⌫ goes back.")).toBeDefined();
+    fireEvent.change(input, { target: { value: "" } });
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+    expect(input.getAttribute("aria-activedescendant")).toBe(folded.id);
+    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
+
+    const again = listed(dialog).getByRole("option", { name: "New shell in …, pick one of 4" });
+    expect(fireEvent.mouseDown(again)).toBe(false);
+    fireEvent.click(again);
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
+  });
+
+  it("starts a shell in the workspace picked from the folded row", async () => {
+    const { calls } = fakeDaemon({ "/api/machine": () => json(200, { id: ME }) }, json(201, { id: "t9" }));
+    const { dialog, input } = await show(undefined, many);
+    fireEvent.click(listed(dialog).getByRole("option", { name: "New shell in …, pick one of 4" }));
+    fireEvent.change(input, { target: { value: "quiet 2" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/workspaces/w2/shells"]]));
+  });
+
+  it("lists every New shell row as before while the palette opens beside", async () => {
+    daemon();
+    function Beside() {
+      return (
+        <TerminalActions current="t1" onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <JumpPalette machines={many} open onOpenChange={() => {}} onCreate={vi.fn()} current={{ terminal: "t1", title: "quiet 1 / opus" }} besideOnly onBeside={vi.fn()} />
+        </TerminalActions>
+      );
+    }
+    await renderApp(withFleet(<Beside />, { machines: many }), "/terminals/t1");
+    const dialog = await screen.findByRole("dialog", { name: "Open beside quiet 1 / opus" });
+    expect(titles(dialog).filter((t) => t?.startsWith("New shell in quiet"))).toHaveLength(4);
+    expect(listed(dialog).queryByRole("option", { name: /pick one of/ })).toBeNull();
   });
 });
 

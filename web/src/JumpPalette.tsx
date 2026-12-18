@@ -10,7 +10,8 @@ import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
 import { destinations, foundRows, leadOf, newWorkspace, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
 import { typed } from "./jumpMatch";
 import { actsName, hasActs, rowActs } from "./jumpActs";
-import { HashIcon, RowBody } from "./JumpRow";
+import { HashIcon, RowBody, RowIcon } from "./JumpRow";
+import { fold, kinOf } from "./jumpFamily";
 import { brief, OTHER_MATCHES, section, tally } from "./jumpBrief";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, resumeText, useWide } from "./Peek";
@@ -178,18 +179,22 @@ function Panel({
   });
   const skippedIds = new Set(answer?.skipped.map((s) => s.project) ?? []);
   const searchedNone = answer !== undefined && (narrow.project ? skippedIds.has(narrow.project) : projects.every((p) => skippedIds.has(p.id)));
+  const subject = acting && (all.find((d) => d.key === acting.d.key) ?? acting.d);
+  const folder = subject?.kind === "family" ? subject : undefined;
   const views = commands.filter((c) => c.group === "Go to");
   const strip = views.length > 0 && q === "" && !acting && scope === "all";
-  const missing = scoped.length === 0 && !besideOnly && githubShown ? numberQuery(query) : undefined;
-  const whole = useMemo(
-    () => (besideOnly ? found : [...(strip ? scoped.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : scoped), ...(missing === undefined ? newWorkspace(query) : [])]),
-    [found, scoped, query, besideOnly, strip, missing],
-  );
+  const missing = scoped.length === 0 && !besideOnly && !acting && githubShown ? numberQuery(query) : undefined;
+  const family = folder?.family;
+  const whole = useMemo(() => {
+    if (family !== undefined) return search(kinOf(all, family), query);
+    if (besideOnly) return found;
+    const listed = [...(strip ? scoped.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : scoped), ...(missing === undefined ? newWorkspace(query) : [])];
+    return q === "" && !acting ? fold(listed) : listed;
+  }, [family, all, found, scoped, query, q, acting, besideOnly, strip, missing]);
   const heads = useMemo(() => tally(whole), [whole]);
   const short = q === "" && !acting && !besideOnly && scope === "all";
   const shown = useMemo(() => (short ? brief(whole, opened) : whole), [whole, short, opened]);
-  const sorted = shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found") || new Set(shown.map(section).filter(Boolean)).size > 1;
-  const subject = acting && (all.find((d) => d.key === acting.d.key) ?? acting.d);
+  const sorted = !folder && shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found") || new Set(shown.map(section).filter(Boolean)).size > 1;
   const target = subject?.kind === "terminal" ? locate(machines, subject.terminal) : undefined;
   const acts = terminals && subject ? rowActs(subject, terminals, machines, projects) : undefined;
   const actsOn = (d: Destination | undefined) => actable && !!terminals && hasActs(d, terminals, machines, projects);
@@ -227,6 +232,7 @@ function Panel({
   const go = (d: Destination | undefined, shift = false) => {
     if (!d || shell.isPending) return;
     if (d.kind === "more") return setOpened(new Set([...opened, d.section]));
+    if (d.kind === "family") return act(d, shown.indexOf(d));
     const show = (terminalId: string) => {
       close();
       if (onBeside && (besideOnly || shift) && terminalId !== current) onBeside(terminalId);
@@ -297,23 +303,23 @@ function Panel({
       event.preventDefault();
       if (doing) run(doing[at]);
       else go(shown[at], event.shiftKey);
-    } else if (event.key === "Tab" && doing) {
+    } else if (event.key === "Tab" && acting) {
       event.preventDefault();
       if (event.shiftKey) leave();
     } else if (event.key === "Tab" && !event.shiftKey && actsOn(shown[at])) {
       event.preventDefault();
       act(shown[at], at);
-    } else if (event.key === "Backspace" && doing && event.currentTarget.value === "") {
+    } else if (event.key === "Backspace" && acting && event.currentTarget.value === "") {
       event.preventDefault();
       leave();
     }
   };
 
-  const title = doing && (target ? `${target.workspace.name} / ${target.name}` : subject && actsName(subject));
-  const label = title ? `Actions for ${title}` : heading;
+  const title = folder ? folder.title : doing && (target ? `${target.workspace.name} / ${target.name}` : subject && actsName(subject));
+  const label = folder ? folder.title : title ? `Actions for ${title}` : heading;
   const optionId = (key: string) => `jump-${key}`;
   const picked = doing ? doing[at]?.key : shown[at]?.key;
-  const peeked = subject ?? (shown[at]?.kind === "more" ? undefined : shown[at]);
+  const peeked = (!folder && subject) || (shown[at]?.kind === "more" ? undefined : shown[at]);
   return (
     <>
       <div className={`flex items-center gap-3 border-b border-neutral-800 ${title ? "pl-2.5 pr-4" : "px-4"}`}>
@@ -329,7 +335,7 @@ function Panel({
             <svg viewBox="0 0 16 16" className="size-3 shrink-0 text-neutral-400" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <path d="M10 3.5L5.5 8l4.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            {target ? <StateGlyph glyph={target.glyph} /> : subject?.kind === "settled" ? <ClockIcon className="size-3.5 shrink-0 text-neutral-400" /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
+            {target ? <StateGlyph glyph={target.glyph} /> : folder ? <RowIcon d={folder.members[0]} /> : subject?.kind === "settled" ? <ClockIcon className="size-3.5 shrink-0 text-neutral-400" /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
             <span className="truncate">{target?.title ? `${title} ${target.title}` : title}</span>
           </button>
         ) : (
@@ -349,7 +355,7 @@ function Panel({
             setActive({ index: 0 });
           }}
           onKeyDown={keys}
-          placeholder={title ? "Do what…" : placeholder}
+          placeholder={folder ? "Which one…" : title ? "Do what…" : placeholder}
           className="h-12 min-w-0 flex-1 bg-transparent text-base text-neutral-100 outline-none placeholder:text-neutral-500"
         />
         <Dialog.Close aria-label="Close" title="Close (Esc)" className="-mr-1.5 shrink-0 rounded p-1.5 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100">
@@ -404,7 +410,7 @@ function Panel({
               ))}
             </ul>
           ) : (
-            <ul id="jump-list" ref={list} role="listbox" aria-label="Sessions, shells, views and actions" className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            <ul id="jump-list" ref={list} role="listbox" aria-label={folder ? folder.title : "Sessions, shells, views and actions"} className="min-h-0 flex-1 overflow-y-auto p-1.5">
               {shown.map((d, i) => {
                 const child = under(shown, i);
                 return (
@@ -419,12 +425,13 @@ function Panel({
                       id={optionId(d.key)}
                       role="option"
                       aria-selected={i === at}
-                      aria-label={d.kind === "more" ? `${d.title} under ${d.section}` : undefined}
+                      aria-label={d.kind === "more" ? `${d.title} under ${d.section}` : d.kind === "family" ? `${d.title}, pick one of ${d.members.length}` : undefined}
                       onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
+                      onMouseDown={(event) => d.kind === "family" && event.preventDefault()}
                       onClick={(event) => go(d, event.shiftKey)}
                       className={`group flex cursor-pointer ${wide || child ? "items-center" : "items-start"} gap-3 rounded-lg px-3 ${d.kind === "more" && i !== at ? "!text-neutral-400" : ""} ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
                     >
-                      <RowBody d={d} child={child} lead={child ? shown[leadOf(shown, i)] : undefined} words={words} wide={wide} many={many} />
+                      <RowBody d={d} child={child} lead={child ? shown[leadOf(shown, i)] : undefined} words={words} wide={wide} many={many} family={family} />
                       {actsOn(d) && (
                         <button
                           type="button"
@@ -448,7 +455,8 @@ function Panel({
             </ul>
           )}
           {doing && doing.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">No action matches “{said}”. ⌫ goes back.</p>}
-          {!doing &&
+          {folder && shown.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">{`Nothing in ${folder.title} matches “${said}”. ⌫ goes back.`}</p>}
+          {!acting &&
             missing !== undefined &&
             (searching ? (
               <p role="status" className="px-4 pb-4 pt-1 text-neutral-500">{`Searching GitHub for #${missing}…`}</p>
@@ -457,23 +465,23 @@ function Panel({
             ) : (
               <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} in ${filtered ?? "any project"}.`}</p>
             ))}
-          {!doing && scoped.length === 0 && missing === undefined && !(searching && githubShown) && (
+          {!acting && scoped.length === 0 && missing === undefined && !(searching && githubShown) && (
             <p className="break-words px-4 pb-4 pt-1 text-neutral-500">
               {scope === "all" ? `Nothing matches “${said}”.` : q === "" ? `Nothing under ${named}.` : `Nothing under ${named} matches “${said}”.`}
               {q !== "" && " ↵ makes it a task for Claude."}
             </p>
           )}
-          {!doing && githubShown && searching && missing === undefined && (
+          {!acting && githubShown && searching && missing === undefined && (
             <p role="status" className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               Searching GitHub…
             </p>
           )}
-          {!doing && githubShown && failed && (
+          {!acting && githubShown && failed && (
             <p role="alert" className="px-4 pb-3 pt-1 text-xs text-red-400">
               {couldNot("search GitHub", github.error)}
             </p>
           )}
-          {!doing && githubShown && skipped.length > 0 && (
+          {!acting && githubShown && skipped.length > 0 && (
             <p title={skipped.map((s) => `${s.name}: ${s.reason}`).join("\n")} className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               {`Not searched: ${skipped.map((s) => s.name).join(", ")}.`}
             </p>
@@ -494,6 +502,11 @@ function Panel({
             <span>↵ do it</span>
             <span>esc back</span>
             {target && <StateLabel of={target} className="ml-auto" />}
+          </>
+        ) : folder ? (
+          <>
+            <span>↵ open</span>
+            <span>esc back</span>
           </>
         ) : (
           <>
