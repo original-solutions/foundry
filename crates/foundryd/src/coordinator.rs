@@ -9009,7 +9009,8 @@ mod tests {
             let stale = directed();
             let at_a = numbered(&stale, &edit_of(factory(&["builder"], "", "amy")), id(A));
             let at_c = with_copy(&stale, BEFORE_DIRECTOR, as_older(&at_a));
-            assert_ne!(director_of(&at_c), "boss");
+            assert_eq!(director_of(&at_c), "boss");
+            assert_eq!(factory_stamp(&at_c), factory_stamp(&stale));
             let c_takes_a = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_a.clone());
             let a_takes_c = with_copy(&at_a, DIRECTOR_SETTINGS_SINCE, at_c);
             for out in [c_takes_a, a_takes_c] {
@@ -9018,8 +9019,8 @@ mod tests {
         }
 
         #[test]
-        fn the_lost_side_of_an_item_a_newer_machine_numbered_does_not_take_a_staler_held_director()
-        {
+        fn an_item_whose_lost_side_a_newer_machine_numbered_unseen_here_is_refused_with_the_copys_factory_settings()
+         {
             let held = directed();
             let key = SettingKey::ProjectFactory(portal().id);
             let lost_stamp = Stamp {
@@ -9043,18 +9044,125 @@ mod tests {
                     lost_stamp,
                 },
             );
-            older.seen.insert(id(B), older.seq);
-            older.factory_seen.insert(id(B), older.seq);
+            for seen in [&mut older.seen, &mut older.factory_seen] {
+                seen.insert(id(A), lost_stamp.seq);
+                seen.insert(id(B), older.seq);
+            }
+            let out = from_older(&held, older.clone());
+            assert!(!out.overwritten.contains_key(&key), "{:?}", out.overwritten);
+            assert_eq!(out.project_factory, held.project_factory);
+            older.overwritten.get_mut(&key).unwrap().lost_stamp = Stamp {
+                seq: held.seq,
+                by: id(A),
+            };
+            older.seen.insert(id(A), held.seq);
+            older.factory_seen.insert(id(A), held.seq);
             let out = from_older(&held, older);
             let item = &out.overwritten[&key];
-            let Some(SettingValue::ProjectFactory(kept)) = &item.kept else {
-                panic!("{item:?}");
+            for side in [&item.kept, &item.lost] {
+                let Some(SettingValue::ProjectFactory(side)) = side else {
+                    panic!("{item:?}");
+                };
+                assert_eq!(side.director, "boss");
+            }
+        }
+
+        fn factory_stamp(settings: &SharedSettings) -> Stamp {
+            settings.stamps[&StampKey::Setting(SettingKey::ProjectFactory(portal().id))]
+        }
+
+        #[test]
+        fn a_lagging_machine_refuses_an_older_peers_factory_settings_that_carry_a_newer_machines_unseen_director_change()
+         {
+            let stale = directed();
+            let at_a = numbered(&stale, &edit_of(factory(&["builder"], "", "amy")), id(A));
+            let at_b = numbered(&as_older(&at_a), &edit_of(paused("")), id(B));
+            let at_c = from_older(&stale, at_b.clone());
+            assert_eq!(director_of(&at_c), "boss");
+            assert!(!at_c.project_factory[&portal().id].paused);
+            assert_eq!(factory_stamp(&at_c), factory_stamp(&stale));
+            let at_d = from_older(&at_a, at_b.clone());
+            assert_eq!(director_of(&at_d), "amy");
+            assert_eq!(factory_stamp(&at_d), factory_stamp(&at_b));
+            let c_takes_d = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_d.clone());
+            let d_takes_c = with_copy(&at_d, DIRECTOR_SETTINGS_SINCE, at_c);
+            for out in [c_takes_d, d_takes_c] {
+                assert!(out.project_factory[&portal().id].paused);
+                assert_eq!(director_of(&out), "amy");
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
+        fn a_same_stamp_tie_between_director_logins_is_broken_as_every_build_breaks_it() {
+            let set = directed();
+            let mut empty = set.clone();
+            empty
+                .project_factory
+                .get_mut(&portal().id)
+                .unwrap()
+                .director
+                .clear();
+            let text = |settings: &SharedSettings| {
+                serde_json::to_string(&Some(SettingValue::ProjectFactory(
+                    settings.project_factory[&portal().id].clone(),
+                )))
+                .unwrap()
             };
-            let Some(SettingValue::ProjectFactory(lost)) = &item.lost else {
-                panic!("{item:?}");
+            let winner = if text(&empty) > text(&set) {
+                ""
+            } else {
+                "boss"
             };
-            assert_eq!(kept.director, "boss");
-            assert_eq!(lost.director, "");
+            for out in [merge(&set, &empty), merge(&empty, &set)] {
+                assert_eq!(director_of(&out), winner);
+            }
+        }
+
+        #[tokio::test]
+        async fn the_coordinator_keeps_the_held_director_when_an_older_peer_sends_a_newer_save_it_numbered()
+         {
+            let (_dir, coordinator) = alone();
+            let held = directed();
+            lock(&coordinator.store)
+                .apply_settings(held.clone())
+                .unwrap();
+            let copy = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            coordinator
+                .take_settings(id(B), BEFORE_DIRECTOR, copy.clone())
+                .await
+                .unwrap();
+            let out = coordinator.held().await.unwrap();
+            assert!(out.project_factory[&portal().id].paused);
+            assert_eq!(director_of(&out), "boss");
+            assert_eq!(factory_stamp(&out), factory_stamp(&copy));
+        }
+
+        #[tokio::test]
+        async fn an_older_peers_copy_of_a_save_numbered_by_a_machine_of_unknown_protocol_is_refused_until_it_is_known()
+         {
+            const C: u128 = 3;
+            let (_dir, coordinator) = alone();
+            let held = directed();
+            lock(&coordinator.store)
+                .apply_settings(held.clone())
+                .unwrap();
+            let copy = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            coordinator
+                .take_settings(id(C), BEFORE_DIRECTOR, copy.clone())
+                .await
+                .unwrap();
+            let out = coordinator.held().await.unwrap();
+            assert_eq!(out.project_factory, held.project_factory);
+            assert_eq!(factory_stamp(&out), factory_stamp(&held));
+            coordinator
+                .take_settings(id(B), BEFORE_DIRECTOR, copy.clone())
+                .await
+                .unwrap();
+            let out = coordinator.held().await.unwrap();
+            assert!(out.project_factory[&portal().id].paused);
+            assert_eq!(director_of(&out), "boss");
+            assert_eq!(factory_stamp(&out), factory_stamp(&copy));
         }
 
         #[test]
