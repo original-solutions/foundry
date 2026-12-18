@@ -75,6 +75,28 @@ describe("the root route's search", () => {
     await renderApp(createElement(Searched), "/?machine=123&share=42");
     expect(JSON.parse(screen.getByRole("status").textContent ?? "")).toMatchObject({ share: "42" });
   });
+
+  describe("blocked in the URL", () => {
+    it("writes blocked as 1 in the app's router", async () => {
+      const app = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
+      await app.load();
+      await app.navigate({ to: ".", search: (s) => ({ ...s, blocked: "1" }) });
+      expect(app.state.location.href).toBe("/?blocked=1");
+      expect(app.state.matches[0].search).toMatchObject({ blocked: "1" });
+    });
+
+    it("writes blocked as 1 in renderApp's router", async () => {
+      const { router: app } = await renderApp(createElement("p"), "/?share=x");
+      await app.navigate({ to: ".", search: (s) => ({ ...s, blocked: "1" }) });
+      expect(app.state.location.href).toBe("/?share=x&blocked=1");
+    });
+
+    it("keeps a loaded /?blocked=1 as it is", async () => {
+      const { router: app } = await renderApp(createElement("p"), "/?blocked=1");
+      expect(app.state.location.href).toBe("/?blocked=1");
+      expect(app.state.location.search).toMatchObject({ blocked: 1 });
+    });
+  });
 });
 
 export function unregisteredPathFailsTsc() {

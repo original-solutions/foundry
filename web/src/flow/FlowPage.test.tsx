@@ -1686,6 +1686,7 @@ describe("flow board on a phone", () => {
       phone();
       await showFlow(fleet({ factory, settings: shared }));
       fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
+      await screen.findByRole("heading", { name: "Blocked" });
     }
 
     it("replaces Slots, Stages and the columns with Back, the Blocked heading and the count", async () => {
@@ -1728,7 +1729,7 @@ describe("flow board on a phone", () => {
     it("goes back to the board on Back, with focus on the blocked row it opened from", async () => {
       await openBlocked();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
-      expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+      expect(await screen.findByRole("region", { name: "Slots" })).toBeDefined();
       expect(stages()).toBeDefined();
       expect(columns()).toEqual(["Up next", "Building"]);
       expect(document.activeElement).toBe(screen.getByRole("button", { name: /blocked, waiting on other issues/ }));
@@ -1858,11 +1859,12 @@ describe("flow board on a phone", () => {
         wideNow = to;
         act(() => listeners.forEach((listen) => listen()));
       };
-      await showFlow(fleet({ factory, settings: shared }));
+      const { router } = await showFlow(fleet({ factory, settings: shared }));
       fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
-      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
       resize(true);
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      await waitFor(() => expect(router.state.location.href).toBe("/"));
       expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
       expect(columns()).toEqual(NAMES);
       resize(false);
@@ -1894,7 +1896,7 @@ describe("flow board on a phone", () => {
       fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
       await renderApp(<Freeing />, "/");
       fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
-      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
       fireEvent.click(screen.getByRole("button", { name: "Blockers merge" }));
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
       expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
@@ -1967,7 +1969,7 @@ describe("flow board on a phone", () => {
       );
       fireEvent.click(screen.getByRole("article", { name: "one" }));
       await act(() => shown.router.navigate({ to: "/", search: { card } }));
-      await waitFor(() => expect(shown.router.state.location.search).toEqual({}));
+      await waitFor(() => expect(shown.router.state.location.search.card).toBeUndefined());
       return shown;
     }
 
@@ -2014,7 +2016,7 @@ describe("flow board on a phone", () => {
       expect(screen.getByRole("button", { name: /issue 11/ })).toBeDefined();
       expect(peeked()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
-      expect(columns()).toEqual(["Up next", "Building"]);
+      await waitFor(() => expect(columns()).toEqual(["Up next", "Building"]));
       expect(picked()).toEqual([]);
       press("j");
       expect(picked()).toEqual(["issue 10"]);
@@ -2044,7 +2046,7 @@ describe("flow board on a phone", () => {
       expect(picked()).toEqual(["first"]);
       expect(peeked()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
-      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
       press("k");
       press("j");
       press(" ");
@@ -2053,6 +2055,7 @@ describe("flow board on a phone", () => {
       expect(router.state.location.pathname).toBe("/");
       expect(peeked()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull());
       expect(picked()).toEqual(["first"]);
       expect(peeked()).toBeNull();
     });
@@ -2072,7 +2075,7 @@ describe("flow board on a phone", () => {
         "/",
       );
       fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
-      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
       await act(() => shown.router.navigate({ to: "/", search: { card: "p1#12" } }));
       await waitFor(() => expect(shown.router.state.location.search).toEqual({}));
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
@@ -2350,10 +2353,12 @@ describe("flow filter", () => {
     await showFlow(view({ factory: waiting }));
     expect(shown(projectSelect())).toBe("demo");
     fireEvent.click(screen.getByRole("button", { name: "2 blocked, waiting on other issues" }));
+    await screen.findByRole("heading", { name: "Blocked" });
     expect(row()).toBeNull();
     const listed = screen.getAllByRole("group").flatMap((g) => within(g).getAllByRole("button").map((b) => b.textContent ?? ""));
     expect(listed).toEqual([expect.stringContaining("#10"), expect.stringContaining("#11")]);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(row()).not.toBeNull());
     expect(shown(projectSelect())).toBe("demo");
   });
 
@@ -2480,8 +2485,10 @@ describe("flow filter", () => {
       await showFlow(view({ factory: waiting }));
       expect(row()).not.toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
+      await screen.findByRole("heading", { name: "Blocked" });
       expect(row()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      await waitFor(() => expect(row()).not.toBeNull());
       expect(shown(projectSelect())).toBe("All projects");
     });
 
