@@ -1560,6 +1560,7 @@ impl Worker for NoWorker {
         &self,
         _: foundry_proto::ids::WorkspaceId,
         _: &str,
+        _: &str,
     ) -> Result<worker::DirectorRead, worker::WorkerError> {
         Err(Self::refused())
     }

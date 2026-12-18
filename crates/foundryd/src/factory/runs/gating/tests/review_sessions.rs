@@ -158,9 +158,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         fn director_state(
             &self,
             workspace: WorkspaceId,
+            run: &str,
             commit: &str,
         ) -> Result<crate::factory::worker::DirectorRead, WorkerError> {
-            self.inner.director_state(workspace, commit)
+            self.inner.director_state(workspace, run, commit)
         }
 
         fn send(

@@ -194,22 +194,24 @@ async fn held(worktree: &Path, head: &str, run: &str) -> bool {
         .await
         .is_ok_and(|found| found.file_type().is_file());
     plain
-        && tokio::fs::read_to_string(&path).await.is_ok_and(|text| {
-            text.lines().nth(1) == Some(&format!("run {run}")) && read_result(&text, head).is_some()
-        })
+        && tokio::fs::read_to_string(&path)
+            .await
+            .is_ok_and(|text| read_result(&text, run, head).is_some())
 }
 
 fn first_lines(head: &str, run: &str) -> String {
     format!("head {head}\nrun {run}\n")
 }
 
-pub(crate) fn read_result(text: &str, head: &str) -> Option<DirectorResult> {
+pub(crate) fn read_result(text: &str, run: &str, head: &str) -> Option<DirectorResult> {
     if !names_head(text, head) {
         return None;
     }
     let mut lines = text.splitn(3, '\n');
     lines.next()?;
-    lines.next()?.strip_prefix("run ")?;
+    if lines.next()?.strip_prefix("run ")? != run {
+        return None;
+    }
     serde_json::from_str(lines.next()?).ok()
 }
 
@@ -291,10 +293,10 @@ impl Directors {
         self.jobs.has(workspace, &(run.to_owned(), head.to_owned()))
     }
 
-    pub(crate) fn running(&self, workspace: WorkspaceId, head: &str) -> bool {
+    pub(crate) fn running(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
         self.jobs
-            .with(workspace, |(_, held), done| {
-                held.eq_ignore_ascii_case(head) && !done.load(Ordering::SeqCst)
+            .with(workspace, |(named, held), done| {
+                named == run && held.eq_ignore_ascii_case(head) && !done.load(Ordering::SeqCst)
             })
             .unwrap_or(false)
     }
@@ -732,15 +734,18 @@ mod tests {
 
     impl Rig {
         async fn run(&self, start: DirectorStart) -> String {
-            let head = start.head.clone();
+            let (run, head) = (start.run.clone(), start.head.clone());
             self.directors.begin(WS, start);
             for _ in 0..2000 {
-                if !self.directors.running(WS, &head) {
+                if !self.directors.running(WS, &run, &head) {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            assert!(!self.directors.running(WS, &head), "the job never ended");
+            assert!(
+                !self.directors.running(WS, &run, &head),
+                "the job never ended"
+            );
             self.file(RESULT_PATH)
         }
 
@@ -750,7 +755,7 @@ mod tests {
 
         async fn result(&self, start: DirectorStart) -> DirectorResult {
             let text = self.run(start).await;
-            read_result(&text, HEAD).unwrap_or_else(|| panic!("no result in {text:?}"))
+            read_result(&text, "9-1-d1", HEAD).unwrap_or_else(|| panic!("no result in {text:?}"))
         }
 
         async fn wait_for_start(&self, starts: usize) {
@@ -848,7 +853,7 @@ mod tests {
                     serde_json::to_string(&expected).unwrap()
                 )
             );
-            assert_eq!(read_result(&text, HEAD), Some(expected));
+            assert_eq!(read_result(&text, "9-1-d1", HEAD), Some(expected));
             assert!(!rig.tree.path.join(RESULT_WRITING).exists());
         }
 
@@ -862,7 +867,7 @@ mod tests {
 
             assert_eq!(text.lines().count(), 3, "{text}");
             assert_eq!(
-                read_result(&text, HEAD),
+                read_result(&text, "9-1-d1", HEAD),
                 Some(DirectorResult::Answer {
                     text: "Turn it left.\nperson x\nfailed timed-out".into(),
                     citations: vec![DirectorCitation::Issue],
@@ -954,7 +959,7 @@ mod tests {
 
             assert!(!text.contains("pw0123secret"), "{text}");
             assert!(matches!(
-                read_result(&text, HEAD),
+                read_result(&text, "9-1-d1", HEAD),
                 Some(DirectorResult::Answer { .. })
             ));
         }
@@ -1012,9 +1017,9 @@ mod tests {
             assert_eq!(rig.host.starts(), 1);
             assert_eq!(rig.host.ended.load(Ordering::SeqCst), 0);
             assert!(rig.directors.has(WS, "9-1-d1", HEAD));
-            assert!(rig.directors.running(WS, HEAD));
+            assert!(rig.directors.running(WS, "9-1-d1", HEAD));
             rig.directors.jobs.stop(WS);
-            assert!(!rig.directors.running(WS, HEAD));
+            assert!(!rig.directors.running(WS, "9-1-d1", HEAD));
         }
 
         #[tokio::test]
@@ -1157,7 +1162,11 @@ mod tests {
         fn a_result_reads_only_for_its_commit_with_one_json_value_after_the_run() {
             let line = r#"{"kind":"person","reason":"x"}"#;
             assert_eq!(
-                read_result(&format!("head {HEAD}\nrun 9-1-d1\n{line}\n"), HEAD),
+                read_result(
+                    &format!("head {HEAD}\nrun 9-1-d1\n{line}\n"),
+                    "9-1-d1",
+                    HEAD
+                ),
                 Some(person("x"))
             );
             for bad in [
@@ -1165,8 +1174,10 @@ mod tests {
                 format!("head {HEAD}\n{line}\n"),
                 format!("head {HEAD}\nrun 9-1-d1\nperson x\n"),
                 format!("head {HEAD}\nrun 9-1-d1\n"),
+                format!("head {HEAD}\nrun 9-1-d2\n{line}\n"),
+                format!("head {HEAD}\nrun 9-1-d10\n{line}\n"),
             ] {
-                assert_eq!(read_result(&bad, HEAD), None, "{bad}");
+                assert_eq!(read_result(&bad, "9-1-d1", HEAD), None, "{bad}");
             }
         }
 

@@ -823,12 +823,24 @@ async fn director(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, 
     Ok(StatusCode::ACCEPTED.into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectorStateAsk {
+    run: String,
+    commit: String,
+}
+
 async fn director_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
-    let ask: ReviewStateAsk = read_fields(body, "commit")?;
+    let ask: DirectorStateAsk = read_fields(body, "run and commit")?;
     if !is_commit_id(&ask.commit) {
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
-    let running = api.directors.running(id, &ask.commit);
+    if !super::director::director_run(&ask.run) {
+        return Err(unprocessable(
+            "run is not a director run, such as 9-1-d1".to_owned(),
+        ));
+    }
+    let running = api.directors.running(id, &ask.run, &ask.commit);
     let commit = ask.commit.clone();
     let found = api
         .workspaces
@@ -869,7 +881,7 @@ async fn director_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Resp
         if !running
             && let Some(result) = found
                 .text
-                .and_then(|text| super::director::read_result(&text, &ask.commit))
+                .and_then(|text| super::director::read_result(&text, &ask.run, &ask.commit))
         {
             read.state = DirectorState::Done { result };
         }
@@ -3838,15 +3850,13 @@ mod arbiter {
     }
 }
 
-/// The Factory view's routes, served for one or more machines on loopback ports over peers
-/// linked in memory, and called the way the UI calls them.
 #[cfg(test)]
 mod director {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::http::StatusCode;
 
-    use super::arbiter::{HEAD, a_repo_in, answer, held, owned, state};
+    use super::arbiter::{HEAD, a_repo_in, answer, held, owned};
     use super::*;
     use crate::api::director::{DirectorHost, Directors, Files, Unprepared};
     use crate::factory::worker::{DirectorCitation, DirectorRead, DirectorResult, DirectorState};
@@ -3916,6 +3926,14 @@ mod director {
         });
         change(&mut body);
         Bytes::from(body.to_string())
+    }
+
+    fn state(commit: &str) -> Bytes {
+        state_of("9-1-d1", commit)
+    }
+
+    fn state_of(run: &str, commit: &str) -> Bytes {
+        Bytes::from(serde_json::json!({ "run": run, "commit": commit }).to_string())
     }
 
     fn write_result(worktree: &std::path::Path, head: &str, value: Value) -> String {
@@ -4104,6 +4122,59 @@ mod director {
     }
 
     #[tokio::test]
+    async fn a_state_read_with_no_run_or_a_bad_run_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        for body in [
+            Bytes::from(serde_json::json!({ "commit": HEAD }).to_string()),
+            state_of("9-1", HEAD),
+            state_of("9-1-d0", HEAD),
+        ] {
+            let (status, said) = answer(&api, Worker::DirectorState(id), body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_earlier_runs_result_on_the_same_head_is_lost_for_a_later_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        write_result(
+            &worktree,
+            &head,
+            serde_json::json!({"kind": "person", "reason": "x"}),
+        );
+
+        let (_, said) = answer(&api, Worker::DirectorState(id), state_of("9-1-d2", &head)).await;
+
+        let read: DirectorRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(read.state, DirectorState::Lost, "{said}");
+        let (_, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+        let read: DirectorRead = serde_json::from_str(&said).unwrap();
+        assert!(matches!(read.state, DirectorState::Done { .. }), "{said}");
+    }
+
+    #[tokio::test]
+    async fn an_earlier_runs_job_on_the_same_head_is_not_running_for_a_later_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        let (_, head) = a_repo_in(&api, id).await;
+        answer(
+            &api,
+            Worker::Director(id),
+            start(|body| body["head"] = head.clone().into()),
+        )
+        .await;
+
+        let (_, said) = answer(&api, Worker::DirectorState(id), state_of("9-1-d2", &head)).await;
+
+        let read: DirectorRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(read.state, DirectorState::Lost, "{said}");
+    }
+
+    #[tokio::test]
     async fn after_a_restart_a_result_that_names_the_head_is_done_with_its_result_head_and_status()
     {
         let dir = tempfile::tempdir().unwrap();
@@ -4217,6 +4288,8 @@ mod director {
     }
 }
 
+/// The Factory view's routes, served for one or more machines on loopback ports over peers
+/// linked in memory, and called the way the UI calls them.
 #[cfg(test)]
 mod view_tests {
     use foundry_proto::hex::Hex;

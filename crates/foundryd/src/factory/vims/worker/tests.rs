@@ -8074,7 +8074,7 @@ mod director {
         };
 
         let started = worker.start_director(build_id(), start);
-        let state = worker.director_state(build_id(), &"a".repeat(40));
+        let state = worker.director_state(build_id(), "9-1-d1", &"a".repeat(40));
 
         for refused in [started.err(), state.err()] {
             assert_eq!(

@@ -148,9 +148,10 @@ impl Worker for Watched {
     fn director_state(
         &self,
         w: WorkspaceId,
+        r: &str,
         c: &str,
     ) -> Result<crate::factory::worker::DirectorRead, WorkerError> {
-        self.inner.director_state(w, c)
+        self.inner.director_state(w, r, c)
     }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
         self.note("send");

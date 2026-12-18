@@ -475,9 +475,10 @@ impl Worker for Recording {
     fn director_state(
         &self,
         w: WorkspaceId,
+        r: &str,
         c: &str,
     ) -> Result<foundryd::factory::worker::DirectorRead, WorkerError> {
-        self.inner.director_state(w, c)
+        self.inner.director_state(w, r, c)
     }
 
     fn send(

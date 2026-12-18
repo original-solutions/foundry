@@ -362,10 +362,10 @@ fn director_start_request(workspace: WorkspaceId, start: &DirectorStart) -> Requ
     }
 }
 
-fn director_state_request(workspace: WorkspaceId, commit: &str) -> Request {
+fn director_state_request(workspace: WorkspaceId, run: &str, commit: &str) -> Request {
     Request {
         path: format!("/api/workspaces/{workspace}/factory/director/state"),
-        body: Some(serde_json::json!({ "commit": commit })),
+        body: Some(serde_json::json!({ "run": run, "commit": commit })),
     }
 }
 
@@ -553,9 +553,10 @@ impl Worker for FleetWorker {
     fn director_state(
         &self,
         workspace: WorkspaceId,
+        run: &str,
         commit: &str,
     ) -> Result<DirectorRead, WorkerError> {
-        let answer = self.answered(director_state_request(workspace, commit))?;
+        let answer = self.answered(director_state_request(workspace, run, commit))?;
         director_state_read(&answer)
     }
 
@@ -1685,13 +1686,13 @@ mod tests {
         }
 
         #[test]
-        fn a_director_state_read_is_the_state_route_with_the_commit() {
+        fn a_director_state_read_is_the_state_route_with_the_run_and_the_commit() {
             let id = uuid::Uuid::from_u128(0x55);
             assert_eq!(
-                director_state_request(WorkspaceId(id), HEAD),
+                director_state_request(WorkspaceId(id), "9-1-d1", HEAD),
                 Request {
                     path: format!("/api/workspaces/{id}/factory/director/state"),
-                    body: Some(serde_json::json!({ "commit": HEAD })),
+                    body: Some(serde_json::json!({ "run": "9-1-d1", "commit": HEAD })),
                 }
             );
         }

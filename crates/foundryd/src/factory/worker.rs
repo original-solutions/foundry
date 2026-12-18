@@ -420,6 +420,7 @@ pub trait Worker: Send + Sync {
     fn director_state(
         &self,
         workspace: WorkspaceId,
+        run: &str,
         commit: &str,
     ) -> Result<DirectorRead, WorkerError>;
 
@@ -1040,10 +1041,11 @@ impl Worker for Routed<'_> {
     fn director_state(
         &self,
         workspace: WorkspaceId,
+        run: &str,
         commit: &str,
     ) -> Result<DirectorRead, WorkerError> {
         self.of_workspace(workspace)
-            .director_state(workspace, commit)
+            .director_state(workspace, run, commit)
     }
 
     fn send(
@@ -1288,6 +1290,7 @@ pub enum Call {
     },
     DirectorState {
         workspace: WorkspaceId,
+        run: String,
         commit: String,
     },
     /// [`Worker::send`].
@@ -1752,10 +1755,12 @@ impl Worker for FakeWorker {
     fn director_state(
         &self,
         workspace: WorkspaceId,
+        run: &str,
         commit: &str,
     ) -> Result<DirectorRead, WorkerError> {
         self.lock().calls.push(Call::DirectorState {
             workspace,
+            run: run.to_owned(),
             commit: commit.to_owned(),
         });
         Ok(DirectorRead::from(DirectorState::Running))
@@ -3561,8 +3566,13 @@ mod tests {
         fn start_director(&self, w: WorkspaceId, s: DirectorStart) -> Result<(), WorkerError> {
             self.worker.start_director(w, s)
         }
-        fn director_state(&self, w: WorkspaceId, c: &str) -> Result<DirectorRead, WorkerError> {
-            self.worker.director_state(w, c)
+        fn director_state(
+            &self,
+            w: WorkspaceId,
+            r: &str,
+            c: &str,
+        ) -> Result<DirectorRead, WorkerError> {
+            self.worker.director_state(w, r, c)
         }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
@@ -4165,7 +4175,12 @@ mod tests {
             fn start_director(&self, _: WorkspaceId, _: DirectorStart) -> Result<(), WorkerError> {
                 Err(bare())
             }
-            fn director_state(&self, _: WorkspaceId, _: &str) -> Result<DirectorRead, WorkerError> {
+            fn director_state(
+                &self,
+                _: WorkspaceId,
+                _: &str,
+                _: &str,
+            ) -> Result<DirectorRead, WorkerError> {
                 Err(bare())
             }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {

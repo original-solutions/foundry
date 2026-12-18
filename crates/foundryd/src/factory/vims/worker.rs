@@ -3428,6 +3428,7 @@ impl Worker for VimsWorker<'_> {
         &self,
         _: WorkspaceId,
         _: &str,
+        _: &str,
     ) -> Result<crate::factory::worker::DirectorRead, WorkerError> {
         Err(WorkerError::Failed(
             "a Vims host runs no director session".into(),
