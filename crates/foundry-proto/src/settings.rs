@@ -5830,6 +5830,23 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn the_director_fields_are_the_keys_every_value_is_written_with() {
+            for settings in [DirectorSettings::default(), director_on()] {
+                let json = serde_json::to_value(&settings).unwrap();
+                let mut keys: Vec<&str> = json
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                let mut fields = DirectorSettings::FIELDS.to_vec();
+                keys.sort_unstable();
+                fields.sort_unstable();
+                assert_eq!(keys, fields);
+            }
+        }
+
+        #[test]
         fn settings_without_the_director_are_written_as_they_were_before_it() {
             let settings = settings_with_accounts();
             let json = serde_json::to_value(&settings).unwrap();

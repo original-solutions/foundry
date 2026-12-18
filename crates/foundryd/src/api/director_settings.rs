@@ -283,6 +283,41 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_save_equal_to_the_copy_here_still_lands_on_the_coordinator_whole() {
+            let served = Served::new().await;
+            let held: DirectorSettings = serde_json::from_value(serde_json::json!({
+                "needs_info": "off",
+                "stuck_retry": "",
+                "answers_per_issue": 2,
+                "paused": true,
+                "budget": 4,
+            }))
+            .unwrap();
+            served.hold(held.clone());
+            let before = served.settings();
+            let stamp = |settings: &SharedSettings| {
+                settings
+                    .stamps
+                    .iter()
+                    .find(|(key, _)| key.setting().is_director())
+                    .map(|(_, stamp)| stamp.clone())
+            };
+
+            let body = serde_json::to_value(&held).unwrap();
+            let (status, answer) = served.post(&body).await;
+
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, serde_json::json!({ "settings": body }));
+            let after = served.settings();
+            assert!(
+                after.seq > before.seq,
+                "{body} was not sent to the coordinator"
+            );
+            assert_ne!(stamp(&after), stamp(&before));
+            assert_eq!(serde_json::to_value(&after.director).unwrap(), body);
+        }
+
+        #[tokio::test]
         async fn a_save_back_to_the_defaults_reads_as_never_saved() {
             let served = Served::new().await;
             let paused = whole("paused", Value::Bool(true));
