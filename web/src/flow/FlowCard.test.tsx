@@ -1157,6 +1157,24 @@ describe("flow card new work from its issue and pull request", () => {
     expect(hooks.onOpen).not.toHaveBeenCalled();
   });
 
+  it("makes one workspace when New shell for is picked again while its create is running", async () => {
+    let answer: (reply: Response) => void = () => {};
+    const slow = new Promise<Response>((done) => (answer = done));
+    const daemon = fakeDaemon(here, slow, json(201, { id: "t9" }), json(201, { id: "w8" }), json(201, { id: "t8" }));
+    const card = show(readyCard({ issue: 7, title: "Add search", reason: "ready", run: null }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New shell for #7");
+    await waitFor(() => expect(daemon.calls).toHaveLength(1));
+    fireEvent.contextMenu(card);
+    await pick("New shell for #7");
+    answer(json(201, { id: "w9" }));
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t9"));
+    expect(daemon.calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/shells"]);
+    fireEvent.contextMenu(card);
+    await pick("New shell for #7");
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t8"));
+  });
+
   it("shows a refused create where a failed New shell shows, and opens nothing", async () => {
     const daemon = fakeDaemon(here, json(422, { error: "pull request #77 is merged" }));
     const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
