@@ -43,7 +43,7 @@ A session shows its first prompt beside its model until you name it. Double-clic
 
 ## Go through what needs you
 
-The **Need you** column of the [Flow board](board.md#the-columns) is the queue, and the **Flow** link in the top bar counts it from every other page. Press `Cmd+J` anywhere to open the next terminal that needs you. Answer it, then press `Cmd+J` again for the one after. After the last, `Cmd+J` goes round to the first. When no other terminal needs you, a line at the bottom right says **Nothing needs you**, or **Nothing else needs you** over a terminal that still does.
+The **Need you** column of the [Flow board](board.md#the-columns) is the queue, and the **Flow** link in the top bar counts it from every other page. Press `Cmd+J` anywhere to open the next terminal that needs you. Answer it, then press `Cmd+J` again for the one after. After the last, `Cmd+J` goes round to the first. When no other terminal needs you, a line at the bottom right says **No terminal needs you**, or **No other terminal needs you** over a terminal that still does. A card with no terminal, such as an alert, is on the Flow board's **Need you** column.
 
 ## Session states
 

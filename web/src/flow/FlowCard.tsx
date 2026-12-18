@@ -262,6 +262,7 @@ export function MergeActions({ card }: { card: Placed }) {
   const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
   const last = states.at(-1);
   const merged = states.some((s) => s.status === "success");
+  const pending = last?.status === "pending";
   const failed = last?.status === "error" ? last.error : null;
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
@@ -276,7 +277,7 @@ export function MergeActions({ card }: { card: Placed }) {
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
         <button
           type="button"
-          disabled={merged || last?.status === "pending"}
+          disabled={merged || pending}
           onClick={() => {
             const cache = client.getMutationCache();
             for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
@@ -286,7 +287,7 @@ export function MergeActions({ card }: { card: Placed }) {
           className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
         >
           <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
-          {merged ? "Merged" : "Merge"}
+          {merged ? "Merged" : pending ? "Merging…" : "Merge"}
         </button>
         <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
           Open PR

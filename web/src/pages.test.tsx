@@ -126,7 +126,7 @@ describe("the settings route", () => {
     stubFleetFetch();
     const { app } = await openApp("/settings", withWork);
     const nav = await screen.findByRole("navigation", { name: "Settings" });
-    for (const category of ["projects", "schedules"]) {
+    for (const category of ["director", "projects", "schedules"]) {
       await act(() => app.navigate({ to: "/settings/$category", params: { category } }));
       await waitFor(() => expect(app.state.location.pathname).toBe(`/settings/${category}`));
       expect(screen.getByRole("navigation", { name: "Settings" })).toBe(nav);

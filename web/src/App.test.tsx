@@ -479,7 +479,7 @@ describe("App", () => {
       const key = new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true, cancelable: true });
       act(() => void window.dispatchEvent(key));
       expect(key.defaultPrevented).toBe(true);
-      const said = await screen.findByText("Nothing needs you");
+      const said = await screen.findByText("No terminal needs you");
       expect(said.getAttribute("role")).toBe("status");
       expect(document.querySelector("main")!.contains(said)).toBe(true);
       expect(router.state.location.pathname).toBe("/machines");
@@ -491,7 +491,7 @@ describe("App", () => {
       const key = new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true, cancelable: true });
       act(() => void window.dispatchEvent(key));
       expect(key.defaultPrevented).toBe(true);
-      expect((await screen.findByText("Nothing needs you")).getAttribute("role")).toBe("status");
+      expect((await screen.findByText("No terminal needs you")).getAttribute("role")).toBe("status");
     });
 
     it("says nothing else needs you on Cmd+J from the only terminal that does, floats the line over the pane, and takes it away after 2.5 s", async () => {
@@ -501,15 +501,15 @@ describe("App", () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
         fireEvent.keyDown(window, { key: "j", metaKey: true });
-        const said = await screen.findByText("Nothing else needs you");
+        const said = await screen.findByText("No other terminal needs you");
         expect(said.getAttribute("role")).toBe("status");
         expect(said.parentElement!.className).toMatch(/\babsolute\b/);
-        expect(screen.queryByText("Nothing needs you")).toBeNull();
+        expect(screen.queryByText("No terminal needs you")).toBeNull();
         expect(router.state.location.pathname).toBe("/terminals/t1");
         act(() => void vi.advanceTimersByTime(2400));
-        expect(screen.getByText("Nothing else needs you")).toBeDefined();
+        expect(screen.getByText("No other terminal needs you")).toBeDefined();
         act(() => void vi.advanceTimersByTime(200));
-        expect(screen.queryByText("Nothing else needs you")).toBeNull();
+        expect(screen.queryByText("No other terminal needs you")).toBeNull();
       } finally {
         vi.useRealTimers();
       }
@@ -1521,6 +1521,33 @@ describe("App", () => {
       fireEvent.click(screen.getByRole("switch", { name: "Cards in the page" }));
       expect(JSON.parse(localStorage.getItem("foundry.notify")!).cards).toBe(false);
       expect(within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: /^Notifications/ }).textContent).toContain("catch-up");
+    });
+
+    describe("director", () => {
+      it("opens the Director page at /settings/director from its nav entry, which reads the saved values", async () => {
+        daemonActions(factoryIs(fleetFactory));
+        const r = await open("/settings", live);
+        const nav = await screen.findByRole("navigation", { name: "Settings" });
+        const links = within(nav).getAllByRole("link").map((l) => l.textContent ?? "");
+        expect(links.findIndex((t) => t.startsWith("Director"))).toBe(links.findIndex((t) => t.startsWith("Factory")) + 1);
+        const director = within(nav).getByRole("link", { name: /^Director/ });
+        expect(director.textContent).toContain("needs info: off · retry: off · 1 answer per issue");
+        fireEvent.click(director);
+        await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
+        expect(await screen.findByRole("heading", { name: "Director" })).toBeDefined();
+        expect(screen.getByRole("switch", { name: "Pause Director" })).toBeDefined();
+      });
+
+      it("opens the Director page from the palette", async () => {
+        daemonActions(factoryIs(fleetFactory));
+        const r = await open("/", live);
+        fireEvent.keyDown(window, { key: "k", metaKey: true });
+        const palette = await screen.findByRole("dialog", { name: "Jump to" });
+        fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "settings director" } });
+        expect(within(within(palette).getByRole("listbox")).getAllByRole("option")[0].textContent).toMatch(/^Settings: Director/);
+        fireEvent.keyDown(within(palette).getByRole("combobox", { name: "Jump to" }), { key: "Enter" });
+        await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
+      });
     });
   });
 
