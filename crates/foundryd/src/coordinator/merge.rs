@@ -4,8 +4,8 @@ use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
 use foundry_proto::messages::{POOL_SINCE, RE_ADDS_SINCE};
 use foundry_proto::settings::{
-    Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned, Schedule, SettingKey,
-    SettingValue, SharedSettings, Stamp, StampKey,
+    DirectorSettings, Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned,
+    Schedule, SettingKey, SettingValue, SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
 
@@ -180,6 +180,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Skill => copy.skills.clone_from(&held.skills),
         Family::Lesson => copy.lessons.clone_from(&held.lessons),
         Family::Account => copy.accounts.clone_from(&held.accounts),
+        Family::Director => copy.director = held.director,
     }
     *copy.seen_mut(family) = family_seen(held, family);
     let of_family = |key: &SettingKey| key.family() == Some(family);
@@ -414,6 +415,8 @@ fn same_settings_with_seens(
         lesson_seen: _,
         accounts,
         account_seen: _,
+        director,
+        director_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -432,6 +435,7 @@ fn same_settings_with_seens(
         && skills == &b.skills
         && lessons == &b.lessons
         && accounts == &b.accounts
+        && director == &b.director
         && Family::ALL
             .into_iter()
             .all(|family| &family_seens[&family][side] == b.seen_of(family))
@@ -463,6 +467,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         lesson_seen,
         accounts,
         account_seen,
+        director,
+        director_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -487,6 +493,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && lesson_seen == &b.lesson_seen
         && accounts == &b.accounts
         && account_seen == &b.account_seen
+        && director == &b.director
+        && director_seen == &b.director_seen
 }
 
 fn higher_of_each(
@@ -598,6 +606,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         lesson_seen: _,
         accounts,
         account_seen: _,
+        director,
+        director_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -633,6 +643,9 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     }
     if accounts.defaults.is_some() {
         plain.push(SettingKey::AccountDefaults);
+    }
+    if !director.is_default() {
+        plain.push(SettingKey::Director);
     }
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
@@ -708,6 +721,9 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .defaults
             .clone()
             .map(SettingValue::AccountDefaults),
+        SettingKey::Director => {
+            (!settings.director.is_default()).then_some(SettingValue::Director(settings.director))
+        }
     };
     value.map(Value::Setting)
 }
@@ -830,6 +846,12 @@ pub(super) fn put(
             settings.accounts.defaults = match value {
                 Some(Value::Setting(SettingValue::AccountDefaults(defaults))) => Some(defaults),
                 _ => None,
+            };
+        }
+        StampKey::Setting(SettingKey::Director) => {
+            settings.director = match value {
+                Some(Value::Setting(SettingValue::Director(director))) => director,
+                _ => DirectorSettings::default(),
             };
         }
         StampKey::Overwritten(inner) => match value {

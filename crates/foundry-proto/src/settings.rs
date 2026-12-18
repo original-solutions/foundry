@@ -113,6 +113,101 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub account_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "DirectorSettings::is_default")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<DirectorSettings>")
+    )]
+    pub director: DirectorSettings,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub director_seen: Box<BTreeMap<MachineId, u64>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NeedsInfoMode {
+    #[default]
+    Off,
+    Draft,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum StuckRetryMode {
+    #[default]
+    Off,
+    Draft,
+    Send,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(try_from = "u8", into = "u8")]
+pub struct AnswersPerIssue(u8);
+
+impl AnswersPerIssue {
+    pub const FIRST: u8 = 1;
+    pub const LAST: u8 = 5;
+
+    pub const fn new(value: u8) -> Option<Self> {
+        if value >= Self::FIRST && value <= Self::LAST {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for AnswersPerIssue {
+    fn default() -> Self {
+        Self(Self::FIRST)
+    }
+}
+
+impl TryFrom<u8> for AnswersPerIssue {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Self::new(value).ok_or_else(|| {
+            format!(
+                "{value} is not a number of answers per issue ({} to {})",
+                Self::FIRST,
+                Self::LAST
+            )
+        })
+    }
+}
+
+impl From<AnswersPerIssue> for u8 {
+    fn from(value: AnswersPerIssue) -> u8 {
+        value.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct DirectorSettings {
+    pub needs_info: NeedsInfoMode,
+    pub stuck_retry: StuckRetryMode,
+    pub answers_per_issue: AnswersPerIssue,
+    pub paused: bool,
+}
+
+impl DirectorSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -373,6 +468,7 @@ impl SharedSettings {
             Family::Skill => &self.skill_seen,
             Family::Lesson => &self.lesson_seen,
             Family::Account => &self.account_seen,
+            Family::Director => &self.director_seen,
         }
     }
 
@@ -384,6 +480,7 @@ impl SharedSettings {
             Family::Skill => &mut self.skill_seen,
             Family::Lesson => &mut self.lesson_seen,
             Family::Account => &mut self.account_seen,
+            Family::Director => &mut self.director_seen,
         }
     }
 
@@ -402,6 +499,7 @@ impl SharedSettings {
             Family::Skill => self.skills.clear(),
             Family::Lesson => self.lessons.clear(),
             Family::Account => self.accounts = AccountSettings::default(),
+            Family::Director => self.director = DirectorSettings::default(),
         }
         self.seen_mut(family).clear();
     }
@@ -514,6 +612,7 @@ pub enum SettingKey {
     AccountDisabled(Provider),
     AccountRemoved(Provider),
     AccountDefaults,
+    Director,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -524,16 +623,18 @@ pub enum Family {
     Skill,
     Lesson,
     Account,
+    Director,
 }
 
 impl Family {
-    pub const ALL: [Family; 6] = [
+    pub const ALL: [Family; 7] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
         Family::Skill,
         Family::Lesson,
         Family::Account,
+        Family::Director,
     ];
 
     pub fn since(self) -> u16 {
@@ -544,6 +645,7 @@ impl Family {
             Family::Skill => crate::messages::SKILLS_SINCE,
             Family::Lesson => crate::messages::LESSONS_SINCE,
             Family::Account => crate::messages::ACCOUNTS_SINCE,
+            Family::Director => crate::messages::DIRECTOR_SINCE,
         }
     }
 
@@ -555,6 +657,7 @@ impl Family {
             Family::Skill => "skill",
             Family::Lesson => "lesson",
             Family::Account => "account",
+            Family::Director => "director",
         }
     }
 }
@@ -572,6 +675,7 @@ impl SettingKey {
             | Self::AccountDisabled(_)
             | Self::AccountRemoved(_)
             | Self::AccountDefaults => Some(Family::Account),
+            Self::Director => Some(Family::Director),
         }
     }
 
@@ -597,6 +701,10 @@ impl SettingKey {
 
     pub fn is_account(&self) -> bool {
         self.family() == Some(Family::Account)
+    }
+
+    pub fn is_director(&self) -> bool {
+        self.family() == Some(Family::Director)
     }
 
     pub fn is_plain(&self) -> bool {
@@ -644,6 +752,7 @@ impl fmt::Display for SettingKey {
             }
             Self::AccountRemoved(provider) => write!(f, "account_removed:{}", provider.as_str()),
             Self::AccountDefaults => f.write_str("account_defaults"),
+            Self::Director => f.write_str("director"),
         }
     }
 }
@@ -658,6 +767,7 @@ impl FromStr for SettingKey {
             "priority" => return Ok(Self::Priority),
             "factory" => return Ok(Self::Factory),
             "account_defaults" => return Ok(Self::AccountDefaults),
+            "director" => return Ok(Self::Director),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -796,6 +906,7 @@ pub enum SettingValue {
     AccountDisabled(BTreeSet<IdentityKey>),
     AccountRemoved(BTreeSet<IdentityKey>),
     AccountDefaults(SessionDefaults),
+    Director(DirectorSettings),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -910,6 +1021,9 @@ pub enum Edit {
     SetAccountDefaults {
         defaults: SessionDefaults,
     },
+    SetDirector {
+        settings: DirectorSettings,
+    },
 }
 
 impl Edit {
@@ -958,6 +1072,7 @@ impl Edit {
                 Self::SetRemovedAccounts { provider, .. }
                 | Self::RemoveAccount { provider, .. } => SettingKey::AccountRemoved(*provider),
                 Self::SetAccountDefaults { .. } => SettingKey::AccountDefaults,
+                Self::SetDirector { .. } => SettingKey::Director,
             };
         StampKey::Setting(setting)
     }
@@ -997,6 +1112,7 @@ impl Edit {
             Self::SetAccountDefaults { defaults } => {
                 EditValue::Sets(SettingValue::AccountDefaults(defaults.clone()))
             }
+            Self::SetDirector { settings } => EditValue::Sets(SettingValue::Director(*settings)),
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ExportLesson { .. }
@@ -5609,7 +5725,10 @@ pub(crate) mod tests {
                 "{json}"
             );
             assert_eq!(json["stamps"]["director"]["seq"], 66);
-            assert_eq!(json["overwritten"]["director"]["kept"]["setting"], "director");
+            assert_eq!(
+                json["overwritten"]["director"]["kept"]["setting"],
+                "director"
+            );
             assert_eq!(
                 json["overwritten"]["director"]["lost"]["value"],
                 serde_json::json!({

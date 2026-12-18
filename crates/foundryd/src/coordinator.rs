@@ -211,6 +211,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Skill => "a skill",
         Family::Lesson => "a lesson",
         Family::Account => "an account setting",
+        Family::Director => "a Director setting",
     }
 }
 
@@ -239,7 +240,12 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
     let (what, needs) = (family.name(), family.since());
     let article = match family {
         Family::Account => "an",
-        Family::Factory | Family::Host | Family::Schedule | Family::Skill | Family::Lesson => "a",
+        Family::Factory
+        | Family::Host
+        | Family::Schedule
+        | Family::Skill
+        | Family::Lesson
+        | Family::Director => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -2513,52 +2519,65 @@ mod tests {
 
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
-            use foundry_proto::messages::ACCOUNTS_SINCE;
+            use foundry_proto::messages::{ACCOUNTS_SINCE, DIRECTOR_SINCE};
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
-                    "which does not carry host, schedule, skill, lesson or account settings, so \
-                     the edit was not sent; a host setting can be edited once the acting \
-                     coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks \
+                    "which does not carry host, schedule, skill, lesson, account or director \
+                     settings, so the edit was not sent; a host setting can be edited once the \
+                     acting coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks \
                      protocol {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, \
-                     a lesson once it speaks protocol {LESSONS_SINCE} and an account setting \
-                     once it speaks protocol {ACCOUNTS_SINCE}"
+                     a lesson once it speaks protocol {LESSONS_SINCE}, an account setting once \
+                     it speaks protocol {ACCOUNTS_SINCE} and a Director setting once it speaks \
+                     protocol {DIRECTOR_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill, lesson or account settings, so the \
-                     edit was not sent; a schedule can be edited once the acting coordinator \
-                     speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
-                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE} and an \
-                     account setting once it speaks protocol {ACCOUNTS_SINCE}"
+                    "which does not carry schedule, skill, lesson, account or director settings, \
+                     so the edit was not sent; a schedule can be edited once the acting \
+                     coordinator speaks protocol {SCHEDULES_SINCE}, a skill once it speaks \
+                     protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
+                     an account setting once it speaks protocol {ACCOUNTS_SINCE} and a Director \
+                     setting once it speaks protocol {DIRECTOR_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
-                    "which does not carry skill, lesson or account settings, so the edit was not \
-                     sent; a skill can be edited once the acting coordinator speaks protocol \
-                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE} and an \
-                     account setting once it speaks protocol {ACCOUNTS_SINCE}"
+                    "which does not carry skill, lesson, account or director settings, so the \
+                     edit was not sent; a skill can be edited once the acting coordinator speaks \
+                     protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
+                     an account setting once it speaks protocol {ACCOUNTS_SINCE} and a Director \
+                     setting once it speaks protocol {DIRECTOR_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
-                    "which does not carry lesson or account settings, so the edit was not sent; \
-                     a lesson can be edited once the acting coordinator speaks protocol \
-                     {LESSONS_SINCE} and an account setting once it speaks protocol \
-                     {ACCOUNTS_SINCE}"
+                    "which does not carry lesson, account or director settings, so the edit was \
+                     not sent; a lesson can be edited once the acting coordinator speaks \
+                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
+                     {ACCOUNTS_SINCE} and a Director setting once it speaks protocol \
+                     {DIRECTOR_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
-                    "which does not carry account settings, so the edit was not sent; an account \
-                     setting can be edited once the acting coordinator speaks protocol \
-                     {ACCOUNTS_SINCE}"
+                    "which does not carry account or director settings, so the edit was not \
+                     sent; an account setting can be edited once the acting coordinator speaks \
+                     protocol {ACCOUNTS_SINCE} and a Director setting once it speaks protocol \
+                     {DIRECTOR_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(ACCOUNTS_SINCE),
+                format!(
+                    "which does not carry director settings, so the edit was not sent; a \
+                     Director setting can be edited once the acting coordinator speaks protocol \
+                     {DIRECTOR_SINCE}"
                 )
             );
         }
@@ -2585,6 +2604,7 @@ mod tests {
                     Family::Account,
                     SettingKey::AccountOrder(foundry_proto::factory::Provider::Claude),
                 ),
+                (Family::Director, SettingKey::Director),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
