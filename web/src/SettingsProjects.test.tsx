@@ -566,6 +566,12 @@ describe("SettingsProjects", () => {
       expect(bar()).toBeNull();
     });
 
+    it("shows none in an empty Arbiter field, and a GitHub logins placeholder short enough for its column", async () => {
+      await show();
+      expect(arbiter("foundry").placeholder).toBe("none");
+      expect(input("GitHub logins for foundry").placeholder).toBe("default login");
+    });
+
     it("waits in the bar as the project's arbiter, and leaves it when put back to what is saved", async () => {
       await show();
       type("Arbiter login for demo", ` ${ARB} `);
@@ -1910,6 +1916,27 @@ describe("SettingsProjects: the projects table", () => {
     expect(within(held).getByText("workspace not here")).toBeDefined();
     expect(within(asked).getByText("needs info").className).toContain("text-amber-300");
     expect(within(asked).getByText("—")).toBeDefined();
+  });
+
+  it("wraps where a live or held run runs instead of cutting the machine's name", async () => {
+    await showRuns();
+    fireEvent.click(chevron("demo"));
+    const [live, , held] = children("demo");
+    for (const row of [live, held]) {
+      const cell = row.querySelectorAll(":scope > td")[2];
+      expect(cell.textContent).toContain("studio");
+      expect(cell.className.split(" ")).toContain("break-words");
+      expect(cell.className.split(" ")).not.toContain("truncate");
+    }
+  });
+
+  it("shows a held run's title over its issue when the status has one", async () => {
+    await show({ factory: both, machines: fleetMachines, statuses: { p1: status("p1", { held_up: [{ ...stuck, title: "Fix the flaky gate" }] }) } });
+    fireEvent.click(chevron("demo"));
+    const [row] = children("demo");
+    const cell = row.querySelectorAll(":scope > td")[1];
+    expect(cell.textContent).toBe("Fix the flaky gate#7");
+    expect(within(row).getByRole("link", { name: "#7" })).toBeDefined();
   });
 
   it("shows a project's held-up runs when it has no live run", async () => {

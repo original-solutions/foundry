@@ -1,8 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { AlertDialog, DropdownMenu } from "radix-ui";
-import { useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
-import { ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
+import { CheckIcon, ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { AddClaudeAccount, outlined, type AddAccountOpen } from "./AddAccount";
 import {
   dots,
@@ -89,7 +89,10 @@ function DefaultRow({ label, sub, value, current, options, onChoose, pending }: 
               <DropdownMenu.RadioGroup value={current} onValueChange={onChoose}>
                 {options.map((option) => (
                   <DropdownMenu.RadioItem key={option.value} value={option.value} className={menuItem}>
-                    {option.label}
+                    <span className="flex-1">{option.label}</span>
+                    <DropdownMenu.ItemIndicator className="flex">
+                      <CheckIcon className="text-(--set-accent-text)" />
+                    </DropdownMenu.ItemIndicator>
                   </DropdownMenu.RadioItem>
                 ))}
               </DropdownMenu.RadioGroup>
@@ -134,7 +137,7 @@ function RemoveButton({ email, onConfirm, pending }: { email: string; onConfirm:
         </RowButton>
       </AlertDialog.Trigger>
       <AlertDialog.Portal>
-        <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
+        <AlertDialog.Overlay className="fixed inset-0 z-50 bg-(--set-scrim)" />
         <AlertDialog.Content className={`fixed top-1/2 left-1/2 z-50 flex w-[min(400px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 rounded-lg bg-(--set-card) p-5 font-flow leading-[normal] shadow-xl ${outlined}`}>
           <AlertDialog.Title className="text-[14px] font-semibold text-(--set-text)">{`Remove ${email}?`}</AlertDialog.Title>
           <AlertDialog.Description className="text-[12px] leading-[17px] text-(--set-muted)">
@@ -184,8 +187,8 @@ function StatusLine({ identity, records, onSignIn }: { identity: Identity; recor
     const terminal = terminalOf(records, atLimit);
     const name = atLimit.record.at_limit?.name ?? "";
     return (
-      <div data-testid="status-line" className="flex items-center gap-1 text-(--set-warn)">
-        <span className="text-[11px] whitespace-nowrap">{`Hit its usage limit on ${atLimit.name} during session ${name}. Starts on ${atLimit.name} stop until a model turn completes.`}</span>
+      <div data-testid="status-line" className="flex items-center gap-1 text-(--set-warn) max-md:flex-wrap">
+        <span className="text-[11px] whitespace-nowrap max-md:whitespace-normal">{`Hit its usage limit on ${atLimit.name} during session ${name}. Starts on ${atLimit.name} stop until a model turn completes.`}</span>
         {terminal ? (
           <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} className={link}>
             Try again
@@ -198,8 +201,8 @@ function StatusLine({ identity, records, onSignIn }: { identity: Identity; recor
   }
   if (signedOut) {
     return (
-      <div data-testid="status-line" className="flex items-center gap-1 text-(--set-err)">
-        <span className="text-[11px] whitespace-nowrap">{`Signed out on ${signedOut.name}.`}</span>
+      <div data-testid="status-line" className="flex items-center gap-1 text-(--set-err) max-md:flex-wrap">
+        <span className="text-[11px] whitespace-nowrap max-md:whitespace-normal">{`Signed out on ${signedOut.name}.`}</span>
         <button type="button" onClick={() => onSignIn(signedOut.machine)} className={link}>
           Sign in again
         </button>
@@ -263,27 +266,27 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
           {position}
         </span>
       </div>
-      <div className="flex flex-1 flex-col items-start gap-2">
-        <div className="flex items-center gap-2">
-          <span data-testid="account-email" className="font-flow-mono text-[13px] font-semibold whitespace-nowrap text-(--set-text)">
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <div className="flex items-center gap-2 max-md:flex-wrap">
+          <span data-testid="account-email" className="font-flow-mono text-[13px] font-semibold whitespace-nowrap text-(--set-text) max-md:whitespace-normal max-md:break-all">
             {identity.email}
           </span>
           <PlanChip plan={identity.plan} />
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 max-md:flex-wrap">
           {identity.signins.map((s) => (
             <Chip key={s.record.id} signin={s} />
           ))}
           {another && (
-            <button type="button" onClick={() => onAdd({ held: [...signedIn] })} className="text-[11px] font-medium whitespace-nowrap text-(--set-accent-text)">
+            <button type="button" onClick={() => onAdd({ held: [...signedIn], email: identity.email })} className="text-[11px] font-medium whitespace-nowrap text-(--set-accent-text)">
               Sign in on another machine
             </button>
           )}
         </div>
-        <StatusLine identity={identity} records={records} onSignIn={(machine) => onAdd({ selected: machine })} />
+        <StatusLine identity={identity} records={records} onSignIn={(machine) => onAdd({ selected: machine, email: identity.email })} />
       </div>
-      <div className="flex items-center gap-2">
-        <RowButton pending={pending} onClick={() => act("disable")}>
+      <div className="flex items-center gap-2 max-md:w-full max-md:pl-[52px]">
+        <RowButton pending={pending} data-landing={identity.identity} onClick={() => act("disable")}>
           Disable
         </RowButton>
         <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
@@ -294,17 +297,17 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
 
 function DisabledRow({ identity, act, pending }: { identity: Identity; act: (action: AccountAction) => void; pending: boolean }) {
   return (
-    <li className="flex w-full items-center gap-3 p-3.5">
-      <div className="flex flex-1 items-center gap-2 pl-[52px] opacity-50">
-        <span className="font-flow-mono text-[13px] font-semibold whitespace-nowrap text-(--set-text)">{identity.email}</span>
+    <li className="flex w-full items-center gap-3 p-3.5 max-md:flex-wrap">
+      <div className="flex min-w-0 flex-1 items-center gap-2 pl-[52px] opacity-50 max-md:flex-wrap">
+        <span className="font-flow-mono text-[13px] font-semibold whitespace-nowrap text-(--set-text) max-md:whitespace-normal max-md:break-all">{identity.email}</span>
         <PlanChip plan={identity.plan} disabled />
         <span className="flex items-center gap-1.5">
           <span aria-hidden="true" className="size-1.5 rounded-[3px] bg-(--set-dim)" />
           <span className="text-[11px] whitespace-nowrap text-(--set-muted)">Disabled</span>
         </span>
       </div>
-      <div className="flex items-center gap-2">
-        <RowButton pending={pending} onClick={() => act("enable")}>
+      <div className="flex items-center gap-2 max-md:w-full max-md:pl-[52px]">
+        <RowButton pending={pending} data-landing={identity.identity} onClick={() => act("enable")}>
           Enable
         </RowButton>
         <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
@@ -378,6 +381,19 @@ export function SettingsAccounts(props: PageProps) {
   const fleet = machines.map((m) => m.id);
   const [dragging, setDragging] = useState<IdentityKey>();
   const [adding, setAdding] = useState<AddAccountOpen>();
+  const landing = useRef<{ identity: IdentityKey; sent: boolean }>(undefined);
+  const root = useRef<HTMLDivElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const at = landing.current;
+    if (at === undefined) return;
+    if (document.activeElement === null || document.activeElement === document.body) {
+      const target = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-landing]") ?? []).find((el) => el.dataset.landing === at.identity) ?? add.current;
+      target?.focus();
+    }
+    if (pending) at.sent = true;
+    else if (at.sent) landing.current = undefined;
+  });
   const keys = [...enabled, ...disabled].map((i) => i.identity);
   const reorderTo = (from: IdentityKey, to: IdentityKey) => {
     const order = moved(fullOrder(shown, keys), from, to);
@@ -399,8 +415,10 @@ export function SettingsAccounts(props: PageProps) {
       if (at !== -1 && target) reorderTo(identity, target.identity);
     },
   };
-  const act = (identity: IdentityKey) => (action: AccountAction) =>
+  const act = (identity: IdentityKey) => (action: AccountAction) => {
+    landing.current = { identity, sent: false };
     apply({ where: "accounts", next: withAction(shown, action, identity), send: () => sendAction(action, identity) });
+  };
   const choose = (change: Partial<SessionDefaults>) => {
     const next = { ...defaults, ...change };
     apply({ where: "defaults", next: withDefaults(shown, next), send: () => saveDefaults(next) });
@@ -408,8 +426,8 @@ export function SettingsAccounts(props: PageProps) {
   const models = MODELS.includes(defaults.model) ? MODELS : [...MODELS, defaults.model];
   const options = (values: string[]): Option[] => values.map((value) => ({ value, label: value }));
   return (
-    <div data-testid="settings-main" className="flex min-h-full flex-row items-start gap-8 px-10 py-7 max-md:px-4 max-md:py-5 font-flow leading-[normal]" style={mainStyle}>
-      <div className="flex flex-1 flex-col items-start gap-6">
+    <div ref={root} data-testid="settings-main" className="flex min-h-full flex-row items-start gap-8 px-10 py-7 max-md:px-4 max-md:py-5 font-flow leading-[normal]" style={mainStyle}>
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-6">
         <div className="flex w-full items-end gap-4">
           <div className="flex flex-1 flex-col items-start gap-1.5">
             <h2 className="text-[22px] font-semibold whitespace-nowrap text-(--set-text)">AI accounts</h2>
@@ -431,7 +449,7 @@ export function SettingsAccounts(props: PageProps) {
           <DefaultRow label="Effort" sub="The effort a new session starts with." value={defaults.effort} current={defaults.effort} options={options(EFFORTS)} onChoose={(effort) => choose({ effort })} pending={pending} />
           <div className="flex w-full items-center gap-2 pt-2.5">
             <InfoIcon className="text-(--set-dim)" />
-            <p className="text-[12px] whitespace-nowrap text-(--set-dim)">The factory keeps its own model and effort.</p>
+            <p className="text-[12px] whitespace-nowrap text-(--set-dim) max-md:whitespace-normal">The factory keeps its own model and effort.</p>
           </div>
           {refusal?.where === "defaults" && <Refusal message={refusal.message} className="pt-2.5" />}
         </section>
@@ -441,7 +459,7 @@ export function SettingsAccounts(props: PageProps) {
               <p className="w-[420px] text-right text-[11px] leading-[15px] text-(--set-dim) max-md:w-full max-md:text-left">
                 Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.
               </p>
-              <button type="button" onClick={() => setAdding({})} className={pageAction}>
+              <button ref={add} type="button" onClick={() => setAdding({})} className={pageAction}>
                 <PlusIcon />
                 <span>Add Claude account</span>
               </button>

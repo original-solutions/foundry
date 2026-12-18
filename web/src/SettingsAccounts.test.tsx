@@ -94,6 +94,33 @@ describe("SettingsAccounts on a phone", () => {
     expect(classes(note.parentElement!)).toContain("max-md:flex-wrap");
     expect(classes(rows()[0])).toContain("max-md:flex-wrap");
   });
+
+  it("lets a listed account's chips, status line and email wrap, and lets the page's column shrink to the phone", async () => {
+    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s1", name: "fix" } }), account("w5", "a@x.dev", "signed_out"), account("mac", "a@x.dev")]);
+    const classes = (el: Element) => el.className.split(" ");
+    expect(classes(screen.getByTestId("settings-main").firstElementChild!)).toContain("min-w-0");
+    const row = rows()[0];
+    const chips = within(row).getAllByTestId("machine-chip")[0].parentElement!;
+    expect(classes(chips)).toContain("max-md:flex-wrap");
+    expect(classes(chips.parentElement!)).toContain("min-w-0");
+    const email = within(row).getByTestId("account-email");
+    expect(classes(email)).toEqual(expect.arrayContaining(["max-md:whitespace-normal", "max-md:break-all"]));
+    expect(classes(email.parentElement!)).toContain("max-md:flex-wrap");
+    for (const line of within(row).getAllByTestId("status-line")) {
+      expect(classes(line)).toContain("max-md:flex-wrap");
+      expect(classes(line.firstElementChild!)).toContain("max-md:whitespace-normal");
+    }
+    expect(classes(screen.getByText("The factory keeps its own model and effort."))).toContain("max-md:whitespace-normal");
+    expect(classes(within(row).getByRole("button", { name: "Disable" }).parentElement!)).toEqual(expect.arrayContaining(["max-md:w-full", "max-md:pl-[52px]"]));
+  });
+
+  it("puts a disabled account's buttons under its email on a phone", async () => {
+    await page([account("w4", "a@x.dev"), account("w4", "off@x.dev")], { shared: { accounts: { providers: { claude: { order: ["org/a@x.dev", "org/off@x.dev"], disabled: ["org/off@x.dev"] } } } } });
+    const classes = (el: Element) => el.className.split(" ");
+    const row = within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("listitem");
+    expect(classes(row)).toContain("max-md:flex-wrap");
+    expect(classes(within(row).getByRole("button", { name: "Enable" }).parentElement!)).toEqual(expect.arrayContaining(["max-md:w-full", "max-md:pl-[52px]"]));
+  });
 });
 
 describe("SettingsAccounts ordering and grouping", () => {
@@ -267,6 +294,47 @@ describe("SettingsAccounts edits", () => {
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: value }));
   }
 
+  describe("where the keyboard lands after an account moves or goes", () => {
+    it("lands on the account's Enable once Disable moves it under Disabled", async () => {
+      mockFetch(done());
+      await page(three, { shared });
+      const disable = within(rows()[1]).getByRole("button", { name: "Disable" });
+      disable.focus();
+      fireEvent.click(disable);
+      const moved = within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem").find((r) => r.textContent?.includes("b@x.dev"))!;
+      await waitFor(() => expect(document.activeElement).toBe(within(moved).getByRole("button", { name: "Enable" })));
+    });
+
+    it("lands on the account's Disable again when Disable is refused", async () => {
+      mockFetch(json(409, { error: "the coordinator is busy" }));
+      await page(three, { shared });
+      const disable = within(rows()[1]).getByRole("button", { name: "Disable" });
+      disable.focus();
+      fireEvent.click(disable);
+      await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(within(rows()[1]).getByRole("button", { name: "Disable" })));
+    });
+
+    it("lands on Add Claude account once a removed account leaves the list", async () => {
+      mockFetch(done());
+      await page(three, { shared });
+      fireEvent.click(within(rows()[1]).getByRole("button", { name: "Remove" }));
+      fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(emails()).toEqual(["a@x.dev", "c@x.dev"]));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add Claude account" })));
+    });
+
+    it("leaves the keyboard where it is when it did not fall to the page", async () => {
+      mockFetch(done());
+      await page(three, { shared });
+      fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+      const handle = within(rows()[0]).getByLabelText("Drag to reorder");
+      handle.focus();
+      await waitFor(() => expect(within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem")).toHaveLength(2));
+      expect(document.activeElement).toBe(handle);
+    });
+  });
+
   it("sends the new order when a row is dragged by its handle onto another, keeping the disabled identity where it was", async () => {
     const calls = mockFetch(done());
     await page(three, { shared });
@@ -364,6 +432,15 @@ describe("SettingsAccounts edits", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Model claude-sonnet-5-5[1m]" }), { key: "Enter" });
     const models = await screen.findByRole("menu");
     expect(within(models).getAllByRole("menuitemradio").map((i) => i.textContent)).toEqual(["opus", "sonnet", "haiku", "claude-sonnet-5-5[1m]"]);
+  });
+
+  it("marks the checked option with a check, not only bold", async () => {
+    mockFetch();
+    await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "low" } } } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Effort low" }), { key: "Enter" });
+    const efforts = await screen.findByRole("menu");
+    const marked = within(efforts).getAllByRole("menuitemradio").filter((i) => i.querySelector("svg"));
+    expect(marked.map((i) => i.textContent)).toEqual(["low"]);
   });
 
   it("shows the defaults it sent until the settings move on", async () => {
@@ -667,6 +744,15 @@ describe("SettingsAccounts Remove", () => {
     expect(listed("Claude accounts")).toEqual(["a@x.dev"]);
   });
 
+  it("dims the page behind the confirm with the theme's scrim, not a fixed black", async () => {
+    await page(two, { shared });
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
+    await screen.findByRole("alertdialog");
+    const overlay = document.querySelector("[data-state=open].fixed.inset-0")!;
+    expect(overlay.className.split(" ")).toContain("bg-(--set-scrim)");
+    expect(overlay.className).not.toContain("bg-black");
+  });
+
   it("shows a refused Remove's error with nothing to send again", async () => {
     mockFetch(json(503, { error: "the coordinator did not answer" }));
     await page(two, { shared });
@@ -869,6 +955,23 @@ describe("SettingsAccounts add account", () => {
     expect(openTerminal().hasAttribute("disabled")).toBe(false);
   });
 
+  it("names the account in the title when Sign in again opens it, and keeps it through the sign-in", async () => {
+    daemon();
+    await shown([account("w4", "a@x.dev"), account("w5", "ci@x.dev", "signed_out")]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(within(modal()).getByRole("heading").textContent).toBe("Sign in as ci@x.dev");
+    fireEvent.click(openTerminal());
+    expect((await screen.findByTestId("sign-in-terminal-modal", {}, { timeout: 4000 })).querySelector("h2")?.textContent).toBe("Sign in as ci@x.dev");
+  });
+
+  it("says a machine that already holds the identity is signed in there, not just online", async () => {
+    daemon();
+    await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in on another machine" }));
+    expect(within(modal()).getAllByRole("radio").map((r) => r.textContent)).toEqual(["name-w4signed in", "name-w5online", "name-macsigned in", "name-vpsOffline"]);
+    expect(within(modal()).getByRole("heading").textContent).toBe("Sign in as a@x.dev");
+  });
+
   it("opens with the machines that already hold the identity disabled from Sign in on another machine", async () => {
     daemon();
     await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
@@ -902,6 +1005,27 @@ describe("SettingsAccounts add account", () => {
     else fireEvent.keyDown(document.activeElement ?? modal(), { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("add-claude-account-modal")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(add));
+  });
+
+  it("opens with focus on the machine choice", async () => {
+    daemon();
+    await shown();
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    await waitFor(() => expect(document.activeElement).toBe(radio("name-w4")));
+  });
+
+  it("opens with focus on the machine it was opened with", async () => {
+    daemon();
+    const client = new QueryClient();
+    render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ selected: "w5" }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
+    await waitFor(() => expect(document.activeElement).toBe(radio("name-w5")));
+  });
+
+  it("opens with focus on Close when no machine can be chosen", async () => {
+    daemon();
+    const client = new QueryClient();
+    render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ held: ["w4", "w5", "mac"] }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
+    await waitFor(() => expect(document.activeElement).toBe(within(modal()).getByRole("button", { name: "Close" })));
   });
 
   it("can be opened by itself with a machine chosen", async () => {
