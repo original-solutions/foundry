@@ -1202,7 +1202,7 @@ fn check_value(value: &str) -> Result<(), StoreError> {
 /// ([`host_token`]) and `github:<login>`, with a login that [`is_login`]. A `value` that is blank, holds a line
 /// break or holds a control character is refused, and so is any other name, and nothing is
 /// stored. No refusal holds the name or the value.
-pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(), StoreError> {
+pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<String, StoreError> {
     if !storable(name) {
         return Err(StoreError::UnknownName);
     }
@@ -1211,7 +1211,8 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(),
         return Err(StoreError::NotUrl);
     }
     let name = held_name(secrets, name)?;
-    secrets.set(&name, value).map_err(StoreError::Store)
+    secrets.set(&name, value).map_err(StoreError::Store)?;
+    Ok(name)
 }
 
 fn held_name(secrets: &dyn Secrets, name: &str) -> Result<String, StoreError> {
@@ -1223,11 +1224,20 @@ fn held_name(secrets: &dyn Secrets, name: &str) -> Result<String, StoreError> {
         Err(SecretsError::CannotList) => return Ok(name.to_owned()),
         Err(cause) => return Err(StoreError::Store(cause)),
     };
-    let same = held
-        .iter()
-        .find(|held| *held == login)
-        .or_else(|| held.iter().find(|held| held.eq_ignore_ascii_case(login)));
-    Ok(same.map_or_else(|| name.to_owned(), |held| format!("{GITHUB_PREFIX}{held}")))
+    if held.iter().any(|held| held == login) {
+        return Ok(name.to_owned());
+    }
+    let Some(same) = held.iter().find(|held| held.eq_ignore_ascii_case(login)) else {
+        return Ok(name.to_owned());
+    };
+    if try_github_default(secrets)
+        .map_err(StoreError::Store)?
+        .as_deref()
+        == Some(login)
+    {
+        return Ok(name.to_owned());
+    }
+    Ok(format!("{GITHUB_PREFIX}{same}"))
 }
 
 pub fn clear_value(secrets: &dyn Secrets, name: &str) -> Result<(), StoreError> {
@@ -1264,8 +1274,8 @@ pub fn set_command(name: &str) -> ExitCode {
         }
     };
     match result {
-        Ok(()) => {
-            println!("{}", stored_message(name));
+        Ok(stored) => {
+            println!("{}", stored_message(&stored));
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -1358,9 +1368,9 @@ pub fn set_from(
     secrets: &dyn Secrets,
     name: &str,
     mut input: impl BufRead,
-) -> Result<(), SetError> {
+) -> Result<String, SetError> {
     if name.starts_with(GITHUB_APP_PREFIX) {
-        return set_app_from(secrets, name, input);
+        return set_app_from(secrets, name, input).map(|()| name.to_owned());
     }
     if !storable(name) {
         return Err(SetError::UnknownName);

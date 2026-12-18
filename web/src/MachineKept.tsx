@@ -97,7 +97,7 @@ function Logins({ machine, held, editable, prefill }: { machine: MachineView; he
           )}
         </ul>
       )}
-      <AddToken machine={machine} editable={editable} logins={logins} prefill={prefill} />
+      <AddToken machine={machine} editable={editable} logins={logins} defaultLogin={def} prefill={prefill} />
     </Sub>
   );
 }
@@ -128,14 +128,15 @@ function LoginRow({ machine, login, isDefault, editable }: { machine: MachineVie
   );
 }
 
-function heldSpelling(logins: string[], login: string): string | undefined {
+function heldSpelling(logins: string[], defaultLogin: string | null, login: string): string | undefined {
   if (login === "") return undefined;
   if (logins.includes(login)) return login;
+  if (login === defaultLogin) return undefined;
   const lower = login.toLowerCase();
   return [...logins].sort().find((held) => held.toLowerCase() === lower);
 }
 
-function AddToken({ machine, editable, logins, prefill }: { machine: MachineView; editable: boolean; logins: string[]; prefill?: string }) {
+function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machine: MachineView; editable: boolean; logins: string[]; defaultLogin: string | null; prefill?: string }) {
   const [typed, setLogin] = useState<string | null>(null);
   const [token, setToken] = useState("");
   const send = useSend(machine.name);
@@ -146,7 +147,7 @@ function AddToken({ machine, editable, logins, prefill }: { machine: MachineView
   const login = typed ?? prefill ?? "";
   const names = login.trim();
   const bad = names !== "" && !LOGIN.test(names);
-  const heldAs = bad ? undefined : heldSpelling(logins, names);
+  const heldAs = bad ? undefined : heldSpelling(logins, defaultLogin, names);
   const line = <Line result={send.result} />;
   if (!editable) return line;
   return (
