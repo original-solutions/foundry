@@ -1,3 +1,255 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
+use foundry_proto::factory::{
+    DirectorCitation, DirectorDecision, DirectorDraft, DirectorLearning, DirectorRecord,
+    DirectorState, DirectorStop, FactoryBody, RunId,
+};
+use foundry_proto::ids::MachineId;
+
+use crate::factory::ledger::Hide;
+use crate::factory::text::sha256;
+use crate::store::factory::StoredDirector;
+use crate::store::{Applied, Store, StoreError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum DirectorRecordError {
+    #[error("run {run} has no director record")]
+    Missing { run: RunId },
+    #[error("run {run} already has a director record")]
+    Exists { run: RunId },
+    #[error(
+        "the director record of run {run} is held under generation {held}, above this \
+         machine's {mine}"
+    )]
+    Superseded { run: RunId, held: u64, mine: u64 },
+    #[error("the director record of run {run} is {is}, not {from}")]
+    NotIn {
+        run: RunId,
+        from: String,
+        is: &'static str,
+    },
+    #[error("the director record of run {run} already holds the decision {stands}")]
+    Decided { run: RunId, stands: &'static str },
+    #[error("the director record of run {run} cannot be drafted with no draft")]
+    NoDraft { run: RunId },
+    #[error("the director record of run {run} cannot be posted with no comment")]
+    NoComment { run: RunId },
+    #[error("the director record of run {run} was not stored: {applied:?}")]
+    NotStored { run: RunId, applied: Applied },
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+pub struct New<'a> {
+    pub run: RunId,
+    pub stop: DirectorStop,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub approved_at: &'a str,
+    pub approved_by: &'a str,
+    pub state: DirectorState,
+    pub reason: Option<&'a str>,
+}
+
+pub struct Move {
+    pub to: DirectorState,
+    pub reason: Option<String>,
+    pub draft: Option<DirectorDraft>,
+    pub comment: Option<String>,
+    pub decision: Option<DirectorDecision>,
+}
+
+impl Move {
+    pub fn to(state: DirectorState) -> Self {
+        Self {
+            to: state,
+            reason: None,
+            draft: None,
+            comment: None,
+            decision: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DirectorRecords {
+    store: Arc<Mutex<Store>>,
+    me: MachineId,
+    generation: u64,
+    hide: Hide,
+}
+
+impl DirectorRecords {
+    pub fn new(store: Arc<Mutex<Store>>, me: MachineId, generation: u64, hide: Hide) -> Self {
+        Self {
+            store,
+            me,
+            generation,
+            hide,
+        }
+    }
+
+    pub fn read(&self, run: &RunId) -> Result<Option<StoredDirector>, StoreError> {
+        self.lock().director_record(run)
+    }
+
+    pub fn of_issue(&self, repo: &str, issue: u64) -> Result<Vec<StoredDirector>, StoreError> {
+        self.lock().director_records_of_issue(repo, issue)
+    }
+
+    pub fn of_project(&self, repo: &str) -> Result<Vec<StoredDirector>, StoreError> {
+        self.lock().director_records(repo)
+    }
+
+    pub fn write(&self, new: New<'_>) -> Result<DirectorRecord, DirectorRecordError> {
+        let mut store = self.lock();
+        if store.director_record(&new.run)?.is_some() {
+            return Err(DirectorRecordError::Exists { run: new.run });
+        }
+        let record = DirectorRecord {
+            generation: self.generation,
+            stop: new.stop,
+            title_digest: sha256(new.title),
+            body_digest: sha256(new.body),
+            approved_at: new.approved_at.to_owned(),
+            approved_by: new.approved_by.to_owned(),
+            state: new.state,
+            reason: new.reason.map(|reason| self.hidden(reason)),
+            draft: None,
+            comment: None,
+            decision: None,
+            run: new.run,
+        };
+        self.store(&mut store, record)
+    }
+
+    pub fn move_to(
+        &self,
+        run: &RunId,
+        from: &str,
+        to: Move,
+    ) -> Result<DirectorRecord, DirectorRecordError> {
+        let mut store = self.lock();
+        let Some(held) = store.director_record(run)? else {
+            return Err(DirectorRecordError::Missing { run: run.clone() });
+        };
+        let mut record = held.record;
+        if record.generation > self.generation {
+            return Err(DirectorRecordError::Superseded {
+                run: run.clone(),
+                held: record.generation,
+                mine: self.generation,
+            });
+        }
+        if record.state.name() != from {
+            return Err(DirectorRecordError::NotIn {
+                run: run.clone(),
+                from: from.to_owned(),
+                is: record.state.name(),
+            });
+        }
+        if record.state == DirectorState::Sending && to.to == DirectorState::Drafted {
+            record.decision = None;
+        }
+        if let Some(decision) = to.decision {
+            if let Some(stands) = &record.decision {
+                return Err(DirectorRecordError::Decided {
+                    run: run.clone(),
+                    stands: stands.name(),
+                });
+            }
+            record.decision = Some(self.hidden_decision(decision));
+        }
+        if let Some(draft) = to.draft {
+            record.draft = Some(self.hidden_draft(draft));
+        }
+        if let Some(comment) = to.comment {
+            record.comment = Some(self.hidden(&comment));
+        }
+        record.reason = to.reason.map(|reason| self.hidden(&reason));
+        record.state = to.to;
+        if record.state == DirectorState::Drafted && record.draft.is_none() {
+            return Err(DirectorRecordError::NoDraft { run: run.clone() });
+        }
+        if record.state == DirectorState::Posted && record.comment.is_none() {
+            return Err(DirectorRecordError::NoComment { run: run.clone() });
+        }
+        record.generation = self.generation;
+        self.store(&mut store, record)
+    }
+
+    fn store(
+        &self,
+        store: &mut Store,
+        record: DirectorRecord,
+    ) -> Result<DirectorRecord, DirectorRecordError> {
+        let (_, applied) =
+            store.write_own_factory(self.me, FactoryBody::Director(record.clone()))?;
+        match applied {
+            Applied::Stored => Ok(record),
+            applied => Err(DirectorRecordError::NotStored {
+                run: record.run,
+                applied,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hidden(&self, text: &str) -> String {
+        (self.hide)(text)
+    }
+
+    fn hidden_draft(&self, draft: DirectorDraft) -> DirectorDraft {
+        match draft {
+            DirectorDraft::Answer {
+                text,
+                citations,
+                learnings,
+            } => DirectorDraft::Answer {
+                text: self.hidden(&text),
+                citations: citations
+                    .into_iter()
+                    .map(|citation| match citation {
+                        DirectorCitation::Read { path } => DirectorCitation::Read {
+                            path: self.hidden(&path),
+                        },
+                        other => other,
+                    })
+                    .collect(),
+                learnings: learnings
+                    .into_iter()
+                    .map(|learning| DirectorLearning {
+                        number: learning.number,
+                        text: self.hidden(&learning.text),
+                    })
+                    .collect(),
+            },
+            DirectorDraft::Retry {
+                reason,
+                checks,
+                default_commit,
+            } => DirectorDraft::Retry {
+                reason: self.hidden(&reason),
+                checks: checks.iter().map(|check| self.hidden(check)).collect(),
+                default_commit: default_commit.map(|commit| self.hidden(&commit)),
+            },
+        }
+    }
+
+    fn hidden_decision(&self, decision: DirectorDecision) -> DirectorDecision {
+        match decision {
+            DirectorDecision::SentEdited { machine, text } => DirectorDecision::SentEdited {
+                machine,
+                text: self.hidden(&text),
+            },
+            other => other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

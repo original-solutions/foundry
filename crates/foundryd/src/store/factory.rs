@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, HostSession,
-    MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
+    AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
+    HostSession, MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
@@ -42,6 +42,13 @@ fn run_key_range(repo: &str) -> Option<(String, String, String)> {
     let prefix = &prefix[..prefix.len() - "0__0".len()];
     let to = format!("{}`", &prefix[..prefix.len() - 1]);
     Some((probe.repo().to_owned(), prefix.to_owned(), to))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredDirector {
+    pub owner: MachineId,
+    pub version: u64,
+    pub record: DirectorRecord,
 }
 
 /// The first key above every id that starts with `prefix/`: `0` is the character after `/`.
@@ -870,6 +877,81 @@ impl Store {
         self.newest_host_runs(&from, &to, |run| run.repo() == repo, HostRunsRead::Own)
     }
 
+    pub fn director_record(&self, run: &RunId) -> Result<Option<StoredDirector>, StoreError> {
+        let (from, to) = range(&run.to_string());
+        let mut held = self.newest_directors(&from, &to, |held| held == run)?;
+        Ok(held.pop())
+    }
+
+    pub fn director_records_of_issue(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<StoredDirector>, StoreError> {
+        let Ok(probe) = RunId::new(repo, issue, 0) else {
+            return Ok(Vec::new());
+        };
+        let key = probe.to_string();
+        let from = &key[..key.len() - 1];
+        let to = format!("{}`", &from[..from.len() - 1]);
+        self.newest_directors(from, &to, |run| {
+            run.repo() == probe.repo() && run.issue() == issue
+        })
+    }
+
+    pub fn director_records(&self, repo: &str) -> Result<Vec<StoredDirector>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(Vec::new());
+        };
+        self.newest_directors(&from, &to, |run| run.repo() == repo)
+    }
+
+    fn newest_directors(
+        &self,
+        from: &str,
+        to: &str,
+        keep: impl Fn(&RunId) -> bool,
+    ) -> Result<Vec<StoredDirector>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT id, owner, version, record FROM factory_records
+             WHERE kind = 'director' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    parse_machine(1, &row.get::<_, String>(1)?)?,
+                    from_sql(row.get::<_, i64>(2)?),
+                    row.get::<_, String>(3)?,
+                ),
+            ))
+        })?;
+        let picked = highest_generations(rows, |id| {
+            let (run, generation) = id
+                .rsplit_once('/')
+                .map_or((id, u64::MAX), |(run, generation)| {
+                    (run, generation.parse().unwrap_or(u64::MAX))
+                });
+            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
+        })?;
+        let mut held = Vec::new();
+        for (id, (owner, version, json)) in picked {
+            let record = match decode_row("director", &id, &json)? {
+                FactoryBody::Director(record) => record,
+                other => return Err(wrong_kind_of("director", &id, &other)),
+            };
+            if keep(&record.run) {
+                held.push(StoredDirector {
+                    owner,
+                    version,
+                    record,
+                });
+            }
+        }
+        held.sort_by_key(|held| (held.record.generation, held.version));
+        Ok(held)
+    }
+
     pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
         let repo = run_key_range(repo).map(|(repo, _, _)| repo);
         let every = char::MAX.to_string();
@@ -1475,7 +1557,8 @@ fn apply_factory_in_tx(
         FactoryBody::RunEvent(RunEvent { generation, .. })
         | FactoryBody::Status(FactoryStatus { generation, .. })
         | FactoryBody::HostRun(HostRun { generation, .. })
-        | FactoryBody::HostSession(HostSession { generation, .. }) => {
+        | FactoryBody::HostSession(HostSession { generation, .. })
+        | FactoryBody::Director(DirectorRecord { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
         FactoryBody::Held(_)

@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ACCOUNTS_SINCE, DIRECTOR_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -117,11 +117,12 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const HELD_BACK: [(&str, u16); 4] = [
+const HELD_BACK: [(&str, u16); 5] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
     ("account", ACCOUNTS_SINCE),
+    ("director", DIRECTOR_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {

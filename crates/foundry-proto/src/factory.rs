@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
+use crate::settings::{NeedsInfoMode, StuckRetryMode};
 use crate::state::SessionState;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
@@ -444,6 +445,8 @@ pub enum FactoryBody {
     ManualWorkspace(ManualWorkspace),
     #[serde(rename = "account")]
     Account(AccountRecord),
+    #[serde(rename = "director")]
+    Director(DirectorRecord),
 }
 
 impl FactoryBody {
@@ -457,6 +460,7 @@ impl FactoryBody {
             Self::HostSession(_) => "host_session",
             Self::ManualWorkspace(_) => "host_workspace",
             Self::Account(_) => "account",
+            Self::Director(_) => "director",
         }
     }
 
@@ -465,6 +469,7 @@ impl FactoryBody {
             Self::HostRun(_) => crate::messages::HOSTS_SINCE,
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
+            Self::Director(_) => crate::messages::DIRECTOR_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -495,6 +500,7 @@ impl FactoryRecord {
                 format!("{}/{}", workspace.workspace, self.owner)
             }
             FactoryBody::Account(account) => account.id.to_string(),
+            FactoryBody::Director(director) => format!("{}/{}", director.run, director.generation),
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -533,6 +539,127 @@ impl HostRunBody {
     pub fn kind(&self) -> HostKind {
         match self {
             Self::Vims(_) => HostKind::Vims,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectorRecord {
+    pub run: RunId,
+    pub generation: u64,
+    #[serde(flatten)]
+    pub stop: DirectorStop,
+    pub title_digest: String,
+    pub body_digest: String,
+    pub approved_at: String,
+    pub approved_by: String,
+    #[serde(flatten)]
+    pub state: DirectorState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DirectorDraft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<DirectorDecision>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorStop {
+    NeedsInfo { mode: NeedsInfoMode },
+    StuckRetry { mode: StuckRetryMode },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DirectorState {
+    Waiting,
+    NotDrafted,
+    Drafting {
+        machine: MachineId,
+        workspace: WorkspaceId,
+    },
+    Drafted,
+    LeftForPerson,
+    Left,
+    Sending,
+    Posted,
+    Readied {
+        attempt: u32,
+    },
+    Held,
+    Dead,
+    Refused,
+}
+
+impl DirectorState {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::NotDrafted => "not_drafted",
+            Self::Drafting { .. } => "drafting",
+            Self::Drafted => "drafted",
+            Self::LeftForPerson => "left_for_person",
+            Self::Left => "left",
+            Self::Sending => "sending",
+            Self::Posted => "posted",
+            Self::Readied { .. } => "readied",
+            Self::Held => "held",
+            Self::Dead => "dead",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorDraft {
+    Answer {
+        text: String,
+        citations: Vec<DirectorCitation>,
+        learnings: Vec<DirectorLearning>,
+    },
+    Retry {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        checks: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_commit: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorCitation {
+    Learning { number: u64 },
+    Read { path: String },
+    Issue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectorLearning {
+    pub number: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorDecision {
+    Sent { machine: MachineId },
+    SentEdited { machine: MachineId, text: String },
+    Left { machine: MachineId },
+    Director,
+}
+
+impl DirectorDecision {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Sent { .. } => "sent",
+            Self::SentEdited { .. } => "sent_edited",
+            Self::Left { .. } => "left",
+            Self::Director => "director",
         }
     }
 }
