@@ -463,6 +463,11 @@ mod tests {
         tailscale
     }
 
+    fn on_interfaces<const N: usize>(tailscale: &mut Tailscale, texts: [&str; N]) {
+        let held = ips(texts);
+        tailscale.interfaces = Box::new(move || held.clone());
+    }
+
     async fn stopped(mut tailscale: Tailscale) -> bool {
         let ended = tokio::time::timeout(Duration::from_secs(5), tailscale.servers.join_next())
             .await
@@ -515,6 +520,7 @@ mod tests {
         let _capture = logged.capture();
         let kept = addr("100.101.102.103:7433");
         let mut tailscale = serving(kept);
+        on_interfaces(&mut tailscale, ["100.101.102.103"]);
         let answered = tailscale.answered.subscribe();
 
         tailscale.scan(false, timed_out()).await;
@@ -558,30 +564,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn three_asks_in_a_row_that_time_out_stop_every_server() {
+    async fn asks_that_keep_timing_out_keep_a_server_whose_address_an_interface_still_has() {
         let logged = Logged::default();
         let _capture = logged.capture();
-        let mut tailscale = serving(addr("100.101.102.103:7433"));
+        let kept = addr("100.101.102.103:7433");
+        let mut tailscale = serving(kept);
+        on_interfaces(&mut tailscale, ["100.101.102.103"]);
+        let answered = tailscale.answered.subscribe();
 
-        tailscale.scan(false, timed_out()).await;
-        tailscale.scan(false, timed_out()).await;
-        assert!(!tailscale.served.is_empty());
+        for _ in 0..10 {
+            tailscale.scan(false, timed_out()).await;
+        }
+
+        assert!(tailscale.served.contains_key(&kept));
         assert!(!tailscale.away.load(Ordering::Relaxed));
+        assert!(!answered.has_changed().unwrap());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), tailscale.servers.join_next())
+                .await
+                .is_err(),
+            "none aborted"
+        );
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("stay"), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn an_ask_that_times_out_stops_a_server_whose_address_no_interface_has() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let gone = addr("100.101.102.103:7433");
+        let mut tailscale = serving(gone);
+        on_interfaces(&mut tailscale, []);
+
         tailscale.scan(false, timed_out()).await;
 
-        assert!(tailscale.served.is_empty());
-        assert!(tailscale.away.load(Ordering::Relaxed));
-        assert_eq!(logged.warnings().len(), 2, "{:?}", logged.warnings());
-        tailscale.scan(false, timed_out()).await;
-        assert_eq!(logged.warnings().len(), 2, "{:?}", logged.warnings());
+        assert!(!tailscale.served.contains_key(&gone));
+        assert!(!tailscale.away.load(Ordering::Relaxed));
+        let text = logged.text();
+        assert!(
+            text.lines().any(|line| line.contains("INFO")
+                && line.contains("stopped listening on 100.101.102.103:7433")
+                && line.contains("no interface")),
+            "{text}"
+        );
         assert!(stopped(tailscale).await);
     }
 
     #[tokio::test]
-    async fn an_answer_between_timeouts_starts_the_count_again() {
-        let _capture = Logged::default().capture();
+    async fn an_answer_between_timeouts_ends_the_run_so_the_next_timeout_warns_again() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
         let kept = addr("100.101.102.103:7433");
         let mut tailscale = serving(kept);
+        on_interfaces(&mut tailscale, ["100.101.102.103"]);
 
         tailscale.scan(false, timed_out()).await;
         tailscale.scan(false, timed_out()).await;
@@ -591,12 +628,36 @@ mod tests {
 
         assert!(tailscale.served.contains_key(&kept));
         assert!(!tailscale.away.load(Ordering::Relaxed));
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().all(|w| w.contains("stay")), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn a_definite_failure_between_timeouts_ends_the_run_so_the_next_timeout_warns_again() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let mut tailscale = serving(addr("100.101.102.103:7433"));
+        on_interfaces(&mut tailscale, ["100.101.102.103"]);
+
+        tailscale.scan(false, timed_out()).await;
+        tailscale.scan(false, failed("logged out")).await;
+        tailscale.scan(false, timed_out()).await;
+
+        assert!(tailscale.served.is_empty());
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(
+            warnings[2].contains("did not answer in time"),
+            "{warnings:?}"
+        );
     }
 
     #[tokio::test]
     async fn a_definite_failure_after_a_timeout_stops_the_servers_at_once() {
         let _capture = Logged::default().capture();
         let mut tailscale = serving(addr("100.101.102.103:7433"));
+        on_interfaces(&mut tailscale, ["100.101.102.103"]);
 
         tailscale.scan(false, timed_out()).await;
         tailscale.scan(false, failed("logged out")).await;
