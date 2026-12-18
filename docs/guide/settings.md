@@ -212,13 +212,13 @@ Limits keep a machine from taking more work than you want. They apply when Found
 - **Max load per core**. Foundry skips it at this load per core or more.
 - **Min free disk (GB)**. Foundry skips it with less free disk than this.
 
-Give all three, then save them from the bar. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Foundry refuses a value that does not fit, such as a fraction of a session, a load of 0 or a blank field, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+Set one, two or all three, then save them from the bar. A limit left blank is no limit, and its box says **No limit**. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Emptying all three by hand does the same. Foundry refuses a value that does not fit, such as a fraction of a session or a load of 0, and a save that sets no limit at all, such as Min free disk 0 on its own, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
-The machine's card then shows them, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**.
+The machine's card then shows the limits that are set, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free` or `At most 0 sessions`, or **No limits**. A machine still on an older Foundry shows a limit left blank as the number Foundry stores for it, on its card, in its limit boxes and in a **Setting overwritten** item, until that machine is updated: `4294967295` sessions, a load per core of `1.7976931348623157e+308` (a 309-digit number in the item), and `0 GB disk free`. Each of those still means no limit, and that machine places work as if the limit were blank. Update every machine before you leave a limit blank if you do not want people to see those numbers.
 
 ### Pause a machine
 
-Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0, give the other two limits, and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and runs already on the machine carry on.
+Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0 and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and runs already on the machine carry on.
 
 A pause does not stop gates. A gate starts no session, so the factory still sends gates to a paused machine, and since a paused machine is often the idlest, a gate may well go there. If gates fail there too, also set **Max load per core** below the machine's load, for example 0.001: Foundry skips a machine at its load limit for gates as well as runs. Set it back when the machine is fixed.
 

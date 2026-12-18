@@ -47,7 +47,8 @@ function version(m: MachineView): Cell {
 
 function limit(m: MachineView, field: (typeof limitFields)[number]): Cell {
   if (field.key === "max_sessions" && isPaused(m.limits)) return { text: "0 · paused", tone: "warn" };
-  return m.limits ? { text: field.read(m.limits), tone: "plain" } : { text: "none", tone: "no" };
+  const text = m.limits ? field.read(m.limits) : "";
+  return text === "" ? { text: "none", tone: "no" } : { text, tone: "plain" };
 }
 
 function flag(value: boolean | null | undefined): Cell {

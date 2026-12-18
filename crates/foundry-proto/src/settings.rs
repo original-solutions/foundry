@@ -1235,6 +1235,12 @@ pub struct Limits {
     pub min_free_disk: Bytes,
 }
 
+impl Limits {
+    pub const NO_MAX_SESSIONS: u32 = u32::MAX;
+    pub const NO_MAX_LOAD_PER_CORE: f64 = f64::MAX;
+    pub const NO_MIN_FREE_DISK: Bytes = Bytes(0);
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -3408,6 +3414,35 @@ pub(crate) mod tests {
         assert_ne!(frozen, changed);
 
         assert_ne!(frozen, "six sessions");
+    }
+
+    mod no_limit_values {
+        use super::*;
+
+        #[test]
+        fn each_limit_has_a_no_limit_value_at_the_end_of_its_range() {
+            assert_eq!(Limits::NO_MAX_SESSIONS, u32::MAX);
+            assert_eq!(Limits::NO_MAX_LOAD_PER_CORE.to_bits(), f64::MAX.to_bits());
+            assert_eq!(Limits::NO_MIN_FREE_DISK, Bytes(0));
+        }
+
+        #[test]
+        fn limits_at_their_no_limit_values_round_trip_and_read_the_same_in_an_older_build() {
+            let today = Limits {
+                max_sessions: Limits::NO_MAX_SESSIONS,
+                max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                min_free_disk: Limits::NO_MIN_FREE_DISK,
+            };
+            let read: Limits =
+                serde_json::from_str(&serde_json::to_string(&today).unwrap()).unwrap();
+            assert_eq!(read, today);
+            let frozen = Frozen(v8::Limits {
+                max_sessions: u32::MAX,
+                max_load_per_core: f64::MAX,
+                min_free_disk: Bytes(0),
+            });
+            assert_eq!(frozen, today);
+        }
     }
 
     mod v8 {

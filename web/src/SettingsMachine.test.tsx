@@ -4,6 +4,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, Capabilities, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
+import { NO_MAX_LOAD_PER_CORE } from "./generated/limits";
 import { SettingsMachine } from "./SettingsMachine";
 import { settingsToFind } from "./settingSpots";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
@@ -148,12 +149,65 @@ describe("SettingsMachine", () => {
     for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("No limit");
   });
 
-  it("says no limit only while all three are blank, as one limit emptied beside two set is refused on Save", async () => {
+  it("says no limit in a limit emptied beside two set ones, and nothing in the two that hold values", async () => {
     await show(OTHER);
-    type("Max sessions", "");
-    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("");
+    type("Max load per core", "");
+    expect(field("Max load per core").placeholder).toBe("No limit");
+    for (const label of ["Max sessions", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
     for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("No limit");
+  });
+
+  it("saves Max sessions 0 alone on a machine with no limits, sending the other two blank", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(ME);
+
+    type("Max sessions", "0");
+    expect(field("Max load per core").placeholder).toBe("No limit");
+    expect(field("Min free disk (GB)").placeholder).toBe("No limit");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls).toEqual([{ url: `/api/machines/${ME}/limits`, method: "POST", body: { max_sessions: 0, max_load_per_core: null, min_free_disk_gb: null } }]);
+  });
+
+  it("shows a limit stored at its no-limit value as a blank box that says No limit", async () => {
+    await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } } } });
+    expect(field("Max sessions").value).toBe("0");
+    expect(field("Max sessions").placeholder).toBe("");
+    for (const label of ["Max load per core", "Min free disk (GB)"]) {
+      expect(field(label).value).toBe("");
+      expect(field(label).placeholder).toBe("No limit");
+    }
+    expect(screen.getByText("Paused")).toBeDefined();
+    expect(bar()).toBeNull();
+  });
+
+  it("reads a limit saved at its no-limit value back as a blank box that says No limit", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(OTHER);
+
+    type("Min free disk (GB)", "0");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk_gb: 0 } }]);
+    expect(field("Min free disk (GB)").value).toBe("");
+    expect(field("Min free disk (GB)").placeholder).toBe("No limit");
+    expect(field("Max sessions").value).toBe("4");
+  });
+
+  it("shows the daemon's refusal of a lone limit at its no-limit value beside that limit, and keeps the change", async () => {
+    mockFetch(json(422, { error: "set at least one limit, or clear the limits" }));
+    await show(ME);
+
+    type("Min free disk (GB)", "0");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+    await waitFor(() => expect(row("Min free disk (GB)").textContent).toContain("set at least one limit, or clear the limits"));
+    expect(bar()?.textContent).toContain("1 change");
+    expect(field("Min free disk (GB)").value).toBe("0");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(false);
   });
 
   it("Discard puts the saved values back", async () => {
