@@ -1664,6 +1664,23 @@ describe("flow card merge", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  describe("while the merge is sent", () => {
+    it("reads Merging… and is disabled while the post is unanswered, with no Merge on the card, then reads Merged once it answers 200", async () => {
+      let answer: (reply: Response) => void = () => {};
+      fakeDaemon({}, new Promise<Response>((resolve) => (answer = resolve)));
+      const card = show(ready());
+      fireEvent.click(mergeButton(card));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+      const sending = await within(card).findByRole("button", { name: "Merging…" });
+      expect((sending as HTMLButtonElement).disabled).toBe(true);
+      expect(within(card).queryByRole("button", { name: "Merge" })).toBeNull();
+      answer(json(200, { merged: true }));
+      const merged = await within(card).findByRole("button", { name: "Merged" });
+      expect((merged as HTMLButtonElement).disabled).toBe(true);
+      expect(within(card).queryByRole("button", { name: "Merging…" })).toBeNull();
+    });
+  });
+
   it("shows a refused merge on the card in err, and Merge can be pressed again", async () => {
     const daemon = fakeDaemon({}, json(409, { error: "the gate has not passed on this pull request's head" }));
     const card = show(ready());

@@ -680,6 +680,22 @@ describe("flow peek need you and merge", () => {
     expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/factory/runs/o__r__42__1/merge"]]);
   });
 
+  describe("while the merge is sent", () => {
+    it("reads Merging… in the peek and is disabled while the post is unanswered, then reads Merged", async () => {
+      let answer: (reply: Response) => void = () => {};
+      fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) }, new Promise<Response>((resolve) => (answer = resolve)));
+      const { drawer } = await peek(ready());
+      fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+      const sending = await within(drawer).findByRole("button", { name: "Merging…" });
+      expect((sending as HTMLButtonElement).disabled).toBe(true);
+      expect(within(drawer).queryByRole("button", { name: "Merge" })).toBeNull();
+      answer(json(200, { merged: true }));
+      const merged = await within(drawer).findByRole("button", { name: "Merged" });
+      expect((merged as HTMLButtonElement).disabled).toBe(true);
+    });
+  });
+
   it("shows a refused merge in err under Merge", async () => {
     fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) }, json(409, { error: "the gate has not passed on this pull request's head" }));
     const { drawer } = await peek(ready());
@@ -792,7 +808,7 @@ describe("flow peek and card share their actions", () => {
       fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
     };
     merge();
-    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Merging…" }) as HTMLButtonElement).disabled).toBe(true));
     expect((within(other).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(false);
     act(() => answer(json(409, { error: "the gate has not passed on this pull request's head" })));
     await within(drawer).findByRole("alert");
