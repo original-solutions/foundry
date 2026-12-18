@@ -224,7 +224,8 @@ fn target(path: &str) -> Option<Target> {
         [
             "sessions",
             id,
-            "rename" | "trail" | "stop" | "resume" | "take-over" | "hand-back" | "unsettle",
+            "rename" | "trail" | "stop" | "resume" | "take-over" | "hand-back" | "unsettle"
+            | "forget",
         ] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
@@ -1001,6 +1002,21 @@ mod tests {
             assert!(worker(&path).is_none());
             assert!(!carries("/api/sessions/not-an-id/unsettle"));
             assert!(!carries(&format!("/api/sessions/{id}/unsettle/more")));
+        }
+    }
+
+    mod forget {
+        use super::*;
+
+        #[test]
+        fn a_forget_is_taken_from_a_peer_and_carried_to_the_sessions_owner() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/sessions/{id}/forget");
+            assert!(carries(&path));
+            assert!(matches!(target(&path), Some(Target::Session(s)) if s.0 == id));
+            assert!(worker(&path).is_none());
+            assert!(!carries("/api/sessions/not-an-id/forget"));
+            assert!(!carries(&format!("/api/sessions/{id}/forget/more")));
         }
     }
 

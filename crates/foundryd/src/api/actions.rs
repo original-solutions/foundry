@@ -805,6 +805,24 @@ pub(super) async fn unsettle_session(
     }
 }
 
+pub(super) async fn forget_session(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    let sessions = Arc::clone(&api.sessions);
+    let forgotten = tokio::spawn(async move { sessions.forget_settled(id).await })
+        .await
+        .map_err(crate::sessions::SessionError::from)??;
+    if forgotten {
+        Ok(StatusCode::NO_CONTENT.into_response())
+    } else {
+        Err(ApiError::NotFound(format!(
+            "no resumable session {id} on this machine"
+        )))
+    }
+}
+
 pub(super) async fn close_terminal(
     State(api): State<Api>,
     Path(id): Path<String>,
