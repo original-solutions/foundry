@@ -11,8 +11,9 @@ export function section(d: Destination | undefined): string | undefined {
   if (d.kind === "more") return d.section;
   if (d.kind === "family") return section(d.members[0]);
   if (d.kind === "command") return d.command.group;
-  if ((d.kind === "terminal" || d.kind === "shell" || d.kind === "archive") && d.loose) return OTHER_MATCHES;
+  if ((d.kind === "terminal" || d.kind === "shell" || d.kind === "archive" || d.kind === "card") && d.loose) return OTHER_MATCHES;
   if (d.kind === "terminal") return standingHeading[d.standing];
+  if (d.kind === "card" && d.standing) return standingHeading[d.standing];
   if (d.kind === "settled") return "Ended sessions";
   if (d.kind === "shell") return "New shell";
   if (d.kind === "archive") return "Archive";

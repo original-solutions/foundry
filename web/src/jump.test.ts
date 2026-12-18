@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
-import { destinations, foundRows, joined, search, settingRows, under, type Command, type Destination } from "./jump";
+import { destinations, foundRows, joined, nest, search, settingRows, under, type Command, type Destination } from "./jump";
 import { section, tally } from "./jumpBrief";
 import { settingsToFind } from "./settingSpots";
 import type { AnyRecord, FoundIssue } from "./api";
@@ -611,5 +611,37 @@ describe("the work under way on an issue or pull request", () => {
     const found = foundRows([item({})], projects, true);
     const kept = search(all, "1285", { found, project: "p2" });
     expect(kept.map((d) => [d.kind, d.key, d.kind === "found" && d.free])).toEqual([["found", found[0].key, undefined]]);
+  });
+
+  describe("one piece of work lists once", () => {
+    const listed = (query: string, extra: Partial<FlowCard> = {}) => nest(search(destinations(fleetOf(), [], flow({ ...working(), ...extra })), query));
+
+    it("puts a card its terminals match under them, last, so a number lists its work as one block where the card stood", () => {
+      const shown = listed("1285");
+      expect(shown.map((d) => d.key)).toEqual(["t1", "t2", "card:o__r__1285__1", "new-shell:w1"]);
+      expect(shown.map((_, i) => joined(shown, i))).toEqual([false, true, true, false]);
+      expect(under(shown, 2)).toBe("Flow card");
+      expect(shown.map((d) => section(d))).toEqual(["Needs you", "Needs you", "Needs you", "New shell"]);
+      expect(tally(shown).get("Needs you")).toBe(1);
+      expect(tally(shown).has("Issues and pull requests")).toBe(false);
+    });
+
+    it("moves the card up to its terminals when the typed words list the terminals first", () => {
+      const shown = listed("fac", { title: "fac jump" });
+      expect(shown.map((d) => d.key)).toEqual(["t1", "t2", "card:o__r__1285__1", "new-shell:w1"]);
+    });
+
+    it("leaves a card on its own under Issues and pull requests when none of its terminals is listed", () => {
+      const shown = listed("jump");
+      expect(shown.map((d) => d.key)).toEqual(["card:o__r__1285__1"]);
+      expect(section(shown[0])).toBe("Issues and pull requests");
+      expect(joined(shown, 0)).toBe(false);
+    });
+
+    it("leaves a list with no card as it was", () => {
+      const all = destinations(fleetOf());
+      const shown = search(all, "fac");
+      expect(nest(shown)).toBe(shown);
+    });
   });
 });

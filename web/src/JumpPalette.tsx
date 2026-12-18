@@ -7,7 +7,7 @@ import { couldNot } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, foundRows, leadOf, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
+import { destinations, foundRows, leadOf, nest, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
 import { typed } from "./jumpMatch";
 import { actsName, hasActs, rowActs } from "./jumpActs";
 import { HashIcon, RowBody, RowIcon } from "./JumpRow";
@@ -177,7 +177,7 @@ function Panel({
   const failed = ready && github.isError;
   const onGithub = useMemo(() => foundRows(answer?.items ?? [], projects, !!board), [answer, projects, board]);
   const found = useMemo(() => search(all, query, { found: onGithub, ...narrow }), [all, query, onGithub, narrow]);
-  const scoped = useMemo(() => inScope(found, all, scope, query, narrow), [found, all, scope, query, narrow]);
+  const scoped = useMemo(() => nest(inScope(found, all, scope, query, narrow)), [found, all, scope, query, narrow]);
   const counts = useMemo(() => scopeCounts(found, all, query, narrow), [found, all, query, narrow]);
   const named = SCOPES.find((s) => s.id === scope)?.name ?? "";
   const scopes = !besideOnly && !acting;

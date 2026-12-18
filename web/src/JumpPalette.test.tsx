@@ -494,6 +494,32 @@ describe("issues and pull requests in the palette", () => {
     expect(within(option).getByRole("button", { name: "Actions for fac/1759-1 / opus" })).toBeDefined();
   });
 
+  it("lists a card once, as an indented Flow card option under its work's terminals, with no Issues heading or state of its own", async () => {
+    daemon();
+    const at = machines[0];
+    const worked = card({ key: "w1", kind: "manual", column: "merge", prUrl: "https://github.com/o/r/pull/77", title: "fix login", workspaces: [{ workspace: at.workspaces[0], machine: at }], lead: { kind: "session", terminal: "t1", session: "s1", state: "working", workspace: "w1" } });
+    const onBoard: FlowBoard = { columns: { need: [], next: [], building: [], gate: [], merge: [worked] }, offBoard: [] };
+    const { router } = await renderApp(<JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={vi.fn()} board={onBoard} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />, "/machines");
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    fireEvent.change(input, { target: { value: "login" } });
+
+    const options = listed(dialog).getAllByRole("option");
+    expect(options.map((o) => o.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      expect.stringMatching(/^fix login \/ sonnet/),
+      expect.stringMatching(/^fix login \/ shell/),
+      "#77 fix login, Flow card · demo · Ready for merge",
+      "New shell in fix login",
+      expect.stringMatching(/^New task/),
+    ]);
+    expect(within(dialog).queryByText("Issues and pull requests")).toBeNull();
+    expect(within(options[2]).queryByText("Working")).toBeNull();
+    expect(listed(dialog).getByRole("option", { name: /^#77 fix login, Flow card/ })).toBe(options[2]);
+
+    fireEvent.click(options[2]);
+    await waitFor(() => expect(router.state.location.search).toEqual({ card: "w1" }));
+  });
+
   it("opens a run card on the Flow board with its key in the search", async () => {
     daemon();
     const { input, router } = await showCards();

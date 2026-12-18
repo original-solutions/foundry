@@ -35,7 +35,7 @@ export type Destination =
   | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string; facets: Facet[]; loose?: boolean }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
-  | { kind: "card"; key: string; card: FlowCard; doing?: Doing; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
+  | { kind: "card"; key: string; card: FlowCard; doing?: Doing; group?: string; standing?: Standing; loose?: boolean; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
   | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string; free?: true }
   | { kind: "more"; key: string; section: string; hidden: number; names: string[]; title: string; machine: string; words: string }
   | { kind: "family"; key: string; family: string; members: Destination[]; names: string[]; on: string[]; title: string; machine: string; words: string };
@@ -70,10 +70,15 @@ function byWork(open: Live[]): Live[] {
   return led.flatMap((members) => members.map((d) => ({ ...d, standing: members[0].standing })));
 }
 
+function groupOf(d: Destination | undefined): string | undefined {
+  return d?.kind === "terminal" || d?.kind === "card" ? d.group : undefined;
+}
+
 export function joined(shown: Destination[], at: number): boolean {
-  const d = shown[at];
+  const group = groupOf(shown[at]);
   const before = shown[at - 1];
-  return d?.kind === "terminal" && before?.kind === "terminal" && before.group === d.group;
+  if (group === undefined || groupOf(before) !== group) return false;
+  return before.kind === "terminal" || joined(shown, at - 1);
 }
 
 export function leadOf(shown: Destination[], at: number): number {
@@ -82,9 +87,13 @@ export function leadOf(shown: Destination[], at: number): number {
   return lead;
 }
 
+export const FLOW_CARD = "Flow card";
+
 export function under(shown: Destination[], at: number): string | undefined {
   const d = shown[at];
-  if (d?.kind !== "terminal" || !joined(shown, at)) return undefined;
+  if (!joined(shown, at)) return undefined;
+  if (d.kind === "card") return FLOW_CARD;
+  if (d.kind !== "terminal") return undefined;
   const first = shown[leadOf(shown, at)];
   return first.kind === "terminal" && first.place === d.place ? d.name : d.path;
 }
@@ -111,6 +120,10 @@ export function numberQuery(query: string): string | undefined {
   return NUMBER.exec(query.trim())?.[1];
 }
 
+function workGroup(w: WorkspaceView): string {
+  return w.factory ? `run:${w.projectId}/${w.factory.run}` : `workspace:${w.id}`;
+}
+
 function doingOf(card: FlowCard): { doing: Doing; machine: string } | undefined {
   const lead = card.lead?.terminal;
   for (const { workspace, machine } of card.workspaces) {
@@ -132,7 +145,8 @@ function cardsOf(flow: FlowCards): Destination[] {
     const subtitle = [project, flow.headings[card.column], issue !== undefined && pr !== undefined ? `PR #${pr}` : undefined].filter(Boolean).join(" · ");
     const numbers = [issue, pr].filter((n) => n !== undefined).map(String);
     const under = doingOf(card);
-    found.push({ kind: "card", key: `card:${card.key}`, card, ...(under && { doing: under.doing }), title, subtitle, machine: under?.machine ?? "", words: `${card.title} ${project ?? ""}`, numbers });
+    const home = card.workspaces[0]?.workspace;
+    found.push({ kind: "card", key: `card:${card.key}`, card, ...(under && { doing: under.doing }), ...(home && { group: workGroup(home) }), title, subtitle, machine: under?.machine ?? "", words: `${card.title} ${project ?? ""}`, numbers });
   }
   return found;
 }
@@ -182,7 +196,7 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
       const place = placeOf(w, machine.name);
       const where = `${w.name} ${place.map((f) => f.value).join(" ")}`;
       const work = workOf(w.factory);
-      const group = w.factory ? `run:${w.projectId}/${w.factory.run}` : `workspace:${w.id}`;
+      const group = workGroup(w);
       for (const r of rows(w)) {
         const path = `${w.name} / ${r.name}`;
         const state = r.stated ?? r.fullLabel;
@@ -279,4 +293,21 @@ export function search(all: Destination[], query: string, { found = [], project,
   const rest = [...local.filter((d) => d.kind !== "command" && d.kind !== "setting"), ...cards];
   if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...cards, ...github, ...ranked(rest.filter((d) => d.kind !== "card"))];
   return [...ranked(rest), ...github];
+}
+
+export function nest(list: Destination[]): Destination[] {
+  const leads = new Map<string, Live>();
+  for (const d of list) if (d.kind === "terminal" && !leads.has(d.group)) leads.set(d.group, d);
+  const led = (d: Destination): d is CardRow => d.kind === "card" && d.group !== undefined && leads.has(d.group);
+  if (!list.some(led)) return list;
+  const placed = new Set<string>();
+  return list.flatMap((d) => {
+    const group = d.kind === "terminal" || led(d) ? d.group : undefined;
+    if (group === undefined) return [d];
+    if (placed.has(group)) return [];
+    placed.add(group);
+    const lead = leads.get(group)!;
+    const cards = list.filter((c): c is CardRow => led(c) && c.group === group).map((c) => ({ ...c, standing: lead.standing, ...(lead.loose && { loose: true }) }));
+    return [...list.filter((t) => t.kind === "terminal" && t.group === group), ...cards];
+  });
 }

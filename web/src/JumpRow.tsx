@@ -124,7 +124,7 @@ export function RowIcon({ d }: { d: Destination }) {
 
 function liveOf(d: Destination): Pick<Row, "glyph" | "label" | "fullLabel"> | undefined {
   if (d.kind === "terminal") return d;
-  return d.kind === "card" ? d.doing?.row : undefined;
+  return d.kind === "card" && !d.standing ? d.doing?.row : undefined;
 }
 
 function Parts({ parts, words }: { parts: Part[]; words: string[] }) {
@@ -164,10 +164,15 @@ export function RowBody({ d, child, lead, words, wide, many, family }: { d: Dest
               <span className="sr-only">{`${d.place} /`}</span>{" "}
             </>
           )}
+          {d.kind === "card" && (
+            <>
+              <span className="sr-only">{`${d.title},`}</span>{" "}
+            </>
+          )}
           <span data-under className={d.kind === "terminal" && d.work ? "font-flow-mono text-xs" : ""}>
             <Marked text={child} words={words} />
           </span>
-          {d.kind === "terminal" && d.subtitle && (
+          {(d.kind === "terminal" || d.kind === "card") && d.subtitle && (
             <span className="text-xs text-neutral-500">
               {" · "}
               <Marked text={d.subtitle} words={words} />

@@ -127,3 +127,4 @@
 - [125. The palette folds alike actions into one row until you type](0125-the-palette-folds-alike-actions-into-one-row.md)
 - [126. An issue or pull request row in the palette shows the work under way on it](0126-an-issue-row-shows-the-work-under-way-on-it.md)
 - [127. The palette's New task row names the project the task goes to](0127-the-palette-names-the-project-a-new-task-goes-to.md)
+- [128. A piece of work lists once, with its card under its terminals](0128-a-piece-of-work-lists-once-with-its-card-under-its-terminals.md)
