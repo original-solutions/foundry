@@ -2249,6 +2249,27 @@ describe("App", () => {
       }
     });
 
+    it("puts the keyboard on Close steps once, so Steps showing a newer session of the terminal leaves the keyboard where it went", async () => {
+      mockActions(json(200, { steps: [] }));
+      await open("/terminals/t1", live);
+      press(stepsButton(), "Enter");
+      const first = within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" });
+      await waitFor(() => expect(document.activeElement).toBe(first));
+      const elsewhere = document.body.appendChild(document.createElement("input"));
+      try {
+        elsewhere.focus();
+        const events = sockets("/api/events").at(-1)!;
+        act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "ended", { model: "sonnet", deleted: true, version: 2 }) })));
+        act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s2", "w1", "t1", "working", { model: "sonnet" }) })));
+        await waitFor(() => expect(within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" })).not.toBe(first));
+        await settled();
+
+        expect(document.activeElement).toBe(elsewhere);
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
     it("does not put the keyboard on Close steps when the menu opens Steps after an earlier keyboard open was closed by a click", async () => {
       mockActions(json(200, { steps: [] }));
       await open("/terminals/t1", live);
