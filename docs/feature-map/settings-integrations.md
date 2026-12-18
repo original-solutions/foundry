@@ -10,7 +10,7 @@ Source: web/src/SettingsIntegrations.tsx, web/src/integrations.ts, web/src/setti
 - **Nav entry**: (link names are the integration then its summary) under `Integrations` in the settings list, a link per integration with the same summary.
 - **Vims page**: region `Vims` with rows `Login`, `vCPU limit` (a number field) and `Relay` (a checkbox), each with a line of help.
 - **Review bar**: edits wait in region `Unsaved changes` as `Vims vCPU limit 8 → 12` style old → new entries (an empty value reads `empty`), with buttons `Discard` and `Save <n> change(s)`. A value put back to what was saved leaves the bar.
-- **Save**: `Save <n> change(s)` sends login, vCPU limit and relay together. Login is trimmed.
+- **Save**: `Save <n> change(s)` sends login, vCPU limit and relay together. Login is trimmed. A blank login saves as none.
 - **vCPU check**: a vCPU limit that is empty, not a whole number or below 1 is refused beside the row with `The vCPU limit must be a whole number, 1 or more`, and one over 4,294,967,295 with `The vCPU limit must be a whole number, 1 or more, and at most 4,294,967,295`; nothing is sent.
 - **Token**: row `Token` lists each machine in the fleet (list `Vims token on each machine`) as a link to its page at `#vims`, reading `Set`, `Not set` or `unknown`; the link lands on that page's `New Vims token` field under `Kept on this machine`, or on the lock's banner while that section is locked.
 - **Refusal**: a refusal from the daemon shows beside the row it names, or at the top of the form as an alert when it names none.
