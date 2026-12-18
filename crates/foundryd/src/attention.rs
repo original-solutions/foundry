@@ -3143,6 +3143,7 @@ mod tests {
                         stuck_retry: StuckRetryMode::Send,
                         answers_per_issue: AnswersPerIssue::new(3).unwrap(),
                         paused: false,
+                        unread: None,
                     }),
                 ),
             );

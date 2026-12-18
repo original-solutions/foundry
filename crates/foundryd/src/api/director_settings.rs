@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -38,10 +39,18 @@ async fn save(
     State(held): State<Arc<Held>>,
     Body(sent): Body<Map<String, Value>>,
 ) -> Result<Response, ApiError> {
-    let settings = director_from(sent)?;
     let kept = on_store(&held.store, |store| store.settings())
         .await?
         .director;
+    if kept.from_later_build() {
+        return Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            "A newer build of Foundry saved these Director settings, so this machine cannot \
+             change them. Update this machine first."
+                .to_owned(),
+        ));
+    }
+    let settings = director_from(sent)?;
     if settings.needs_info != NeedsInfoMode::Off && settings.needs_info != kept.needs_info {
         return Err(unprocessable_field(
             "The draft is not built yet.".to_owned(),
@@ -54,7 +63,13 @@ async fn save(
             "stuck_retry",
         ));
     }
-    match held.coordinator.edit(Edit::SetDirector { settings }).await {
+    match held
+        .coordinator
+        .edit(Edit::SetDirector {
+            settings: settings.clone(),
+        })
+        .await
+    {
         Ok(_) => Ok(Json(DirectorSaved { settings }).into_response()),
         Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
     }
@@ -77,6 +92,7 @@ fn director_from(mut sent: Map<String, Value>) -> Result<DirectorSettings, ApiEr
         stuck_retry,
         answers_per_issue,
         paused,
+        unread: None,
     })
 }
 
@@ -242,6 +258,7 @@ mod tests {
                 stuck_retry: StuckRetryMode::Off,
                 answers_per_issue: AnswersPerIssue::new(4).unwrap(),
                 paused: true,
+                unread: None,
             };
             assert_eq!(answer, serde_json::json!({ "settings": body }));
             let after = served.settings();
@@ -307,7 +324,7 @@ mod tests {
                 stuck_retry: StuckRetryMode::Draft,
                 ..DirectorSettings::default()
             };
-            served.hold(held);
+            served.hold(held.clone());
             let mut body = whole("paused", Value::Bool(true));
             body["needs_info"] = "draft".into();
             body["stuck_retry"] = "draft".into();

@@ -180,7 +180,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Skill => copy.skills.clone_from(&held.skills),
         Family::Lesson => copy.lessons.clone_from(&held.lessons),
         Family::Account => copy.accounts.clone_from(&held.accounts),
-        Family::Director => copy.director = held.director,
+        Family::Director => copy.director = held.director.clone(),
     }
     *copy.seen_mut(family) = family_seen(held, family);
     let of_family = |key: &SettingKey| key.family() == Some(family);
@@ -721,9 +721,8 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .defaults
             .clone()
             .map(SettingValue::AccountDefaults),
-        SettingKey::Director => {
-            (!settings.director.is_default()).then_some(SettingValue::Director(settings.director))
-        }
+        SettingKey::Director => (!settings.director.is_default())
+            .then(|| SettingValue::Director(settings.director.clone())),
     };
     value.map(Value::Setting)
 }

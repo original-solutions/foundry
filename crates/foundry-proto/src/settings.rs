@@ -222,19 +222,90 @@ impl From<AnswersPerIssue> for u8 {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-#[serde(default)]
+#[serde(
+    default,
+    from = "serde_json::Map<String, serde_json::Value>",
+    into = "serde_json::Map<String, serde_json::Value>"
+)]
 pub struct DirectorSettings {
     pub needs_info: NeedsInfoMode,
     pub stuck_retry: StuckRetryMode,
     pub answers_per_issue: AnswersPerIssue,
     pub paused: bool,
+    #[serde(skip)]
+    #[cfg_attr(any(test, feature = "ts"), ts(skip))]
+    pub unread: Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>>,
 }
 
 impl DirectorSettings {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    pub fn from_later_build(&self) -> bool {
+        self.unread.is_some()
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct DirectorWords {
+    needs_info: NeedsInfoMode,
+    stuck_retry: StuckRetryMode,
+    answers_per_issue: AnswersPerIssue,
+    paused: bool,
+}
+
+impl DirectorWords {
+    fn written(self) -> serde_json::Map<String, serde_json::Value> {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        }
+    }
+}
+
+impl From<serde_json::Map<String, serde_json::Value>> for DirectorSettings {
+    fn from(sent: serde_json::Map<String, serde_json::Value>) -> Self {
+        let words: DirectorWords =
+            serde_json::from_value(serde_json::Value::Object(sent.clone())).unwrap_or_default();
+        let settings = Self {
+            needs_info: words.needs_info,
+            stuck_retry: words.stuck_retry,
+            answers_per_issue: words.answers_per_issue,
+            paused: words.paused,
+            unread: None,
+        };
+        let written = DirectorWords::from(&settings).written();
+        let read_whole = sent
+            .iter()
+            .all(|(key, value)| written.get(key) == Some(value));
+        Self {
+            unread: (!read_whole).then(|| std::sync::Arc::new(sent)),
+            ..settings
+        }
+    }
+}
+
+impl From<&DirectorSettings> for DirectorWords {
+    fn from(settings: &DirectorSettings) -> Self {
+        Self {
+            needs_info: settings.needs_info,
+            stuck_retry: settings.stuck_retry,
+            answers_per_issue: settings.answers_per_issue,
+            paused: settings.paused,
+        }
+    }
+}
+
+impl From<DirectorSettings> for serde_json::Map<String, serde_json::Value> {
+    fn from(settings: DirectorSettings) -> Self {
+        match settings.unread {
+            Some(unread) => std::sync::Arc::unwrap_or_clone(unread),
+            None => DirectorWords::from(&settings).written(),
+        }
     }
 }
 
@@ -1140,7 +1211,9 @@ impl Edit {
             Self::SetAccountDefaults { defaults } => {
                 EditValue::Sets(SettingValue::AccountDefaults(defaults.clone()))
             }
-            Self::SetDirector { settings } => EditValue::Sets(SettingValue::Director(*settings)),
+            Self::SetDirector { settings } => {
+                EditValue::Sets(SettingValue::Director(settings.clone()))
+            }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ExportLesson { .. }
@@ -5675,6 +5748,7 @@ pub(crate) mod tests {
             stuck_retry: StuckRetryMode::Off,
             answers_per_issue: AnswersPerIssue::new(3).unwrap(),
             paused: true,
+            unread: None,
         }
     }
 
@@ -5699,6 +5773,7 @@ pub(crate) mod tests {
                     stuck_retry: StuckRetryMode::Send,
                     answers_per_issue: AnswersPerIssue::new(5).unwrap(),
                     paused: false,
+                    unread: None,
                 })),
                 lost_stamp: Stamp { seq: 65, by: vps },
             },
