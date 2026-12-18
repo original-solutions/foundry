@@ -25,6 +25,7 @@ const at = (): Context =>
     archive: vi.fn(),
     shellFrom: vi.fn(),
     resume: vi.fn(),
+    resuming: new Map(),
   }) as Context;
 
 const item = (extra: Partial<FoundIssue>): FoundIssue => ({ project: "p1", number: 1760, title: "Cart badge shows 0", url: "https://github.com/o/r/issues/1760", kind: "issue", state: "open", ...extra });
@@ -80,6 +81,14 @@ describe("an ended session's acts", () => {
     expect(context.resume).toHaveBeenCalledWith("s5", "auth spike");
     acts[1].run();
     expect(context.onOpen).toHaveBeenCalledWith("t5");
+  });
+
+  it("waits on Resume, and offers it no second time while it is being resumed", () => {
+    const machines = view(records());
+    const acts = rowActs(ended(machines), { ...at(), machines, here: ME }, machines, [])!;
+    expect(acts[0]).toMatchObject({ label: "Resume", waits: true });
+    const busy = rowActs(ended(machines), { ...at(), machines, here: ME, resuming: new Map([["s5", "auth spike"]]) }, machines, [])!;
+    expect(busy.map((a) => a.label)).toEqual(["Open its page", "Changes in fix login", "New session in fix login", "New shell in fix login", "Archive fix login…"]);
   });
 
   it("offers no Resume while its machine is unreachable", () => {

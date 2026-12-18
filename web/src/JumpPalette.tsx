@@ -15,6 +15,7 @@ import { fold, kinOf } from "./jumpFamily";
 import { newTask } from "./jumpTask";
 import { useFlowFilter } from "./flow/filter";
 import { brief, OTHER_MATCHES, section, tally } from "./jumpBrief";
+import { busyOf, underWay } from "./jumpBusy";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, resumeText, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
@@ -23,6 +24,8 @@ import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
 const SEARCH_AT_MOST = 200;
+
+const NONE: ReadonlyMap<string, string> = new Map();
 
 const onMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
@@ -217,6 +220,17 @@ function Panel({
   const list = useRef<HTMLUListElement>(null);
   const shell = useMutation({ mutationFn: startShell });
   const many = machines.length > 1;
+  const [waiting, setWaiting] = useState(false);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const resuming = terminals?.resuming ?? NONE;
+  const starting = shell.isPending ? shell.variables : undefined;
+  const busy = underWay(resuming, starting === undefined ? undefined : machines.flatMap((m) => m.workspaces).find((w) => w.id === starting)?.name);
 
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -239,7 +253,7 @@ function Panel({
   });
 
   const go = (d: Destination | undefined, shift = false) => {
-    if (!d || shell.isPending) return;
+    if (!d || shell.isPending || waiting) return;
     if (d.kind === "more") return setOpened(new Set([...opened, d.section]));
     if (d.kind === "family") return act(d, shown.indexOf(d));
     const show = (terminalId: string) => {
@@ -288,9 +302,15 @@ function Panel({
     shell.mutate(d.workspace, { onSuccess: show });
   };
   const run = (a: Act | undefined) => {
-    if (!a) return;
-    close();
-    a.run();
+    if (!a || waiting) return;
+    if (!a.waits) {
+      close();
+      void a.run();
+      return;
+    }
+    leave();
+    setWaiting(true);
+    void Promise.resolve(a.run()).finally(() => live.current && close());
   };
 
   const pick = (next: Scope) => {
@@ -400,7 +420,7 @@ function Panel({
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {doing && !wide && subject?.kind === "settled" && <p className="shrink-0 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">{`Ended ${subject.ago}. ${resumeText(subject)}`}</p>}
+          {doing && !wide && subject?.kind === "settled" && <p className="shrink-0 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">{`Ended ${subject.ago}. ${resumeText(subject, resuming.has(subject.ended.id))}`}</p>}
           {doing ? (
             <ul id="jump-list" ref={list} role="listbox" aria-label={label} className="min-h-0 flex-1 overflow-y-auto p-1.5">
               {doing.map((a, i) => (
@@ -444,7 +464,7 @@ function Panel({
                       onClick={(event) => go(d, event.shiftKey)}
                       className={`group flex cursor-pointer ${wide || child ? "items-center" : "items-start"} gap-3 rounded-lg px-3 ${d.kind === "more" && i !== at ? "!text-neutral-400" : ""} ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
                     >
-                      <RowBody d={d} child={child} lead={child ? shown[leadOf(shown, i)] : undefined} words={words} wide={wide} many={many} family={family} />
+                      <RowBody d={d} child={child} lead={child ? shown[leadOf(shown, i)] : undefined} words={words} wide={wide} many={many} family={family} busy={busyOf(d, resuming, starting)} />
                       {actsOn(d) && (
                         <button
                           type="button"
@@ -502,7 +522,12 @@ function Panel({
         </div>
         {wide && <Peek at={peeked} machines={machines} acts={peeked?.kind !== "terminal" && terminals && actsOn(peeked) ? rowActs(peeked, terminals, machines, projects) : undefined} />}
       </div>
-      {shell.isPending && <p className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">Starting a shell…</p>}
+      {busy && (
+        <p role="status" className="flex items-center gap-2 border-t border-neutral-800 px-4 py-2 text-xs text-neutral-200">
+          <StateGlyph glyph="starting" />
+          {busy}
+        </p>
+      )}
       {shell.isError && (
         <p role="alert" className="border-t border-neutral-800 px-4 py-2 text-xs text-red-400">
           {couldNot("start a shell", shell.error)}

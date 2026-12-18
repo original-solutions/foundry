@@ -138,19 +138,20 @@ function Parts({ parts, words }: { parts: Part[]; words: string[] }) {
   ));
 }
 
-function stateOf(d: Destination, className: string) {
+function stateOf(d: Destination, className: string, busy?: string) {
+  if (busy) return <span className={className}>{busy}</span>;
   const live = liveOf(d);
   if (live) return <StateLabel of={live} className={className} />;
   if (d.kind === "settled" && d.unreachable) return <span className={className}>Unreachable</span>;
   return undefined;
 }
 
-export function RowBody({ d, child, lead, words, wide, many, family }: { d: Destination; child?: string; lead?: Destination; words: string[]; wide: boolean; many: boolean; family?: string }) {
+export function RowBody({ d, child, lead, words, wide, many, family, busy }: { d: Destination; child?: string; lead?: Destination; words: string[]; wide: boolean; many: boolean; family?: string; busy?: string }) {
   const facets = foundBy(d, words, lead);
   const live = liveOf(d);
   const parts = second(d, wide);
   const onlyMachine = many && facets.every((f) => f.name === "machine");
-  const below = child || wide ? undefined : stateOf(d, "text-neutral-300");
+  const below = child || wide ? undefined : stateOf(d, busy ? "text-neutral-100" : "text-neutral-300", busy);
   const tags = facets.length > 0 && <Because facets={facets} words={words} many={many} />;
   return (
     <>
@@ -222,7 +223,13 @@ export function RowBody({ d, child, lead, words, wide, many, family }: { d: Dest
           {d.setting.value}
         </span>
       )}
-      {d.kind === "settled" && d.unreachable && !below && (
+      {busy && !below && (
+        <span data-state className="flex shrink-0 items-center gap-1.5 text-xs text-neutral-100">
+          <StateGlyph glyph="starting" />
+          {busy}
+        </span>
+      )}
+      {d.kind === "settled" && d.unreachable && !below && !busy && (
         <span data-state className="shrink-0 text-xs text-neutral-400">
           Unreachable
         </span>

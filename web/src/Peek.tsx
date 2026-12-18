@@ -15,7 +15,7 @@ import { ProjectFace } from "./ProjectFace";
 import { BOARD_BUSY_EVERY, gone, pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { StepRow, useNow } from "./StepsPanel";
-import { Icon, type Act } from "./TerminalMenu";
+import { Icon, useTerminalActions, type Act } from "./TerminalMenu";
 import { bars, heading } from "./spans";
 import { agoText, tally, took, untilText } from "./trail";
 import { STEPS_EVERY, trailQuery } from "./trailRead";
@@ -253,12 +253,14 @@ function TabLists({ acts }: { acts: Act[] }) {
   );
 }
 
-export function resumeText(at: Extract<Destination, { kind: "settled" }>): string {
+export function resumeText(at: Extract<Destination, { kind: "settled" }>, resuming = false): string {
+  if (resuming) return "Resuming it now.";
   return at.unreachable ? `Its machine, ${at.machine}, is unreachable.` : `You can resume it until ${untilText(at.ended.until)}.`;
 }
 
 function SettledPreview({ at, machines, read }: { at: Extract<Destination, { kind: "settled" }>; machines: MachineView[]; read: boolean }) {
   const s = at.ended;
+  const resuming = !!useTerminalActions()?.resuming.has(s.id);
   const owner = machines.find((m) => m.settled?.some((e) => e.id === s.id));
   const workspace = s.archived ? undefined : owner?.workspaces.find((w) => w.id === s.workspaceId);
   const many = machines.length > 1;
@@ -282,7 +284,7 @@ function SettledPreview({ at, machines, read }: { at: Extract<Destination, { kin
         {place && <p className="truncate font-mono text-[11px] text-neutral-500">{place}</p>}
       </header>
       <p className="text-xs leading-5 text-neutral-400">
-        {`${/^[aeiou]/i.test(s.model) ? "An" : "A"} ${s.model} session. ${resumeText(at)}`}
+        {`${/^[aeiou]/i.test(s.model) ? "An" : "A"} ${s.model} session. ${resumeText(at, resuming)}`}
       </p>
       {s.archived && <p className="text-xs leading-5 text-neutral-400">Its workspace was archived. Its branch stays.</p>}
       {workspace && (rows(workspace).length > 0 ? <Terminals heading="Its workspace now" workspace={workspace} /> : <p className="text-xs text-neutral-500">Nothing is open in its workspace.</p>)}

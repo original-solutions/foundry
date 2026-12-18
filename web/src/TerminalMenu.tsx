@@ -47,7 +47,8 @@ export interface Context extends Actions {
   shell: (workspace: string) => void;
   archive: (workspace: string, asks?: boolean) => void;
   shellFrom: (from: ShellFrom) => void;
-  resume: (session: string, name: string) => void;
+  resume: (session: string, name: string) => Promise<boolean>;
+  resuming: ReadonlyMap<string, string>;
 }
 
 export const ARCHIVED_FOR = 6000;
@@ -115,11 +116,8 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onSuccess: actions.onOpen,
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
-  const resuming = useMutation({
-    mutationFn: ({ session }: { session: string; name: string }) => unsettleSession(session),
-    onSuccess: (terminal) => latest.current.onOpen(terminal),
-    onError: (error, { name }) => setFailed(couldNot(`resume ${name}`, error)),
-  });
+  const [resuming, setResuming] = useState<ReadonlyMap<string, string>>(new Map());
+  const resumes = useRef(new Map<string, Promise<boolean>>());
   const { data: here } = useQuery(machineQuery);
   const { machines, stale } = useFleetView();
   const { current } = actions;
@@ -178,7 +176,28 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   const clearMutate = clearing.mutate;
   const shellMutate = shell.mutate;
   const shellFromMutate = shellFromCard.mutate;
-  const resumeMutate = resuming.mutate;
+  const resume = useCallback((session: string, name: string) => {
+    const running = resumes.current.get(session);
+    if (running) return running;
+    const landing = unsettleSession(session)
+      .then(
+        (terminal) => {
+          latest.current.onOpen(terminal);
+          return true;
+        },
+        (error: unknown) => {
+          setFailed(couldNot(`resume ${name}`, error));
+          return false;
+        },
+      )
+      .finally(() => {
+        resumes.current.delete(session);
+        setResuming((all) => new Map([...all].filter(([id]) => id !== session)));
+      });
+    resumes.current.set(session, landing);
+    setResuming((all) => new Map([...all, [session, name]]));
+    return landing;
+  }, []);
   const context = useMemo<Context>(
     () => ({
       machines,
@@ -200,7 +219,8 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
         shellsFrom.current.add(key);
         shellFromMutate(from);
       },
-      resume: (session, name) => resumeMutate({ session, name }),
+      resume,
+      resuming,
       archive: (workspace, asks = false) => {
         if (archive.archiving(workspace)) return;
         const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
@@ -214,7 +234,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       },
       stopRenaming: () => setRenaming(undefined),
     }),
-    [machines, stale, current, handlers, offersNewTask, here, renaming, start, ask, archive, clearMutate, shellMutate, shellFromMutate, resumeMutate],
+    [machines, stale, current, handlers, offersNewTask, here, renaming, start, ask, archive, clearMutate, shellMutate, shellFromMutate, resume, resuming],
   );
   const contextRef = useRef(context);
   useEffect(() => {
@@ -386,7 +406,8 @@ export interface Act {
   key: string;
   label: string;
   icon: string;
-  run: () => void;
+  run: () => void | Promise<unknown>;
+  waits?: true;
   group: "go" | "new" | "from" | "link" | "end";
   danger?: boolean;
 }

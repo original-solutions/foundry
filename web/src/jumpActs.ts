@@ -18,7 +18,7 @@ export function settledActs(d: Extract<Destination, { kind: "settled" }>, at: Co
   const { id, name, workspaceId, archived } = d.ended;
   const owner = machines.find((m) => m.settled?.some((s) => s.id === id));
   const workspace = archived ? undefined : owner?.workspaces.find((w) => w.id === workspaceId);
-  const resume: Act[] = d.unreachable ? [] : [{ key: "resume", label: "Resume", icon: RESUME_ICON, run: () => at.resume(id, name), group: "go" }];
+  const resume: Act[] = d.unreachable || at.resuming.has(id) ? [] : [{ key: "resume", label: "Resume", icon: RESUME_ICON, run: () => at.resume(id, name), waits: true, group: "go" }];
   return [...resume, { key: "open", label: "Open its page", icon: OPEN_ICON, run: () => at.onOpen(d.terminal), group: "go" }, ...(owner && workspace ? workspaceActs(workspace, owner, at) : [])];
 }
 
