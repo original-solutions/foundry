@@ -1646,9 +1646,18 @@ impl Tracker for FakeGitHub {
     }
 }
 
+const NO_FAKE_DIRECTOR: &str = "this fake names no director to post as";
+
 impl Commenting for FakeGitHub {
     fn hide(&self, text: &str) -> String {
         (self.hider)(text)
+    }
+
+    fn director_could_post(&self) -> Result<(), NoPoster> {
+        match self.lock().director {
+            Some(_) => Ok(()),
+            None => Err(NoPoster::Never(NO_FAKE_DIRECTOR.into())),
+        }
     }
 
     fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
@@ -1657,9 +1666,7 @@ impl Commenting for FakeGitHub {
                 login,
                 hub: self.hub.clone(),
             })),
-            None => Err(NoPoster::Never(
-                "this fake names no director to post as".into(),
-            )),
+            None => Err(NoPoster::Never(NO_FAKE_DIRECTOR.into())),
         }
     }
 
