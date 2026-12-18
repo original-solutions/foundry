@@ -34,8 +34,12 @@ const chip: Record<StepKind, { mark: string; tone: string }> = {
   other: { mark: "·", tone: "bg-neutral-700/60 text-neutral-400" },
 };
 
-export function StepsPanel({ of, onClose, stale, onFile }: { of: StepsOf; onClose: () => void; stale?: boolean; onFile?: (path: string) => void }) {
+export function StepsPanel({ of, onClose, stale, onFile, focusClose = false }: { of: StepsOf; onClose: () => void; stale?: boolean; onFile?: (path: string) => void; focusClose?: boolean }) {
   const [lens, setLens] = useState<Lens>(loadLens);
+  const close = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (focusClose) close.current?.focus();
+  }, [focusClose]);
   const choose = (next: Lens) => {
     setLens(next);
     store(LENS, next);
@@ -50,6 +54,7 @@ export function StepsPanel({ of, onClose, stale, onFile }: { of: StepsOf; onClos
           {of.kind === "session" && of.title && <span className="text-neutral-500"> · {of.title}</span>}
         </span>
         <button
+          ref={close}
           type="button"
           aria-label="Close steps"
           onClick={() => {
