@@ -230,6 +230,12 @@ function Panel({
     };
   }, []);
   const resuming = terminals?.resuming ?? NONE;
+  const seenResuming = useRef(resuming);
+  useEffect(() => {
+    const landed = [...seenResuming.current.keys()].some((id) => !resuming.has(id));
+    seenResuming.current = resuming;
+    if (landed) close();
+  }, [resuming, close]);
   const starting = shell.isPending ? shell.variables : undefined;
   const busy = underWay(resuming, starting === undefined ? undefined : machines.flatMap((m) => m.workspaces).find((w) => w.id === starting)?.name);
 

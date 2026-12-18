@@ -111,6 +111,26 @@ describe("resuming from the palette", () => {
 
     unsettle.answer(json(200, { terminal: "t9" }));
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t9"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
+  });
+
+  it("closes a palette opened again meanwhile when the Resume is refused, so the reason shows", async () => {
+    const unsettle = held();
+    fakeDaemon({ "/api/machine": () => json(200, { id: ME }), "POST /api/sessions/:id/unsettle": () => unsettle.reply });
+    const { input } = await palette();
+    fireEvent.keyDown(input, { key: "Tab" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(said(screen.getByRole("dialog"), "Resuming auth spike…")).toBe("status"));
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Open the palette" }));
+    const again = await screen.findByRole("dialog", { name: "Jump to" });
+    fireEvent.change(within(again).getByRole("combobox"), { target: { value: "fix" } });
+
+    unsettle.answer(json(409, { error: "its branch is gone" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not resume auth spike: its branch is gone.");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
   });
 
   it("closes on a refusal so the reason shows, and offers Resume again", async () => {
