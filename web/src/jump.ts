@@ -7,6 +7,7 @@ import type { FoundIssue, FoundState, Project } from "./api";
 import type { Setting } from "./settingSpots";
 import { hides, typed } from "./jumpMatch";
 import { agoText } from "./trail";
+import type { Chosen } from "./jumpTask";
 
 export interface Command {
   key: string;
@@ -30,7 +31,7 @@ export type Destination =
   | { kind: "terminal"; key: string; terminal: string; title: string; path: string; name: string; place: string; group: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string; facets: Facet[]; loose?: boolean }
   | { kind: "settled"; key: string; terminal: string; ended: Ended; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string; facets: Facet[] }
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string; facets: Facet[]; loose?: boolean }
-  | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
+  | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string; project?: Project; chosen?: Chosen }
   | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string; facets: Facet[]; loose?: boolean }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
@@ -278,9 +279,4 @@ export function search(all: Destination[], query: string, { found = [], project,
   const rest = [...local.filter((d) => d.kind !== "command" && d.kind !== "setting"), ...cards];
   if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...cards, ...github, ...ranked(rest.filter((d) => d.kind !== "card"))];
   return [...ranked(rest), ...github];
-}
-
-export function newWorkspace(query: string): Destination[] {
-  const name = query.trim().replace(/\s+/g, " ");
-  return name ? [{ kind: "workspace", key: "new-workspace", name, title: `New task “${name}”`, machine: "", words: "" }] : [];
 }

@@ -62,7 +62,7 @@ If you chose **let Foundry choose** and no machine can take the task yet, nothin
 Once the first workspace exists, there are two ways to start a task. Both use the same box, with the same project, base, model and name fields.
 
 - **New task** in the top bar, on every page, opens the New task dialog.
-- The jump palette. Type a few words and pick the last row, **New task "your words"**. It opens the dialog with those words as the task. See [Jump to anything](board.md#jump-to-anything).
+- The jump palette. Type a few words and pick the last row, **New task "your words"**, or press `⌘Enter` from any row. It opens the dialog with those words as the task, set to the project the row names, such as **in storefront** when you typed `storefront` first or have a storefront terminal open. See [Jump to anything](board.md#jump-to-anything).
 
 ![The New task dialog filled in: the task, the storefront project, the base branch, the model and the branch it will use](images/getting-started-new-task.png)
 

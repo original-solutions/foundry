@@ -851,7 +851,7 @@ describe("GitHub search in the palette", () => {
     await wait(0);
     expect(within(dialog).queryByRole("status")).toBeNull();
     expect(within(dialog).getByRole("alert").textContent).toBe("Could not search GitHub: GitHub is down.");
-    expect(within(dialog).getByText("Nothing matches “palette”. ↵ makes it a task for Claude.")).toBeDefined();
+    expect(within(dialog).getByText("Nothing matches “palette”. ↵ makes it a task for Claude in demo.")).toBeDefined();
   });
 
   it("names the projects it did not search, in Settings order, with each reason in its title", async () => {
@@ -967,7 +967,7 @@ describe("GitHub search in the palette", () => {
       expect(highlighted(dialog)).toContain("New task “palette”");
       fireEvent.keyDown(input, { key: "Enter" });
 
-      expect(onCreate).toHaveBeenCalledWith("palette");
+      expect(onCreate).toHaveBeenCalledWith("palette", "p1");
       expect(opened).not.toHaveBeenCalled();
     });
 
@@ -986,7 +986,7 @@ describe("GitHub search in the palette", () => {
       expect(options(dialog)[1]).toContain("other · Issue · Open");
       expect(highlighted(dialog)).toContain("New task “1285”");
       fireEvent.keyDown(input, { key: "Enter" });
-      expect(onCreate).toHaveBeenCalledWith("1285");
+      expect(onCreate).toHaveBeenCalledWith("1285", "p1");
     });
 
     it("starts again at the first row when the query changes", async () => {

@@ -126,3 +126,4 @@
 - [124. The palette's preview reads a session's steps and changes through the machine that runs it](0124-the-palette-preview-reads-through-the-owner.md)
 - [125. The palette folds alike actions into one row until you type](0125-the-palette-folds-alike-actions-into-one-row.md)
 - [126. An issue or pull request row in the palette shows the work under way on it](0126-an-issue-row-shows-the-work-under-way-on-it.md)
+- [127. The palette's New task row names the project the task goes to](0127-the-palette-names-the-project-a-new-task-goes-to.md)

@@ -7,11 +7,13 @@ import { couldNot } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, foundRows, leadOf, newWorkspace, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
+import { destinations, foundRows, leadOf, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
 import { typed } from "./jumpMatch";
 import { actsName, hasActs, rowActs } from "./jumpActs";
 import { HashIcon, RowBody, RowIcon } from "./JumpRow";
 import { fold, kinOf } from "./jumpFamily";
+import { newTask } from "./jumpTask";
+import { useFlowFilter } from "./flow/filter";
 import { brief, OTHER_MATCHES, section, tally } from "./jumpBrief";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, resumeText, useWide } from "./Peek";
@@ -22,7 +24,11 @@ import { Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
 const SEARCH_AT_MOST = 200;
 
-export const jumpKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
+const onMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+export const jumpKey = onMac ? "⌘K" : "Ctrl K";
+
+const taskKey = onMac ? "⌘↵" : "Ctrl ↵";
 
 interface Highlight {
   index: number;
@@ -33,7 +39,7 @@ interface Props {
   machines: MachineView[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (name: string) => void;
+  onCreate: (task: string, project?: string) => void;
   current?: { terminal: string; title: string };
   besideOnly?: boolean;
   onBeside?: (terminal: string) => void;
@@ -110,7 +116,7 @@ function Panel({
 }: {
   machines: MachineView[];
   close: () => void;
-  onCreate: (name: string) => void;
+  onCreate: (task: string, project?: string) => void;
   current?: string;
   placeholder: string;
   heading: string;
@@ -136,6 +142,9 @@ function Panel({
   const narrow = useMemo(() => ({ project: (issues && project) || undefined, state: issues && state !== "any" ? state : undefined }), [issues, project, state]);
   const terminals = useTerminalActions();
   const actable = !!terminals && !besideOnly;
+  const filter = useFlowFilter();
+  const here = current ? locate(machines, current)?.workspace.projectId : undefined;
+  const task = useMemo(() => newTask(query, projects, { here, filter: filter.project }), [query, projects, here, filter.project]);
   const all = useMemo(
     () => [
       ...destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
@@ -188,9 +197,9 @@ function Panel({
   const whole = useMemo(() => {
     if (family !== undefined) return search(kinOf(all, family), query);
     if (besideOnly) return found;
-    const listed = [...(strip ? scoped.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : scoped), ...(missing === undefined ? newWorkspace(query) : [])];
+    const listed = [...(strip ? scoped.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : scoped), ...(missing === undefined && task.name ? [task] : [])];
     return q === "" && !acting ? fold(listed) : listed;
-  }, [family, all, found, scoped, query, q, acting, besideOnly, strip, missing]);
+  }, [family, all, found, scoped, query, q, acting, besideOnly, strip, missing, task]);
   const heads = useMemo(() => tally(whole), [whole]);
   const short = q === "" && !acting && !besideOnly && scope === "all";
   const shown = useMemo(() => (short ? brief(whole, opened) : whole), [whole, short, opened]);
@@ -246,7 +255,8 @@ function Panel({
     }
     if (d.kind === "workspace") {
       close();
-      onCreate(d.name);
+      if (d.project) onCreate(d.name, d.project.id);
+      else onCreate(d.name);
       return;
     }
     if (d.kind === "command") {
@@ -299,6 +309,9 @@ function Panel({
         const next = (at + move + count) % count;
         setActive({ index: next, key: rowKeys[next] });
       }
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !acting && !besideOnly) {
+      event.preventDefault();
+      if (missing === undefined) go(task);
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (doing) run(doing[at]);
@@ -335,7 +348,7 @@ function Panel({
             <svg viewBox="0 0 16 16" className="size-3 shrink-0 text-neutral-400" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <path d="M10 3.5L5.5 8l4.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            {target ? <StateGlyph glyph={target.glyph} /> : folder ? <RowIcon d={folder.members[0]} /> : subject?.kind === "settled" ? <ClockIcon className="size-3.5 shrink-0 text-neutral-400" /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
+            {target ? <StateGlyph glyph={target.glyph} /> : folder ? <RowIcon d={folder.members[0]} /> : subject?.kind === "settled" ? <ClockIcon className="size-3.5 shrink-0 text-neutral-400" /> : subject?.kind === "workspace" ? <RowIcon d={subject} /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
             <span className="truncate">{target?.title ? `${title} ${target.title}` : title}</span>
           </button>
         ) : (
@@ -468,7 +481,7 @@ function Panel({
           {!acting && scoped.length === 0 && missing === undefined && !(searching && githubShown) && (
             <p className="break-words px-4 pb-4 pt-1 text-neutral-500">
               {scope === "all" ? `Nothing matches “${said}”.` : q === "" ? `Nothing under ${named}.` : `Nothing under ${named} matches “${said}”.`}
-              {q !== "" && " ↵ makes it a task for Claude."}
+              {q !== "" && ` ↵ makes it a task for Claude${task.project ? ` in ${task.project.name}` : ""}.`}
             </p>
           )}
           {!acting && githubShown && searching && missing === undefined && (
@@ -513,6 +526,7 @@ function Panel({
             <span>↵ {besideOnly ? "open beside" : "open"}</span>
             {onBeside && !besideOnly && <span>⇧↵ open beside</span>}
             {actable && <span>⇥ actions</span>}
+            {!besideOnly && <span>{`${taskKey} new task`}</span>}
             {!besideOnly && <span>{`${scopeKey}1–${SCOPES.length} show`}</span>}
             <span>esc close</span>
           </>

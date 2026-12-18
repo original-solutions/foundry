@@ -10,6 +10,8 @@ import { addsSteps, words, type Glyph } from "./labels";
 import { topFiles } from "./lanes";
 import { MD, useMediaQuery } from "./media";
 import { Now } from "./Now";
+import { chosenText } from "./jumpTask";
+import { ProjectFace } from "./ProjectFace";
 import { BOARD_BUSY_EVERY, gone, pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { StepRow, useNow } from "./StepsPanel";
@@ -209,10 +211,26 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
       </Shell>
     );
   }
+  if (at.kind !== "workspace") return <Shell>{null}</Shell>;
+  const project = at.project;
   return (
     <Shell label={`Preview of ${at.title}`}>
-      <p className="line-clamp-4 text-sm break-words text-neutral-200">{at.title}</p>
-      <p className="text-xs leading-5 text-neutral-400">Opens the task box with this as Claude's task. Start makes a workspace for it and lands you in its session, already at work.</p>
+      <header className="space-y-1.5">
+        <p className="text-[11px] font-medium tracking-wide text-neutral-500 uppercase">New task</p>
+        <h3 className="line-clamp-4 text-base font-semibold break-words text-neutral-50">{at.name}</h3>
+      </header>
+      {project && at.chosen && (
+        <p className="flex items-start gap-2 text-xs leading-5 text-neutral-300">
+          <ProjectFace project={project.name} className="mt-0.5 size-4 text-[8px]" />
+          <span>
+            In <span className="font-medium text-neutral-100">{project.name}</span>. {chosenText[at.chosen]}
+          </span>
+        </p>
+      )}
+      <p className="text-xs leading-5 text-neutral-400">
+        {`Opens the task box with this as Claude's task${project ? `, set to ${project.name}` : ""}. Start there makes a workspace for it and lands you in its session, already at work.`}
+      </p>
+      <TabLists acts={acts} />
     </Shell>
   );
 }

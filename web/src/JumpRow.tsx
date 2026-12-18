@@ -86,7 +86,17 @@ function Lead({ d, words, family }: { d: Destination; words: string[]; family?: 
       </>
     );
   }
-  return <Marked text={d.title} words={d.kind === "workspace" ? [] : words} />;
+  if (d.kind === "workspace") {
+    if (!d.project) return d.title;
+    return (
+      <>
+        {`New task “${d.name}”`}
+        <span className="text-neutral-500"> in </span>
+        <span className="text-neutral-300">{d.project.name}</span>
+      </>
+    );
+  }
+  return <Marked text={d.title} words={words} />;
 }
 
 export function RowIcon({ d }: { d: Destination }) {

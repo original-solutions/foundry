@@ -2,6 +2,7 @@ import type { FoundIssue, Project } from "./api";
 import { cardActs, fromActs, linkActs, workFor } from "./flow/CardMenu";
 import { locate, type MachineView } from "./fleet";
 import type { Destination } from "./jump";
+import { taskActs } from "./jumpTask";
 import { actsFor, OPEN_ICON, workspaceActs, type Act, type Context } from "./TerminalMenu";
 
 export const RESUME_ICON = "M3.5 8a4.5 4.5 0 1 0 1.32-3.18M3.5 2.75v2.5H6";
@@ -29,6 +30,7 @@ export function rowActs(d: Destination | undefined, at: Context, machines: Machi
   if (d?.kind === "card") return cardActs(d.card, projects, at);
   if (d?.kind === "found") return foundActs(d.item, at);
   if (d?.kind === "settled") return settledActs(d, at, machines);
+  if (d?.kind === "workspace") return taskActs(d, projects, at.onNewTask);
   return undefined;
 }
 

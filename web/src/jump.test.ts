@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
-import { destinations, foundRows, joined, newWorkspace, search, settingRows, under, type Command, type Destination } from "./jump";
+import { destinations, foundRows, joined, search, settingRows, under, type Command, type Destination } from "./jump";
 import { section, tally } from "./jumpBrief";
 import { settingsToFind } from "./settingSpots";
 import type { AnyRecord, FoundIssue } from "./api";
@@ -284,13 +284,6 @@ describe("briefs in the palette", () => {
     const found = search(destinations(withBriefs), "release");
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ kind: "terminal", terminal: "t2", title: "fix login / opus 2", subtitle: "write the release notes" });
-  });
-});
-
-describe("newWorkspace", () => {
-  it("names a new workspace with what was typed, and offers none for nothing", () => {
-    expect(newWorkspace("  add   search ")).toEqual([expect.objectContaining({ kind: "workspace", name: "add search", title: "New task “add search”" })]);
-    expect(newWorkspace("   ")).toEqual([]);
   });
 });
 

@@ -40,6 +40,7 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
     keys: [
       [["Enter"], "Open"],
       [["Shift", "Enter"], "Open beside the open terminal"],
+      [[mod, "Enter"], "Make what you typed a new task, whichever row is picked"],
       [["↑", "↓"], "Move through the list"],
       [["Tab"], "What can be done with the picked terminal, ended session, card or GitHub row"],
       [["Shift", "Tab"], "Back from what can be done to the list"],
