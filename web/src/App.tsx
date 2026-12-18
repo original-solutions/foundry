@@ -13,7 +13,7 @@ import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
 import { NewSession } from "./NewSession";
 import { useNewTask } from "./NewTask";
-import { rootSearch, useOnFlow } from "./routing";
+import { rootSearch, rootSearchMiddlewares, useOnFlow } from "./routing";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { usePanes } from "./panes";
 import { TerminalHeader } from "./TerminalHeader";
@@ -303,6 +303,7 @@ function UnmatchedFlow() {
 
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
+  search: { middlewares: rootSearchMiddlewares },
   notFoundComponent: UnmatchedFlow,
   errorComponent: WindowError,
   component: () => (
