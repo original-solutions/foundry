@@ -97,7 +97,7 @@
 //!   fleet's `host:vims` setting, sent through the coordinator, `200 {settings}` with the
 //!   settings as written, `{kind: "vims", login, vcpu_limit}`. A field left out or one
 //!   it does not have, a login that is not one (`login` is [`secrets::LOGIN_RULE`]) or a
-//!   `vcpu_limit` under 1 is `422`. A refusal's answer, `422` or the `409` of a rule the
+//!   `vcpu_limit` under 1 is `422`. A login blank once trimmed is stored blank, as no login. A refusal's answer, `422` or the `409` of a rule the
 //!   coordinator holds, is `{error, field}`, `field` the key of the field it names (`login`,
 //!   `vcpu_limit`, `relay`) when it names one; a body of another shape names none.
 //! - `POST /api/projects/{id}/host` `{kind, on, paused, template, gate_template}` and an
@@ -2054,10 +2054,10 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
     let sent: VimsEdit = read_fields(&body, "login, vcpu_limit and an optional relay")?;
     // The login is never echoed: it may be a token pasted in its place.
     let login = sent.login.trim();
-    if !secrets::is_login(login) {
+    if !login.is_empty() && !secrets::is_login(login) {
         return Err(unprocessable_field(
             format!(
-                "the login of host:vims is a GitHub login, which is {}",
+                "the Vims login is a GitHub login, which is {}; leave it blank for none",
                 secrets::LOGIN_RULE
             ),
             rules::field::LOGIN,
@@ -2065,7 +2065,7 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
     }
     if sent.vcpu_limit < 1 {
         return Err(unprocessable_field(
-            "the vCPU limit of host:vims is at least 1".to_owned(),
+            "the Vims vCPU limit is at least 1".to_owned(),
             rules::field::VCPU_LIMIT,
         ));
     }

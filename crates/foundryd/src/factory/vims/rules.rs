@@ -72,7 +72,8 @@ pub const LOGIN_EDITED: &str = "cannot edit a Vims project's login directly: tur
                                 writes it from host:vims.login";
 
 /// The reason for a turn-on while `host:vims.login` is blank.
-pub const NO_FLEET_LOGIN: &str = "cannot turn vims on while host:vims.login is blank";
+pub const NO_FLEET_LOGIN: &str =
+    "cannot turn Vims on while the Vims login in Settings → Integrations → Vims is blank";
 
 /// The reason for a turn-on on a machine that holds no token for `host:vims.login`.
 pub const NO_TOKEN: &str =
