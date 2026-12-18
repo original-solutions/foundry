@@ -311,6 +311,8 @@ export function MergeActions({ card }: { card: Placed }) {
   );
 }
 
+const WHOLE_REASON_AFTER = 160;
+
 const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
 
 export function focusCard(root: ParentNode | null | undefined, key?: string): boolean {
@@ -344,6 +346,7 @@ export function FlowCard({
   const menu = card.kind !== "alert" && acts.length > 0;
   const title = titleOf(card);
   const need = card.column === "need" ? needOf(card) : undefined;
+  const clamps = card.kind === "run" || card.kind === "manual";
   const openMenu = menu ? setMenuAt : undefined;
   const onClick = (event: MouseEvent) => {
     if (!(event.target instanceof Element) || event.target.closest(INNER) || !box.current?.contains(event.target)) return;
@@ -380,9 +383,14 @@ export function FlowCard({
             </p>
           )}
           {need && (
-            <p data-reason className={`text-xs leading-[17px] break-words ${TONE[need.tone]}`}>
+            <p data-reason className={`text-xs leading-[17px] break-words ${clamps ? "line-clamp-8 " : ""}${TONE[need.tone]}`}>
               {need.reason}
             </p>
+          )}
+          {need && clamps && need.reason.length > WHOLE_REASON_AFTER && (
+            <button type="button" onClick={(event) => onPick?.(event)} className="self-start text-xs text-(--flow-muted) underline underline-offset-2">
+              Whole reason
+            </button>
           )}
           {card.kind !== "alert" && (card.terminals.length > 0 || card.ended) && (
             <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">
