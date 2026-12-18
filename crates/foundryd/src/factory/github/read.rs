@@ -1388,11 +1388,11 @@ struct RawAttempt {
 }
 
 fn actions_job(repo: &str, url: &str) -> Option<(u64, u64)> {
+    if !crate::git_auth::github_page(url) {
+        return None;
+    }
     let path = url.split(['?', '#']).next()?;
-    let parts: Vec<&str> = path
-        .strip_prefix(crate::git_auth::GITHUB_WEB)?
-        .split('/')
-        .collect();
+    let parts: Vec<&str> = path.splitn(4, '/').nth(3)?.split('/').collect();
     let [owner, name, "actions", "runs", run, "job", job] = parts.as_slice() else {
         return None;
     };
