@@ -6304,7 +6304,7 @@ mod account_sign_in_routes {
             ended,
             serde_json::json!({
                 "state": "failed",
-                "reason": crate::sessions::claude::LoggedOut::Unchecked.said(),
+                "reason": crate::accounts::NOT_CHECKED,
             })
         );
     }

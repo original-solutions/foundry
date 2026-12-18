@@ -3,7 +3,8 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, readyBlocked, runParts, runWorkspace, settingsLine, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
+import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueNumber, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, projectLine, readyBlocked, runParts, runWorkspace, settingsLine, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
+import { browserZone, slotText } from "./scheduleApi";
 import { json, mockFetch } from "./test-utils";
 import { factoryStatus, heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
@@ -23,6 +24,19 @@ describe("runParts", () => {
   it("has none for an item with no run", () => {
     expect(runParts({ run: null })).toBeUndefined();
     expect(runParts({})).toBeUndefined();
+  });
+});
+
+describe("issueNumber", () => {
+  it.each([
+    ["https://github.com/example/tally-sheets/issues/2410", 2410],
+    ["https://github.com/o/r/issues/7", 7],
+  ])("reads the number from %s", (url, n) => {
+    expect(issueNumber(url)).toBe(n);
+  });
+
+  it.each([null, undefined, "", "https://gitlab.com/o/r/-/issues/3", "https://github.com/o/r/pull/7", "https://github.com/o/issues/7", "https://github.com/o/r/issues/7/comments", "https://github.com/o/r/issues/x", "http://github.com/o/r/issues/7", "https://example.com/github.com/o/r/issues/7", "https://example.com/?to=https://github.com/o/r/issues/7"])("gives undefined for %s", (url) => {
+    expect(issueNumber(url)).toBeUndefined();
   });
 });
 
@@ -250,6 +264,25 @@ describe("settingsLine", () => {
     expect(settingsLine({ paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 3, poll_seconds: 30, feedback_seconds: 300 })).toBe(
       "opus · high effort · 1 run at once · 3 gates at once · looks every 30s · feedback every 300s",
     );
+  });
+});
+
+describe("projectLine: a spent GitHub limit in local time", () => {
+  const instant = "2026-12-17T03:00:00.000Z";
+  const spent = `GitHub's REST limit for softfac-bot is spent until ${instant}`;
+  const local = `Idle: GitHub's REST limit for softfac-bot is spent until ${slotText(Date.parse(instant), browserZone())}`;
+  const on: ProjectFactory = { on: true, logins: ["softfac-bot"], login: "softfac-bot", paused: false, priority: "normal" };
+  const status = (over: Partial<FactoryStatus>) => ({ ...factoryStatus("p1", {}).p1!, idle: spent, ...over });
+  const entry = (s: FactoryStatus) => ({ id: "p1", name: "p1", factory: on, writer: "m1", status: s });
+
+  it("shows the instant in a holding status's Idle line in the browser's time zone", () => {
+    const holding = status({ holds: true });
+    expect(projectLine(entry(holding), holding, (m) => m)).toContain(local);
+  });
+
+  it("shows the instant in a status that does not hold in the browser's time zone", () => {
+    const idle = status({ holds: false });
+    expect(projectLine(entry(idle), idle, (m) => m)).toEqual([local]);
   });
 });
 

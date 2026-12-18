@@ -135,7 +135,7 @@ Landing on a control: a link to a machine's page can name one control in its has
 
 Notifications: the three choices the bell has today (cards, desktop alerts, catch-up), with the browser's permission state beside desktop alerts, and the bell's note that the tab's title and icon always show news.
 
-Appearance: dark or light, each a card with a small picture of Foundry in that theme's colours. The picked theme opens out from its card, as it does from the theme button.
+Appearance: dark, light or system, each a card with a small picture of Foundry in that theme's colours. System follows the device's colour scheme, its card drawn in the theme the device asks for now, and is where a browser that never chose starts. The picked theme opens out from its card, as it does from the theme button.
 
 Keyboard: the KeySheet's list.
 

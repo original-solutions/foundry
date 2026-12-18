@@ -2,6 +2,20 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      (function () {
+        var kept = null;
+        try {
+          kept = window.localStorage.getItem("foundry.theme");
+        } catch (e) {
+          kept = null;
+        }
+        if (kept !== "dark" && kept !== "light") {
+          kept = typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        }
+        document.documentElement.setAttribute("data-theme", kept);
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Foundry</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'><circle cx='2' cy='2' r='1.6' fill='%2334d399'/><circle cx='6.5' cy='2' r='1.6' fill='%2334d399'/><circle cx='11' cy='2' r='1.6' fill='%2334d399'/><circle cx='2' cy='6.5' r='1.6' fill='%2334d399'/><circle cx='6.5' cy='6.5' r='1.6' fill='%2334d399'/><circle cx='11' cy='6.5' r='1.6' fill='%2334d399' opacity='.25'/><circle cx='2' cy='11' r='1.6' fill='%2334d399'/><circle cx='6.5' cy='11' r='1.6' fill='%2334d399' opacity='.25'/><circle cx='11' cy='11' r='1.6' fill='%2334d399' opacity='.25'/></svg>" />

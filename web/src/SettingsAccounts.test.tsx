@@ -94,6 +94,33 @@ describe("SettingsAccounts on a phone", () => {
     expect(classes(note.parentElement!)).toContain("max-md:flex-wrap");
     expect(classes(rows()[0])).toContain("max-md:flex-wrap");
   });
+
+  it("lets a listed account's chips, status line and email wrap, and lets the page's column shrink to the phone", async () => {
+    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s1", name: "fix" } }), account("w5", "a@x.dev", "signed_out"), account("mac", "a@x.dev")]);
+    const classes = (el: Element) => el.className.split(" ");
+    expect(classes(screen.getByTestId("settings-main").firstElementChild!)).toContain("min-w-0");
+    const row = rows()[0];
+    const chips = within(row).getAllByTestId("machine-chip")[0].parentElement!;
+    expect(classes(chips)).toContain("max-md:flex-wrap");
+    expect(classes(chips.parentElement!)).toContain("min-w-0");
+    const email = within(row).getByTestId("account-email");
+    expect(classes(email)).toEqual(expect.arrayContaining(["max-md:whitespace-normal", "max-md:break-all"]));
+    expect(classes(email.parentElement!)).toContain("max-md:flex-wrap");
+    for (const line of within(row).getAllByTestId("status-line")) {
+      expect(classes(line)).toContain("max-md:flex-wrap");
+      expect(classes(line.firstElementChild!)).toContain("max-md:whitespace-normal");
+    }
+    expect(classes(screen.getByText("The factory keeps its own model and effort."))).toContain("max-md:whitespace-normal");
+    expect(classes(within(row).getByRole("button", { name: "Disable" }).parentElement!)).toEqual(expect.arrayContaining(["max-md:w-full", "max-md:pl-[52px]"]));
+  });
+
+  it("puts a disabled account's buttons under its email on a phone", async () => {
+    await page([account("w4", "a@x.dev"), account("w4", "off@x.dev")], { shared: { accounts: { providers: { claude: { order: ["org/a@x.dev", "org/off@x.dev"], disabled: ["org/off@x.dev"] } } } } });
+    const classes = (el: Element) => el.className.split(" ");
+    const row = within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("listitem");
+    expect(classes(row)).toContain("max-md:flex-wrap");
+    expect(classes(within(row).getByRole("button", { name: "Enable" }).parentElement!)).toEqual(expect.arrayContaining(["max-md:w-full", "max-md:pl-[52px]"]));
+  });
 });
 
 describe("SettingsAccounts ordering and grouping", () => {
@@ -143,10 +170,11 @@ describe("SettingsAccounts status lines", () => {
     expect(within(row).getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t9");
   });
 
-  it("shows Try again as text when the session it hit its limit in is not known", async () => {
+  it("leaves Try again off the at-limit line when the session it hit its limit in is not known", async () => {
     await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } })]);
-    expect(within(rows()[0]).queryByRole("link", { name: "Try again" })).toBeNull();
-    expect(within(rows()[0]).getByText("Try again")).toBeDefined();
+    const row = rows()[0];
+    expect(within(row).getByText("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.")).toBeDefined();
+    expect(within(row).queryByText("Try again")).toBeNull();
   });
 
   it("says where an identity is signed out, with Sign in again", async () => {
@@ -188,11 +216,16 @@ describe("SettingsAccounts status lines", () => {
     expect(messages.map((message) => message.childNodes.length)).toEqual([1, 1]);
   });
 
-  it("shows only the at-limit line when one sign-in is at limit and another is signed out", async () => {
-    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "a@x.dev", "signed_out")]);
-    const lines = within(rows()[0]).getAllByTestId("status-line");
-    expect(lines).toHaveLength(1);
-    expect(lines[0].textContent).toBe("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.Try again");
+  it("shows the at-limit line and then the signed-out line with Sign in again when one sign-in is at limit and another is signed out", async () => {
+    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "a@x.dev", "signed_out")], { records: [session("w4", "s9", "ws1", "t9")] });
+    const row = rows()[0];
+    const atLimit = within(row).getByText("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.");
+    const signedOut = within(row).getByText("Signed out on name-w5.");
+    expect(atLimit.compareDocumentPosition(signedOut) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Sign in again" }));
+    const modal = screen.getByTestId("add-claude-account-modal");
+    expect(within(modal).getByRole("radio", { name: "name-w5" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(modal).getByRole("button", { name: "Open sign-in terminal" }).hasAttribute("disabled")).toBe(false);
   });
 
   it("adds no status line while every sign-in is ready", async () => {
@@ -266,6 +299,47 @@ describe("SettingsAccounts edits", () => {
     const menu = await screen.findByRole("menu");
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: value }));
   }
+
+  describe("where the keyboard lands after an account moves or goes", () => {
+    it("lands on the account's Enable once Disable moves it under Disabled", async () => {
+      mockFetch(done());
+      await page(three, { shared });
+      const disable = within(rows()[1]).getByRole("button", { name: "Disable" });
+      disable.focus();
+      fireEvent.click(disable);
+      const moved = within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem").find((r) => r.textContent?.includes("b@x.dev"))!;
+      await waitFor(() => expect(document.activeElement).toBe(within(moved).getByRole("button", { name: "Enable" })));
+    });
+
+    it("lands on the account's Disable again when Disable is refused", async () => {
+      mockFetch(json(409, { error: "the coordinator is busy" }));
+      await page(three, { shared });
+      const disable = within(rows()[1]).getByRole("button", { name: "Disable" });
+      disable.focus();
+      fireEvent.click(disable);
+      await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(within(rows()[1]).getByRole("button", { name: "Disable" })));
+    });
+
+    it("lands on Add Claude account once a removed account leaves the list", async () => {
+      mockFetch(done());
+      await page(three, { shared });
+      fireEvent.click(within(rows()[1]).getByRole("button", { name: "Remove" }));
+      fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(emails()).toEqual(["a@x.dev", "c@x.dev"]));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add Claude account" })));
+    });
+
+    it("leaves the keyboard where it is when it did not fall to the page", async () => {
+      mockFetch(done());
+      await page(three, { shared });
+      fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+      const handle = within(rows()[0]).getByLabelText("Drag to reorder");
+      handle.focus();
+      await waitFor(() => expect(within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem")).toHaveLength(2));
+      expect(document.activeElement).toBe(handle);
+    });
+  });
 
   it("sends the new order when a row is dragged by its handle onto another, keeping the disabled identity where it was", async () => {
     const calls = mockFetch(done());
@@ -364,6 +438,15 @@ describe("SettingsAccounts edits", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Model claude-sonnet-5-5[1m]" }), { key: "Enter" });
     const models = await screen.findByRole("menu");
     expect(within(models).getAllByRole("menuitemradio").map((i) => i.textContent)).toEqual(["opus", "sonnet", "haiku", "claude-sonnet-5-5[1m]"]);
+  });
+
+  it("marks the checked option with a check, not only bold", async () => {
+    mockFetch();
+    await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "low" } } } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Effort low" }), { key: "Enter" });
+    const efforts = await screen.findByRole("menu");
+    const marked = within(efforts).getAllByRole("menuitemradio").filter((i) => i.querySelector("svg"));
+    expect(marked.map((i) => i.textContent)).toEqual(["low"]);
   });
 
   it("shows the defaults it sent until the settings move on", async () => {
@@ -667,6 +750,15 @@ describe("SettingsAccounts Remove", () => {
     expect(listed("Claude accounts")).toEqual(["a@x.dev"]);
   });
 
+  it("dims the page behind the confirm with the theme's scrim, not a fixed black", async () => {
+    await page(two, { shared });
+    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
+    await screen.findByRole("alertdialog");
+    const overlay = document.querySelector("[data-state=open].fixed.inset-0")!;
+    expect(overlay.className.split(" ")).toContain("bg-(--set-scrim)");
+    expect(overlay.className).not.toContain("bg-black");
+  });
+
   it("shows a refused Remove's error with nothing to send again", async () => {
     mockFetch(json(503, { error: "the coordinator did not answer" }));
     await page(two, { shared });
@@ -869,6 +961,23 @@ describe("SettingsAccounts add account", () => {
     expect(openTerminal().hasAttribute("disabled")).toBe(false);
   });
 
+  it("names the account in the title when Sign in again opens it, and keeps it through the sign-in", async () => {
+    daemon();
+    await shown([account("w4", "a@x.dev"), account("w5", "ci@x.dev", "signed_out")]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(within(modal()).getByRole("heading").textContent).toBe("Sign in as ci@x.dev");
+    fireEvent.click(openTerminal());
+    expect((await screen.findByTestId("sign-in-terminal-modal", {}, { timeout: 4000 })).querySelector("h2")?.textContent).toBe("Sign in as ci@x.dev");
+  });
+
+  it("says a machine that already holds the identity is signed in there, not just online", async () => {
+    daemon();
+    await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in on another machine" }));
+    expect(within(modal()).getAllByRole("radio").map((r) => r.textContent)).toEqual(["name-w4signed in", "name-w5online", "name-macsigned in", "name-vpsOffline"]);
+    expect(within(modal()).getByRole("heading").textContent).toBe("Sign in as a@x.dev");
+  });
+
   it("opens with the machines that already hold the identity disabled from Sign in on another machine", async () => {
     daemon();
     await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
@@ -902,6 +1011,27 @@ describe("SettingsAccounts add account", () => {
     else fireEvent.keyDown(document.activeElement ?? modal(), { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("add-claude-account-modal")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(add));
+  });
+
+  it("opens with focus on the machine choice", async () => {
+    daemon();
+    await shown();
+    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
+    await waitFor(() => expect(document.activeElement).toBe(radio("name-w4")));
+  });
+
+  it("opens with focus on the machine it was opened with", async () => {
+    daemon();
+    const client = new QueryClient();
+    render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ selected: "w5" }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
+    await waitFor(() => expect(document.activeElement).toBe(radio("name-w5")));
+  });
+
+  it("opens with focus on Close when no machine can be chosen", async () => {
+    daemon();
+    const client = new QueryClient();
+    render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ held: ["w4", "w5", "mac"] }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
+    await waitFor(() => expect(document.activeElement).toBe(within(modal()).getByRole("button", { name: "Close" })));
   });
 
   it("can be opened by itself with a machine chosen", async () => {
@@ -1110,6 +1240,78 @@ describe("SettingsAccounts add account", () => {
       act(() => socket.end(1000, "exited"));
       expect(screen.getByTestId("sign-in-terminal-modal").textContent).toContain("Checking the sign-in on name-w5.");
       await waitFor(() => expect(asks(fake)).toBe(2), { timeout: 400 });
+    });
+
+    describe("held open while it checks the sign-in", () => {
+      const terminalModal = () => screen.getByTestId("sign-in-terminal-modal");
+      const closeButton = () => within(terminalModal()).queryByRole("button", { name: "Close" });
+
+      it("can be closed while the terminal runs, and has no Close, no Clear and no Ended once it checks the sign-in", async () => {
+        daemon(() => json(200, { state: "pending" }));
+        await shown();
+        await startOn();
+        const socket = FakeSocket.last();
+        act(() => socket.open());
+        expect(closeButton()).not.toBeNull();
+        act(() => socket.end(1000, "exited"));
+        expect(terminalModal().textContent).toContain("Checking the sign-in on name-w5.");
+        expect(closeButton()).toBeNull();
+        expect(within(terminalModal()).queryByRole("button", { name: "Clear" })).toBeNull();
+        expect(within(terminalModal()).queryByText("Ended")).toBeNull();
+      });
+
+      it("still says the terminal's link dropped while the sign-in runs", async () => {
+        daemon(() => json(200, { state: "pending" }));
+        await shown();
+        await startOn();
+        const socket = FakeSocket.last();
+        act(() => socket.open());
+        act(() => socket.end(1006));
+        expect(within(terminalModal()).getByText("Disconnected; reconnecting")).toBeDefined();
+        expect(terminalModal().textContent).toContain("Signing in on name-w5.");
+      });
+
+      it("gives the Close back 3 minutes after the terminal ended with no answer, and it closes the dialog", async () => {
+        daemon(() => json(200, { state: "pending" }));
+        await shown();
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+          await startOn();
+          const socket = FakeSocket.last();
+          act(() => socket.open());
+          act(() => socket.end(1000, "exited"));
+          await act(() => vi.advanceTimersByTimeAsync(179000));
+          expect(terminalModal().textContent).toContain("Checking the sign-in on name-w5.");
+          expect(closeButton()).toBeNull();
+          await act(() => vi.advanceTimersByTimeAsync(1000));
+          fireEvent.click(closeButton() as HTMLElement);
+          expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
+        } finally {
+          vi.useRealTimers();
+        }
+      }, 20000);
+
+      it("shows the signed-in screen with Done when the check answers after the Close came back", async () => {
+        let answer = () => json(200, { state: "pending" });
+        daemon(() => answer());
+        await shown();
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+          await startOn();
+          const socket = FakeSocket.last();
+          act(() => socket.open());
+          act(() => socket.end(1000, "exited"));
+          await act(() => vi.advanceTimersByTimeAsync(180000));
+          expect(closeButton()).not.toBeNull();
+          answer = () => json(200, signedIn);
+          await act(() => vi.advanceTimersByTimeAsync(1500));
+          const result = await screen.findByTestId("signed-in-modal");
+          expect(result.textContent).toContain("Signed in as new@x.dev (Max) on name-w5.");
+          expect(within(result).getByRole("button", { name: "Done" })).toBeDefined();
+        } finally {
+          vi.useRealTimers();
+        }
+      }, 20000);
     });
 
     it("dims the page and shadows the modal with the set tokens, which both themes define", async () => {

@@ -1331,9 +1331,9 @@ describe("Resume on a settled session's page", () => {
   const closed = terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 });
   const live = terminal(ME, "t2", "w1", "running");
   const records = (state: "idle" | "failed" = "failed", since = Date.now() - DAY, extra: AnyRecord[] = []) => [workspace(ME, "w1", "auth-fix"), closed, talked(state, since), ...extra];
-  const page = (all: AnyRecord[], online = [ME]) => {
+  const page = (all: AnyRecord[], online = [ME], lostAt?: number) => {
     const state = { ...emptyState, synced: true, records: all };
-    return renderApp(withFleet(<TerminalPane id="t1" running={false} name="opus" here />, { state, sent: state, machines: fleet(all, settings(), {}, online) }), "/terminals/t1");
+    return renderApp(withFleet(<TerminalPane id="t1" running={false} name="opus" here />, { state, sent: state, machines: fleet(all, settings(), {}, online), ...(lostAt === undefined ? {} : { link: { tries: 1, lostAt, retry: () => {} }, stale: true }) }), "/terminals/t1");
   };
 
   beforeEach(() => vi.useRealTimers());
@@ -1343,6 +1343,7 @@ describe("Resume on a settled session's page", () => {
     await page(records("failed", since));
     expect(screen.getByText(`Ended. You can resume it until ${until(since)}.`)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "Resume" }).className.split(" ")).toEqual(expect.arrayContaining(["pointer-coarse:min-h-10", "pointer-coarse:px-5"]));
   });
 
   it("keeps Resume off until the state is ended, and while its owner is unreachable", async () => {
@@ -1350,6 +1351,11 @@ describe("Resume on a settled session's page", () => {
     expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
     unmount();
     await page(records("failed"), []);
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps Resume off while this page has lost its daemon, as the banner says", async () => {
+    await page(records("failed"), [ME], Date.now());
     expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -1416,6 +1422,59 @@ describe("an ended shell's footer", () => {
     expect(said.classList.contains("flex-1")).toBe(false);
     expect(said.nextElementSibling?.textContent).toBe("Clear");
     expect(screen.queryByText("Ended")).toBeNull();
+  });
+
+  it("is not shown, with no Ended and no Clear, when the pane is told to show no status line", async () => {
+    const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "running")];
+    const state = { ...emptyState, synced: true, records };
+    const machines = fleet(records, settings(), {}, [ME]);
+    const onEnded = vi.fn();
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running name="shell" here statusLine={false} onEnded={onEnded} />
+        </TerminalActions>,
+        { state, sent: state, machines },
+      ),
+      "/terminals/t1",
+    );
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+    expect(onEnded).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+    expect(screen.queryByText("Ended")).toBeNull();
+  });
+
+  const quiet = async () => {
+    const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "running")];
+    const state = { ...emptyState, synced: true, records };
+    const machines = fleet(records, settings(), {}, [ME]);
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running name="shell" here statusLine={false} />
+        </TerminalActions>,
+        { state, sent: state, machines },
+      ),
+      "/terminals/t1",
+    );
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    return socket;
+  };
+
+  it("still says the link dropped when the pane is told to show no status line", async () => {
+    const socket = await quiet();
+    act(() => socket.end(1006));
+    expect(screen.getByText("Disconnected; reconnecting")).toBeDefined();
+  });
+
+  it("still shows an error close's reason, with no Clear, when the pane is told to show no status line", async () => {
+    const socket = await quiet();
+    act(() => socket.end(1011, "holder gone"));
+    expect(screen.getByText("holder gone")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 });
 

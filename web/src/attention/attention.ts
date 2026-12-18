@@ -1,5 +1,6 @@
 import { closeTerminal, get, post, refused } from "../api";
 import type { AttentionItem as GeneratedItem, AttentionKind } from "../generated/rest";
+import { localTimes } from "../localTimes";
 
 export type { AttentionKind } from "../generated/rest";
 
@@ -20,7 +21,8 @@ export async function settle(item: AttentionItem): Promise<void> {
 
 export async function allAttention(): Promise<AttentionItem[]> {
   const json = await get("/api/attention");
-  return Array.isArray(json.items) ? (json.items as AttentionItem[]) : [];
+  if (!Array.isArray(json.items)) return [];
+  return (json.items as AttentionItem[]).map((item) => ({ ...item, what: localTimes(item.what), todo: localTimes(item.todo) }));
 }
 
 export async function dismissItem(id: string): Promise<void> {

@@ -59,6 +59,7 @@ pub mod receipt;
 mod credential;
 pub mod cutoff;
 pub mod director;
+pub mod director_records;
 pub mod file_read;
 pub mod fleet;
 pub mod gate;
@@ -1676,11 +1677,13 @@ impl Host for Daemon {
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
         let arbiter = self.trackers.arbiter_posting(&watched.arbiter);
+        let director = self.trackers.director_posting(&watched.director);
         Some((
             Arc::new(
                 github::Hiding::new(Arc::new(gh), self.hide())
                     .with_poster(poster)
-                    .with_arbiter_poster(arbiter),
+                    .with_arbiter_poster(arbiter)
+                    .with_director_poster(director),
             ),
             acting,
         ))
@@ -7858,6 +7861,54 @@ mod tests {
             })
             .await
             .unwrap();
+        }
+
+        mod the_director_poster {
+            use super::*;
+
+            fn director_watched(director: &str) -> Watched {
+                Watched {
+                    director: director.into(),
+                    ..arbiter_watched("foundry-arbiter")
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn the_daemons_tracker_posts_as_the_watched_director_login_and_shows_no_token() {
+                let dir = tempfile::tempdir().unwrap();
+                let host = holding_three_logins(dir.path());
+                host.secrets
+                    .set("github:foundry-director", "ghp_directorTokenValue01234567")
+                    .unwrap();
+                tokio::task::spawn_blocking(move || {
+                    let (tracker, _) = host
+                        .tracker(&director_watched("foundry-director"))
+                        .expect("a tracker for the held login");
+                    let poster = tracker.director_poster().unwrap();
+                    assert_eq!(poster.login(), "foundry-director");
+                    let shown = format!("{poster:?}");
+                    assert!(!shown.contains("ghp_directorTokenValue01234567"), "{shown}");
+                })
+                .await
+                .unwrap();
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn the_daemons_tracker_for_a_project_naming_no_director_never_posts() {
+                let dir = tempfile::tempdir().unwrap();
+                let host = holding_three_logins(dir.path());
+                tokio::task::spawn_blocking(move || {
+                    let (tracker, _) = host
+                        .tracker(&director_watched(""))
+                        .expect("a tracker for the held login");
+                    assert!(matches!(
+                        tracker.director_poster(),
+                        Err(github::NoPoster::Never(_))
+                    ));
+                })
+                .await
+                .unwrap();
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

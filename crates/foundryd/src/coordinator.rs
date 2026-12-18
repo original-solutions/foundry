@@ -2519,7 +2519,7 @@ mod tests {
 
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
-            use foundry_proto::messages::{ACCOUNTS_SINCE, DIRECTOR_SINCE};
+            use foundry_proto::messages::{ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE};
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
@@ -2529,7 +2529,7 @@ mod tests {
                      protocol {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, \
                      a lesson once it speaks protocol {LESSONS_SINCE}, an account setting once \
                      it speaks protocol {ACCOUNTS_SINCE} and a Director setting once it speaks \
-                     protocol {DIRECTOR_SINCE}"
+                     protocol {DIRECTOR_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
@@ -2540,7 +2540,7 @@ mod tests {
                      coordinator speaks protocol {SCHEDULES_SINCE}, a skill once it speaks \
                      protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
                      an account setting once it speaks protocol {ACCOUNTS_SINCE} and a Director \
-                     setting once it speaks protocol {DIRECTOR_SINCE}"
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
@@ -2550,7 +2550,7 @@ mod tests {
                      edit was not sent; a skill can be edited once the acting coordinator speaks \
                      protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
                      an account setting once it speaks protocol {ACCOUNTS_SINCE} and a Director \
-                     setting once it speaks protocol {DIRECTOR_SINCE}"
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
@@ -2560,7 +2560,7 @@ mod tests {
                      not sent; a lesson can be edited once the acting coordinator speaks \
                      protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
                      {ACCOUNTS_SINCE} and a Director setting once it speaks protocol \
-                     {DIRECTOR_SINCE}"
+                     {DIRECTOR_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
@@ -2569,7 +2569,7 @@ mod tests {
                     "which does not carry account or director settings, so the edit was not \
                      sent; an account setting can be edited once the acting coordinator speaks \
                      protocol {ACCOUNTS_SINCE} and a Director setting once it speaks protocol \
-                     {DIRECTOR_SINCE}"
+                     {DIRECTOR_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
@@ -2577,7 +2577,7 @@ mod tests {
                 format!(
                     "which does not carry director settings, so the edit was not sent; a \
                      Director setting can be edited once the acting coordinator speaks protocol \
-                     {DIRECTOR_SINCE}"
+                     {DIRECTOR_SETTINGS_SINCE}"
                 )
             );
         }
@@ -11357,14 +11357,14 @@ mod tests {
     }
 
     mod director {
-        use foundry_proto::messages::DIRECTOR_SINCE;
+        use foundry_proto::messages::DIRECTOR_SETTINGS_SINCE;
         use foundry_proto::settings::{
             AnswersPerIssue, DirectorSettings, Family, NeedsInfoMode, StuckRetryMode,
         };
 
         use super::*;
 
-        const BEFORE_DIRECTOR: u16 = DIRECTOR_SINCE - 1;
+        const BEFORE_DIRECTOR: u16 = DIRECTOR_SETTINGS_SINCE - 1;
 
         fn director(answers: u8, paused: bool) -> DirectorSettings {
             DirectorSettings::new(
@@ -11504,7 +11504,7 @@ mod tests {
             assert!(held.director.has_unread());
             assert_eq!(written(&held), sent);
 
-            for protocol in [DIRECTOR_SINCE, BEFORE_DIRECTOR] {
+            for protocol in [DIRECTOR_SETTINGS_SINCE, BEFORE_DIRECTOR] {
                 let mut copy = held.for_protocol(protocol);
                 keep_family(&held, &mut copy, Family::Director);
                 assert!(copy.director.has_unread(), "{protocol}");

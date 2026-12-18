@@ -44,6 +44,7 @@ export function FirstPrompt({
           id={id}
           name="prompt"
           autoFocus={autoFocus}
+          readOnly={disabled}
           value={value}
           aria-keyshortcuts={sendShortcut}
           onChange={(e) => onChange(e.target.value)}

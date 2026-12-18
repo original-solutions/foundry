@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
+use crate::settings::{NeedsInfoMode, StuckRetryMode};
 use crate::state::SessionState;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
@@ -444,6 +445,8 @@ pub enum FactoryBody {
     ManualWorkspace(ManualWorkspace),
     #[serde(rename = "account")]
     Account(AccountRecord),
+    #[serde(rename = "director")]
+    Director(DirectorRecord),
 }
 
 impl FactoryBody {
@@ -457,6 +460,7 @@ impl FactoryBody {
             Self::HostSession(_) => "host_session",
             Self::ManualWorkspace(_) => "host_workspace",
             Self::Account(_) => "account",
+            Self::Director(_) => "director",
         }
     }
 
@@ -465,6 +469,7 @@ impl FactoryBody {
             Self::HostRun(_) => crate::messages::HOSTS_SINCE,
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
+            Self::Director(_) => crate::messages::DIRECTOR_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -495,6 +500,7 @@ impl FactoryRecord {
                 format!("{}/{}", workspace.workspace, self.owner)
             }
             FactoryBody::Account(account) => account.id.to_string(),
+            FactoryBody::Director(director) => format!("{}/{}", director.run, director.generation),
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -533,6 +539,172 @@ impl HostRunBody {
     pub fn kind(&self) -> HostKind {
         match self {
             Self::Vims(_) => HostKind::Vims,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectorRecord {
+    pub run: RunId,
+    pub generation: u64,
+    #[serde(flatten)]
+    pub stop: DirectorStop,
+    pub title_digest: String,
+    pub body_digest: String,
+    pub approved_at: String,
+    pub approved_by: String,
+    #[serde(flatten)]
+    pub state: DirectorState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DirectorDraft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<DirectorDecision>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorStop {
+    NeedsInfo { mode: NeedsInfoMode },
+    StuckRetry { mode: StuckRetryMode },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DirectorState {
+    Waiting,
+    NotDrafted,
+    Drafting {
+        machine: MachineId,
+        workspace: WorkspaceId,
+    },
+    Drafted,
+    LeftForPerson,
+    Left,
+    Sending,
+    Posted,
+    Readied {
+        attempt: u32,
+    },
+    Held,
+    Dead,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectorStateName {
+    Waiting,
+    NotDrafted,
+    Drafting,
+    Drafted,
+    LeftForPerson,
+    Left,
+    Sending,
+    Posted,
+    Readied,
+    Held,
+    Dead,
+    Refused,
+}
+
+impl DirectorStateName {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::NotDrafted => "not_drafted",
+            Self::Drafting => "drafting",
+            Self::Drafted => "drafted",
+            Self::LeftForPerson => "left_for_person",
+            Self::Left => "left",
+            Self::Sending => "sending",
+            Self::Posted => "posted",
+            Self::Readied => "readied",
+            Self::Held => "held",
+            Self::Dead => "dead",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+impl std::fmt::Display for DirectorStateName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl DirectorState {
+    pub fn named(&self) -> DirectorStateName {
+        match self {
+            Self::Waiting => DirectorStateName::Waiting,
+            Self::NotDrafted => DirectorStateName::NotDrafted,
+            Self::Drafting { .. } => DirectorStateName::Drafting,
+            Self::Drafted => DirectorStateName::Drafted,
+            Self::LeftForPerson => DirectorStateName::LeftForPerson,
+            Self::Left => DirectorStateName::Left,
+            Self::Sending => DirectorStateName::Sending,
+            Self::Posted => DirectorStateName::Posted,
+            Self::Readied { .. } => DirectorStateName::Readied,
+            Self::Held => DirectorStateName::Held,
+            Self::Dead => DirectorStateName::Dead,
+            Self::Refused => DirectorStateName::Refused,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.named().name()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorDraft {
+    Answer {
+        text: String,
+        citations: Vec<DirectorCitation>,
+        learnings: Vec<DirectorLearning>,
+    },
+    Retry {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        checks: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_commit: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorCitation {
+    Learning { number: u64 },
+    Read { path: String },
+    Issue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectorLearning {
+    pub number: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorDecision {
+    Sent { machine: MachineId },
+    SentEdited { machine: MachineId, text: String },
+    Left { machine: MachineId },
+    Director,
+}
+
+impl DirectorDecision {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Sent { .. } => "sent",
+            Self::SentEdited { .. } => "sent_edited",
+            Self::Left { .. } => "left",
+            Self::Director => "director",
         }
     }
 }
@@ -2464,6 +2636,11 @@ pub(crate) mod tests {
                 version: 8,
                 body: FactoryBody::Account(accounts::account(owner)),
             },
+            FactoryRecord {
+                owner,
+                version: 9,
+                body: FactoryBody::Director(director_records::record()),
+            },
         ]
     }
 
@@ -2837,6 +3014,7 @@ pub(crate) mod tests {
             "host_session",
             "host_workspace",
             "account",
+            "director",
         ];
         assert_eq!(records().len(), kinds.len());
         for (record, kind) in records().into_iter().zip(kinds) {
@@ -3754,6 +3932,7 @@ pub(crate) mod tests {
                     HOST_SESSIONS_SINCE
                 }
                 FactoryBody::Account(_) => crate::messages::ACCOUNTS_SINCE,
+                FactoryBody::Director(_) => crate::messages::DIRECTOR_SINCE,
                 _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
@@ -5371,6 +5550,231 @@ pub(crate) mod tests {
                     .to_string()
                     .contains("email")
             );
+        }
+    }
+
+    pub(crate) mod director_records {
+        use super::*;
+        use crate::settings::{NeedsInfoMode, StuckRetryMode};
+
+        pub(crate) fn record() -> DirectorRecord {
+            DirectorRecord {
+                run: new_run("original-solutions/foundry", 1722, 2),
+                generation: 3,
+                stop: DirectorStop::NeedsInfo {
+                    mode: NeedsInfoMode::Draft,
+                },
+                title_digest: "a".repeat(64),
+                body_digest: "b".repeat(64),
+                approved_at: "2026-12-18T09:00:00Z".into(),
+                approved_by: "tomkaczocha".into(),
+                state: DirectorState::Waiting,
+                reason: None,
+                draft: None,
+                comment: None,
+                decision: None,
+            }
+        }
+
+        fn every_state() -> Vec<(DirectorState, &'static str)> {
+            vec![
+                (DirectorState::Waiting, "waiting"),
+                (DirectorState::NotDrafted, "not_drafted"),
+                (
+                    DirectorState::Drafting {
+                        machine: MachineId::random(),
+                        workspace: WorkspaceId::random(),
+                    },
+                    "drafting",
+                ),
+                (DirectorState::Drafted, "drafted"),
+                (DirectorState::LeftForPerson, "left_for_person"),
+                (DirectorState::Left, "left"),
+                (DirectorState::Sending, "sending"),
+                (DirectorState::Posted, "posted"),
+                (DirectorState::Readied { attempt: 3 }, "readied"),
+                (DirectorState::Held, "held"),
+                (DirectorState::Dead, "dead"),
+                (DirectorState::Refused, "refused"),
+            ]
+        }
+
+        fn answer() -> DirectorDraft {
+            DirectorDraft::Answer {
+                text: "Use the lease generation in the key.".into(),
+                citations: vec![
+                    DirectorCitation::Learning { number: 4 },
+                    DirectorCitation::Read {
+                        path: "crates/foundryd/src/factory/lease.rs".into(),
+                    },
+                    DirectorCitation::Issue,
+                ],
+                learnings: vec![DirectorLearning {
+                    number: 4,
+                    text: "A key carries its lease generation.".into(),
+                }],
+            }
+        }
+
+        #[test]
+        fn every_state_is_written_by_its_word_and_reads_back() {
+            let states = every_state();
+            assert_eq!(states.len(), 12);
+            for (state, word) in states {
+                assert_eq!(state.name(), word);
+                assert_eq!(state.named().name(), word);
+                let record = DirectorRecord {
+                    state: state.clone(),
+                    reason: Some("the card says why".into()),
+                    ..record()
+                };
+                let json = serde_json::to_value(&record).unwrap();
+                assert_eq!(json["state"], word, "{json}");
+                assert_eq!(json["kind"], "needs_info", "{json}");
+                assert_eq!(json["mode"], "draft", "{json}");
+                assert_eq!(json["reason"], "the card says why", "{json}");
+                assert_round_trip(&record);
+                assert_round_trip(&FactoryRecord {
+                    owner: MachineId::random(),
+                    version: 7,
+                    body: FactoryBody::Director(record),
+                });
+            }
+        }
+
+        #[test]
+        fn a_drafting_record_names_the_machine_and_workspace_and_a_readied_one_its_attempt() {
+            let machine = MachineId::random();
+            let workspace = WorkspaceId::random();
+            let drafting = DirectorRecord {
+                state: DirectorState::Drafting { machine, workspace },
+                ..record()
+            };
+            let json = serde_json::to_value(&drafting).unwrap();
+            assert_eq!(json["machine"], machine.to_string(), "{json}");
+            assert_eq!(json["workspace"], workspace.to_string(), "{json}");
+            let readied = DirectorRecord {
+                state: DirectorState::Readied { attempt: 3 },
+                ..record()
+            };
+            assert_eq!(serde_json::to_value(&readied).unwrap()["attempt"], 3);
+        }
+
+        #[test]
+        fn a_stuck_retry_record_keeps_its_kind_and_the_mode_it_was_in() {
+            for (mode, word) in [
+                (StuckRetryMode::Draft, "draft"),
+                (StuckRetryMode::Send, "send"),
+                (StuckRetryMode::Off, "off"),
+            ] {
+                let record = DirectorRecord {
+                    stop: DirectorStop::StuckRetry { mode },
+                    ..record()
+                };
+                let json = serde_json::to_value(&record).unwrap();
+                assert_eq!(json["kind"], "stuck_retry", "{json}");
+                assert_eq!(json["mode"], word, "{json}");
+                assert_round_trip(&record);
+            }
+        }
+
+        #[test]
+        fn what_is_empty_is_left_out_and_reads_back_as_empty() {
+            let json = serde_json::to_value(record()).unwrap();
+            for key in ["reason", "draft", "comment", "decision"] {
+                assert!(json.get(key).is_none(), "{key} in {json}");
+            }
+            let read: DirectorRecord = serde_json::from_value(json).unwrap();
+            assert_eq!(read, record());
+        }
+
+        #[test]
+        fn an_answer_keeps_its_text_citations_and_learnings_and_a_retry_its_reason_and_checks() {
+            let retry = DirectorDraft::Retry {
+                reason: "the gate failed on a flaky check".into(),
+                checks: vec!["web-e2e".into()],
+                default_commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
+            };
+            let bare_retry = DirectorDraft::Retry {
+                reason: "the session ran out of time".into(),
+                checks: Vec::new(),
+                default_commit: None,
+            };
+            for draft in [answer(), retry, bare_retry.clone()] {
+                let record = DirectorRecord {
+                    state: DirectorState::Posted,
+                    draft: Some(draft),
+                    comment: Some(
+                        "https://github.com/original-solutions/foundry/issues/1722#issuecomment-1"
+                            .into(),
+                    ),
+                    ..record()
+                };
+                assert_round_trip(&record);
+            }
+            let json = serde_json::to_value(answer()).unwrap();
+            assert_eq!(json["kind"], "answer", "{json}");
+            assert_eq!(json["citations"][0]["kind"], "learning", "{json}");
+            assert_eq!(json["citations"][0]["number"], 4, "{json}");
+            assert_eq!(json["citations"][1]["kind"], "read", "{json}");
+            assert_eq!(json["citations"][2]["kind"], "issue", "{json}");
+            assert_eq!(json["learnings"][0]["number"], 4, "{json}");
+            let json = serde_json::to_value(bare_retry).unwrap();
+            assert_eq!(json["kind"], "retry", "{json}");
+            assert!(json.get("checks").is_none(), "{json}");
+            assert!(json.get("default_commit").is_none(), "{json}");
+        }
+
+        #[test]
+        fn every_decision_is_written_by_its_word_and_reads_back() {
+            let machine = MachineId::random();
+            for (decision, word) in [
+                (DirectorDecision::Sent { machine }, "sent"),
+                (
+                    DirectorDecision::SentEdited {
+                        machine,
+                        text: "Use the run id alone.".into(),
+                    },
+                    "sent_edited",
+                ),
+                (DirectorDecision::Left { machine }, "left"),
+                (DirectorDecision::Director, "director"),
+            ] {
+                assert_eq!(decision.name(), word);
+                let json = serde_json::to_value(&decision).unwrap();
+                assert_eq!(json["kind"], word, "{json}");
+                let record = DirectorRecord {
+                    state: DirectorState::Sending,
+                    draft: Some(answer()),
+                    decision: Some(decision),
+                    ..record()
+                };
+                assert_round_trip(&record);
+            }
+        }
+
+        #[test]
+        fn a_director_record_is_keyed_by_its_run_and_generation_and_needs_director_since() {
+            let record = FactoryRecord {
+                owner: MachineId::random(),
+                version: 5,
+                body: FactoryBody::Director(record()),
+            };
+            let key = record.key();
+            assert_eq!(key.kind, "director");
+            assert_eq!(key.id, "original-solutions__foundry__1722__2/3");
+            assert_eq!(record.body.kind(), "director");
+            assert_eq!(record.body.since(), crate::messages::DIRECTOR_SINCE);
+            let json = serde_json::to_value(&record).unwrap();
+            assert_eq!(json["kind"], "director", "{json}");
+            assert_eq!(json["body"]["generation"], 3, "{json}");
+        }
+
+        #[test]
+        fn a_state_or_kind_this_build_does_not_know_is_refused() {
+            let json = serde_json::to_string(&record()).unwrap();
+            parse_error::<DirectorRecord>(&json.replace(r#""waiting""#, r#""pondering""#));
+            parse_error::<DirectorRecord>(&json.replace(r#""needs_info""#, r#""gave_up""#));
         }
     }
 }

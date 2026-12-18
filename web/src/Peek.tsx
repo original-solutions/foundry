@@ -151,6 +151,20 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
       </Shell>
     );
   }
+  if (at.kind === "archive") {
+    const w = at.workspace;
+    return (
+      <Shell label={`Preview of ${at.title}`}>
+        <header className="space-y-1.5">
+          <p className="text-[11px] font-medium tracking-wide text-neutral-500 uppercase">Archive</p>
+          <h3 className="text-base font-semibold text-neutral-50">{w.name}</h3>
+        </header>
+        <p className="text-xs leading-5 text-neutral-400">
+          Asks first, then archives {w.name}: its worktree is removed and branch <span className="font-mono text-neutral-200">{w.branch ?? ""}</span> stays.
+        </p>
+      </Shell>
+    );
+  }
   if (at.kind === "card") {
     return (
       <Shell label={`Preview of ${at.title}`}>

@@ -116,3 +116,4 @@
 - [114. A link below the protocol floor is refused at the hello](0114-a-link-below-the-protocol-floor-is-refused.md)
 - [115. A theme preview draws with that theme's own tokens](0115-a-theme-preview-draws-with-that-themes-own-tokens.md)
 - [116. Every Settings page shares one frame](0116-every-settings-page-shares-one-frame.md)
+- [117. The theme choice is one of three, and System resolves to one attribute](0117-the-theme-choice-is-one-of-three.md)
