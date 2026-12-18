@@ -1495,6 +1495,111 @@ mod tests {
         }
     }
 
+    mod forget {
+        use foundry_proto::messages::{FORGET_SINCE, SETTLE_SINCE};
+
+        use super::*;
+
+        fn forget_path() -> String {
+            format!("/api/sessions/{}/forget", uuid::Uuid::new_v4())
+        }
+
+        #[test]
+        fn a_forget_needs_forget_since_and_a_sessions_other_calls_do_not() {
+            assert_eq!(needs(&forget_path(), b""), FORGET_SINCE);
+            let id = uuid::Uuid::new_v4();
+            for other in ["rename", "trail", "stop"] {
+                let path = format!("/api/sessions/{id}/{other}");
+                assert_eq!(needs(&path, b"{}"), MIN_PROTOCOL, "{path}");
+            }
+            let unsettle = format!("/api/sessions/{id}/unsettle");
+            assert_eq!(needs(&unsettle, b""), SETTLE_SINCE);
+        }
+
+        #[tokio::test]
+        async fn a_forget_to_a_peer_below_forget_since_is_older_and_a_rename_on_that_link_still_goes()
+         {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, FORGET_SINCE - 1, link);
+
+            match peers.call(old, &forget_path(), None, b"").await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("forget not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "a forget call was sent");
+
+            let path = format!("/api/sessions/{}/rename", uuid::Uuid::new_v4());
+            let calling = tokio::spawn({
+                let (peers, path) = (peers.clone(), path.clone());
+                async move {
+                    peers
+                        .call(old, &path, Some("application/json"), br#"{"name":"n"}"#)
+                        .await
+                }
+            });
+            let mut far = loop {
+                if let Some(far) = lock(&dialed).pop() {
+                    break far;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            let opened = far.recv.recv().await.unwrap();
+            match serde_json::from_str::<PeerMessage>(&opened).unwrap() {
+                PeerMessage::Call { call, .. } => assert_eq!(call.path, path),
+                other => panic!("not a call: {other:?}"),
+            }
+            let answer = Frame::Answer {
+                status: 200,
+                body: hex(b"{}"),
+                version: 0,
+            };
+            far.send
+                .send(serde_json::to_string(&answer).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(calling.await.unwrap().unwrap().status, 200);
+        }
+
+        #[tokio::test]
+        async fn a_forget_to_a_peer_at_forget_since_is_sent() {
+            let (me, new) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, new);
+            peers.inner.heard_from(new);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(new, FORGET_SINCE, link);
+
+            let path = forget_path();
+            let calling = tokio::spawn({
+                let (peers, path) = (peers.clone(), path.clone());
+                async move { peers.call(new, &path, None, b"").await }
+            });
+            let mut far = loop {
+                if let Some(far) = lock(&dialed).pop() {
+                    break far;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            let opened = far.recv.recv().await.unwrap();
+            match serde_json::from_str::<PeerMessage>(&opened).unwrap() {
+                PeerMessage::Call { call, .. } => assert_eq!(call.path, path),
+                other => panic!("not a call: {other:?}"),
+            }
+            let answer = Frame::Answer {
+                status: 204,
+                body: hex(b""),
+                version: 0,
+            };
+            far.send
+                .send(serde_json::to_string(&answer).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(calling.await.unwrap().unwrap().status, 204);
+        }
+    }
+
     mod issue_search {
         use foundry_proto::messages::ISSUE_SEARCH_SINCE;
 

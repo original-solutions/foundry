@@ -703,7 +703,18 @@ mod tests {
         #[test]
         fn the_director_settings_need_the_protocol_after_overflow_and_this_build_speaks_it() {
             assert_eq!(DIRECTOR_SINCE, OVERFLOW_SINCE + 1);
-            assert_eq!(PROTOCOL, DIRECTOR_SINCE);
+            const { assert!(PROTOCOL >= DIRECTOR_SINCE) };
+        }
+    }
+
+    mod forget {
+        use super::super::*;
+
+        #[test]
+        fn forgetting_a_settled_session_needs_the_protocol_after_director_and_this_build_speaks_it()
+        {
+            assert_eq!(FORGET_SINCE, DIRECTOR_SINCE + 1);
+            assert_eq!(PROTOCOL, FORGET_SINCE);
         }
     }
 
