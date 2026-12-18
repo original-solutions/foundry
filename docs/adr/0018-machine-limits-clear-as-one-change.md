@@ -4,11 +4,11 @@ Status: accepted, 2026-12-01
 
 ## Context
 
-The daemon takes three blank limit boxes as clearing the limits and refuses a partial blank. It refuses Clear limits as one change keyed `limits`, not per field.
+The daemon takes three blank limit boxes as clearing the limits, and one blank box beside a set limit as no limit for that box. It refuses Clear limits as one change keyed `limits`, not per field.
 
 ## Decision
 
-Three blank boxes show "No limit". One blank box beside a set limit shows nothing. A refusal of Clear limits shows on every limit row.
+Three blank boxes show "No limit". A blank box beside a set limit also shows "No limit". A refusal of Clear limits shows on every limit row.
 
 ## Code
 
