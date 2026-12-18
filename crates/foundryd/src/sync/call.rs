@@ -407,7 +407,7 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, call: Call, conn: C
     {
         refusal_for(
             400,
-            "a carried call names a route that is not carried".to_owned(),
+            "the other machine does not take this request".to_owned(),
             "not_carried",
         )
     } else if let Some((api, _)) = calls {

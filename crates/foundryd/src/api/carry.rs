@@ -282,7 +282,7 @@ fn target(path: &str) -> Option<Target> {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
-        ["skills", "bundle"] | ["factory", "room"] => Some(Target::View),
+        ["skills", "bundle"] | ["factory", "room"] | ["issues", "search"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
                 .parse::<foundry_proto::factory::RunId>()
