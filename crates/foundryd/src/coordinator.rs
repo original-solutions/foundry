@@ -65,12 +65,14 @@ use std::time::Duration;
 
 use foundry_proto::factory::{HostRun, IdentityKey, PoolMode, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::messages::{
+    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
+};
 #[cfg(test)]
 use foundry_proto::messages::{
     HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, OVERFLOW_SINCE, SCHEDULES_SINCE,
     SKILLS_SINCE,
 };
-use foundry_proto::messages::{POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Family, Machine, Outcome, ReAddId, Returned, SettingKey, SettingValue,
@@ -99,8 +101,9 @@ mod merge;
 
 pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
-    breaks, changes_pool, held_back_for_pool, held_back_for_relay, held_pool, passed_on_refusal_of,
-    relay_refusal, template_of, turns_relay_on,
+    breaks, changes_pool, held_back_for_director, held_back_for_pool, held_back_for_relay,
+    held_pool, keep_director, names_director, passed_on_refusal_of, relay_refusal, template_of,
+    turns_relay_on,
 };
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
@@ -657,7 +660,10 @@ impl Coordinator {
                 field: Some(field::RELAY.to_owned()),
             };
         }
-        if forwarded || held_back_for_pool(edit, speaks, held) {
+        if forwarded
+            || held_back_for_pool(edit, speaks, held)
+            || held_back_for_director(edit, speaks)
+        {
             return self.refused(&said);
         }
         CoordinatorError::Older { acting, speaks }
@@ -671,6 +677,27 @@ impl Coordinator {
             field: field.map(str::to_owned),
             runs,
         }
+    }
+
+    fn broke(
+        &self,
+        id: EditId,
+        from: Option<MachineId>,
+        sent: Sent,
+        refusal: Refusal,
+        logged: &mut bool,
+    ) -> Option<CoordinatorError> {
+        if self.may_refuse(id, from, Cause::Here) || (from.is_none() && sent.is_none()) {
+            return Some(self.conflict(&refusal.why, refusal.field, refusal.runs));
+        }
+        if !*logged {
+            *logged = true;
+            tracing::warn!(
+                "coordinator: an edit another machine may have numbered breaks a project rule \
+                 here; waiting"
+            );
+        }
+        None
     }
 
     /// Makes `edit`, sent under `id`, which `from` forwarded, or this machine's own when `None`;
@@ -773,97 +800,108 @@ impl Coordinator {
                         None => (look.next, None),
                     };
                     match next {
+                        Next::Wait => {}
                         // A failed write here is a cause to refuse; a failed read says nothing
                         // of the id. Any other failure ends only this machine's own edit that
                         // was never sent; otherwise it is logged and tried again.
-                        Next::Number => match self.number_with(Some(id), &edit, &mut asked).await {
-                            Ok(stamp) => return Ok(self.settled(id, stamp)),
-                            // A rule refusal follows the same rule as a failed write; this
-                            // machine's own edit never sent fails with it.
-                            Err(Unnumbered::Breaks(Refusal { why, field, runs })) => {
-                                if self.may_refuse(id, from, Cause::Here)
-                                    || (from.is_none() && sent.is_none())
-                                {
-                                    return Err(self.conflict(&why, field, runs));
+                        Next::Number => {
+                            match self.number_with(Some(id), from, &edit, &mut asked).await {
+                                Ok(stamp) => return Ok(self.settled(id, stamp)),
+                                // A rule refusal follows the same rule as a failed write; this
+                                // machine's own edit never sent fails with it.
+                                Err(Unnumbered::Breaks(refusal)) => {
+                                    if let Some(error) =
+                                        self.broke(id, from, sent, refusal, &mut broke_logged)
+                                    {
+                                        return Err(error);
+                                    }
                                 }
-                                if !broke_logged {
-                                    broke_logged = true;
-                                    tracing::warn!(
-                                        "coordinator: an edit another machine may have numbered \
-                                         breaks a project rule here; waiting"
-                                    );
+                                Err(Unnumbered::Store { error, write }) => {
+                                    if write && self.may_refuse(id, from, Cause::Here) {
+                                        return Err(self.refused("could not store it"));
+                                    }
+                                    if from.is_none() && sent.is_none() {
+                                        return Err(error.into());
+                                    }
+                                    failed = Some((error, write));
                                 }
                             }
-                            Err(Unnumbered::Store { error, write }) => {
-                                if write && self.may_refuse(id, from, Cause::Here) {
-                                    return Err(self.refused("could not store it"));
-                                }
-                                if from.is_none() && sent.is_none() {
-                                    return Err(error.into());
-                                }
-                                failed = Some((error, write));
-                            }
-                        },
+                        }
                         Next::Send(acting) => {
                             let on_its_way = sent.is_some_and(|(to, link)| {
                                 to == acting && self.peers.is_open(acting, link)
                             });
                             if !on_its_way {
-                                let uncarried =
-                                    self.uncarried(acting, &edit, held_pool(&look.held));
-                                let result = match uncarried {
-                                    Some(speaks) => Err(Unsent::Older(speaks)),
-                                    None => self.peers.send_edit(acting, Some(id), &edit, on).await,
-                                };
-                                match result {
-                                    Ok(link) => {
-                                        sent = Some((acting, link));
-                                        self.sent_to(id, acting);
-                                        if let Some(queued) = queued {
-                                            queued.sent(acting, link);
+                                match self.director_kept(from, &look.held, edit) {
+                                    Err(refusal) => {
+                                        if let Some(error) =
+                                            self.broke(id, from, sent, refusal, &mut broke_logged)
+                                        {
+                                            return Err(error);
                                         }
                                     }
-                                    Err(Unsent::Unwritable(_))
-                                        if self.may_refuse(id, from, Cause::Here) =>
-                                    {
-                                        return Err(
-                                            self.refused("could not write it to pass it on")
-                                        );
+                                    Ok(edit) => {
+                                        let uncarried =
+                                            self.uncarried(acting, &edit, held_pool(&look.held));
+                                        let result = match uncarried {
+                                            Some(speaks) => Err(Unsent::Older(speaks)),
+                                            None => {
+                                                self.peers
+                                                    .send_edit(acting, Some(id), &edit, on)
+                                                    .await
+                                            }
+                                        };
+                                        match result {
+                                            Ok(link) => {
+                                                sent = Some((acting, link));
+                                                self.sent_to(id, acting);
+                                                if let Some(queued) = queued {
+                                                    queued.sent(acting, link);
+                                                }
+                                            }
+                                            Err(Unsent::Unwritable(_))
+                                                if self.may_refuse(id, from, Cause::Here) =>
+                                            {
+                                                return Err(self
+                                                    .refused("could not write it to pass it on"));
+                                            }
+                                            Err(Unsent::Unwritable(error)) => {
+                                                return Err(CoordinatorError::Unwritable(error));
+                                            }
+                                            Err(Unsent::Older(speaks))
+                                                if uncarried.is_some()
+                                                    && self.may_refuse(id, from, Cause::Here) =>
+                                            {
+                                                return Err(self.held_back(
+                                                    &edit,
+                                                    acting,
+                                                    speaks,
+                                                    true,
+                                                    held_pool(&look.held),
+                                                ));
+                                            }
+                                            Err(Unsent::NotLinked)
+                                                if sent.is_none() && from.is_none() =>
+                                            {
+                                                return Err(CoordinatorError::NotLinked(acting));
+                                            }
+                                            Err(Unsent::Older(speaks))
+                                                if sent.is_none() && from.is_none() =>
+                                            {
+                                                return Err(self.held_back(
+                                                    &edit,
+                                                    acting,
+                                                    speaks,
+                                                    false,
+                                                    held_pool(&look.held),
+                                                ));
+                                            }
+                                            Err(Unsent::NotLinked | Unsent::Older(_)) => {}
+                                        }
                                     }
-                                    Err(Unsent::Unwritable(error)) => {
-                                        return Err(CoordinatorError::Unwritable(error));
-                                    }
-                                    Err(Unsent::Older(speaks))
-                                        if uncarried.is_some()
-                                            && self.may_refuse(id, from, Cause::Here) =>
-                                    {
-                                        return Err(self.held_back(
-                                            &edit,
-                                            acting,
-                                            speaks,
-                                            true,
-                                            held_pool(&look.held),
-                                        ));
-                                    }
-                                    Err(Unsent::NotLinked) if sent.is_none() && from.is_none() => {
-                                        return Err(CoordinatorError::NotLinked(acting));
-                                    }
-                                    Err(Unsent::Older(speaks))
-                                        if sent.is_none() && from.is_none() =>
-                                    {
-                                        return Err(self.held_back(
-                                            &edit,
-                                            acting,
-                                            speaks,
-                                            false,
-                                            held_pool(&look.held),
-                                        ));
-                                    }
-                                    Err(Unsent::NotLinked | Unsent::Older(_)) => {}
                                 }
                             }
                         }
-                        Next::Wait => {}
                     }
                     if look.waited >= KEEP_FORWARDED && failed.is_none() {
                         return Err(match (sent, from) {
@@ -1030,7 +1068,7 @@ impl Coordinator {
     /// project rule in that copy and store ([`breaks`]) is not numbered; one with none is not
     /// checked. See [`Coordinator::number_with`].
     async fn number(&self, id: Option<EditId>, edit: &Edit) -> Result<Stamp, Unnumbered> {
-        self.number_with(id, edit, &mut None).await
+        self.number_with(id, None, edit, &mut None).await
     }
 
     /// [`Coordinator::number`], keeping in `answer` what Vims said of a turn-on, so a caller that
@@ -1044,11 +1082,13 @@ impl Coordinator {
     async fn number_with(
         &self,
         id: Option<EditId>,
+        from: Option<MachineId>,
         edit: &Edit,
         answer: &mut Option<(VimsAsk, Result<(), Refusal>)>,
     ) -> Result<Stamp, Unnumbered> {
         let me = self.me;
         let mut protocols = lock(&self.speaks).clone();
+        let sender_speaks = from.and_then(|from| protocols.get(&from).copied());
         protocols.extend(self.peers.protocols());
         let until = Instant::now() + self.ask_limit;
         let mut asks = 0;
@@ -1059,6 +1099,7 @@ impl Coordinator {
                 protocols: protocols.clone(),
                 now: self.wall.now(),
                 vims: answer.clone(),
+                sender_speaks,
             };
             let asked = on_store(&self.store, move |store| {
                 let held = store.settings().map_err(Unnumbered::read)?;
@@ -1193,6 +1234,11 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if names_director(edit) {
+            needs.max(DIRECTOR_SETTINGS_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1209,6 +1255,18 @@ impl Coordinator {
             settings.pool = held_pool(held);
         }
         edit
+    }
+
+    fn director_kept(
+        &self,
+        from: Option<MachineId>,
+        held: &SharedSettings,
+        mut edit: Edit,
+    ) -> Result<Edit, Refusal> {
+        if let Some(speaks) = from.and_then(|from| lock(&self.speaks).get(&from).copied()) {
+            keep_director(held, &mut edit, speaks)?;
+        }
+        Ok(edit)
     }
 
     async fn held(&self) -> Result<SharedSettings, StoreError> {
@@ -1486,6 +1544,7 @@ struct Facts {
     /// What Vims answered for an ask, with what it was asked. It is used only for the ask the
     /// copy makes now.
     vims: Option<(VimsAsk, Result<(), Refusal>)>,
+    sender_speaks: Option<u16>,
 }
 
 fn note_link(store: &mut Store, peer: MachineId, speak: u16) -> Result<(), StoreError> {
@@ -4789,6 +4848,7 @@ mod tests {
             protocols: [(h.coordinator.me, HOSTS_SINCE)].into(),
             now: 0,
             vims,
+            sender_speaks: None,
         };
         let asks = match breaks(&store, &held, &turn_on("portal"), &rules(None)).unwrap() {
             Verdict::Ask(asks) => asks,
@@ -5600,6 +5660,7 @@ mod tests {
                 protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
                 now: NOW,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
@@ -7557,6 +7618,7 @@ mod tests {
                 protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
                 now: 0,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
@@ -8321,6 +8383,441 @@ mod tests {
         }
     }
 
+    mod director_login_older {
+        use foundry_proto::factory::ProjectFactory;
+        use foundry_proto::messages::DIRECTOR_SETTINGS_SINCE;
+
+        use super::*;
+
+        const BEFORE_DIRECTOR: u16 = DIRECTOR_SETTINGS_SINCE - 1;
+
+        fn portal() -> Project {
+            project(7, "portal")
+        }
+
+        fn factory(logins: &[&str], arbiter: &str, director: &str) -> ProjectFactory {
+            ProjectFactory {
+                on: !logins.is_empty(),
+                logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+                arbiter: arbiter.into(),
+                director: director.into(),
+                ..ProjectFactory::default()
+            }
+        }
+
+        fn edit_of(factory: ProjectFactory) -> Edit {
+            Edit::SetProjectFactory {
+                project: portal().id,
+                factory,
+            }
+        }
+
+        fn refusal_text(acting: MachineId, speaks: u16) -> String {
+            format!(
+                "cannot pass a project's Director login on to {acting}, the acting coordinator, \
+                 which speaks protocol {speaks}: the Director login needs protocol \
+                 {DIRECTOR_SETTINGS_SINCE}"
+            )
+        }
+
+        #[test]
+        fn an_edit_naming_a_director_is_not_sent_to_an_acting_machine_below_director_settings_since()
+         {
+            let (_dir, coordinator) = alone();
+            let held = PoolMode::Ignore;
+            let naming = edit_of(factory(&["builder"], "", "boss"));
+            let blank = edit_of(factory(&["builder"], "", ""));
+            lock(&coordinator.speaks).insert(id(B), BEFORE_DIRECTOR);
+            assert_eq!(
+                coordinator.uncarried(id(B), &naming, held),
+                Some(BEFORE_DIRECTOR)
+            );
+            assert_eq!(coordinator.uncarried(id(B), &blank, held), None);
+            lock(&coordinator.speaks).insert(id(B), DIRECTOR_SETTINGS_SINCE);
+            assert_eq!(coordinator.uncarried(id(B), &naming, held), None);
+        }
+
+        #[test]
+        fn an_edit_naming_a_director_held_back_is_refused_with_the_older_peer_text_forwarded_or_own()
+         {
+            let (_dir, coordinator) = alone();
+            let edit = edit_of(factory(&["builder"], "", "boss"));
+            for forwarded in [true, false] {
+                let error = coordinator.held_back(
+                    &edit,
+                    id(B),
+                    BEFORE_DIRECTOR,
+                    forwarded,
+                    PoolMode::Ignore,
+                );
+                let CoordinatorError::Refused { reason, field } = error else {
+                    panic!("{error:?}");
+                };
+                assert!(reason.starts_with(&coordinator.me.to_string()), "{reason}");
+                assert!(
+                    reason.ends_with(&refusal_text(id(B), BEFORE_DIRECTOR)),
+                    "{reason}"
+                );
+                assert!(!reason.contains("boss"), "{reason}");
+                assert_eq!(field, None);
+            }
+        }
+
+        #[test]
+        fn an_edit_with_no_director_is_held_back_by_nothing_the_director_adds() {
+            let (_dir, coordinator) = alone();
+            let edit = edit_of(factory(&["builder"], "", ""));
+            let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, PoolMode::Ignore);
+            assert!(
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
+                "{plain:?}"
+            );
+            assert_eq!(
+                passed_on_refusal_of(&edit, id(B), BEFORE_DIRECTOR, PoolMode::Ignore),
+                passed_on_refusal(
+                    &SettingKey::ProjectFactory(portal().id),
+                    id(B),
+                    BEFORE_DIRECTOR
+                )
+            );
+        }
+
+        async fn taken_from(
+            speaks: Option<u16>,
+            held: ProjectFactory,
+            sent: ProjectFactory,
+        ) -> (Result<Stamp, CoordinatorError>, ProjectFactory) {
+            let (_dir, coordinator) = alone_with(&[portal()]);
+            coordinator
+                .edit_from(None, Instant::now(), EditId::random(), edit_of(held))
+                .await
+                .unwrap();
+            let peer = MachineId::random();
+            if let Some(speaks) = speaks {
+                lock(&coordinator.speaks).insert(peer, speaks);
+            }
+            let made = coordinator
+                .edit_from(Some(peer), Instant::now(), EditId::random(), edit_of(sent))
+                .await;
+            let stored = coordinator.held().await.unwrap().project_factory[&portal().id].clone();
+            (made, stored)
+        }
+
+        fn refused(made: Result<Stamp, CoordinatorError>) -> (String, Option<String>) {
+            match made {
+                Err(CoordinatorError::Conflict { reason, field, .. }) => (reason, field),
+                other => panic!("not a rule refusal: {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_taken_from_a_peer_below_director_settings_since_keeps_the_held_director()
+         {
+            let held = factory(&["builder"], "judge", "boss");
+            let mut sent = factory(&["builder"], "judge", "");
+            sent.paused = true;
+            let (made, stored) = taken_from(Some(BEFORE_DIRECTOR), held, sent).await;
+            made.unwrap();
+            assert!(stored.paused);
+            assert_eq!(stored.director, "boss");
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_taken_from_a_peer_at_director_settings_since_or_of_no_known_protocol_sets_what_it_says()
+         {
+            for speaks in [Some(DIRECTOR_SETTINGS_SINCE), None] {
+                let held = factory(&["builder"], "", "boss");
+                let (made, stored) = taken_from(speaks, held, factory(&["builder"], "", "")).await;
+                made.unwrap();
+                assert_eq!(stored.director, "", "{speaks:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_kept_director_equal_to_one_of_the_edits_logins_in_any_case_is_refused_naming_director()
+         {
+            for logins in [&["builder", "BOSS"][..], &["Boss"][..]] {
+                let held = factory(&["builder"], "", "boss");
+                let (made, stored) =
+                    taken_from(Some(BEFORE_DIRECTOR), held.clone(), factory(logins, "", "")).await;
+                let (reason, field) = refused(made);
+                assert_eq!(field.as_deref(), Some(field::DIRECTOR), "{reason}");
+                assert!(
+                    reason.contains(&DIRECTOR_SETTINGS_SINCE.to_string()),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains("one of the project's GitHub logins"),
+                    "{reason}"
+                );
+                assert_eq!(stored, held);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_kept_director_equal_to_the_default_login_the_edit_took_is_refused_naming_director()
+         {
+            let held = factory(&[], "", "coord-bot");
+            let (made, stored) = taken_from(
+                Some(BEFORE_DIRECTOR),
+                held.clone(),
+                factory(&["Coord-Bot"], "", ""),
+            )
+            .await;
+            let (reason, field) = refused(made);
+            assert_eq!(field.as_deref(), Some(field::DIRECTOR), "{reason}");
+            assert_eq!(stored, held);
+        }
+
+        #[tokio::test]
+        async fn a_kept_director_equal_to_the_edits_arbiter_in_any_case_is_refused_naming_arbiter()
+        {
+            let held = factory(&["builder"], "judge", "boss");
+            let (made, stored) = taken_from(
+                Some(BEFORE_DIRECTOR),
+                held.clone(),
+                factory(&["builder"], "Boss", ""),
+            )
+            .await;
+            let (reason, field) = refused(made);
+            assert_eq!(field.as_deref(), Some(field::ARBITER), "{reason}");
+            assert!(reason.contains("the project's arbiter"), "{reason}");
+            assert_eq!(stored, held);
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_from_a_peer_below_director_settings_since_with_no_director_held_goes_as_it_was_sent()
+         {
+            let sent = factory(&["boss"], "judge", "");
+            let (made, stored) =
+                taken_from(Some(BEFORE_DIRECTOR), factory(&[], "", ""), sent.clone()).await;
+            made.unwrap();
+            assert_eq!(stored, sent);
+        }
+
+        #[tokio::test]
+        async fn numbering_an_edit_from_a_machine_below_director_settings_since_keeps_the_director_held_then()
+         {
+            let (_dir, coordinator) = alone_with(&[portal()]);
+            coordinator
+                .edit_from(
+                    None,
+                    Instant::now(),
+                    EditId::random(),
+                    edit_of(factory(&["builder"], "", "newboss")),
+                )
+                .await
+                .unwrap();
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let stale = edit_of(factory(&["builder"], "", "oldboss"));
+            coordinator
+                .number_with(Some(EditId::random()), Some(older), &stale, &mut None)
+                .await
+                .map_err(|_| "not numbered")
+                .unwrap();
+            let stored = coordinator.held().await.unwrap().project_factory[&portal().id].clone();
+            assert_eq!(stored.director, "newboss");
+        }
+
+        #[tokio::test]
+        async fn numbering_an_edit_from_a_machine_below_director_settings_since_refuses_a_clash_with_the_director_held_then()
+         {
+            let (_dir, coordinator) = alone_with(&[portal()]);
+            let held = factory(&["builder"], "", "newboss");
+            coordinator
+                .edit_from(
+                    None,
+                    Instant::now(),
+                    EditId::random(),
+                    edit_of(held.clone()),
+                )
+                .await
+                .unwrap();
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let stale = edit_of(factory(&["NewBoss"], "", "oldboss"));
+            let numbered = coordinator
+                .number_with(Some(EditId::random()), Some(older), &stale, &mut None)
+                .await;
+            let Err(Unnumbered::Breaks(refusal)) = numbered else {
+                panic!("not refused by a rule");
+            };
+            assert_eq!(refusal.field, Some(field::DIRECTOR), "{}", refusal.why);
+            let stored = coordinator.held().await.unwrap().project_factory[&portal().id].clone();
+            assert_eq!(stored, held);
+        }
+
+        async fn acting_peer(
+            speaks: u16,
+        ) -> (tempfile::TempDir, Arc<Coordinator>, MachineId, Conn) {
+            let (dir, coordinator) = alone();
+            let acting = MachineId::random();
+            lock(&coordinator.store)
+                .apply_settings(SharedSettings {
+                    seq: 1,
+                    projects: vec![portal()],
+                    priority: vec![acting, coordinator.me],
+                    project_factory: BTreeMap::from([(
+                        portal().id,
+                        factory(&["builder"], "", "boss"),
+                    )]),
+                    ..SharedSettings::default()
+                })
+                .unwrap();
+            lock(&coordinator.speaks).insert(acting, speaks);
+            let (here, there) = Conn::pair();
+            let peers = coordinator.peers.clone();
+            tokio::spawn(async move { peers.accept(here).await });
+            for message in [
+                foundry_proto::messages::PeerMessage::Hello {
+                    protocol: speaks,
+                    machine: acting,
+                    versions: BTreeMap::new(),
+                    factory_versions: BTreeMap::new(),
+                },
+                foundry_proto::messages::PeerMessage::Records {
+                    protocol: speaks,
+                    records: Vec::new(),
+                },
+            ] {
+                there
+                    .send
+                    .send(serde_json::to_string(&message).unwrap())
+                    .await
+                    .unwrap();
+            }
+            let until = Instant::now() + Duration::from_secs(5);
+            while !coordinator.peers.online().contains(&acting) {
+                assert!(
+                    Instant::now() < until,
+                    "the acting machine is never heard from"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            (dir, coordinator, acting, there)
+        }
+
+        fn sent_edits(there: &mut Conn) -> Vec<Edit> {
+            let mut edits = Vec::new();
+            while let Ok(text) = there.recv.try_recv() {
+                if let Ok(foundry_proto::messages::PeerMessage::Edit { edit, .. }) =
+                    serde_json::from_str(&text)
+                {
+                    edits.push(edit);
+                }
+            }
+            edits
+        }
+
+        #[tokio::test]
+        async fn a_save_naming_a_director_while_a_machine_below_director_settings_since_acts_is_refused_and_never_sent()
+         {
+            for forwarded in [false, true] {
+                let (_dir, coordinator, acting, mut there) = acting_peer(BEFORE_DIRECTOR).await;
+                let from = forwarded.then(MachineId::random);
+                if let Some(from) = from {
+                    lock(&coordinator.speaks).insert(from, DIRECTOR_SETTINGS_SINCE);
+                }
+                let made = coordinator
+                    .edit_from(
+                        from,
+                        Instant::now(),
+                        EditId::random(),
+                        edit_of(factory(&["builder"], "", "newboss")),
+                    )
+                    .await;
+                let Err(CoordinatorError::Refused { reason, field }) = made else {
+                    panic!("{forwarded}: {made:?}");
+                };
+                assert!(
+                    reason.ends_with(&refusal_text(acting, BEFORE_DIRECTOR)),
+                    "{reason}"
+                );
+                assert_eq!(field, None);
+                assert!(sent_edits(&mut there).is_empty(), "{forwarded}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_clash_with_the_kept_director_while_another_machine_acts_is_refused_and_never_sent()
+         {
+            let (_dir, coordinator, _acting, mut there) =
+                acting_peer(DIRECTOR_SETTINGS_SINCE).await;
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let made = coordinator
+                .edit_from(
+                    Some(older),
+                    Instant::now(),
+                    EditId::random(),
+                    edit_of(factory(&["BOSS"], "", "")),
+                )
+                .await;
+            let (reason, field) = refused(made);
+            assert_eq!(field.as_deref(), Some(field::DIRECTOR), "{reason}");
+            assert!(sent_edits(&mut there).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_clash_with_the_kept_director_of_an_id_sent_on_before_is_not_refused_here() {
+            let (_dir, coordinator, acting, mut there) = acting_peer(DIRECTOR_SETTINGS_SINCE).await;
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let id = EditId::random();
+            {
+                let mut known = coordinator.known();
+                let known = known.entry(id).or_default();
+                known.sent_to.insert(acting);
+                known.ended = Some(Instant::now());
+            }
+            let made = coordinator
+                .edit_from(
+                    Some(older),
+                    Instant::now() - KEEP_FORWARDED,
+                    id,
+                    edit_of(factory(&["BOSS"], "", "")),
+                )
+                .await;
+            assert!(
+                matches!(made, Err(CoordinatorError::Unsettled { from, .. }) if from == older),
+                "{made:?}"
+            );
+            assert!(sent_edits(&mut there).is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_edit_from_a_machine_below_director_settings_since_goes_on_with_the_director_kept()
+         {
+            let (_dir, coordinator, _acting, mut there) =
+                acting_peer(DIRECTOR_SETTINGS_SINCE).await;
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let mut sent = factory(&["builder"], "", "");
+            sent.paused = true;
+            let running = Arc::clone(&coordinator);
+            let task = tokio::spawn(async move {
+                running
+                    .edit_from(Some(older), Instant::now(), EditId::random(), edit_of(sent))
+                    .await
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            let edit = loop {
+                if let Some(edit) = sent_edits(&mut there).pop() {
+                    break edit;
+                }
+                assert!(Instant::now() < until, "the edit was never sent on");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            task.abort();
+            let Edit::SetProjectFactory { factory, .. } = edit else {
+                panic!("{edit:?}");
+            };
+            assert!(factory.paused);
+            assert_eq!(factory.director, "boss");
+        }
+    }
+
     mod relay_listing {
         use foundry_proto::factory::{
             FactoryBody, FactoryRecord, HostKind, HostSettings, RunEvent, RunId, VimsSettings,
@@ -8612,6 +9109,7 @@ mod tests {
                 protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
                 now: 0,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
@@ -9234,6 +9732,7 @@ mod tests {
                 protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
                 now: 0,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
@@ -10172,6 +10671,7 @@ mod tests {
                 protocols: [(id(A), ACCOUNTS_SINCE), (id(B), ACCOUNTS_SINCE)].into(),
                 now: 0,
                 vims: None,
+                sender_speaks: None,
             }
         }
 

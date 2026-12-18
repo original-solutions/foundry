@@ -2,7 +2,7 @@ import type { Day, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
-export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, };
+export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, title?: string, detail?: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, };
 
 export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "skill_missing" | "claude_logged_out" | "keyboard_held";
 

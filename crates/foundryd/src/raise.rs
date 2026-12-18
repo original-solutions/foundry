@@ -48,6 +48,12 @@ pub struct Item {
     pub machine: MachineId,
     pub machine_name: String,
     pub what: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub detail: Option<String>,
     pub todo: String,
     pub terminal: Option<TerminalId>,
     pub issue_url: Option<String>,
@@ -83,6 +89,8 @@ impl Fleet {
             project: None,
             machine,
             machine_name: self.name(machine),
+            title: Some(what.clone()),
+            detail: None,
             what,
             todo,
             terminal: None,
@@ -90,6 +98,23 @@ impl Fleet {
             pr_url: None,
             retryable: false,
             approved_at: None,
+        }
+    }
+
+    pub fn item_detailed(
+        &self,
+        kind: Kind,
+        about: impl fmt::Display,
+        machine: MachineId,
+        title: String,
+        detail: String,
+        todo: String,
+    ) -> Item {
+        Item {
+            what: format!("{title}: {detail}"),
+            title: Some(title),
+            detail: Some(detail),
+            ..self.item(kind, about, machine, String::new(), todo)
         }
     }
 }

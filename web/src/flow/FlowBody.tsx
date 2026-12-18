@@ -54,7 +54,7 @@ export function FlowBody({
       ) : (
         <>
           {slots}
-          {phone && launchpad === undefined && <StageStrip counts={counts} names={names} />}
+          {phone && launchpad === undefined && <StageStrip counts={counts} names={names} notices={notices} />}
         </>
       )}
       {filter}

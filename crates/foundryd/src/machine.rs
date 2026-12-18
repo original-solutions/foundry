@@ -59,7 +59,11 @@ pub enum Over {
 impl Reason {
     /// The reason as the UI shows it, such as `trilogy-mac: load 1.8 over limit 1.0`.
     pub fn text(&self, machine_name: &str) -> String {
-        let what = match self.over {
+        format!("{machine_name}: {}", self.detail())
+    }
+
+    pub fn detail(&self) -> String {
+        match self.over {
             Over::Sessions { sessions, limit } => {
                 format!(
                     "sessions {sessions} {} limit {limit}",
@@ -80,8 +84,7 @@ impl Reason {
                 let (value, shown_limit) = apart(gigabytes(free_disk), gigabytes(limit));
                 format!("free disk {value} GB under limit {shown_limit} GB")
             }
-        };
-        format!("{machine_name}: {what}")
+        }
     }
 }
 
@@ -1246,5 +1249,32 @@ mod tests {
             slept < holds / 2,
             "the runtime stalled {slept:?} while the sampler waited for the store"
         );
+    }
+
+    mod title_and_detail {
+        use super::*;
+
+        #[test]
+        fn a_reason_detail_is_its_text_without_the_machine_name() {
+            for reason in over_limits(&sample(5, 1.8, 8_000_000_000), &limits()) {
+                assert_eq!(
+                    reason.text("trilogy-mac"),
+                    format!("trilogy-mac: {}", reason.detail()),
+                    "{reason:?}"
+                );
+            }
+            let details: Vec<String> = over_limits(&sample(5, 1.8, 8_000_000_000), &limits())
+                .iter()
+                .map(Reason::detail)
+                .collect();
+            assert_eq!(
+                details,
+                [
+                    "sessions 5 over limit 4",
+                    "load 1.8 over limit 1.0",
+                    "free disk 8.0 GB under limit 10.0 GB",
+                ]
+            );
+        }
     }
 }
