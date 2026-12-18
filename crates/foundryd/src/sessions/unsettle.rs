@@ -129,6 +129,17 @@ impl Sessions {
         Ok(Unsettled::Started(terminal))
     }
 
+    pub async fn forget_settled(&self, id: SessionId) -> Result<bool, SessionError> {
+        let turn = Turn::take(&self.inner.unsettle, id);
+        let _held = turn.held.lock().await;
+        let Some(found) = self.resumable(id).await? else {
+            return Ok(false);
+        };
+        self.close_and_forget(found.record.body, found.terminal_there)
+            .await?;
+        Ok(true)
+    }
+
     async fn hand_over(&self, old: Session, terminal_there: bool) -> Result<(), SessionError> {
         for (before, there) in self.resumed_before(&old).await?.into_iter().rev() {
             self.close_and_forget(before, there).await?;

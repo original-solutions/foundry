@@ -30,6 +30,7 @@ In:
 - A session is settled by a rule over records that already exist. No path writes a settle.
 - The web lists settled sessions in the Jump palette, and a terminal page stays on a session that settles.
 - `POST /api/sessions/{id}/unsettle`, carried to the machine that owns the session.
+- `POST /api/sessions/{id}/forget`, carried to the machine that owns the session, which deletes a resumable session's record by hand.
 - When Resume needs it, the archived workspace's worktree is restored from its kept branch, at the folder Claude ran in.
 - The owner deletes a settled session's record 7 days after it ended.
 
@@ -39,7 +40,7 @@ Out:
 - Shells and sessions with no prompt. They have no conversation to resume, so they go as today.
 - A title taken from the brief. A brief stays out of records as P1 says. A settled entry shows its name if it was renamed, otherwise its workspace's name and its model.
 - Copying the transcript or the scrollback anywhere.
-- Forgetting a settled session by hand, and a setting for the 7 days.
+- A setting for the 7 days.
 - Running the project's setup when restoring a worktree.
 
 ## Decisions
@@ -91,6 +92,10 @@ On each tidy pass, the owner's `sessions` deletes each of its own settled record
 - If the workspace was archived, the owner restores it (S8) or answers `409` with the reason: the workspace was detached and has no branch, its branch is gone, its branch is checked out in another worktree, the folder is taken, the project was removed from settings, or `folder` is neither the workspace's id folder nor its old branch-named folder, compared as Foundry computes both. A folder that is already a git worktree of the project on the kept branch is a restore that stopped before its record write. The owner writes the record over it and goes on. A workspace that is live by the time the locks are held is not restored again, so two settled sessions in one archived workspace restore it once.
 - It then starts the new session, after releasing the restore's locks, since starting a session takes the lifecycle lock itself. It then closes the old terminal if it is still there, deletes the old record without its new fields (S7), and answers `200` with `{"terminal": "<id>"}`. If the start fails after a restore, the restored workspace and the old record both stay, so a retry only has to start the session.
 - A second call for the same session answers `404`. If a reply is lost (`504`), the new session still shows up in the lists.
+
+### Forgetting
+
+`POST /api/sessions/{id}/forget`, with no body, is carried to the session's owner like unsettle, under its own constant `FORGET_SINCE`. The owner takes the session's unsettle lock and answers `404` unless the session is resumable (S5) and its own. Otherwise it closes the session's terminal if it is still there, deletes the record without its new fields as expiry does, and answers `204`. It never restores a workspace or starts a session. The conversation stays in Claude Code's transcript.
 
 ### The web
 

@@ -197,9 +197,9 @@ pub(crate) use actions::Start;
 #[cfg(test)]
 pub(crate) use actions::{Chosen, Made, Resumed, Waiting};
 use actions::{
-    archive_workspace, check_prompt, close_terminal, create_workspace, rename_session,
-    resume_session, start_session, start_shell, stop_session, unprocessable, unprocessable_field,
-    unsettle_session,
+    archive_workspace, check_prompt, close_terminal, create_workspace, forget_session,
+    rename_session, resume_session, start_session, start_shell, stop_session, unprocessable,
+    unprocessable_field, unsettle_session,
 };
 pub(crate) use actions::{make_on, start_on};
 use error::{ApiError, Body, error};
@@ -387,6 +387,7 @@ fn routes(api: Api) -> Router {
         )
         .route("/api/sessions/{id}/rename", post(rename_session))
         .route("/api/sessions/{id}/unsettle", post(unsettle_session))
+        .route("/api/sessions/{id}/forget", post(forget_session))
         .route("/api/sessions/{id}/stop", post(stop_session))
         .route("/api/sessions/{id}/resume", post(resume_session))
         .route("/api/placements", get(placements::list))

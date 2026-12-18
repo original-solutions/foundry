@@ -41,7 +41,7 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
+    ACCOUNTS_SINCE, Call, FACTORY_CONFIG_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
     MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE,
     UPDATES_SINCE,
 };
@@ -122,6 +122,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
+        ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         _ => MIN_PROTOCOL,
     }
