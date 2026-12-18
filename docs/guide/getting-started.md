@@ -53,7 +53,7 @@ When it finishes, you have:
 - Claude Code already running in that folder, with your task as its first prompt.
 - The session's terminal open on screen, where you can watch Claude work or type to it. See [Working in a terminal](sessions.md).
 
-If the workspace was made but its session did not start, the box stays on screen and says why. The workspace exists, so a second try would only find its name taken. **Go to the board** under the message takes you on. If the daemon only has a warning about the workspace's setup, you still land in the session, and an amber card at the top right keeps the message until you press **Dismiss**.
+If the workspace was made but its session did not start, the box stays on screen and says why. The workspace exists, so a second try would only find its name taken. To archive it or open a shell in it, type its name in **Jump to anything** (`Cmd+K` on a Mac, `Ctrl+K` elsewhere); it has no card on the board. **Go to the board** under the message takes you on. If the daemon only has a warning about the workspace's setup, you still land in the session, and an amber card at the top right keeps the message until you press **Dismiss**.
 
 If you chose **let Foundry choose** and no machine can take the task yet, nothing opens. The task waits in a **waiting for a machine** card, and starts as soon as a machine qualifies. [Let Foundry choose a machine](machines.md#let-foundry-choose-a-machine) explains the card.
 

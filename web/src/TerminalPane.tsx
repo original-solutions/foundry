@@ -50,6 +50,7 @@ type PaneProps = {
   readOnly?: boolean;
   machine?: string;
   onEnded?: () => void;
+  statusLine?: boolean;
 };
 
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
@@ -180,6 +181,7 @@ const LivePane = memo(function LivePane({
   readOnly = false,
   machine,
   onEnded,
+  statusLine = true,
 }: PaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const shown = useRef<{ term: Terminal; size: () => void; send: () => void } | null>(null);
@@ -479,7 +481,7 @@ const LivePane = memo(function LivePane({
           </button>
         </div>
       )}
-      {status && (
+      {status && (statusLine || !status.ended) && (
         <div className="flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">
           <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : status.text}</span>
           {status.ended && actions && (

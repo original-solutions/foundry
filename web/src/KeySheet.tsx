@@ -20,6 +20,10 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
     ],
   },
   {
+    where: "A terminal",
+    keys: [[["Tab"], mac ? "Goes to the program, as every key does in a terminal but the ⌘ ones above; ⌘K takes the keyboard out" : "Goes to the program, as every key does in a terminal, Ctrl ones included"]],
+  },
+  {
     where: "The Flow board, with a card selected",
     keys: [
       [["Space"], "Open or close the card's peek"],

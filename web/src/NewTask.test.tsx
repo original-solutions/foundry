@@ -1099,7 +1099,7 @@ describe("NewTask attachments", () => {
     fireEvent.change(taskBox(dialog), { target: { value: "Fix this screen" } });
     pick(dialog, shot());
     fireEvent.click(start(dialog));
-    const alert = await within(dialog).findByText("The workspace was made, but shot.png could not be sent: disk full. Its session did not start.");
+    const alert = await within(dialog).findByText("The workspace was made, but shot.png could not be sent: disk full. Its session did not start. To archive it or open a shell in it, type fix this screen in Jump to anything.");
     expect(alert).toBeTruthy();
     expect(calls.some((c) => c.url.endsWith("/sessions"))).toBe(false);
   });

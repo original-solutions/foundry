@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import type { Project } from "../api";
 import { BlockedRow, BlockedView } from "./BlockedView";
 import type { Column, FlowBoard, FlowCard } from "./place";
@@ -10,6 +10,7 @@ export function FlowBody({
   board,
   phone,
   blockedOpen,
+  backs,
   onBlocked,
   slots,
   filter,
@@ -26,6 +27,7 @@ export function FlowBody({
   board: FlowBoard;
   phone: boolean;
   blockedOpen: boolean;
+  backs: number;
   onBlocked: (open: boolean) => void;
   slots: ReactNode;
   filter: ReactNode;
@@ -41,7 +43,6 @@ export function FlowBody({
 }) {
   const blocked = board.columns.next.filter((c) => c.blocked);
   const row = useRef<HTMLButtonElement>(null);
-  const [backs, setBacks] = useState(0);
   useEffect(() => {
     if (backs > 0) row.current?.focus();
   }, [backs]);
@@ -49,10 +50,7 @@ export function FlowBody({
   return (
     <>
       {blockedOpen ? (
-        <BlockedView blocked={blocked} board={board} projects={projects} names={names} onBack={() => {
-            onBlocked(false);
-            setBacks((n) => n + 1);
-          }} onOpen={onOpen} />
+        <BlockedView blocked={blocked} board={board} projects={projects} names={names} onBack={() => onBlocked(false)} onOpen={onOpen} />
       ) : (
         <>
           {slots}

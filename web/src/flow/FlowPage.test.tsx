@@ -1686,6 +1686,7 @@ describe("flow board on a phone", () => {
       phone();
       await showFlow(fleet({ factory, settings: shared }));
       fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
+      await screen.findByRole("heading", { name: "Blocked" });
     }
 
     it("replaces Slots, Stages and the columns with Back, the Blocked heading and the count", async () => {
@@ -1728,10 +1729,212 @@ describe("flow board on a phone", () => {
     it("goes back to the board on Back, with focus on the blocked row it opened from", async () => {
       await openBlocked();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
-      expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+      expect(await screen.findByRole("region", { name: "Slots" })).toBeDefined();
       expect(stages()).toBeDefined();
       expect(columns()).toEqual(["Up next", "Building"]);
       expect(document.activeElement).toBe(screen.getByRole("button", { name: /blocked, waiting on other issues/ }));
+    });
+
+    describe("browser history", () => {
+      const heading = () => screen.queryByRole("heading", { name: "Blocked" });
+      const blockedRow = () => screen.getByRole("button", { name: /blocked, waiting on other issues/ });
+      const index = (router: { state: { location: { state: { __TSR_index: number } } } }) => router.state.location.state.__TSR_index;
+
+      async function showBlockedAt(path: string, over: Partial<FleetViewValue> = fleet({ factory, settings: shared })) {
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        return renderApp(
+          withFleet(
+            withBoard(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+            ),
+            over,
+          ),
+          path,
+        );
+      }
+
+      it("moves to /?blocked=1 with one more history entry when the blocked row is pressed", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        const before = router.history.length;
+        fireEvent.click(blockedRow());
+        await waitFor(() => expect(router.state.location.href).toBe("/?blocked=1"));
+        expect(router.history.length).toBe(before + 1);
+        expect(heading()).not.toBeNull();
+      });
+
+      it("closes the view when the router's history goes back, with focus on the blocked row", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        act(() => router.history.back());
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(router.state.location.href).toBe("/");
+        expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
+        expect(stages()).toBeDefined();
+        expect(columns()).toEqual(["Up next", "Building"]);
+        expect(document.activeElement).toBe(blockedRow());
+      });
+
+      it("takes the history back to the entry before the row was pressed on Back, adding none", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        const was = index(router);
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const pushed = router.history.length;
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(router.state.location.href).toBe("/");
+        expect(index(router)).toBe(was);
+        expect(router.history.length).toBe(pushed);
+        expect(document.activeElement).toBe(blockedRow());
+      });
+
+      it("goes back one history entry when Back is pressed twice before the location changes, and again once the view is reopened", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        const was = index(router);
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const back = vi.spyOn(router.history, "back").mockImplementation(() => {});
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        expect(back).toHaveBeenCalledTimes(1);
+        back.mockRestore();
+        act(() => router.history.back());
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(index(router)).toBe(was);
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(router.state.location.href).toBe("/");
+        expect(index(router)).toBe(was);
+      });
+
+      it("drops the param once when Back is pressed twice on a page loaded at /?blocked=1", async () => {
+        phone();
+        const { router } = await showBlockedAt("/?blocked=1");
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const replaced = vi.spyOn(router.history, "replace");
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(replaced).toHaveBeenCalledTimes(1);
+        expect(router.history.length).toBe(1);
+      });
+
+      it("opens the view on a page loaded at /?blocked=1, and its Back drops the param with a replace", async () => {
+        phone();
+        const { router } = await showBlockedAt("/?blocked=1");
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const was = index(router);
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(heading()).toBeNull());
+        expect(router.state.location.href).toBe("/");
+        expect(index(router)).toBe(was);
+        expect(router.history.length).toBe(1);
+        expect(document.activeElement).toBe(blockedRow());
+      });
+
+      it("drops blocked=1 with a replace at md and wider", async () => {
+        wide();
+        const { router } = await showBlockedAt("/?blocked=1");
+        await waitFor(() => expect(router.state.location.href).toBe("/"));
+        expect(router.history.length).toBe(1);
+        expect(heading()).toBeNull();
+        expect(columns()).toEqual(NAMES);
+      });
+
+      it("drops blocked=1 with a replace when no Up next card is blocked", async () => {
+        phone();
+        const { router } = await showBlockedAt("/?blocked=1", fleet({ factory: { p1: status("p1", { runs: [holding(3)], ready: [ready(9)] }) }, settings: shared }));
+        await waitFor(() => expect(router.state.location.href).toBe("/"));
+        expect(router.history.length).toBe(1);
+        expect(heading()).toBeNull();
+      });
+
+      function Arriving({ remembering = false }: { remembering?: boolean }) {
+        const [arrived, setArrived] = useState(false);
+        const on = { ...shared, project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" as const } } };
+        const before = remembering ? fleet({ settings: on }, { remembering: true, stale: true }) : fleet({ factory: {}, settings: on });
+        return (
+          <>
+            <button type="button" onClick={() => setArrived(true)}>
+              Arrived
+            </button>
+            {withFleet(
+              withBoard(
+                <Shell.Provider value={noShell}>
+                  <FlowRoute />
+                </Shell.Provider>,
+              ),
+              arrived ? fleet({ factory, settings: on }) : before,
+            )}
+          </>
+        );
+      }
+
+      it("keeps a loaded /?blocked=1 until the factory statuses arrive, then opens the view", async () => {
+        phone();
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        const { router } = await renderApp(<Arriving />, "/?blocked=1");
+        await act(() => new Promise((r) => setTimeout(r, 20)));
+        expect(router.state.location.href).toBe("/?blocked=1");
+        expect(heading()).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Arrived" }));
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        expect(router.state.location.href).toBe("/?blocked=1");
+        expect(router.history.length).toBe(1);
+      });
+
+      it("keeps a loaded /?blocked=1 while the board draws what this browser remembered, then opens the view on the live board", async () => {
+        phone();
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        const { router } = await renderApp(<Arriving remembering />, "/?blocked=1");
+        await act(() => new Promise((r) => setTimeout(r, 20)));
+        expect(router.state.location.href).toBe("/?blocked=1");
+        fireEvent.click(screen.getByRole("button", { name: "Arrived" }));
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        expect(router.state.location.href).toBe("/?blocked=1");
+        expect(router.history.length).toBe(1);
+      });
+
+      it("sets blocked=1 with a replace when card= names a blocked Up next card", async () => {
+        phone();
+        const { router } = await showBlockedAt("/?card=p1%2310");
+        await waitFor(() => expect(router.state.location.href).toBe("/?blocked=1"));
+        expect(router.history.length).toBe(1);
+        expect(heading()).not.toBeNull();
+      });
+
+      it("drops blocked=1 with the card= replace when card= names another card while the view is open", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        const pushed = router.history.length;
+        await act(() => router.navigate({ to: "/", search: (s) => ({ ...s, card: "p1#9" }), replace: true }));
+        await waitFor(() => expect(router.state.location.href).toBe("/"));
+        expect(router.history.length).toBe(pushed);
+        expect(heading()).toBeNull();
+      });
+
+      it("leaves focus off the blocked row when card= names another card while the view is open", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        fireEvent.click(blockedRow());
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        await act(() => router.navigate({ to: "/", search: (s) => ({ ...s, card: "p1#9" }), replace: true }));
+        await waitFor(() => expect(router.state.location.href).toBe("/"));
+        await act(() => new Promise((r) => setTimeout(r, 20)));
+        expect(heading()).toBeNull();
+        expect(document.activeElement).not.toBe(blockedRow());
+      });
     });
 
     it("goes back to the board when the window widens to md, and stays there when it narrows again", async () => {
@@ -1748,11 +1951,12 @@ describe("flow board on a phone", () => {
         wideNow = to;
         act(() => listeners.forEach((listen) => listen()));
       };
-      await showFlow(fleet({ factory, settings: shared }));
+      const { router } = await showFlow(fleet({ factory, settings: shared }));
       fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
-      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
       resize(true);
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+      await waitFor(() => expect(router.state.location.href).toBe("/"));
       expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
       expect(columns()).toEqual(NAMES);
       resize(false);
@@ -1784,7 +1988,7 @@ describe("flow board on a phone", () => {
       fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
       await renderApp(<Freeing />, "/");
       fireEvent.click(screen.getByRole("button", { name: "4 blocked, waiting on other issues" }));
-      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
       fireEvent.click(screen.getByRole("button", { name: "Blockers merge" }));
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
       expect(screen.getByRole("region", { name: "Slots" })).toBeDefined();
@@ -1857,7 +2061,7 @@ describe("flow board on a phone", () => {
       );
       fireEvent.click(screen.getByRole("article", { name: "one" }));
       await act(() => shown.router.navigate({ to: "/", search: { card } }));
-      await waitFor(() => expect(shown.router.state.location.search).toEqual({}));
+      await waitFor(() => expect(shown.router.state.location.search.card).toBeUndefined());
       return shown;
     }
 
@@ -1904,7 +2108,7 @@ describe("flow board on a phone", () => {
       expect(screen.getByRole("button", { name: /issue 11/ })).toBeDefined();
       expect(peeked()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
-      expect(columns()).toEqual(["Up next", "Building"]);
+      await waitFor(() => expect(columns()).toEqual(["Up next", "Building"]));
       expect(picked()).toEqual([]);
       press("j");
       expect(picked()).toEqual(["issue 10"]);
@@ -1934,7 +2138,7 @@ describe("flow board on a phone", () => {
       expect(picked()).toEqual(["first"]);
       expect(peeked()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
-      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
       press("k");
       press("j");
       press(" ");
@@ -1943,6 +2147,7 @@ describe("flow board on a phone", () => {
       expect(router.state.location.pathname).toBe("/");
       expect(peeked()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull());
       expect(picked()).toEqual(["first"]);
       expect(peeked()).toBeNull();
     });
@@ -1962,7 +2167,7 @@ describe("flow board on a phone", () => {
         "/",
       );
       fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
-      expect(screen.getByRole("heading", { name: "Blocked" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
       await act(() => shown.router.navigate({ to: "/", search: { card: "p1#12" } }));
       await waitFor(() => expect(shown.router.state.location.search).toEqual({}));
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
@@ -2240,10 +2445,12 @@ describe("flow filter", () => {
     await showFlow(view({ factory: waiting }));
     expect(shown(projectSelect())).toBe("demo");
     fireEvent.click(screen.getByRole("button", { name: "2 blocked, waiting on other issues" }));
+    await screen.findByRole("heading", { name: "Blocked" });
     expect(row()).toBeNull();
     const listed = screen.getAllByRole("group").flatMap((g) => within(g).getAllByRole("button").map((b) => b.textContent ?? ""));
     expect(listed).toEqual([expect.stringContaining("#10"), expect.stringContaining("#11")]);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(row()).not.toBeNull());
     expect(shown(projectSelect())).toBe("demo");
   });
 
@@ -2370,8 +2577,10 @@ describe("flow filter", () => {
       await showFlow(view({ factory: waiting }));
       expect(row()).not.toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
+      await screen.findByRole("heading", { name: "Blocked" });
       expect(row()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      await waitFor(() => expect(row()).not.toBeNull());
       expect(shown(projectSelect())).toBe("All projects");
     });
 

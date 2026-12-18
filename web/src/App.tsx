@@ -44,6 +44,8 @@ function Layout() {
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
   const [jump, setJump] = useState<"jump" | "beside">();
   const [stepsOpen, setStepsOpen] = useState(false);
+  const [stepsFocus, setStepsFocus] = useState<string>();
+  if (stepsFocus !== undefined && stepsFocus !== terminalId) setStepsFocus(undefined);
   const [finding, setFinding] = useState(0);
   const [changesOf, setChangesOf] = useState<{ workspace: string; file?: string }>();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -100,6 +102,7 @@ function Layout() {
   const openSteps = useCallback(
     (id: string) => {
       setStepsOpen(true);
+      setStepsFocus(undefined);
       show(id);
     },
     [setStepsOpen, show],
@@ -168,7 +171,14 @@ function Layout() {
                             located={id === terminalId ? located : locate(machines, id, state.hostSessions, state.hostWorkspaces)}
                             onJump={openJump}
                             onChanges={openChanges}
-                            onSteps={id === terminalId ? () => setStepsOpen(!stepsOpen) : undefined}
+                            onSteps={
+                              id === terminalId
+                                ? (keyboard) => {
+                                    setStepsFocus(keyboard && !stepsOpen ? id : undefined);
+                                    setStepsOpen(!stepsOpen);
+                                  }
+                                : undefined
+                            }
                             stepsOpen={stepsOpen}
                             onFind={id === terminalId ? () => setFinding(finding ? 0 : 1) : undefined}
                             finding={finding > 0}
@@ -231,6 +241,8 @@ function Layout() {
                     key={located?.session ?? terminalId}
                     of={stepsOf}
                     onClose={() => setStepsOpen(false)}
+                    focusClose={stepsFocus === terminalId}
+                    onFocused={() => setStepsFocus(undefined)}
                     stale={stale}
                     onFile={located && ((file) => openChanges(located.workspace.id, file))}
                   />
