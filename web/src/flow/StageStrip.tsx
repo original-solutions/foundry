@@ -1,7 +1,7 @@
 import type { Column } from "./place";
 
 const STAGES: { id: Column; label: string; tone: string }[] = [
-  { id: "need", label: "Need you", tone: "text-(--flow-accent)" },
+  { id: "need", label: "Need you", tone: "text-(--flow-accent-text)" },
   { id: "merge", label: "Merge", tone: "text-(--flow-ok)" },
   { id: "next", label: "Up next", tone: "text-(--flow-text)" },
   { id: "building", label: "Building", tone: "text-(--flow-text)" },

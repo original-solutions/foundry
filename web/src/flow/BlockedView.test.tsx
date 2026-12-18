@@ -47,7 +47,7 @@ describe("blocked view", () => {
     show([blockedCard("p1", 10, [{ number: 4 }]), blockedCard("p2", 11, [{ number: 5 }])], [runCard("p2", 4, "gate"), runCard("p2", 5, "merge")]);
     const [first, second] = screen.getAllByRole("group");
     expect(within(first).queryByText("gate")).toBeNull();
-    expect(within(second).getByText("ready for merge").className).toContain("text-(--flow-accent)");
+    expect(within(second).getByText("ready for merge").className).toContain("text-(--flow-accent-text)");
   });
 
   it("keeps the same issue number in two projects apart", () => {

@@ -96,7 +96,7 @@ export function BlockedView({
                 <span className="font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-dim)">{group.id === undefined ? "OTHER" : "AFTER"}</span>
                 {group.id !== undefined && <span className="font-flow-mono text-xs font-semibold text-(--flow-text)">{group.id}</span>}
               </span>
-              {group.column !== undefined && <span className="text-[11px] text-(--flow-accent)">{names[group.column].toLowerCase()}</span>}
+              {group.column !== undefined && <span className="text-[11px] text-(--flow-accent-text)">{names[group.column].toLowerCase()}</span>}
             </div>
             {group.cards.map((card) => (
               <button key={card.key} type="button" onClick={() => onOpen(card)} className="-mt-px flex items-start gap-2.5 border-t border-(--flow-border) px-0.5 py-[11px] text-left">

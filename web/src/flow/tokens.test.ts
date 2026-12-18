@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { cssBlocks as blocks, cssDeclarations as declarations } from "./test-css";
 
 const flowDir = import.meta.dirname;
 const fontsDir = join(flowDir, "..", "fonts");
@@ -31,6 +32,7 @@ const SPEC_TOKENS: Record<string, string> = {
   "flow-accent-line": "#C8F06033",
   "flow-shadow": "#00000099",
   "flow-term-ok": "#6FD39B",
+  "flow-accent-text": "#C8F060",
 };
 
 const RELEASES: Record<string, { tag: string; url: string }> = {
@@ -42,22 +44,6 @@ const RELEASES: Record<string, { tag: string; url: string }> = {
 };
 
 const SPEC_FACES = ["Inter 400", "Inter 500", "Inter 600", "JetBrains Mono 400", "JetBrains Mono 600"];
-
-function blocks(source: string, selector: string): string[] {
-  const found: string[] = [];
-  let at = source.indexOf(selector);
-  while (at >= 0) {
-    const open = source.indexOf("{", at);
-    const close = source.indexOf("}", open);
-    found.push(source.slice(open + 1, close));
-    at = source.indexOf(selector, close);
-  }
-  return found;
-}
-
-function declarations(block: string): Map<string, string> {
-  return new Map([...block.matchAll(/([-a-z]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
-}
 
 type Pinned = { file: string; family: string; weight: string; tag: string; url: string; sha256: string };
 
@@ -92,14 +78,14 @@ function faces(source: string) {
 }
 
 describe("the Flow colour tokens", () => {
-  it("are the spec's twenty tokens on :root, names and values exact", () => {
-    const roots = blocks(css, ":root");
+  it("are the spec's twenty-one tokens on :root, names and values exact", () => {
+    const roots = blocks(css, ":root {");
     expect(roots).toHaveLength(1);
     const tokens = Object.fromEntries(
-      [...declarations(roots[0])].filter(([name]) => name.startsWith("--flow-")).map(([name, value]) => [name.slice(2), value]),
+      [...declarations(roots[0])].filter(([name]) => name.startsWith("--flow-") && !name.startsWith("--flow-chip-")).map(([name, value]) => [name.slice(2), value]),
     );
     expect(tokens).toEqual(SPEC_TOKENS);
-    expect(Object.keys(tokens)).toHaveLength(20);
+    expect(Object.keys(tokens)).toHaveLength(21);
   });
 });
 

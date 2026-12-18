@@ -185,7 +185,7 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
     );
   return (
     <span data-icon="loader" className="shrink-0">
-      <LucideLoader className={look} />
+      <LucideLoader className={`${look} flow-warn-icon`} />
     </span>
   );
 }

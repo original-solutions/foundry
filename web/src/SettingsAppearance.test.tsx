@@ -32,13 +32,10 @@ describe("SettingsAppearance theme help", () => {
     expect(screen.queryByText(/toggle beside the workspaces list/)).toBeNull();
   });
 
-  it("says the Flow board and the top bar stay dark while the light theme is on, and not while dark is", () => {
+  it.each(["dark", "light", "system"] as const)("never says the Flow board and the top bar stay dark, with the %s theme chosen", (theme) => {
+    setTheme(theme);
     render(<SettingsAppearance {...pageProps()} />);
-    expect(screen.queryByText("The Flow board and the top bar stay dark in the light theme.")).toBeNull();
-    cleanup();
-    setTheme("light");
-    render(<SettingsAppearance {...pageProps()} />);
-    expect(screen.getByText("The Flow board and the top bar stay dark in the light theme.")).toBeDefined();
+    expect(screen.queryByText(/stay dark/)).toBeNull();
   });
 
   it("moves the theme with the arrow keys and keeps one tab stop, as a radio group does", () => {
