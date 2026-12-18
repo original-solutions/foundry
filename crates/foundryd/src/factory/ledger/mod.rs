@@ -18,7 +18,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
 use foundry_proto::factory::FactoryRecord;
@@ -48,15 +47,6 @@ pub type Hide = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// The wall-clock time as Unix epoch milliseconds: what an event is stamped with.
 pub type WallClock = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-/// This machine's wall-clock time as Unix epoch milliseconds; 0 for a clock set before 1970.
-pub fn system_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        })
-}
 
 /// Why the ledger did not write an event.
 #[derive(Debug, thiserror::Error)]
@@ -196,7 +186,7 @@ impl Ledger {
             me,
             generation,
             hide,
-            wall: Arc::new(system_ms),
+            wall: Arc::new(crate::wall::system_ms),
             tallies: Arc::default(),
             cache: Arc::default(),
         }
@@ -1124,9 +1114,9 @@ mod tests {
     fn create_now_stamps_events_with_the_system_clock() {
         let (_dir, store) = open_store();
         let ledger = Ledger::new(store.clone(), MachineId::random(), 1, shown());
-        let before = system_ms();
+        let before = crate::wall::system_ms();
         let written = ledger.write(&run(8), &step("red"), &test_cause()).unwrap();
-        let after = system_ms();
+        let after = crate::wall::system_ms();
         assert!(
             before <= written.ms && written.ms <= after,
             "{before} <= {} <= {after}",

@@ -2023,7 +2023,7 @@ mod flow_board_fields {
     mod stage_times {
         use super::*;
         use crate::factory::ledger::events::Outcome;
-        use crate::factory::ledger::system_ms;
+        use crate::wall::system_ms;
 
         const BASE: u64 = 10 * 60 * 1000;
 
@@ -2426,7 +2426,7 @@ mod flow_board_fields {
     mod typical_minutes {
         use super::*;
         use crate::factory::ledger::events::Outcome;
-        use crate::factory::ledger::system_ms;
+        use crate::wall::system_ms;
 
         fn at(rig: &mut Rig, ms: u64) {
             rig.ledger = rig.ledger.at(1).with_wall(Arc::new(move || ms));
@@ -3072,8 +3072,8 @@ mod following_a_building_run {
 mod what_a_live_run_holds {
     use super::following_a_building_run::building_with_report;
     use super::*;
-    use crate::factory::ledger::system_ms;
     use crate::factory::runs::progress::Seen;
+    use crate::wall::system_ms;
 
     #[test]
     fn minutes_used_adds_the_stretch_under_way_to_the_worked_time() {
@@ -3791,7 +3791,7 @@ mod a_comment_made_while_the_gate_waits {
     use super::following_a_building_run::building_with_report;
     use super::*;
     use crate::factory::github::read::{Activity, Comment};
-    use crate::factory::ledger::system_ms;
+    use crate::wall::system_ms;
 
     struct Honouring {
         hub: Arc<Hub>,
@@ -8629,8 +8629,8 @@ mod a_project_on_a_host_that_waits {
 
     #[test]
     fn a_vims_gate_that_waits_on_its_pause_past_the_time_limit_makes_the_run_stuck() {
-        use crate::factory::ledger::system_ms;
         use crate::factory::messages::TIME_LIMIT;
+        use crate::wall::system_ms;
         const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
         let mut rig = on_vims();
         rig.ledger = rig
@@ -8850,7 +8850,7 @@ mod a_project_on_a_host_that_waits {
     }
 
     fn two_hours_in(rig: &mut Rig) -> RunId {
-        use crate::factory::ledger::system_ms;
+        use crate::wall::system_ms;
         const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
         rig.ledger = rig
             .ledger
@@ -8863,8 +8863,8 @@ mod a_project_on_a_host_that_waits {
 
     #[test]
     fn a_wait_the_host_excuses_is_left_out_of_the_time_limit() {
-        use crate::factory::ledger::system_ms;
         use crate::factory::messages::TIME_LIMIT;
+        use crate::wall::system_ms;
         const HOUR_MS: u64 = 60 * 60 * 1000;
         let said = |report: &PassReport, run: &RunId| -> Vec<String> {
             report
@@ -8914,9 +8914,9 @@ mod a_project_on_a_host_that_waits {
     #[test]
     fn an_hour_excused_in_the_host_run_record_keeps_a_restarted_holder_s_run_under_the_time_limit()
     {
-        use crate::factory::ledger::system_ms;
         use crate::factory::messages::TIME_LIMIT;
         use crate::factory::vims::worker::{Scope, VimsState, VimsWorker};
+        use crate::wall::system_ms;
         use foundry_proto::factory::{
             FactoryBody, FactoryRecord, HostRun, HostRunBody, VimsOptions, VimsRun,
         };
@@ -14872,7 +14872,7 @@ mod a_run_the_stuck_path_ends {
     }
 
     fn past_its_time_limit(rig: &mut Rig) -> RunId {
-        use crate::factory::ledger::system_ms;
+        use crate::wall::system_ms;
         const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
         rig.ledger = rig
             .ledger
@@ -15126,9 +15126,9 @@ mod which_step_acts {
     use super::a_reported_pull_request_cut_off_at_work::gated;
     use super::following_a_building_run::building_with_report;
     use super::*;
-    use crate::factory::ledger::system_ms;
     use crate::factory::messages::TIME_LIMIT;
     use crate::factory::runs::progress::UNREACHABLE_FOR;
+    use crate::wall::system_ms;
 
     const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
 
@@ -17878,8 +17878,8 @@ mod a_dispute_the_arbiter_rules_on {
 mod pass_routing_recovery {
     use super::following_a_building_run::building_with_report;
     use super::*;
-    use crate::factory::ledger::system_ms;
     use crate::factory::messages::TIME_LIMIT;
+    use crate::wall::system_ms;
 
     const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
 

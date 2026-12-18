@@ -92,7 +92,7 @@ use crate::lock::lock;
 use crate::schedule::{Fires, NotFired};
 use crate::store::{Store, StoreError};
 use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
-use crate::wall::WallClock;
+use crate::wall::{SystemWall, WallClock};
 pub(crate) use crate::workspaces::fold;
 use futures::future::BoxFuture;
 
@@ -224,15 +224,6 @@ fn listed(items: &[String], last: &str) -> String {
             format!("{} {last} {final_item}", rest.join(", "))
         }
         _ => items.join(", "),
-    }
-}
-
-/// The system's wall clock, which [`Coordinator::new`] reads.
-pub struct SystemWall;
-
-impl WallClock for SystemWall {
-    fn now(&self) -> u64 {
-        crate::factory::ledger::system_ms()
     }
 }
 

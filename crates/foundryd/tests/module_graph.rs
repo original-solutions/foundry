@@ -1952,3 +1952,91 @@ mod claude_config {
         );
     }
 }
+
+mod wall_clock_owner {
+    use super::*;
+
+    const EPOCH_READERS: &[(&str, usize, &str)] = &[
+        (
+            "api/projects.rs",
+            2,
+            "a settings branch is named for the second it was made",
+        ),
+        (
+            "api/shares.rs",
+            2,
+            "a shared file's made time is its own modified time in milliseconds, None before 1970, not the clock",
+        ),
+        (
+            "file_stamp.rs",
+            1,
+            "a file stamp settles in whole seconds against its mtime and ctime",
+        ),
+        (
+            "usage.rs",
+            2,
+            "unix_now is the usage window's clock in whole seconds",
+        ),
+        (
+            "wall.rs",
+            2,
+            "system_ms, this machine's wall clock in epoch milliseconds",
+        ),
+    ];
+
+    fn epoch_counts(tokens: &[String]) -> usize {
+        tokens.iter().filter(|t| *t == "UNIX_EPOCH").count()
+    }
+
+    #[test]
+    fn only_wall_reads_the_wall_clock_as_epoch_milliseconds() {
+        let found: BTreeMap<String, usize> = production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                let n = epoch_counts(&tokens(&strip_test_items(&code_only(&source))));
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        let pinned: BTreeMap<String, usize> = EPOCH_READERS
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            found, pinned,
+            "read this machine's wall clock with wall::system_ms or wall::SystemWall"
+        );
+    }
+
+    #[test]
+    fn only_wall_defines_the_system_wall_clock() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| {
+                let source = fs::read_to_string(src().join(path)).unwrap();
+                let code = tokens(&strip_test_items(&code_only(&source)));
+                code.windows(2).any(|w| {
+                    (w[0] == "struct" && w[1] == "SystemWall")
+                        || (w[0] == "fn" && w[1] == "system_ms")
+                })
+            })
+            .collect();
+        assert_eq!(found, set(&["wall.rs"]));
+    }
+
+    #[test]
+    fn an_epoch_read_is_counted_in_code_and_not_in_strings_or_tests() {
+        let source = "use std::time::{SystemTime, UNIX_EPOCH};\nfn a() { let _ = \"UNIX_EPOCH\"; }\n#[cfg(test)]\nmod tests {\n    fn b() { std::time::UNIX_EPOCH; }\n}\n";
+        assert_eq!(
+            epoch_counts(&tokens(&strip_test_items(&code_only(source)))),
+            1
+        );
+        assert_eq!(
+            epoch_counts(&tokens(&code_only(
+                "fn c() { SystemTime::now().duration_since(std::time::UNIX_EPOCH) }"
+            ))),
+            1
+        );
+    }
+}

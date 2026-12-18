@@ -256,10 +256,7 @@ impl Api {
         names: Vec<String>,
     ) -> Self {
         let placements = Arc::new(Queue::new(peers.me()));
-        let uploads = files::Uploads::new(
-            workspaces.data_dir(),
-            Arc::new(crate::coordinator::SystemWall),
-        );
+        let uploads = files::Uploads::new(workspaces.data_dir(), Arc::new(crate::wall::SystemWall));
         let store_changes = crate::lock::lock(&store).changes();
         let rounds = review_round::Rounds::new(Arc::new(review_round::LiveHost::new(
             workspaces.clone(),

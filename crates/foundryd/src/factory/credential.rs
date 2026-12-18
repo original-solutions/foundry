@@ -102,7 +102,7 @@ impl Trackers {
             bots: Arc::default(),
             mints_failing: Arc::default(),
             reached: Arc::default(),
-            wall: Arc::new(crate::factory::ledger::system_ms),
+            wall: Arc::new(crate::wall::system_ms),
             chosen: Arc::default(),
             #[cfg(test)]
             program: None,

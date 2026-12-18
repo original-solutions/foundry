@@ -26,7 +26,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::Router;
 use axum::routing::post;
@@ -839,7 +839,7 @@ impl Inner {
                 model: model.to_string(),
                 state: SessionState::Starting,
                 name: None,
-                since: Some(wall_ms()),
+                since: Some(crate::wall::system_ms()),
                 folder: match resume {
                     Some(resume) => resume.folder.clone(),
                     None => factory
@@ -1526,7 +1526,7 @@ impl Inner {
                 since: if next == body.state {
                     body.since
                 } else {
-                    Some(wall_ms())
+                    Some(crate::wall::system_ms())
                 },
                 ..body.clone()
             };
@@ -2327,12 +2327,6 @@ fn is_busy(error: &StoreError) -> bool {
     )
 }
 
-fn wall_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 /// Runs `work` on the blocking pool, so file and store work never stalls an async worker.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
@@ -2344,6 +2338,8 @@ async fn blocking<T: Send + 'static>(
 /// terminal has exited, so no holder is needed.
 #[cfg(test)]
 mod adopt_tests {
+
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 

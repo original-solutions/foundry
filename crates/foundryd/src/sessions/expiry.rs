@@ -79,7 +79,9 @@ fn expire(
 
 impl Inner {
     pub(super) fn wall_now(&self) -> u64 {
-        self.wall.get().map_or_else(super::wall_ms, |w| w.now())
+        self.wall
+            .get()
+            .map_or_else(crate::wall::system_ms, |w| w.now())
     }
 
     async fn expire_settled(&self) {
