@@ -90,13 +90,13 @@ function reasonOf(error: unknown): string {
 }
 
 function SettledPane({ session, flow, active }: { session: SettledRecord; flow: boolean; active: boolean }) {
-  const { machines } = useFleetView();
+  const { machines, link } = useFleetView();
   const { resume, failed } = useResume(session.id, true);
   const ended = sessionEnded(session.state);
   const until = settledUntil(session);
   const unreachable = machines.find((m) => m.id === session.owner)?.status === "offline";
   const resumeButton = useRef<HTMLButtonElement>(null);
-  const shut = !ended || unreachable || resume.isPending;
+  const shut = !ended || unreachable || link.lostAt !== undefined || resume.isPending;
   useEffect(() => {
     if (flow || !active || shut) return;
     const focus = () => {
@@ -118,7 +118,7 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
           onClick={() => resume.mutate()}
           disabled={shut}
           title={unreachable ? "Its machine is unreachable" : undefined}
-          className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed`}
+          className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
         >
           {resume.isPending ? "Resuming…" : "Resume"}
         </button>

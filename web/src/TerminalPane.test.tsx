@@ -1331,9 +1331,9 @@ describe("Resume on a settled session's page", () => {
   const closed = terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 });
   const live = terminal(ME, "t2", "w1", "running");
   const records = (state: "idle" | "failed" = "failed", since = Date.now() - DAY, extra: AnyRecord[] = []) => [workspace(ME, "w1", "auth-fix"), closed, talked(state, since), ...extra];
-  const page = (all: AnyRecord[], online = [ME]) => {
+  const page = (all: AnyRecord[], online = [ME], lostAt?: number) => {
     const state = { ...emptyState, synced: true, records: all };
-    return renderApp(withFleet(<TerminalPane id="t1" running={false} name="opus" here />, { state, sent: state, machines: fleet(all, settings(), {}, online) }), "/terminals/t1");
+    return renderApp(withFleet(<TerminalPane id="t1" running={false} name="opus" here />, { state, sent: state, machines: fleet(all, settings(), {}, online), ...(lostAt === undefined ? {} : { link: { tries: 1, lostAt, retry: () => {} }, stale: true }) }), "/terminals/t1");
   };
 
   beforeEach(() => vi.useRealTimers());
@@ -1343,6 +1343,7 @@ describe("Resume on a settled session's page", () => {
     await page(records("failed", since));
     expect(screen.getByText(`Ended. You can resume it until ${until(since)}.`)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "Resume" }).className.split(" ")).toEqual(expect.arrayContaining(["pointer-coarse:min-h-10", "pointer-coarse:px-5"]));
   });
 
   it("keeps Resume off until the state is ended, and while its owner is unreachable", async () => {
@@ -1350,6 +1351,11 @@ describe("Resume on a settled session's page", () => {
     expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
     unmount();
     await page(records("failed"), []);
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps Resume off while this page has lost its daemon, as the banner says", async () => {
+    await page(records("failed"), [ME], Date.now());
     expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
   });
 

@@ -515,7 +515,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               aria-label={`GitHub logins for ${p.name}`}
                               autoComplete="off"
                               spellCheck={false}
-                              placeholder="the coordinator's default"
+                              placeholder="default login"
                               value={String(values[keyLogins(p.id)])}
                               onChange={(e) => set(p.id, keyLogins(p.id), e.target.value)}
                               className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
@@ -529,6 +529,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               aria-label={`Arbiter login for ${p.name}`}
                               autoComplete="off"
                               spellCheck={false}
+                              placeholder="none"
                               value={String(values[keyArbiter(p.id)])}
                               onChange={(e) => set(p.id, keyArbiter(p.id), e.target.value)}
                               className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
@@ -844,7 +845,7 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
               <p className="break-words text-neutral-200">{run.title}</p>
               <p className="text-neutral-500">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{run.run}</span>}</p>
             </td>
-            <td className={`${childCell} truncate font-mono`}>
+            <td className={`${childCell} break-words font-mono`}>
               <RunPlace run={run} name={name} />
             </td>
             <td className={`${childCell} text-sky-300`}>{run.step}</td>
@@ -865,8 +866,11 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
         return (
           <tr key={item.run} data-child="" className={childRow}>
             <td />
-            <td className={treeCell}>{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{item.run}</span>}</td>
-            <td className={`${childCell} truncate font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
+            <td className={treeCell}>
+              {item.title && <p className="break-words text-neutral-200">{item.title}</p>}
+              <p className="text-neutral-500">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{item.run}</span>}</p>
+            </td>
+            <td className={`${childCell} break-words font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
             <td className={`${childCell} ${stuck ? "text-red-400" : "text-amber-300"}`}>{stuck ? "stuck" : "needs info"}</td>
             <td className={childCell} />
             <td className={childCell}>

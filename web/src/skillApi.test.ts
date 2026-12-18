@@ -62,9 +62,9 @@ describe("uploadSkill", () => {
     }
   });
 
-  it("says the request failed when the answer carries no message", async () => {
+  it("says the status in a sentence when the answer carries no message", async () => {
     answer(new Response("too big", { status: 413 }));
-    await expect(uploadSkill(new Uint8Array(1))).rejects.toThrow("request failed (413)");
+    await expect(uploadSkill(new Uint8Array(1))).rejects.toThrow("The daemon answered 413 and gave no reason. Try again.");
   });
 });
 

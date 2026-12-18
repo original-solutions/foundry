@@ -106,6 +106,21 @@ describe("PhoneNav", () => {
     expect(bar().getByRole("link", { name: "Machines, 1 offline" }).querySelector(".bg-red-400")).not.toBeNull();
   });
 
+  it("marks Settings with a dot and words, and opens the machines' settings, while a release waits", async () => {
+    const waiting = sample(ME, 2) as AnyRecord & { kind: "machine_sample" };
+    const { bar } = await show([{ ...waiting, body: { ...waiting.body, version: "0.9.0", update_ready: "v0.9.1" } }, sample(OTHER, 1)], { online: [ME, OTHER] });
+    const link = bar().getByRole("link", { name: "Settings, release waiting" });
+    expect(link.getAttribute("href")).toBe("/settings/machines");
+    expect(link.querySelector("[aria-hidden='true'].rounded-full")).not.toBeNull();
+  });
+
+  it("shows no Settings mark while no release waits", async () => {
+    const { bar } = await show(calm, { online: [ME, OTHER] });
+    const link = bar().getByRole("link", { name: "Settings" });
+    expect(link.getAttribute("href")).toBe("/settings");
+    expect(link.querySelector("[aria-hidden='true'].rounded-full")).toBeNull();
+  });
+
   it("shows no dot while every machine is online", async () => {
     const { bar } = await show(calm, { online: [ME, OTHER] });
     expect(bar().getByRole("link", { name: "Machines" }).querySelector(".bg-red-400")).toBeNull();

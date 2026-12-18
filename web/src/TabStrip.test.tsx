@@ -30,6 +30,14 @@ describe("TabStrip", () => {
   });
 });
 
+describe("TabStrip on a phone", () => {
+  it("keeps a lone tab's status whole below 768 px, so the workspace name beside the strip gives up the room instead", async () => {
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
+    await renderApp(<TabStrip workspace={machine.workspaces[0]} machine={machine} active="t1" changed={new Set()} />);
+    expect(screen.getByRole("tablist").classList.contains("max-md:min-w-fit")).toBe(true);
+  });
+});
+
 describe("TabStrip crowded", () => {
   it("cuts the open tab's status before its name when tabs share the strip, so the open tab still says which it is", async () => {
     const [machine] = fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t2", "w1")], settings());

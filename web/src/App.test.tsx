@@ -708,7 +708,7 @@ describe("App", () => {
     mockActions();
     const waiting = sample(ME, 2) as AnyRecord & { kind: "machine_sample" };
     await open("/", { ...live, records: [{ ...waiting, body: { ...waiting.body, version: "0.9.0", update_ready: "v0.9.1" } }, ...live.records.slice(1)] });
-    const link = await screen.findByRole("link", { name: "Settings, release waiting" });
+    const link = await within(screen.getByRole("banner")).findByRole("link", { name: "Settings, release waiting" });
     expect(link.getAttribute("href")).toBe("/settings/machines");
     expect(document.querySelector("main")!.contains(link)).toBe(false);
     expect(screen.queryByRole("link", { name: /Release waiting/ })).toBeNull();

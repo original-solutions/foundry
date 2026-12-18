@@ -222,8 +222,10 @@ export async function answered(response: Response): Promise<{ status: number; js
 const unendedRuns = (value: unknown): UnendedRun[] | undefined =>
   Array.isArray(value) ? value.filter((run): run is UnendedRun => typeof run?.run === "string" && typeof run?.step === "string") : undefined;
 
+const noReason = (status: number): string => `The daemon answered ${status} and gave no reason. Try again.`;
+
 export function refused(status: number, json: Record<string, unknown>): ApiError {
-  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined, typeof json.field === "string" ? json.field : undefined, unendedRuns(json.runs));
+  return new ApiError(typeof json.error === "string" ? json.error : noReason(status), status, typeof json.reason === "string" ? json.reason : undefined, typeof json.field === "string" ? json.field : undefined, unendedRuns(json.runs));
 }
 
 export async function searchIssues(query: { q: string; project?: string; state?: FoundState }): Promise<IssueSearch> {

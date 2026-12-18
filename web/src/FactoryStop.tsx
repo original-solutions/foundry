@@ -3,8 +3,8 @@ import { useState } from "react";
 import { stopRun } from "./api";
 import { button, dangerButton } from "./Modal";
 
-export function Stop({ run, issue, label }: { run: string; issue: number; label?: string }) {
-  const [asking, setAsking] = useState(false);
+export function Stop({ run, issue, label, onCancel }: { run: string; issue: number; label?: string; onCancel?: () => void }) {
+  const [asking, setAsking] = useState(onCancel !== undefined);
   const stop = useMutation({
     mutationFn: stopRun,
     onSettled: () => setAsking(false),
@@ -16,7 +16,7 @@ export function Stop({ run, issue, label }: { run: string; issue: number; label?
       ) : asking ? (
         <>
           <span className="text-xs text-amber-200">Stop run #{issue}? It goes stuck on the holder&apos;s next pass.</span>
-          <button type="button" onClick={() => setAsking(false)} className={button}>
+          <button type="button" onClick={onCancel ?? (() => setAsking(false))} className={button}>
             Cancel
           </button>
           <button type="button" onClick={() => stop.mutate(run)} disabled={stop.isPending} className={dangerButton}>

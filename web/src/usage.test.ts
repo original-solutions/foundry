@@ -78,6 +78,11 @@ describe("fetchUsage", () => {
     expect((await fetchUsage("m1", 7)).points).toEqual([]);
   });
 
+  it("keeps only the points it can read, so one malformed point draws nothing wrong", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(200, { ...a, points: [null, a.points[0], { at: 7200 }, "x"] })));
+    expect((await fetchUsage("m1", 7)).points).toEqual([a.points[0]]);
+  });
+
   it("throws an ApiError with the status on a refusal", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json(404, { error: "nope" })));
     await expect(fetchUsage("m1", 7)).rejects.toMatchObject({ status: 404, message: "nope" });
@@ -225,6 +230,8 @@ describe("kept usage", () => {
     localStorage.setItem(USAGE_KEY, JSON.stringify({ "m1/7": { at: "soon", answer: a } }));
     expect(keptUsage("m1", 7)).toBeUndefined();
     localStorage.setItem(USAGE_KEY, JSON.stringify({ "m1/7": { at: 1, answer: { points: "none" } } }));
+    expect(keptUsage("m1", 7)).toBeUndefined();
+    localStorage.setItem(USAGE_KEY, JSON.stringify({ "m1/7": { at: 1, answer: { ...a, points: [null] } } }));
     expect(keptUsage("m1", 7)).toBeUndefined();
     keepUsage("m1", 7, a, ["m1"], 4);
     expect(keptUsage("m1", 7)?.answer).toEqual(a);

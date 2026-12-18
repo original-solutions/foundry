@@ -45,7 +45,7 @@ export interface Context extends Actions {
   end: (id: string) => void;
   clear: (ids: string[]) => void;
   shell: (workspace: string) => void;
-  archive: (workspace: string) => void;
+  archive: (workspace: string, asks?: boolean) => void;
   shellFrom: (from: ShellFrom) => void;
 }
 
@@ -193,10 +193,10 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
         shellsFrom.current.add(key);
         shellFromMutate(from);
       },
-      archive: (workspace) => {
+      archive: (workspace, asks = false) => {
         if (archive.archiving(workspace)) return;
         const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
-        if (found && archivesAtOnce(found, stale)) start(found, false);
+        if (!asks && found && archivesAtOnce(found, stale)) start(found, false);
         else ask({ workspace });
       },
       renaming,
