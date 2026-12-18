@@ -206,6 +206,17 @@ describe("SettingsAppearance System choice", () => {
     expect(screen.getByRole("radio", { name: "System" }).querySelector('[data-look="light"]')).not.toBeNull();
   });
 
+  it.each([
+    [false, "light", "Light"],
+    [true, "dark", "Dark"],
+  ] as const)("says under System that the palette command picks the other theme and stops following (light device: %s)", (light, next, label) => {
+    device(light);
+    setTheme("system");
+    render(<SettingsAppearance {...pageProps()} />);
+    expect(screen.getByText(`Kept in this browser. Switch to ${next} theme in the jump palette (${jumpKey}) picks ${label} and stops following the device.`)).toBeDefined();
+    expect(screen.queryByText(/sets the same choice/)).toBeNull();
+  });
+
   it.each(["dark", "light"] as const)("shows no device line while %s is checked", (choice) => {
     device(true);
     setTheme(choice);
