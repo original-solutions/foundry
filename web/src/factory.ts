@@ -99,6 +99,11 @@ export function issueUrl(of: Repo & { issue: number }): string {
   return `https://github.com/${of.owner}/${of.repo}/issues/${of.issue}`;
 }
 
+export function issueNumber(url: string | null | undefined): number | undefined {
+  const number = /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/(\d+)$/.exec(url ?? "")?.[1];
+  return number === undefined ? undefined : Number(number);
+}
+
 export function prNumber(url: string | null | undefined): number | undefined {
   const number = /\/pull\/(\d+)/.exec(url ?? "")?.[1];
   return number === undefined ? undefined : Number(number);

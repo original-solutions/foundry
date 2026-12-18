@@ -67,14 +67,29 @@ describe("navEntries and the AI accounts", () => {
   });
 });
 
+describe("director", () => {
+  it("summarises Director as the saved values, and a fleet that never saved them as the defaults", () => {
+    expect(entry("director").summary).toBe("needs info: off · retry: off · 1 answer per issue");
+    expect(entry("director", { director: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false } }).summary).toBe("needs info: off · retry: off · 3 answers per issue");
+  });
+
+  it("puts paused first when Pause is on", () => {
+    expect(entry("director", { director: { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: true } }).summary).toBe("paused · needs info: off · retry: off · 1 answer per issue");
+  });
+
+  it("reads each mode as saved, a later build's included", () => {
+    expect(entry("director", { director: { needs_info: "draft", stuck_retry: "send", answers_per_issue: 2, paused: false } }).summary).toBe("needs info: draft · retry: send · 2 answers per issue");
+  });
+});
+
 describe("navEntries", () => {
   it("groups the categories as Fleet and This browser", () => {
     const groups = navEntries(input());
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
-      ["Fleet", ["factory", "projects", "schedules", "skills", "machines", "accounts", "integrations"]],
+      ["Fleet", ["factory", "director", "projects", "schedules", "skills", "machines", "accounts", "integrations"]],
       ["This browser", ["notifications", "appearance", "keyboard"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Skills", "Machines", "AI accounts", "Integrations", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Director", "Projects", "Schedules", "Skills", "Machines", "AI accounts", "Integrations", "Notifications", "Appearance", "Keyboard"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {
