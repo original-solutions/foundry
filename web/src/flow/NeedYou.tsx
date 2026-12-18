@@ -1,9 +1,11 @@
 import { type QueryClient, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
 import { closable, dismissable, retryable, retryItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
+import { projectSpot } from "../landing";
+import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
 import { flowAttentionKey } from "./attention";
 import type { FlowCard as Placed, FlowWorkspace } from "./place";
@@ -159,7 +161,7 @@ type Act =
   | { key: string; does: "open"; terminal: string }
   | { key: string; does: "retry" | "close" | "dismiss"; item: AttentionItem }
   | { key: string; does: "changes"; workspace: string }
-  | { key: string; does: "goes"; goes: Goes; machine: string };
+  | { key: string; does: "goes"; goes: Goes; machine: string; project: string | null };
 
 interface Offered {
   act: Act;
@@ -176,7 +178,7 @@ function actsOf(card: Placed, item: AttentionItem | undefined): Offered[] {
   if (terminal) acts.push({ act: { key: "open", does: "open", terminal }, primary: !otherPrimary });
   if (item && retry) acts.push({ act: { key: `retry ${item.id}`, does: "retry", item }, primary: true });
   if (workspace) acts.push({ act: { key: "changes", does: "changes", workspace: workspace.workspace.id }, primary: row?.changes === "primary" });
-  if (item && row?.goes) acts.push({ act: { key: `goes ${row.goes} ${item.machine}`, does: "goes", goes: row.goes, machine: item.machine }, primary: true });
+  if (item && row?.goes) acts.push({ act: { key: `goes ${row.goes} ${item.machine}`, does: "goes", goes: row.goes, machine: item.machine, project: item.project }, primary: true });
   if (item && closable(item)) acts.push({ act: { key: `close ${item.id}`, does: "close", item }, primary: false });
   if (item && dismissable(item)) acts.push({ act: { key: `dismiss ${item.id}`, does: "dismiss", item }, primary: false });
   return acts;
@@ -188,11 +190,11 @@ function cardActs(card: Placed): Offered[] {
   return all.filter((one, at) => all.findIndex((other) => other.act.key === one.act.key) === at);
 }
 
-function GoesLink({ goes, machine, className, primary }: { goes: Goes; machine: string; className: string; primary: boolean }) {
+function GoesLink({ goes, machine, project, className, primary }: { goes: Goes; machine: string; project: string | null; className: string; primary: boolean }) {
   const mark = primary || undefined;
   if (goes === "factory")
     return (
-      <Link to="/settings/$category" params={{ category: "factory" }} className={className} data-primary={mark}>
+      <Link to="/settings/$category" params={{ category: "factory" }} hash={project === null ? undefined : projectSpot(project)} className={className} data-primary={mark}>
         Open Settings
       </Link>
     );
@@ -226,6 +228,13 @@ export function NeedActions({ card }: { card: Placed }) {
   const busy = states.some((s) => s.status === "pending");
   const acts = cardActs(card);
   const failed = last?.status === "error" ? last.error : null;
+  const pressed = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const button = pressed.current;
+    if (busy || !button) return;
+    pressed.current = null;
+    if (button.isConnected && lostFocus()) button.focus();
+  }, [busy, last]);
   if (acts.length === 0) return null;
   return (
     <div className="flex flex-col gap-1 pt-1">
@@ -241,7 +250,10 @@ export function NeedActions({ card }: { card: Placed }) {
               );
             case "retry":
               return (
-                <button key={act.key} type="button" disabled={busy} onClick={() => retrying.mutate(act.item)} className={className} data-primary={primary || undefined}>
+                <button key={act.key} type="button" disabled={busy} onClick={(event) => {
+                    pressed.current = event.currentTarget;
+                    retrying.mutate(act.item);
+                  }} className={className} data-primary={primary || undefined}>
                   Retry
                 </button>
               );
@@ -252,11 +264,14 @@ export function NeedActions({ card }: { card: Placed }) {
                 </button>
               );
             case "goes":
-              return <GoesLink key={act.key} goes={act.goes} machine={act.machine} className={className} primary={primary} />;
+              return <GoesLink key={act.key} goes={act.goes} machine={act.machine} project={act.project} className={className} primary={primary} />;
             case "close":
             case "dismiss":
               return (
-                <button key={act.key} type="button" disabled={busy} onClick={() => settling.mutate(act.item)} className={className} data-primary={primary || undefined}>
+                <button key={act.key} type="button" disabled={busy} onClick={(event) => {
+                    pressed.current = event.currentTarget;
+                    settling.mutate(act.item);
+                  }} className={className} data-primary={primary || undefined}>
                   {act.does === "close" ? "Close terminal" : "Dismiss"}
                 </button>
               );

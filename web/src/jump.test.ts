@@ -71,6 +71,12 @@ describe("search", () => {
     expect(titles("new shell tidy")).toEqual(["New shell in tidy readme"]);
     expect(titles("nothing-like-this")).toEqual([]);
   });
+
+  it("finds a row by what it reads, taking a slash as a break between words", () => {
+    const titles = (query: string) => search(destinations(machines()), query).map((d) => d.title);
+    expect(titles("tidy readme / opus")).toEqual(["tidy readme / opus"]);
+    expect(titles("readme/opus")).toEqual(["tidy readme / opus"]);
+  });
 });
 
 describe("briefs in the palette", () => {

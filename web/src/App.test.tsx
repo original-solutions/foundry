@@ -708,7 +708,7 @@ describe("App", () => {
     mockActions();
     const waiting = sample(ME, 2) as AnyRecord & { kind: "machine_sample" };
     await open("/", { ...live, records: [{ ...waiting, body: { ...waiting.body, version: "0.9.0", update_ready: "v0.9.1" } }, ...live.records.slice(1)] });
-    const link = await screen.findByRole("link", { name: "Settings, release waiting" });
+    const link = await within(screen.getByRole("banner")).findByRole("link", { name: "Settings, release waiting" });
     expect(link.getAttribute("href")).toBe("/settings/machines");
     expect(document.querySelector("main")!.contains(link)).toBe(false);
     expect(screen.queryByRole("link", { name: /Release waiting/ })).toBeNull();
@@ -1131,13 +1131,13 @@ describe("App", () => {
 
     const events = sockets("/api/events").at(-1)!;
     const arrive = (record: ReturnType<typeof workspace>) => act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record })));
-    arrive(workspace(ME, "w9", "add search"));
+    arrive(workspace(ME, "w9", "add search", { setup: "t8" }));
     arrive(terminal(ME, "t8", "w9", "running"));
     arrive(terminal(ME, "t9", "w9", "running"));
     arrive(session(ME, "s9", "w9", "t9", "starting"));
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t9"));
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([expect.stringMatching(/^opus/), expect.stringMatching(/^shell/)]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([expect.stringMatching(/^opus/), expect.stringMatching(/^setup/)]);
     expect(screen.getAllByRole("tab")[0].getAttribute("aria-selected")).toBe("true");
   });
 

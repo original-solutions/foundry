@@ -9,7 +9,8 @@ import { JumpPalette } from "./JumpPalette";
 import { PEEK_REST } from "./Peek";
 import { settingsToFind } from "./settingSpots";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { json, renderApp } from "./test-utils";
+import { TerminalActions } from "./TerminalMenu";
+import { json, renderApp, withFleet } from "./test-utils";
 
 const records = [
   workspace(ME, "w1", "fix login"),
@@ -276,6 +277,24 @@ describe("the jump palette's preview", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("previews an Archive row as an archive that asks first, never as a new task", async () => {
+    const quiet = fleet([...records, workspace(ME, "w5", "quiet one")], settings(), briefs);
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <JumpPalette machines={quiet} open onOpenChange={() => {}} onCreate={() => {}} />
+        </TerminalActions>,
+        { machines: quiet },
+      ),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "archive" } });
+
+    const peek = within(dialog).getByRole("region", { name: "Preview of Archive quiet one…" });
+    expect(peek.textContent).toContain("Asks first, then archives quiet one: its worktree is removed and branch quiet-one stays.");
+    expect(peek.textContent).not.toContain("Opens the task box");
   });
 
   it("previews a new shell's workspace with its terminals", async () => {

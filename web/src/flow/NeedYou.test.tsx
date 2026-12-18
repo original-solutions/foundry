@@ -192,7 +192,7 @@ describe("need you table rows", () => {
     expectReason(card, "tc-review-gate issue #42 returns 404 on every pass", "err");
     expect(actionsOf(card)).toEqual(["Open Settings"]);
     expect(primary(within(card).getByRole("link", { name: "Open Settings" }))).toBe(true);
-    expect(hrefOf(card, "Open Settings")).toBe("/settings/factory");
+    expect(hrefOf(card, "Open Settings")).toBe("/settings/factory#project:p0");
   });
 
   it.each([
@@ -741,6 +741,18 @@ describe("need you review fixes", () => {
     const alert = await within(card).findByRole("alert");
     expect(alert.textContent).toBe("the run already moved on");
     expect(alert.className).toContain("text-(--flow-err)");
+  });
+
+  it("gives focus back to Retry when its refusal arrives, after the browser dropped it from the disabled button", async () => {
+    fakeDaemon({ "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
+    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    const retry = within(card).getByRole("button", { name: "Retry" });
+    retry.focus();
+    fireEvent.click(retry);
+    retry.blur();
+    expect(document.activeElement).toBe(document.body);
+    await within(card).findByRole("alert");
+    await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Retry" })));
   });
 
   it("shows why a refused Dismiss failed", async () => {

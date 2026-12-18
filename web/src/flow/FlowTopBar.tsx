@@ -11,7 +11,7 @@ type PlaceMark = "needs" | "offline";
 
 const markWords = (mark: PlaceMark, n: number): string => (mark === "needs" ? `${n} ${n === 1 ? "needs" : "need"} you` : `${n} offline`);
 
-const releaseWaiting = (machines: MachineView[]): boolean => waitingReleases(machines).length > 0;
+export const releaseWaiting = (machines: MachineView[]): boolean => waitingReleases(machines).length > 0;
 
 export const needsMark = "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums bg-amber-400 text-neutral-950";
 

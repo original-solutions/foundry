@@ -15,7 +15,14 @@ const NOTE = "While the gateway is on, this machine's sessions use it and the AI
 const row = "box-content flex w-[300px] shrink-0 border-b border-(--set-border) -mb-[0.5px]";
 const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text-[12px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) disabled:cursor-not-allowed disabled:opacity-50 ${outlined}`;
 
-type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
+type Result = { text: string; tone: "ok" | "refused" | "unconfirmed"; storing?: boolean } | null;
+
+function urlSource(machine: MachineView, held: MachineHeld | undefined, here: string | undefined) {
+  const gateway = held?.gateway;
+  if (!gateway) return undefined;
+  if (gateway.url !== undefined) return gateway.url;
+  return machine.id === here ? "none" : undefined;
+}
 
 function Line({ result }: { result: Result }) {
   if (!result) return null;
@@ -58,7 +65,7 @@ function Option({ on, active, stop, label, disabled, onPick }: { on: boolean; ac
 export function MachineGateway(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string }) {
   const { machine, held, capabilities, here } = props;
   const id = useId();
-  const url = held?.gateway?.url;
+  const url = urlSource(machine, held, here);
   const known = url !== undefined;
   const install = url === "install";
   const [saved, setSaved] = useState<{ stored: boolean; was: MachineHeld | undefined } | null>(null);
@@ -84,7 +91,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
     try {
       const text = await call();
       setSaved({ stored: storing, was });
-      setResult({ text, tone: "ok" });
+      setResult({ text, tone: "ok", storing });
     } catch (error) {
       setResult(failure(error, machine.name, storing ? "save" : "clear"));
     } finally {
@@ -112,6 +119,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
   };
   const state = !known ? "unknown" : on ? "Set" : "Not set";
   const locked = !editable || pending;
+  const shown = result?.tone === "ok" && (!known || result.storing !== on) ? null : result;
 
   return (
     <section aria-labelledby={id} data-testid="model-gateway-section" className="flex w-[300px] flex-col items-start pt-6 font-flow">
@@ -141,6 +149,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
         )}
       </div>
       {!known && <p className="mt-1 text-[12px] leading-[normal] text-(--set-muted)">{machine.name} does not report its gateway yet, so it cannot be changed here.</p>}
+      {install && <p className="mt-1 text-[12px] leading-[normal] text-(--set-muted)">{INSTALL}, so it cannot be changed here.</p>}
       {editing && (
         <form
           className="flex w-full flex-col gap-1 py-2"
@@ -174,7 +183,7 @@ export function MachineGateway(props: { machine: MachineView; held?: MachineHeld
           </div>
         </form>
       )}
-      <Line result={result} />
+      <Line result={shown} />
       <p className="w-full text-[12px] leading-[normal] text-(--set-muted)">Gateway key: under Kept on this machine.</p>
       <div className="h-2.5 w-px shrink-0" />
       <div className={`flex w-full shrink-0 items-start gap-2.5 rounded-lg bg-(--set-card) px-3 py-2.5 ${outlined}`}>
