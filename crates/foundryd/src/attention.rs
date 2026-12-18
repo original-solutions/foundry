@@ -6644,7 +6644,7 @@ mod tests {
             assert!(
                 items[0]
                     .what
-                    .ends_with("; its status says: gh failed three passes running"),
+                    .ends_with(": its status says: gh failed three passes running"),
                 "{}",
                 items[0].what
             );
@@ -6672,7 +6672,7 @@ mod tests {
             let json = serde_json::to_string(&items[0]).unwrap();
             assert!(!json.contains("hunter2"), "{json}");
             assert!(
-                items[0].what.contains("; its status says: "),
+                items[0].what.contains(": its status says: "),
                 "{}",
                 items[0].what
             );
@@ -7403,6 +7403,33 @@ mod tests {
             assert_eq!(items.len(), 1, "{items:?}");
             assert_eq!(items[0].title.as_deref(), Some(items[0].what.as_str()));
             assert_eq!(items[0].detail, None);
+        }
+
+        #[test]
+        fn the_quiet_factory_item_splits_its_title_from_the_holders_redacted_status_reason() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let clock = world.keep_freshness();
+            let mut status = not_holding(
+                project,
+                NotHolding::HeldBy {
+                    machine: world.peer,
+                    generation: 4,
+                },
+            );
+            status.idle =
+                Some("git fetch https://tom:hunter2@github.com/o/foundry.git failed".into());
+            world.status(world.me, status);
+            world.freshness().received(&world.statuses[&project][0].1);
+            clock.advance(10 * MINUTE);
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let title = "The factory of foundry has had no word for 10 minutes from trilogy-mac, \
+                         which holds its lease at generation 4";
+            let detail = "its status says: git fetch https://***@github.com/o/foundry.git failed";
+            assert_eq!(items[0].title.as_deref(), Some(title));
+            assert_eq!(items[0].detail.as_deref(), Some(detail));
+            assert_eq!(items[0].what, format!("{title}: {detail}"));
         }
 
         #[test]

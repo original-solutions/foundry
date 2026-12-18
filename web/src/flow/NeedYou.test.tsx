@@ -276,6 +276,17 @@ describe("need you item title and detail", () => {
   });
 });
 
+describe("quiet factory status reason", () => {
+  it("shows a quiet factory's title as its heading and the holder's status reason as its reason line", async () => {
+    fakeDaemon({});
+    const title = "The factory of foundry has had no word for 10 minutes from trilogy-mac, which holds its lease at generation 4";
+    const detail = "its status says: gh failed three passes running";
+    const card = await showCard(alertCard(item("factory_idle", { project: "p0", what: `${title}: ${detail}`, title, detail })));
+    expect(within(card).getByRole("heading", { name: title })).toBeDefined();
+    expect(reasonOf(card)?.textContent).toBe(detail);
+  });
+});
+
 describe("need you alert head", () => {
   it("shows the project chip, then project, and no rows", async () => {
     fakeDaemon({});
