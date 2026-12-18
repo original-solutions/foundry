@@ -3,11 +3,12 @@
 //! through the acting coordinator, as every shared-settings change does.
 //!
 //! - `POST /api/machines/{id}/limits` `{max_sessions, max_load_per_core, min_free_disk_gb}`:
-//!   sets a listed machine's limits, `204`. The disk limit is stored in bytes, rounded down. A
-//!   `max_sessions` of 0 pauses the machine: placement starts no new session there, while a
-//!   gate, which has none, still goes to it. A `max_sessions` that is not a whole number of at
-//!   least 0, a `max_load_per_core` that is not finite and above 0, or a `min_free_disk_gb` that
-//!   is not finite and at least 0 is `422`.
+//!   sets a listed machine's limits, `204`. A blank (`null` or missing) field is no limit for
+//!   that field. The disk limit is stored in bytes, rounded down. A `max_sessions` of 0 pauses
+//!   the machine: placement starts no new session there, while a gate, which has none, still
+//!   goes to it. A `max_sessions` that is not a whole number of at least 0, a
+//!   `max_load_per_core` that is not finite and above 0, or a `min_free_disk_gb` that is not
+//!   finite and at least 0 is `422`, and so is a body with every field blank.
 //! - `POST /api/machines/{id}/limits/clear`: removes the machine's limits, `204`.
 //!
 //! An id the machine list does not hold is `404`. Nothing is sent when a request is refused,
@@ -25,7 +26,7 @@ use foundry_proto::settings::{Edit, Limits};
 use foundry_proto::units::Bytes;
 use serde::Deserialize;
 
-use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable_field};
+use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -79,38 +80,60 @@ fn gb_to_bytes(gb: f64) -> Option<u64> {
 
 /// The limits `wanted` asks for, or why they are refused.
 fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
-    let sessions = wanted.max_sessions.unwrap_or(f64::NAN);
-    if !sessions.is_finite()
-        || sessions.fract() != 0.0
-        || sessions < 0.0
-        || sessions > f64::from(u32::MAX)
+    if wanted.max_sessions.is_none()
+        && wanted.max_load_per_core.is_none()
+        && wanted.min_free_disk_gb.is_none()
     {
-        return Err(unprocessable_field(
-            format!(
-                "the maximum sessions is a whole number from 0 to {}",
-                u32::MAX
-            ),
-            "max_sessions",
+        return Err(unprocessable(
+            "set at least one limit, or clear the limits".to_owned(),
         ));
     }
-    let load = wanted.max_load_per_core.unwrap_or(f64::NAN);
-    if !load.is_finite() || load <= 0.0 {
-        return Err(unprocessable_field(
-            "the maximum load per core is a number above 0".to_owned(),
-            "max_load_per_core",
-        ));
-    }
-    let Some(min_free_disk) = wanted.min_free_disk_gb.and_then(gb_to_bytes) else {
-        return Err(unprocessable_field(
-            "the minimum free disk is a number of gigabytes, 0 or more".to_owned(),
-            "min_free_disk_gb",
-        ));
+    let max_sessions = match wanted.max_sessions {
+        None => Limits::NO_MAX_SESSIONS,
+        Some(sessions)
+            if sessions.is_finite()
+                && sessions.fract() == 0.0
+                && sessions >= 0.0
+                && sessions <= f64::from(u32::MAX) =>
+        {
+            sessions as u32
+        }
+        Some(_) => {
+            return Err(unprocessable_field(
+                format!(
+                    "the maximum sessions is a whole number from 0 to {}",
+                    u32::MAX
+                ),
+                "max_sessions",
+            ));
+        }
+    };
+    let max_load_per_core = match wanted.max_load_per_core {
+        None => Limits::NO_MAX_LOAD_PER_CORE,
+        Some(load) if load.is_finite() && load > 0.0 => load,
+        Some(_) => {
+            return Err(unprocessable_field(
+                "the maximum load per core is a number above 0".to_owned(),
+                "max_load_per_core",
+            ));
+        }
+    };
+    let min_free_disk = match wanted.min_free_disk_gb {
+        None => Limits::NO_MIN_FREE_DISK,
+        Some(gb) => match gb_to_bytes(gb) {
+            Some(bytes) => Bytes(bytes),
+            None => {
+                return Err(unprocessable_field(
+                    "the minimum free disk is a number of gigabytes, 0 or more".to_owned(),
+                    "min_free_disk_gb",
+                ));
+            }
+        },
     };
     Ok(Limits {
-        // Whole and in range, checked above.
-        max_sessions: sessions as u32,
-        max_load_per_core: load,
-        min_free_disk: Bytes(min_free_disk),
+        max_sessions,
+        max_load_per_core,
+        min_free_disk,
     })
 }
 

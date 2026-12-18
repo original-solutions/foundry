@@ -1,4 +1,5 @@
 import { get, post, refused, type Limits } from "./api";
+import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS } from "./generated/limits";
 import type { MachineLink } from "./generated/rest";
 import { plural } from "./labels";
 
@@ -9,7 +10,16 @@ export async function renameMachine({ id, name }: { id: string; name: string }):
 
 const gbShown = (bytes: number) => Number((bytes / 1e9).toFixed(3));
 
-export const limitsText = (l: Limits) => `At most ${plural(l.max_sessions, "session")} · load ${l.max_load_per_core} per core · ${gbShown(l.min_free_disk)} GB disk free`;
+export const limitsText = (l: Limits) => {
+  const set = [
+    l.max_sessions === NO_MAX_SESSIONS ? "" : `at most ${plural(l.max_sessions, "session")}`,
+    l.max_load_per_core === NO_MAX_LOAD_PER_CORE ? "" : `load ${l.max_load_per_core} per core`,
+    l.min_free_disk === 0 ? "" : `${gbShown(l.min_free_disk)} GB disk free`,
+  ].filter((part) => part !== "");
+  if (set.length === 0) return "No limits";
+  const text = set.join(" · ");
+  return text[0].toUpperCase() + text.slice(1);
+};
 
 export const isPaused = (l: Limits | undefined) => l?.max_sessions === 0;
 

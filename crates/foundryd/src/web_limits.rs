@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use foundry_proto::factory::{POLL_SECONDS_MAX, POLL_SECONDS_MIN};
 use foundry_proto::settings::{
-    SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES, SKILL_NAME_MAX,
+    Limits, SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES, SKILL_NAME_MAX,
 };
 
 use crate::api::files::MAX_FILE;
@@ -15,7 +15,7 @@ use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
 fn build() -> String {
-    let constants: [(&str, u64); 11] = [
+    let constants: [(&str, u64); 12] = [
         (
             "SCROLLBACK_LINES",
             foundry_holder::scrollback::MAX_LINES as u64,
@@ -30,6 +30,7 @@ fn build() -> String {
         ("USTAR_NAME_BYTES", NAME_FIELD as u64),
         ("USTAR_PREFIX_BYTES", PREFIX_FIELD as u64),
         ("EVENTS_SILENT_SECONDS", (SAMPLE_EVERY * 4).as_secs()),
+        ("NO_MAX_SESSIONS", u64::from(Limits::NO_MAX_SESSIONS)),
     ];
     let mut text = String::new();
     for (name, value) in constants {
@@ -52,6 +53,10 @@ fn build() -> String {
     text.push_str(&format!(
         "export const NO_RUN_SLOT = {};\n",
         serde_json::to_string(NO_SLOT).unwrap()
+    ));
+    text.push_str(&format!(
+        "export const NO_MAX_LOAD_PER_CORE = {};\n",
+        serde_json::to_string(&Limits::NO_MAX_LOAD_PER_CORE).unwrap()
     ));
     text
 }
@@ -172,7 +177,7 @@ fn the_no_limit_values_of_a_machine_limit_reach_the_web() {
     let text = build();
     for line in [
         "export const NO_MAX_SESSIONS = 4294967295;",
-        "export const NO_MAX_LOAD_PER_CORE = 1.7976931348623157e308;",
+        "export const NO_MAX_LOAD_PER_CORE = 1.7976931348623157e+308;",
     ] {
         assert!(text.lines().any(|l| l == line), "{line} in {text}");
     }

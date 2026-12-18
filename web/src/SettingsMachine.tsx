@@ -191,7 +191,7 @@ function Shared({ machine }: { machine: MachineView }) {
                   type="number"
                   inputMode="decimal"
                   {...def.attrs}
-                  placeholder={blank(values) ? "No limit" : undefined}
+                  placeholder={values[key].trim() === "" ? "No limit" : undefined}
                   disabled={!listed}
                   value={values[key]}
                   onChange={(e) => set({ [key]: e.target.value })}

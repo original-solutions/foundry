@@ -1235,6 +1235,12 @@ pub struct Limits {
     pub min_free_disk: Bytes,
 }
 
+impl Limits {
+    pub const NO_MAX_SESSIONS: u32 = u32::MAX;
+    pub const NO_MAX_LOAD_PER_CORE: f64 = f64::MAX;
+    pub const NO_MIN_FREE_DISK: Bytes = Bytes(0);
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
