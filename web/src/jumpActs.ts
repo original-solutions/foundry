@@ -31,6 +31,11 @@ export function rowActs(d: Destination | undefined, at: Context, machines: Machi
   if (d?.kind === "found") return foundActs(d.item, at);
   if (d?.kind === "settled") return settledActs(d, at, machines);
   if (d?.kind === "workspace") return taskActs(d, projects, at.onNewTask);
+  if (d?.kind === "shell") {
+    const owner = machines.find((m) => m.workspaces.some((w) => w.id === d.workspace));
+    const workspace = owner?.workspaces.find((w) => w.id === d.workspace);
+    return owner && workspace ? workspaceActs(workspace, owner, at) : undefined;
+  }
   return undefined;
 }
 

@@ -210,6 +210,7 @@ function Panel({
   const target = subject?.kind === "terminal" ? locate(machines, subject.terminal) : undefined;
   const acts = terminals && subject ? rowActs(subject, terminals, machines, projects) : undefined;
   const actsOn = (d: Destination | undefined) => actable && !!terminals && hasActs(d, terminals, machines, projects);
+  const tabs = (d: Destination | undefined): d is Destination => d?.kind === "family" || actsOn(d);
   const filtered = projects.find((p) => p.id === narrow.project)?.name;
   const doing = acts && actsMatching(acts, query);
   const rowKeys = doing ? doing.map((a) => a.key) : shown.map((d) => d.key);
@@ -339,9 +340,9 @@ function Panel({
     } else if (event.key === "Tab" && acting) {
       event.preventDefault();
       if (event.shiftKey) leave();
-    } else if (event.key === "Tab" && !event.shiftKey && actsOn(shown[at])) {
+    } else if (event.key === "Tab" && !event.shiftKey) {
       event.preventDefault();
-      act(shown[at], at);
+      if (tabs(shown[at])) act(shown[at], at);
     } else if (event.key === "Backspace" && acting && event.currentTarget.value === "") {
       event.preventDefault();
       leave();
@@ -368,7 +369,7 @@ function Panel({
             <svg viewBox="0 0 16 16" className="size-3 shrink-0 text-neutral-400" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <path d="M10 3.5L5.5 8l4.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            {target ? <StateGlyph glyph={target.glyph} /> : folder ? <RowIcon d={folder.members[0]} /> : subject?.kind === "settled" ? <ClockIcon className="size-3.5 shrink-0 text-neutral-400" /> : subject?.kind === "workspace" ? <RowIcon d={subject} /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
+            {target ? <StateGlyph glyph={target.glyph} /> : folder ? <RowIcon d={folder.members[0]} /> : subject?.kind === "settled" ? <ClockIcon className="size-3.5 shrink-0 text-neutral-400" /> : subject?.kind === "workspace" || subject?.kind === "shell" ? <RowIcon d={subject} /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
             <span className="truncate">{target?.title ? `${title} ${target.title}` : title}</span>
           </button>
         ) : (
@@ -550,7 +551,7 @@ function Panel({
           <>
             <span>↵ {besideOnly ? "open beside" : "open"}</span>
             {onBeside && !besideOnly && <span>⇧↵ open beside</span>}
-            {actable && <span>⇥ actions</span>}
+            {tabs(shown[at]) && <span>⇥ actions</span>}
             {!besideOnly && <span>{`${taskKey} new task`}</span>}
             {!besideOnly && <span>{`${scopeKey}1–${SCOPES.length} show`}</span>}
             <span>esc close</span>

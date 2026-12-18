@@ -1318,3 +1318,60 @@ describe("one bar above the list", () => {
     expect(within(within(dialog).getByRole("group", { name: "Show" })).getByRole("button", { name: /^Sessions/ }).textContent).toBe("Sessions 2");
   });
 });
+
+describe("Tab on every kind of row", () => {
+  const quiet = fleet(
+    [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), workspace(ME, "w2", "quiet one"), ...[3, 4].flatMap((n) => [workspace(ME, `w${n}`, `idle ${n}`), terminal(ME, `t${n}`, `w${n}`, "running")])],
+    settings(),
+    {},
+    [ME],
+  );
+  const foot = (dialog: HTMLElement) => within(dialog).queryByText("⇥ actions");
+
+  it("lists a workspace's menu on a New shell row, and the foot offers it", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.change(input, { target: { value: "quiet" } });
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-new-shell:w2");
+    expect(foot(dialog)).not.toBeNull();
+    expect(listed(dialog).getByRole("button", { name: "Actions for New shell in quiet one" })).toBeDefined();
+
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(within(dialog).getByRole("listbox", { name: "Actions for New shell in quiet one" })).toBeDefined();
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["Changes in quiet one", "New session in quiet one", "New shell in quiet one", "Archive quiet one"]);
+  });
+
+  it("lists nothing on an Archive row, whose Enter asks first, and keeps the cursor in the box", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.change(input, { target: { value: "arch quiet" } });
+    expect(foot(dialog)).toBeNull();
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
+  });
+
+  it("lists a folded row's members, as Enter does", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.keyDown(input, { key: "5", altKey: true, code: "Digit5" });
+    const folded = listed(dialog).getByRole("option", { name: "New shell in …, pick one of 4" });
+    while (input.getAttribute("aria-activedescendant") !== folded.id) fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(foot(dialog)).not.toBeNull();
+
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(within(dialog).getByRole("listbox", { name: "New shell in …" })).toBeDefined();
+    expect(listed(dialog).getAllByRole("option")).toHaveLength(4);
+  });
+
+  it("keeps the cursor in the box on a row with nothing under it, and the foot does not offer Tab there", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.change(input, { target: { value: "zzz" } });
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["New task “zzz”"]);
+    expect(foot(dialog)).toBeNull();
+
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
+    expect((input as HTMLInputElement).value).toBe("zzz");
+  });
+});

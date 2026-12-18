@@ -101,6 +101,7 @@ export function Peek({ at, machines, acts = [], below = false }: { at: Destinati
         </p>
         <Terminals heading="Its terminals" workspace={workspace} />
         {owner.status === "offline" ? <Unreachable machine={owner.name} /> : <Changed workspace={workspace.id} glyphs={all.map((r) => r.glyph)} read={ready} />}
+        <TabLists acts={acts} />
       </Shell>
     );
   }

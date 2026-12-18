@@ -484,6 +484,13 @@ describe("the jump palette's preview", () => {
       expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["New Claude session for #1290", "New shell for #1290"]);
     });
 
+    it("names what Tab lists for a New shell row: its workspace's menu", async () => {
+      const { dialog, input } = await showActable();
+      fireEvent.change(input, { target: { value: "new shell tidy" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of tidy docs" });
+      expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Changes in tidy docs", "New session in tidy docs", "New shell in tidy docs", "Archive tidy docs…"]);
+    });
+
     it("says a ready issue opens on GitHub in a new tab", async () => {
       const { dialog, input } = await showCards();
       fireEvent.change(input, { target: { value: "#1290" } });

@@ -82,6 +82,7 @@ const REFUSED_SIGNED_OUT: Api = {
   [`POST /api/workspaces/${CI_WORKSPACE}/sessions`]: SIGNED_OUT,
   [`POST /api/workspaces/${CI_WORKSPACE}/pr`]: { branch: "ci", pushed: true, unpushed: 0, pr: null, unreachable: false },
   [`POST /api/workspaces/${CI_WORKSPACE}/changes`]: { base: "main", commits: [], files: [] },
+  [`POST /api/sessions/${CI_SESSION}/trail`]: { steps: [] },
 };
 const WITH_CI: Snapshot = {
   ...fixture.snapshot,

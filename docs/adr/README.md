@@ -130,3 +130,4 @@
 - [128. A piece of work lists once, with its card under its terminals](0128-a-piece-of-work-lists-once-with-its-card-under-its-terminals.md)
 - [129. The palette waits on a Resume it starts, and holds back a second one](0129-the-palette-waits-on-a-resume-it-starts.md)
 - [130. On a phone, a row's actions show its preview above them](0130-on-a-phone-a-rows-actions-show-its-preview.md)
+- [131. Tab in the palette lists what is under the picked row, and only there](0131-tab-in-the-palette-lists-what-is-under-the-picked-row.md)

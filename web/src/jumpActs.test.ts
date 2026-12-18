@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AnyRecord, FoundIssue } from "./api";
 import { fleet, type MachineView } from "./fleet";
 import { destinations, type Destination } from "./jump";
-import { foundActs, rowActs } from "./jumpActs";
+import { actsName, foundActs, rowActs } from "./jumpActs";
 import type { Context } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
@@ -101,5 +101,36 @@ describe("an ended session's acts", () => {
     const machines = view(records(true));
     const acts = rowActs(ended(machines), { ...at(), machines, here: ME }, machines, [])!;
     expect(acts.map((a) => a.label)).toEqual(["Resume", "Open its page"]);
+  });
+});
+
+describe("a workspace row's acts", () => {
+  const records = (): AnyRecord[] => [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), workspace(ME, "w2", "quiet one")];
+  const view = (online = [ME]) => fleet(records(), settings(), {}, online, undefined, { now: Date.now() });
+  const row = (machines: MachineView[], kind: "shell" | "archive", name: string) => destinations(machines).find((d) => d.kind === kind && d.title.includes(name))!;
+
+  it("lists what its workspace offers on a New shell row, as the board's workspace menu does", () => {
+    const machines = view();
+    const context = { ...at(), machines, here: ME };
+    const acts = rowActs(row(machines, "shell", "fix login"), context, machines, [])!;
+    expect(acts.map((a) => a.label)).toEqual(["Changes in fix login", "New session in fix login", "New shell in fix login", "Archive fix login…"]);
+    acts[1].run();
+    expect(context.onNewSession).toHaveBeenCalledWith("w1", "fix login");
+  });
+
+  it("lists nothing on an Archive row, whose Enter asks first", () => {
+    const machines = view();
+    expect(rowActs(row(machines, "archive", "quiet one"), { ...at(), machines, here: ME }, machines, [])).toBeUndefined();
+  });
+
+  it("starts nothing on a machine that is unreachable", () => {
+    const machines = view([]);
+    const acts = rowActs(row(machines, "shell", "fix login"), { ...at(), machines }, machines, [])!;
+    expect(acts.map((a) => a.label)).toEqual(["Changes in fix login", "Archive fix login…"]);
+  });
+
+  it("names the list by the row, apart from an ended session of the same workspace", () => {
+    const machines = view();
+    expect(actsName(row(machines, "shell", "fix login"))).toBe("New shell in fix login");
   });
 });
