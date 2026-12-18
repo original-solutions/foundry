@@ -161,6 +161,12 @@ pub(super) fn held_back_for_relay(edit: &Edit, speaks: u16) -> bool {
     turns_relay_on(edit) && speaks >= edit.key().setting().since()
 }
 
+pub(super) fn held_director<'a>(held: &'a SharedSettings, project: &ProjectId) -> &'a str {
+    held.project_factory
+        .get(project)
+        .map_or("", |factory| factory.director.as_str())
+}
+
 pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
     held.factory
         .as_ref()
@@ -176,10 +182,7 @@ pub(super) struct Held<'a> {
 impl<'a> Held<'a> {
     pub(super) fn of(settings: &'a SharedSettings, edit: &Edit) -> Self {
         let director = match edit {
-            Edit::SetProjectFactory { project, .. } => settings
-                .project_factory
-                .get(project)
-                .map_or("", |held| held.director.as_str()),
+            Edit::SetProjectFactory { project, .. } => held_director(settings, project),
             _ => "",
         };
         Self {
@@ -224,11 +227,7 @@ pub(super) fn keep_director(
         return Ok(());
     }
     if let Edit::SetProjectFactory { project, factory } = edit {
-        factory.director = held
-            .project_factory
-            .get(project)
-            .map(|held| held.director.clone())
-            .unwrap_or_default();
+        factory.director = held_director(held, project).to_owned();
         if let Some(refusal) = kept_director_refusal(factory, speaks) {
             return Err(refusal);
         }

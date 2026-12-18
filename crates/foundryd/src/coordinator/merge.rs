@@ -9,6 +9,8 @@ use foundry_proto::settings::{
 };
 use serde::Serialize;
 
+use super::edit_rules::held_director;
+
 pub(super) const NUMBERED_KEPT: u64 = 128;
 
 pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSettings {
@@ -59,10 +61,16 @@ fn forget_old(numbered: &mut BTreeMap<EditId, Stamp>) {
     numbered.retain(|_, stamp| stamp.seq.saturating_add(NUMBERED_KEPT) > top);
 }
 
-pub(super) fn with_copy(
+#[cfg(test)]
+pub(super) fn with_copy(held: &SharedSettings, speak: u16, copy: SharedSettings) -> SharedSettings {
+    with_copy_among(held, speak, copy, &BTreeMap::new())
+}
+
+pub(super) fn with_copy_among(
     held: &SharedSettings,
     speak: u16,
     mut copy: SharedSettings,
+    speaks: &BTreeMap<MachineId, u16>,
 ) -> SharedSettings {
     for family in Family::ALL {
         if speak < family.since() {
@@ -73,7 +81,7 @@ pub(super) fn with_copy(
         keep_pool(held, &mut copy);
     }
     if speak < DIRECTOR_SETTINGS_SINCE {
-        keep_directors(held, &mut copy);
+        keep_directors(held, &mut copy, speaks);
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
@@ -154,14 +162,35 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
     }
 }
 
-fn keep_directors(held: &SharedSettings, copy: &mut SharedSettings) {
-    let director_of = |project: &ProjectId| {
-        held.project_factory
-            .get(project)
-            .map(|ours| ours.director.clone())
+fn keep_directors(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    speaks: &BTreeMap<MachineId, u16>,
+) {
+    let held_at = |project: &ProjectId| {
+        stamp(
+            held,
+            &StampKey::Setting(SettingKey::ProjectFactory(*project)),
+        )
+    };
+    let numbered_without = |at: Stamp| {
+        speaks
+            .get(&at.by)
+            .is_some_and(|speak| *speak < DIRECTOR_SETTINGS_SINCE)
+    };
+    let kept = |project: &ProjectId, at: Stamp| {
+        (at <= held_at(project) || numbered_without(at))
+            .then(|| held_director(held, project).to_owned())
+    };
+    let stamps = copy.stamps.clone();
+    let at = |project: &ProjectId| {
+        stamps
+            .get(&StampKey::Setting(SettingKey::ProjectFactory(*project)))
+            .copied()
+            .unwrap_or(Stamp::NONE)
     };
     for (project, theirs) in &mut copy.project_factory {
-        if let Some(director) = director_of(project) {
+        if let Some(director) = kept(project, at(project)) {
             theirs.director = director;
         }
     }
@@ -173,13 +202,22 @@ fn keep_directors(held: &SharedSettings, copy: &mut SharedSettings) {
             .overwritten
             .get(key)
             .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-        for (theirs, ours) in [
-            (&mut theirs.kept, ours.map(|ours| &ours.kept)),
-            (&mut theirs.lost, ours.map(|ours| &ours.lost)),
+        let lost_stamp = theirs.lost_stamp;
+        for (theirs, ours, guess) in [
+            (
+                &mut theirs.kept,
+                ours.map(|ours| &ours.kept),
+                kept(project, at(project)),
+            ),
+            (
+                &mut theirs.lost,
+                ours.map(|ours| &ours.lost),
+                kept(project, lost_stamp),
+            ),
         ] {
             let director = match ours {
                 Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.director.clone()),
-                _ => director_of(project),
+                _ => guess,
             };
             if let (Some(SettingValue::ProjectFactory(theirs)), Some(director)) = (theirs, director)
             {
@@ -606,12 +644,16 @@ fn setting(value: &Option<Value>) -> Option<SettingValue> {
     }
 }
 
-fn rank(value: &Option<Value>) -> (Option<Stamp>, String) {
+fn rank(value: &Option<Value>) -> (Option<Stamp>, bool, String) {
     let lost = match value {
         Some(Value::Item(item)) => Some(item.lost_stamp),
         _ => None,
     };
-    (lost, text(value))
+    let directed = matches!(
+        value,
+        Some(Value::Setting(SettingValue::ProjectFactory(factory))) if !factory.director.is_empty()
+    );
+    (lost, directed, text(value))
 }
 
 fn text(value: &Option<Value>) -> String {

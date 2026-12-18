@@ -106,8 +106,10 @@ use edit_rules::{
     template_of, turns_relay_on,
 };
 #[cfg(test)]
+use merge::with_copy;
+#[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
-use merge::{Value, known, put, vouch, with_copy};
+use merge::{Value, known, put, vouch, with_copy_among};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -537,10 +539,14 @@ impl Coordinator {
         settings: SharedSettings,
     ) -> Result<(), StoreError> {
         let (took, at) = (Arc::clone(&self.taken), Instant::now());
-        lock(&self.speaks).insert(peer, speak);
+        let speaks = {
+            let mut speaks = lock(&self.speaks);
+            speaks.insert(peer, speak);
+            speaks.clone()
+        };
         on_store(&self.store, move |store| {
             let held = store.settings()?;
-            let merged = with_copy(&held, speak, settings);
+            let merged = with_copy_among(&held, speak, settings, &speaks);
             if merged != held {
                 store.apply_settings(merged)?;
             }
@@ -8854,6 +8860,12 @@ mod tests {
             copy
         }
 
+        fn from_older(held: &SharedSettings, copy: SharedSettings) -> SharedSettings {
+            let speaks =
+                BTreeMap::from([(id(A), DIRECTOR_SETTINGS_SINCE), (id(B), BEFORE_DIRECTOR)]);
+            with_copy_among(held, BEFORE_DIRECTOR, copy, &speaks)
+        }
+
         fn director_of(settings: &SharedSettings) -> &str {
             &settings.project_factory[&portal().id].director
         }
@@ -8876,7 +8888,7 @@ mod tests {
             let held = directed();
             let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
             assert_eq!(director_of(&older), "");
-            let out = with_copy(&held, BEFORE_DIRECTOR, older.clone());
+            let out = from_older(&held, older.clone());
             assert!(out.project_factory[&portal().id].paused);
             assert_eq!(director_of(&out), "boss");
             assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
@@ -8968,7 +8980,7 @@ mod tests {
             );
             older.seen.insert(id(B), older.seq);
             older.factory_seen.insert(id(B), older.seq);
-            let out = with_copy(&held, BEFORE_DIRECTOR, older);
+            let out = from_older(&held, older);
             let item = &out.overwritten[&key];
             for side in [&item.kept, &item.lost] {
                 let Some(SettingValue::ProjectFactory(side)) = side else {
@@ -8983,7 +8995,7 @@ mod tests {
          {
             let held = directed();
             let older = numbered(&as_older(&held), &edit_of(off("")), id(B));
-            let at_c = with_copy(&held, BEFORE_DIRECTOR, older.clone());
+            let at_c = from_older(&held, older);
             let at_a = with_copy(&held, DIRECTOR_SETTINGS_SINCE, at_c.clone());
             for out in [at_a, at_c] {
                 assert!(!out.project_factory[&portal().id].on);
@@ -9033,7 +9045,7 @@ mod tests {
             );
             older.seen.insert(id(B), older.seq);
             older.factory_seen.insert(id(B), older.seq);
-            let out = with_copy(&held, BEFORE_DIRECTOR, older);
+            let out = from_older(&held, older);
             let item = &out.overwritten[&key];
             let Some(SettingValue::ProjectFactory(kept)) = &item.kept else {
                 panic!("{item:?}");
