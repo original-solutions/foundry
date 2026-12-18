@@ -955,19 +955,26 @@ fn idle(
             machine,
             generation,
         }) => {
-            let says = believed
-                .and_then(|(_, status)| status.idle.as_deref())
-                .map(|reason| format!("; its status says: {}", redact(reason)))
-                .unwrap_or_default();
-            item(
-                *machine,
-                format!(
-                    "The factory of {name} has had no word for {minutes} minutes from {}, \
-                     which holds its lease at generation {generation}{says}",
-                    fleet.name(*machine)
-                ),
-                todo,
-            )
+            let title = format!(
+                "The factory of {name} has had no word for {minutes} minutes from {}, which \
+                 holds its lease at generation {generation}",
+                fleet.name(*machine)
+            );
+            match believed.and_then(|(_, status)| status.idle.as_deref()) {
+                Some(reason) => {
+                    let mut item = fleet.item_detailed(
+                        Kind::FactoryIdle,
+                        project,
+                        *machine,
+                        title,
+                        format!("its status says: {}", redact(reason)),
+                        todo,
+                    );
+                    item.project = Some(project);
+                    Some(item)
+                }
+                None => item(*machine, title, todo),
+            }
         }
         _ => item(
             acting,
