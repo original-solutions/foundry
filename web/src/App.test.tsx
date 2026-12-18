@@ -479,7 +479,7 @@ describe("App", () => {
       const key = new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true, cancelable: true });
       act(() => void window.dispatchEvent(key));
       expect(key.defaultPrevented).toBe(true);
-      const said = await screen.findByText("Nothing needs you");
+      const said = await screen.findByText("No terminal needs you");
       expect(said.getAttribute("role")).toBe("status");
       expect(document.querySelector("main")!.contains(said)).toBe(true);
       expect(router.state.location.pathname).toBe("/machines");
@@ -491,7 +491,7 @@ describe("App", () => {
       const key = new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true, cancelable: true });
       act(() => void window.dispatchEvent(key));
       expect(key.defaultPrevented).toBe(true);
-      expect((await screen.findByText("Nothing needs you")).getAttribute("role")).toBe("status");
+      expect((await screen.findByText("No terminal needs you")).getAttribute("role")).toBe("status");
     });
 
     it("says nothing else needs you on Cmd+J from the only terminal that does, floats the line over the pane, and takes it away after 2.5 s", async () => {
@@ -501,15 +501,15 @@ describe("App", () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
         fireEvent.keyDown(window, { key: "j", metaKey: true });
-        const said = await screen.findByText("Nothing else needs you");
+        const said = await screen.findByText("No other terminal needs you");
         expect(said.getAttribute("role")).toBe("status");
         expect(said.parentElement!.className).toMatch(/\babsolute\b/);
-        expect(screen.queryByText("Nothing needs you")).toBeNull();
+        expect(screen.queryByText("No terminal needs you")).toBeNull();
         expect(router.state.location.pathname).toBe("/terminals/t1");
         act(() => void vi.advanceTimersByTime(2400));
-        expect(screen.getByText("Nothing else needs you")).toBeDefined();
+        expect(screen.getByText("No other terminal needs you")).toBeDefined();
         act(() => void vi.advanceTimersByTime(200));
-        expect(screen.queryByText("Nothing else needs you")).toBeNull();
+        expect(screen.queryByText("No other terminal needs you")).toBeNull();
       } finally {
         vi.useRealTimers();
       }
