@@ -8,6 +8,7 @@ import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { SettingsProjects } from "./SettingsProjects";
+import { browserZone, slotText } from "./scheduleApi";
 import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { FactoryConfig } from "./generated/rest";
 import { fakeDaemon, json, mockFetch, pageProps, renderApp, type Routes } from "./test-utils";
@@ -1500,6 +1501,15 @@ describe("SettingsProjects: Vims", () => {
     await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn() } });
     expect(vimsBlock().queryByText(/^Idle:/)).toBeNull();
     expect(vimsBlock().queryByText(/Both switches are on/)).toBeNull();
+  });
+
+  describe("a spent GitHub limit in local time", () => {
+    it("shows the instant in the idle reason in the browser's time zone", async () => {
+      const instant = "2026-12-17T03:00:00.000Z";
+      const idle = { project: "p2", idle: `GitHub's REST limit for softfac-bot is spent until ${instant}` } as FactoryStatus;
+      await showVims({ factory: { p1: off, p2: fleetOn() }, statuses: { p2: idle } });
+      expect(vimsBlock().getByText(`Idle: GitHub's REST limit for softfac-bot is spent until ${slotText(Date.parse(instant), browserZone())}`)).toBeDefined();
+    });
   });
 });
 
