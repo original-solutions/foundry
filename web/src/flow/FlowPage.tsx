@@ -25,7 +25,7 @@ import { useBoard } from "./useFlowBoard";
 import { typing } from "../shortcut";
 
 const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: string; shown?: number }> = {
-  need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent)" },
+  need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent-text)" },
   next: { name: "Up next", label: "UP NEXT", dot: "bg-(--flow-muted)", shown: 5 },
   building: { name: "Building", label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
   gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
@@ -50,7 +50,7 @@ function boardKey(event: KeyboardEvent): boolean {
 }
 
 const SELECT =
-  "h-7 w-full cursor-pointer appearance-none overflow-hidden rounded-md bg-(--flow-card) pr-7 pl-2.5 font-flow text-xs leading-[normal] text-ellipsis whitespace-nowrap outline-1 outline-offset-[-0.5px] not-focus-visible:outline-(--flow-border) outline-solid [color-scheme:dark] max-md:h-11 max-md:rounded-lg max-md:pr-9 max-md:pl-3.5 max-md:text-base";
+  "h-7 w-full cursor-pointer appearance-none overflow-hidden rounded-md bg-(--flow-card) pr-7 pl-2.5 font-flow text-xs leading-[normal] text-ellipsis whitespace-nowrap outline-1 outline-offset-[-0.5px] not-focus-visible:outline-(--flow-border) outline-solid max-md:h-11 max-md:rounded-lg max-md:pr-9 max-md:pl-3.5 max-md:text-base";
 
 function FilterSelect({ label, all, value, options, onPick }: { label: string; all: string; value: string | undefined; options: { id: string; name: string }[]; onPick: (id: string | undefined) => void }) {
   const chosen = value !== undefined && options.some((option) => option.id === value);

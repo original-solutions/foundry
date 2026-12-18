@@ -24,8 +24,8 @@ const CHIPS = [
 ];
 
 const SESSION: Record<SessionState, { label: string; dot: string; text: string }> = {
-  starting: { label: "Starting", dot: "bg-(--flow-accent)", text: "text-(--flow-accent)" },
-  working: { label: "Working", dot: "bg-(--flow-accent)", text: "text-(--flow-accent)" },
+  starting: { label: "Starting", dot: "bg-(--flow-accent)", text: "text-(--flow-accent-text)" },
+  working: { label: "Working", dot: "bg-(--flow-accent)", text: "text-(--flow-accent-text)" },
   waiting_for_you: { label: "Waiting for you", dot: "bg-(--flow-warn)", text: "text-(--flow-warn)" },
   failed: { label: "Failed", dot: "bg-(--flow-err)", text: "text-(--flow-err)" },
   stuck: { label: "Stuck", dot: "bg-(--flow-err)", text: "text-(--flow-err)" },

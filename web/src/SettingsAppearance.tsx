@@ -52,7 +52,6 @@ export const SettingsAppearance: FC<PageProps> = () => {
           })}
         </div>
         {choice === "system" && <p className="mt-3 text-xs text-(--set-dim)">{`Follows this device, which is ${device} now.`}</p>}
-        {theme === "light" && <p className="mt-3 text-xs text-(--set-dim)">The Flow board and the top bar stay dark in the light theme.</p>}
       </Row>
     </Page>
   );

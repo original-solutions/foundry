@@ -38,7 +38,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 max-md:gap-2 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow max-md:px-4 leading-[normal] text-(--flow-text)">
       <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7 max-md:gap-4">
         <Link to="/" aria-label="Foundry" className={`flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)${phoneNav ? "" : " max-md:hidden"}`}>
-          <LucideFactory className="size-4.5 text-(--flow-accent)" />
+          <LucideFactory className="size-4.5 flow-accent-icon" />
           <span aria-hidden>Foundry</span>
         </Link>
         <Link to="/" aria-label={needs.words ? `Flow, ${needs.words}` : "Flow"} className={link(onFlow, phoneNav)}>
