@@ -570,7 +570,7 @@ mod forget {
     }
 
     #[tokio::test]
-    async fn a_half_done_resume_is_handed_over_and_its_replacement_kept_not_forgotten() {
+    async fn a_half_done_resume_is_handed_over_its_replacement_kept_and_the_session_forgotten() {
         let held = Held::new();
         let window = u64::try_from(SETTLED_FOR.as_millis()).unwrap();
         for since in [NOW - HOUR_MS, NOW - window] {
@@ -595,7 +595,7 @@ mod forget {
             std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
             std::fs::write(&marker, serde_json::to_vec(&replacement).unwrap()).unwrap();
 
-            assert!(!held.sessions.forget_settled(id).await.unwrap());
+            assert!(held.sessions.forget_settled(id).await.unwrap());
 
             let kept = held.stored(replacement.id);
             assert!(!kept.deleted);
@@ -604,6 +604,49 @@ mod forget {
             assert!(held.stored(id).deleted);
             assert!(!marker.exists());
         }
+        assert!(lock(&held.sessions.inner.unsettle).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_half_done_resume_whose_replacement_runs_is_taken_up_and_the_older_sessions_forgotten()
+     {
+        let held = Held::new();
+        let before = held.settled_body();
+        let before_id = held.put(held.me, false, before.clone());
+        let old = Session {
+            resumed_from: Some(before_id),
+            ..held.settled_body()
+        };
+        let id = held.put(held.me, false, old.clone());
+        let argv = vec!["sleep".to_owned(), "6174".to_owned()];
+        let running = held
+            .terminals
+            .start(old.workspace, held.data.path(), &argv, &[])
+            .await
+            .unwrap();
+        let replacement = Session {
+            id: SessionId::random(),
+            terminal: running,
+            state: SessionState::Working,
+            since: Some(NOW),
+            resumed_from: Some(id),
+            ..old.clone()
+        };
+        let marker = resumed_file(&held.sessions.inner.dir, id);
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, serde_json::to_vec(&replacement).unwrap()).unwrap();
+        assert!(held.sessions.inner.live(replacement.id).is_none());
+
+        assert!(held.sessions.forget_settled(id).await.unwrap());
+
+        assert!(held.sessions.inner.live(replacement.id).is_some());
+        assert!(!held.stored(replacement.id).deleted);
+        assert!(!held.terminal_deleted(running));
+        assert!(held.stored(id).deleted);
+        let older = held.stored(before_id);
+        assert!(older.deleted);
+        assert_eq!(older.body, cleared(before));
+        assert!(!marker.exists());
         assert!(lock(&held.sessions.inner.unsettle).is_empty());
     }
 
