@@ -27,15 +27,17 @@ fn listen_on(
     addrs
 }
 
-fn interface_addresses() -> BTreeSet<IpAddr> {
+fn interface_addresses() -> Option<BTreeSet<IpAddr>> {
     match sysinfo::Networks::new_with_refreshed_list() {
-        Ok(networks) => networks
-            .values()
-            .flat_map(|network| network.ip_networks().iter().map(|ip| ip.addr))
-            .collect(),
+        Ok(networks) => Some(
+            networks
+                .values()
+                .flat_map(|network| network.ip_networks().iter().map(|ip| ip.addr))
+                .collect(),
+        ),
         Err(error) => {
             tracing::warn!("cannot list this machine's addresses: {error}");
-            BTreeSet::new()
+            None
         }
     }
 }
@@ -144,7 +146,7 @@ const RESCAN: Duration = Duration::from_secs(5);
 pub(super) struct Tailscale {
     port: u16,
     app: Router,
-    interfaces: Box<dyn Fn() -> BTreeSet<IpAddr> + Send + Sync>,
+    interfaces: Box<dyn Fn() -> Option<BTreeSet<IpAddr>> + Send + Sync>,
     served: BTreeMap<SocketAddr, AbortHandle>,
     failed: BTreeSet<SocketAddr>,
     unanswered: bool,
@@ -225,7 +227,7 @@ impl Tailscale {
         if self.unanswered {
             return;
         }
-        let found = (self.interfaces)();
+        let found = (self.interfaces)().unwrap_or_default();
         let served = self.served.keys().copied().collect();
         for addr in new_addresses(self.port, reported, &found, &served) {
             match api::bind(addr).await {
@@ -254,13 +256,14 @@ impl Tailscale {
     }
 
     fn timed_out(&mut self, why: &str) {
-        let found = (self.interfaces)();
-        for addr in withdrawn(&found, self.served.keys().copied()) {
-            if let Some(server) = self.served.remove(&addr) {
-                server.abort();
-                tracing::info!(
-                    "stopped listening on {addr}: no interface on this machine has it any more"
-                );
+        if let Some(found) = (self.interfaces)() {
+            for addr in withdrawn(&found, self.served.keys().copied()) {
+                if let Some(server) = self.served.remove(&addr) {
+                    server.abort();
+                    tracing::info!(
+                        "stopped listening on {addr}: no interface on this machine has it any more"
+                    );
+                }
             }
         }
         if self.timing_out {
@@ -467,7 +470,7 @@ mod tests {
 
     fn on_interfaces<const N: usize>(tailscale: &mut Tailscale, texts: [&str; N]) {
         let held = ips(texts);
-        tailscale.interfaces = Box::new(move || held.clone());
+        tailscale.interfaces = Box::new(move || Some(held.clone()));
     }
 
     fn also_serving(tailscale: &mut Tailscale, addr: SocketAddr) {
