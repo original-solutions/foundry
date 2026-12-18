@@ -107,11 +107,11 @@ export function needTitle(card: Placed): string {
 
 const CHIP = "rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold";
 
-export function AlertHead({ item, projectChip }: { item: AttentionItem; projectChip: ReactNode }) {
+export function AlertHead({ item, projectChip, machines }: { item: AttentionItem; projectChip: ReactNode; machines: string[] }) {
   const issue = issueNumber(item.issue_url);
   return (
     <div className="flex items-center gap-1.5 leading-[normal]">
-      {item.project ? projectChip : <span className={`${CHIP} bg-(--flow-raised) text-(--flow-muted)`}>{stripLabel(item.machine_name)}</span>}
+      {item.project ? projectChip : <span className={`${CHIP} bg-(--flow-raised) text-(--flow-muted)`}>{stripLabel(item.machine_name, machines)}</span>}
       <span className="font-flow-mono text-[11px] text-(--flow-muted)">{kindWord(item)}</span>
       {issue !== undefined && item.issue_url && (
         <a href={item.issue_url} target="_blank" rel="noreferrer" className="font-flow-mono text-[11px] text-(--flow-muted) hover:underline">

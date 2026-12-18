@@ -334,6 +334,28 @@ describe("need you alert head", () => {
   });
 });
 
+describe("need you alert chip for machine names that share a first part", () => {
+  const chipOf = async (name: string, fleet: string[]) => {
+    fakeDaemon({});
+    const machines = fleet.map((n, i) => machineWith([], { id: i === 0 ? ME : `m${i}`, name: n }));
+    await renderApp(
+      <Shell.Provider value={noShell}>
+        <FlowCard card={alertCard(item("machine_offline", { machine_name: name }))} now={NOW} projects={projects} machines={machines} typical={undefined} />
+      </Shell.Provider>,
+      "/",
+    );
+    return within(screen.getByRole("article")).getByText("machine").previousElementSibling?.textContent;
+  };
+
+  it("shows the machine's full name when another machine in the fleet has the same short name", async () => {
+    expect(await chipOf("rack-1", ["rack-1", "rack-2", "studio"])).toBe("rack-1");
+  });
+
+  it("keeps the short name when no other machine in the fleet shares it", async () => {
+    expect(await chipOf("foundry-w1", ["foundry-w1", "foundry-w2", "trilogy-mac"])).toBe("w1");
+  });
+});
+
 describe("need you cards with no item", () => {
   it.each([
     ["stuck", "Stuck", "err"],
