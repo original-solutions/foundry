@@ -63,7 +63,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostRun, IdentityKey, PoolMode, Power, Provider, UnendedRun};
+use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
@@ -101,9 +101,9 @@ mod merge;
 
 pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
-    breaks, changes_pool, held_back_for_director, held_back_for_pool, held_back_for_relay,
-    held_pool, keep_director, names_director, passed_on_refusal_of, relay_refusal, template_of,
-    turns_relay_on,
+    Held, breaks, changes_director, changes_pool, held_back_for_director, held_back_for_pool,
+    held_back_for_relay, held_pool, keep_director, passed_on_refusal_of, relay_refusal,
+    template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
@@ -651,7 +651,7 @@ impl Coordinator {
         acting: MachineId,
         speaks: u16,
         forwarded: bool,
-        held: PoolMode,
+        held: Held,
     ) -> CoordinatorError {
         let said = passed_on_refusal_of(edit, acting, speaks, held);
         if held_back_for_relay(edit, speaks) {
@@ -662,7 +662,7 @@ impl Coordinator {
         }
         if forwarded
             || held_back_for_pool(edit, speaks, held)
-            || held_back_for_director(edit, speaks)
+            || held_back_for_director(edit, speaks, held)
         {
             return self.refused(&said);
         }
@@ -841,8 +841,11 @@ impl Coordinator {
                                         }
                                     }
                                     Ok(edit) => {
-                                        let uncarried =
-                                            self.uncarried(acting, &edit, held_pool(&look.held));
+                                        let uncarried = self.uncarried(
+                                            acting,
+                                            &edit,
+                                            Held::of(&look.held, &edit),
+                                        );
                                         let result = match uncarried {
                                             Some(speaks) => Err(Unsent::Older(speaks)),
                                             None => {
@@ -877,7 +880,7 @@ impl Coordinator {
                                                     acting,
                                                     speaks,
                                                     true,
-                                                    held_pool(&look.held),
+                                                    Held::of(&look.held, &edit),
                                                 ));
                                             }
                                             Err(Unsent::NotLinked)
@@ -893,7 +896,7 @@ impl Coordinator {
                                                     acting,
                                                     speaks,
                                                     false,
-                                                    held_pool(&look.held),
+                                                    Held::of(&look.held, &edit),
                                                 ));
                                             }
                                             Err(Unsent::NotLinked | Unsent::Older(_)) => {}
@@ -1210,7 +1213,7 @@ impl Coordinator {
     /// being older than [`Family::since`]: the edit is not sent to it. `None` when it may go, as a
     /// plain setting may on any link. This is the protocol of `acting`'s last copy, not of the link
     /// `send_edit` picks, so until its first copy on a new link is taken, the old one decides.
-    fn uncarried(&self, acting: MachineId, edit: &Edit, held: PoolMode) -> Option<u16> {
+    fn uncarried(&self, acting: MachineId, edit: &Edit, held: Held) -> Option<u16> {
         let needs = edit.key().setting().since();
         let needs = if turns_relay_on(edit) {
             needs.max(RELAY_TURNS_SINCE)
@@ -1234,7 +1237,7 @@ impl Coordinator {
         } else {
             needs
         };
-        let needs = if names_director(edit) {
+        let needs = if changes_director(edit, held) {
             needs.max(DIRECTOR_SETTINGS_SINCE)
         } else {
             needs
@@ -7850,17 +7853,20 @@ mod tests {
             lock(&coordinator.speaks).insert(id(B), POOL_SINCE - 1);
             let held = PoolMode::Ignore;
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held.into()),
                 Some(POOL_SINCE - 1)
             );
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held.into()),
                 None
             );
-            assert_eq!(coordinator.uncarried(id(B), &set_factory(5), held), None);
+            assert_eq!(
+                coordinator.uncarried(id(B), &set_factory(5), held.into()),
+                None
+            );
             lock(&coordinator.speaks).insert(id(B), POOL_SINCE);
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held.into()),
                 None
             );
         }
@@ -7872,16 +7878,16 @@ mod tests {
             lock(&coordinator.speaks).insert(id(B), POOL_SINCE - 1);
             let held = PoolMode::DeferBulk;
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held.into()),
                 Some(POOL_SINCE - 1)
             );
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 9), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 9), held.into()),
                 None
             );
             lock(&coordinator.speaks).insert(id(B), POOL_SINCE);
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held.into()),
                 None
             );
         }
@@ -7896,7 +7902,7 @@ mod tests {
             ] {
                 for forwarded in [true, false] {
                     let error =
-                        coordinator.held_back(&edit, id(B), POOL_SINCE - 1, forwarded, held);
+                        coordinator.held_back(&edit, id(B), POOL_SINCE - 1, forwarded, held.into());
                     let CoordinatorError::Refused { reason, field } = error else {
                         panic!("{error:?}");
                     };
@@ -7917,13 +7923,13 @@ mod tests {
                 (with_pool(PoolMode::Ignore, 3), PoolMode::Ignore),
                 (with_pool(PoolMode::DeferBulk, 9), PoolMode::DeferBulk),
             ] {
-                let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, held);
+                let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, held.into());
                 assert!(
                     matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                     "{plain:?}"
                 );
                 assert_eq!(
-                    passed_on_refusal_of(&edit, id(B), MIN_PROTOCOL, held),
+                    passed_on_refusal_of(&edit, id(B), MIN_PROTOCOL, held.into()),
                     passed_on_refusal(&SettingKey::Factory, id(B), MIN_PROTOCOL)
                 );
             }
@@ -8424,7 +8430,7 @@ mod tests {
         fn an_edit_naming_a_director_is_not_sent_to_an_acting_machine_below_director_settings_since()
          {
             let (_dir, coordinator) = alone();
-            let held = PoolMode::Ignore;
+            let held = Held::default();
             let naming = edit_of(factory(&["builder"], "", "boss"));
             let blank = edit_of(factory(&["builder"], "", ""));
             lock(&coordinator.speaks).insert(id(B), BEFORE_DIRECTOR);
@@ -8448,7 +8454,7 @@ mod tests {
                     id(B),
                     BEFORE_DIRECTOR,
                     forwarded,
-                    PoolMode::Ignore,
+                    Held::default(),
                 );
                 let CoordinatorError::Refused { reason, field } = error else {
                     panic!("{error:?}");
@@ -8467,13 +8473,13 @@ mod tests {
         fn an_edit_with_no_director_is_held_back_by_nothing_the_director_adds() {
             let (_dir, coordinator) = alone();
             let edit = edit_of(factory(&["builder"], "", ""));
-            let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, PoolMode::Ignore);
+            let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, Held::default());
             assert!(
                 matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                 "{plain:?}"
             );
             assert_eq!(
-                passed_on_refusal_of(&edit, id(B), BEFORE_DIRECTOR, PoolMode::Ignore),
+                passed_on_refusal_of(&edit, id(B), BEFORE_DIRECTOR, Held::default()),
                 passed_on_refusal(
                     &SettingKey::ProjectFactory(portal().id),
                     id(B),

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{PoolMode, Provider};
-use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
-use foundry_proto::messages::{POOL_SINCE, RE_ADDS_SINCE};
+use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
+use foundry_proto::messages::{DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE};
 use foundry_proto::settings::{
     DirectorSettings, Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned,
     Schedule, SettingKey, SettingValue, SharedSettings, Stamp, StampKey,
@@ -71,6 +71,9 @@ pub(super) fn with_copy(
     }
     if speak < POOL_SINCE {
         keep_pool(held, &mut copy);
+    }
+    if speak < DIRECTOR_SETTINGS_SINCE {
+        keep_directors(held, &mut copy);
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
@@ -147,6 +150,41 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
         };
         if let (Some(SettingValue::Factory(theirs)), Some(pool)) = (theirs, pool) {
             theirs.pool = pool;
+        }
+    }
+}
+
+fn keep_directors(held: &SharedSettings, copy: &mut SharedSettings) {
+    let director_of = |project: &ProjectId| {
+        held.project_factory
+            .get(project)
+            .map(|ours| ours.director.clone())
+    };
+    for (project, theirs) in &mut copy.project_factory {
+        if let Some(director) = director_of(project) {
+            theirs.director = director;
+        }
+    }
+    for (key, theirs) in &mut copy.overwritten {
+        let SettingKey::ProjectFactory(project) = key else {
+            continue;
+        };
+        let ours = held
+            .overwritten
+            .get(key)
+            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
+        for (theirs, ours) in [
+            (&mut theirs.kept, ours.map(|ours| &ours.kept)),
+            (&mut theirs.lost, ours.map(|ours| &ours.lost)),
+        ] {
+            let director = match ours {
+                Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.director.clone()),
+                _ => director_of(project),
+            };
+            if let (Some(SettingValue::ProjectFactory(theirs)), Some(director)) = (theirs, director)
+            {
+                theirs.director = director;
+            }
         }
     }
 }

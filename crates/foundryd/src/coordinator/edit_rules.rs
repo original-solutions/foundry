@@ -167,20 +167,52 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
         .map_or(PoolMode::Ignore, |factory| factory.pool)
 }
 
-pub(super) fn changes_pool(edit: &Edit, held: PoolMode) -> bool {
-    matches!(edit, Edit::SetFactory { settings } if settings.pool != held)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Held<'a> {
+    pub pool: PoolMode,
+    pub director: &'a str,
 }
 
-pub(super) fn held_back_for_pool(edit: &Edit, speaks: u16, held: PoolMode) -> bool {
+impl<'a> Held<'a> {
+    pub(super) fn of(settings: &'a SharedSettings, edit: &Edit) -> Self {
+        let director = match edit {
+            Edit::SetProjectFactory { project, .. } => settings
+                .project_factory
+                .get(project)
+                .map_or("", |held| held.director.as_str()),
+            _ => "",
+        };
+        Self {
+            pool: held_pool(settings),
+            director,
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<PoolMode> for Held<'_> {
+    fn from(pool: PoolMode) -> Self {
+        Self {
+            pool,
+            ..Self::default()
+        }
+    }
+}
+
+pub(super) fn changes_pool(edit: &Edit, held: Held) -> bool {
+    matches!(edit, Edit::SetFactory { settings } if settings.pool != held.pool)
+}
+
+pub(super) fn held_back_for_pool(edit: &Edit, speaks: u16, held: Held) -> bool {
     changes_pool(edit, held) && speaks >= edit.key().setting().since()
 }
 
-pub(super) fn names_director(edit: &Edit) -> bool {
-    matches!(edit, Edit::SetProjectFactory { factory, .. } if !factory.director.is_empty())
+pub(super) fn changes_director(edit: &Edit, held: Held) -> bool {
+    matches!(edit, Edit::SetProjectFactory { factory, .. } if factory.director != held.director)
 }
 
-pub(super) fn held_back_for_director(edit: &Edit, speaks: u16) -> bool {
-    names_director(edit) && speaks >= edit.key().setting().since()
+pub(super) fn held_back_for_director(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_director(edit, held) && speaks >= edit.key().setting().since()
 }
 
 pub(super) fn keep_director(
@@ -230,7 +262,7 @@ pub(super) fn passed_on_refusal_of(
     edit: &Edit,
     acting: MachineId,
     speaks: u16,
-    held: PoolMode,
+    held: Held,
 ) -> String {
     let setting = edit.key();
     if held_back_for_pool(edit, speaks, held) {
@@ -239,7 +271,7 @@ pub(super) fn passed_on_refusal_of(
              protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
         );
     }
-    if held_back_for_director(edit, speaks) {
+    if held_back_for_director(edit, speaks, held) {
         return format!(
             "cannot pass a project's Director login on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
