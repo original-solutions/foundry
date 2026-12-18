@@ -3,20 +3,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use foundry_proto::factory::{
-    DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStop, FactoryBody,
-    HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry, HostKind, RunId,
+    DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
+    DirectorStop, HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry,
+    HostKind, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings};
 
 use super::RunProject;
 use super::progress::Seen;
+use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move, New};
 use crate::factory::github::{Commenting, IssueSnapshot, NoPoster};
+use crate::factory::ledger::Ledger;
 use crate::factory::stuck_rounds::{self, Ending};
-use crate::factory::text::sha256;
 use crate::factory::worker::{Guard, LeaseLost, Target};
+use crate::store::Store;
 use crate::store::factory::StoredDirector;
-use crate::store::{Applied, Store, StoreError};
 
 pub const NO_CRITERIA_CAUSE: &str = "no-acceptance-criteria";
 pub const REVIEW_KIND: &str = "review";
@@ -30,14 +32,6 @@ pub const ON_VIMS: &str = "The run was built on a Vims host.";
 pub const PAUSED: &str = "The Director is paused.";
 pub const LEFT_LABEL: &str = "The issue left factory:needs-info before a draft was made.";
 pub const NEWER: &str = "A newer run of the issue started before a draft was made.";
-
-#[derive(Debug, thiserror::Error)]
-pub enum DirectingError {
-    #[error("the director record of run {run} was not stored: {applied:?}")]
-    NotStored { run: RunId, applied: Applied },
-    #[error(transparent)]
-    Store(#[from] StoreError),
-}
 
 pub struct Stopped<'a> {
     pub seen: &'a Seen,
@@ -94,86 +88,71 @@ pub struct First<'a> {
     pub seen: &'a Seen,
 }
 
-pub struct Writer<'a> {
-    pub store: &'a Mutex<Store>,
-    pub me: MachineId,
-    pub generation: u64,
+pub fn settle(
+    records: &DirectorRecords,
+    me: MachineId,
+    generation: u64,
+    first: &First<'_>,
+    state: DirectorState,
+    reason: Option<String>,
+) -> Result<bool, DirectorRecordError> {
+    let Some(held) = records.read(first.run)? else {
+        let Some((title, body)) = first.text else {
+            return Ok(false);
+        };
+        records.write(New {
+            run: first.run.clone(),
+            stop: DirectorStop::NeedsInfo { mode: first.mode },
+            title,
+            body,
+            approved_at: first.seen.approved_at.as_deref().unwrap_or_default(),
+            approved_by: first.seen.approved_by.as_deref().unwrap_or_default(),
+            state,
+            reason: reason.as_deref(),
+        })?;
+        return Ok(true);
+    };
+    if held.owner == me
+        && held.record.generation == generation
+        && held.record.state == state
+        && held.record.reason == reason
+    {
+        return Ok(false);
+    }
+    moved(records.move_to(
+        first.run,
+        DirectorStateName::Waiting,
+        Move {
+            reason,
+            ..Move::to(state)
+        },
+    ))
 }
 
-impl Writer<'_> {
-    pub fn settle(
-        &self,
-        first: &First<'_>,
-        state: DirectorState,
-        reason: Option<String>,
-    ) -> Result<bool, DirectingError> {
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let record = match store.director_record(first.run)? {
-            Some(held) => {
-                let unchanged = held.owner == self.me
-                    && held.record.generation == self.generation
-                    && held.record.state == state
-                    && held.record.reason == reason;
-                if held.record.state != DirectorState::Waiting
-                    || held.record.generation > self.generation
-                    || unchanged
-                {
-                    return Ok(false);
-                }
-                DirectorRecord {
-                    generation: self.generation,
-                    state,
-                    reason,
-                    ..held.record
-                }
-            }
-            None => {
-                let Some((title, body)) = first.text else {
-                    return Ok(false);
-                };
-                DirectorRecord {
-                    run: first.run.clone(),
-                    generation: self.generation,
-                    stop: DirectorStop::NeedsInfo { mode: first.mode },
-                    title_digest: sha256(title),
-                    body_digest: sha256(body),
-                    approved_at: first.seen.approved_at.clone().unwrap_or_default(),
-                    approved_by: first.seen.approved_by.clone().unwrap_or_default(),
-                    state,
-                    reason,
-                    draft: None,
-                    comment: None,
-                    decision: None,
-                }
-            }
-        };
-        self.store(&mut store, record).map(|()| true)
-    }
-
-    pub fn bury(&self, run: &RunId, reason: &str) -> Result<bool, DirectingError> {
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(held) = store.director_record(run)? else {
-            return Ok(false);
-        };
-        if held.record.state != DirectorState::Waiting || held.record.generation > self.generation {
-            return Ok(false);
-        }
-        let record = DirectorRecord {
-            generation: self.generation,
-            state: DirectorState::Dead,
+pub fn bury(
+    records: &DirectorRecords,
+    run: &RunId,
+    reason: &str,
+) -> Result<bool, DirectorRecordError> {
+    moved(records.move_to(
+        run,
+        DirectorStateName::Waiting,
+        Move {
             reason: Some(reason.to_owned()),
-            ..held.record
-        };
-        self.store(&mut store, record).map(|()| true)
-    }
+            ..Move::to(DirectorState::Dead)
+        },
+    ))
+}
 
-    fn store(&self, store: &mut Store, record: DirectorRecord) -> Result<(), DirectingError> {
-        let run = record.run.clone();
-        let (_, applied) = store.write_own_factory(self.me, FactoryBody::Director(record))?;
-        match applied {
-            Applied::Stored => Ok(()),
-            applied => Err(DirectingError::NotStored { run, applied }),
-        }
+fn moved(result: Result<DirectorRecord, DirectorRecordError>) -> Result<bool, DirectorRecordError> {
+    match result {
+        Ok(_) => Ok(true),
+        Err(
+            DirectorRecordError::Missing { .. }
+            | DirectorRecordError::NotIn { .. }
+            | DirectorRecordError::Superseded { .. },
+        ) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -186,7 +165,7 @@ pub struct Rounds {
 pub struct Director<'a> {
     pub project: &'a RunProject,
     pub guard: &'a dyn Guard,
-    pub store: &'a Mutex<Store>,
+    pub ledger: &'a Ledger,
     pub me: MachineId,
     pub tracker: &'a dyn Commenting,
     pub settings: &'a DirectorSettings,
@@ -200,10 +179,9 @@ pub struct Director<'a> {
 impl Director<'_> {
     pub fn waiting(&self) -> Vec<DirectorRecord> {
         let read = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_records(&self.project.repo);
+            .ledger
+            .director_records()
+            .of_project(&self.project.repo);
         match read {
             Ok(records) => records
                 .into_iter()
@@ -223,10 +201,9 @@ impl Director<'_> {
     pub fn direct(&self, run: &RunId, seen: &Seen) -> Result<(), LeaseLost> {
         let issue = run.issue();
         let read = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_records_of_issue(&self.project.repo, issue);
+            .ledger
+            .director_records()
+            .of_issue(&self.project.repo, issue);
         let records = match read {
             Ok(records) => records,
             Err(error) => {
@@ -272,7 +249,8 @@ impl Director<'_> {
             seen,
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
-        if let Err(error) = self.writer()?.settle(&first, state, reason) {
+        let (records, generation) = self.records()?;
+        if let Err(error) = settle(&records, self.me, generation, &first, state, reason) {
             tracing::warn!(
                 project = %self.project.id,
                 run = %run,
@@ -300,7 +278,8 @@ impl Director<'_> {
             } else {
                 continue;
             };
-            if let Err(error) = self.writer()?.bury(&record.run, reason) {
+            let (records, _) = self.records()?;
+            if let Err(error) = bury(&records, &record.run, reason) {
                 tracing::warn!(
                     project = %self.project.id,
                     run = %record.run,
@@ -311,12 +290,9 @@ impl Director<'_> {
         Ok(())
     }
 
-    fn writer(&self) -> Result<Writer<'_>, LeaseLost> {
-        Ok(Writer {
-            store: self.store,
-            me: self.me,
-            generation: self.guard.check()?,
-        })
+    fn records(&self) -> Result<(DirectorRecords, u64), LeaseLost> {
+        let generation = self.guard.check()?;
+        Ok((self.ledger.at(generation).director_records(), generation))
     }
 
     fn held(&self, issue: u64) -> Option<String> {

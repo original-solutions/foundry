@@ -2607,7 +2607,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let director = (world.shared.director.needs_info != NeedsInfoMode::Off).then(|| Director {
             project: world.project,
             guard: world.guard,
-            store: world.store,
+            ledger: self.ledger,
             me: world.me,
             tracker: world.tracker,
             settings: &world.shared.director,
