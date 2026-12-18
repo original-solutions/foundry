@@ -1522,6 +1522,33 @@ describe("App", () => {
       expect(JSON.parse(localStorage.getItem("foundry.notify")!).cards).toBe(false);
       expect(within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: /^Notifications/ }).textContent).toContain("catch-up");
     });
+
+    describe("director", () => {
+      it("opens the Director page at /settings/director from its nav entry, which reads the saved values", async () => {
+        daemonActions(factoryIs(fleetFactory));
+        const r = await open("/settings", live);
+        const nav = await screen.findByRole("navigation", { name: "Settings" });
+        const links = within(nav).getAllByRole("link").map((l) => l.textContent ?? "");
+        expect(links.findIndex((t) => t.startsWith("Director"))).toBe(links.findIndex((t) => t.startsWith("Factory")) + 1);
+        const director = within(nav).getByRole("link", { name: /^Director/ });
+        expect(director.textContent).toContain("needs info: off · retry: off · 1 answer per issue");
+        fireEvent.click(director);
+        await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
+        expect(await screen.findByRole("heading", { name: "Director" })).toBeDefined();
+        expect(screen.getByRole("switch", { name: "Pause Director" })).toBeDefined();
+      });
+
+      it("opens the Director page from the palette", async () => {
+        daemonActions(factoryIs(fleetFactory));
+        const r = await open("/", live);
+        fireEvent.keyDown(window, { key: "k", metaKey: true });
+        const palette = await screen.findByRole("dialog", { name: "Jump to" });
+        fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "settings director" } });
+        expect(within(within(palette).getByRole("listbox")).getAllByRole("option")[0].textContent).toMatch(/^Settings: Director/);
+        fireEvent.keyDown(within(palette).getByRole("combobox", { name: "Jump to" }), { key: "Enter" });
+        await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
+      });
+    });
   });
 
   it("does the app's actions from the palette: a new task, the next that needs you and the list of keys", async () => {
