@@ -216,7 +216,7 @@ function Layout() {
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap content-end items-end justify-end gap-2 p-2 empty:hidden">
                       {!next && noneNext > 0 && (
                         <p role="status" className="flex-none rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-300 shadow-lg shadow-black/50">
-                          {located && needsYouIn(located.glyph, located.workspace.factory) ? "Nothing else needs you" : "Nothing needs you"}
+                          {located && needsYouIn(located.glyph, located.workspace.factory) ? "No other terminal needs you" : "No terminal needs you"}
                         </p>
                       )}
                       {onFlow && <WaitingList />}
