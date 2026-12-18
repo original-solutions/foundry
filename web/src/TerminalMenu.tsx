@@ -111,9 +111,17 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onSuccess: actions.onOpen,
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
+  const shellsFrom = useRef(new Set<string>());
   const shellFromCard = useMutation({
     mutationKey: ["shell-from"],
-    mutationFn: shellFrom,
+    mutationFn: async (from: ShellFrom) => {
+      const key = `${from.project}/${from.name}`;
+      try {
+        return await shellFrom(from);
+      } finally {
+        shellsFrom.current.delete(key);
+      }
+    },
     onSuccess: ({ shell, warning }) => {
       actions.onOpen(shell);
       if (warning) setFailed(warning);
@@ -170,7 +178,12 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       },
       clear: (ids) => clearMutate(ids),
       shell: (workspace) => shellMutate(workspace),
-      shellFrom: (from) => shellFromMutate(from),
+      shellFrom: (from) => {
+        const key = `${from.project}/${from.name}`;
+        if (shellsFrom.current.has(key)) return;
+        shellsFrom.current.add(key);
+        shellFromMutate(from);
+      },
       archive: (workspace) => {
         if (archive.archiving(workspace)) return;
         const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
