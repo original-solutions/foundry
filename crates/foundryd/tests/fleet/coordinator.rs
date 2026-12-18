@@ -2843,7 +2843,6 @@ fn set_project_factory(n: u128, login: &str) -> Edit {
             paused: false,
             ..Default::default()
         },
-        names_director: true,
     }
 }
 
@@ -3934,7 +3933,6 @@ mod overflow {
                 logins: vec!["fleet-bot".into()],
                 ..ProjectFactory::default()
             },
-            names_director: true,
         };
         let vims_on = Edit::SetProjectHost {
             project: project(1, "").id,

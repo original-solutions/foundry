@@ -1896,7 +1896,6 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: one.clone(),
-                names_director: false,
             },
             id(A),
         );
@@ -1936,7 +1935,6 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: one.clone(),
-                names_director: false,
             },
             id(A),
         );
@@ -2006,7 +2004,6 @@ mod tests {
             &Edit::SetProjectFactory {
                 project,
                 factory: foundry_proto::factory::ProjectFactory::default(),
-                names_director: false,
             },
             id(A),
         );
@@ -4902,7 +4899,6 @@ mod tests {
                 logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                 ..ProjectFactory::default()
             },
-            names_director: false,
         };
         let (why, field) = refusal(&h, &with(&["someone"])).await;
         assert_eq!(field, Some("logins"));
@@ -4911,59 +4907,8 @@ mod tests {
         let off = Edit::SetProjectFactory {
             project: portal().id,
             factory: ProjectFactory::default(),
-            names_director: false,
         };
         numbered_ok(&h, &off).await;
-    }
-
-    mod the_director_login {
-        use super::*;
-
-        const DIRECTOR: &str = "foundry-director";
-
-        fn holding_director(held: &mut SharedSettings) {
-            held.project_factory.insert(
-                portal().id,
-                ProjectFactory {
-                    director: DIRECTOR.into(),
-                    ..ProjectFactory::default()
-                },
-            );
-        }
-
-        fn paused(director: &str, names_director: bool) -> Edit {
-            Edit::SetProjectFactory {
-                project: portal().id,
-                factory: ProjectFactory {
-                    paused: true,
-                    director: director.into(),
-                    ..ProjectFactory::default()
-                },
-                names_director,
-            }
-        }
-
-        async fn stored(h: &Hosted) -> ProjectFactory {
-            h.coordinator.held().await.unwrap().project_factory[&portal().id].clone()
-        }
-
-        #[tokio::test]
-        async fn an_edit_from_a_build_that_does_not_know_the_director_keeps_the_held_login() {
-            let h = hosted(holding_director);
-            numbered_ok(&h, &paused("", false)).await;
-            let stored = stored(&h).await;
-            assert!(stored.paused);
-            assert_eq!(stored.director, DIRECTOR);
-        }
-
-        #[tokio::test]
-        async fn an_edit_that_names_the_director_sets_it_or_clears_it() {
-            let h = hosted(holding_director);
-            numbered_ok(&h, &paused("other-director", true)).await;
-            assert_eq!(stored(&h).await.director, "other-director");
-            numbered_ok(&h, &paused("", true)).await;
-            assert_eq!(stored(&h).await.director, "");
-        }
     }
 
     #[tokio::test]
@@ -5162,7 +5107,6 @@ mod tests {
                 logins: vec!["tomkaczocha".into()],
                 ..ProjectFactory::default()
             },
-            names_director: false,
         };
         numbered_ok(&h, &on).await;
         numbered_ok(&h, &remove_project(1)).await;
@@ -6967,7 +6911,6 @@ mod tests {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory: factory(on, paused, logins),
-                names_director: false,
             }
         }
 

@@ -28,27 +28,6 @@ pub(super) fn breaks(
     edit: &Edit,
     facts: &Facts,
 ) -> Result<Verdict, StoreError> {
-    if let Edit::SetProjectFactory {
-        project,
-        factory,
-        names_director: false,
-    } = edit
-    {
-        let director = held
-            .project_factory
-            .get(project)
-            .map(|held| held.director.clone())
-            .unwrap_or_default();
-        let kept = Edit::SetProjectFactory {
-            project: *project,
-            factory: ProjectFactory {
-                director,
-                ..factory.clone()
-            },
-            names_director: true,
-        };
-        return breaks(store, held, &kept, facts);
-    }
     if let Edit::SetProjectHost { project, host } = edit {
         return project_host(store, held, *project, host, facts);
     }
@@ -512,10 +491,7 @@ fn host_refusal(
     held: &SharedSettings,
     edit: &Edit,
 ) -> Result<Option<Refusal>, StoreError> {
-    if let Edit::SetProjectFactory {
-        project, factory, ..
-    } = edit
-    {
+    if let Edit::SetProjectFactory { project, factory } = edit {
         return factory_refusal(store, held, *project, factory);
     }
     let why = match edit {
