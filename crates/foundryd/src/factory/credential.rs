@@ -423,7 +423,10 @@ impl Trackers {
             Some(program) => gh.with_program(program),
             None => gh,
         };
-        Ok(Arc::new(github::GhDirector::new(login, token, gh)))
+        let secrets = self.secrets.clone();
+        let hider: github::Hider =
+            Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets));
+        Ok(Arc::new(github::GhDirector::new(login, token, hider, gh)))
     }
 
     fn arbiter_poster(&self, login: &str) -> Result<github::Poster, github::NoPoster> {

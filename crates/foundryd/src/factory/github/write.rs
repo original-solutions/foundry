@@ -317,23 +317,30 @@ pub fn create_issue_comment<G: Gh + ?Sized>(
 pub struct GhDirector<G: Gh> {
     login: String,
     token: String,
+    hider: super::Hider,
     gh: G,
 }
 
 impl<G: Gh> GhDirector<G> {
-    pub fn new(login: impl Into<String>, token: impl Into<String>, gh: G) -> Self {
+    pub fn new(
+        login: impl Into<String>,
+        token: impl Into<String>,
+        hider: super::Hider,
+        gh: G,
+    ) -> Self {
         Self {
             login: login.into(),
             token: token.into(),
+            hider,
             gh,
         }
     }
 
     fn hide(&self, text: &str) -> String {
         if self.token.is_empty() {
-            text.to_owned()
+            (self.hider)(text)
         } else {
-            text.replace(&self.token, "***")
+            (self.hider)(&text.replace(&self.token, "***"))
         }
     }
 
@@ -397,7 +404,7 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
             "--method".into(),
             "POST".into(),
             "--raw-field".into(),
-            format!("body={}", self.hide(text)),
+            format!("body={}", text::for_comment(&self.hide(text))),
             "--jq".into(),
             ".html_url".into(),
         ];
@@ -438,14 +445,22 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
         if from == to {
             return Ok(());
         }
-        let mut args = repo_args(&["issue", "edit", &issue.to_string()], repo);
-        args.extend([
-            "--add-label".to_string(),
-            to.label().to_string(),
-            "--remove-label".to_string(),
-            from.label().to_string(),
-        ]);
-        call(&self.gh, &args).map_err(|error| self.without_token(error))
+        let current = labels(&self.gh, repo, issue).map_err(|error| self.without_token(error))?;
+        if !current.iter().any(|name| name == from.label()) {
+            return Err(not_carrying(repo, issue, from, to));
+        }
+        move_to(&self.gh, repo, issue, &current, to).map_err(|error| self.without_token(error))
+    }
+}
+
+pub(super) fn not_carrying(repo: &str, issue: u64, from: State, to: State) -> TrackerError {
+    TrackerError::Other {
+        kind: OtherKind::InvalidArgument,
+        message: format!(
+            "{repo}#{issue} no longer carries {}, so its label was not moved to {}",
+            from.label(),
+            to.label()
+        ),
     }
 }
 

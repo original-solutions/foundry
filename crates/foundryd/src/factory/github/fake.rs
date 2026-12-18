@@ -267,6 +267,9 @@ pub enum Op {
     UpsertStatusComment,
     PostClaim,
     NewestOwn,
+    DirectorPost,
+    DirectorComments,
+    DirectorMoveLabel,
 }
 
 impl Op {
@@ -289,7 +292,9 @@ impl Op {
             | Op::PostComment
             | Op::CommentOnPr
             | Op::UpsertStatusComment
-            | Op::PostClaim => true,
+            | Op::PostClaim
+            | Op::DirectorPost
+            | Op::DirectorMoveLabel => true,
             Op::Snapshot
             | Op::ListIssues
             | Op::Issue
@@ -314,7 +319,8 @@ impl Op {
             | Op::FileAt
             | Op::IssueComments
             | Op::LabelNames
-            | Op::NewestOwn => false,
+            | Op::NewestOwn
+            | Op::DirectorComments => false,
         }
     }
 }
@@ -557,6 +563,20 @@ impl FakeDirector {
     fn lock(&self) -> std::sync::MutexGuard<'_, Hub> {
         self.hub.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn call<T>(
+        &self,
+        op: Op,
+        line: String,
+        run: impl FnOnce() -> Result<T, TrackerError>,
+    ) -> Result<T, TrackerError> {
+        let fault = self.lock().enter(op, line);
+        match fault {
+            None => run(),
+            Some(Fault::Fail) => Err(injected(op, "injected failure")),
+            Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+        }
+    }
 }
 
 impl DirectorPoster for FakeDirector {
@@ -565,41 +585,45 @@ impl DirectorPoster for FakeDirector {
     }
 
     fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
-        let mut hub = self.lock();
-        hub.repo(repo)?;
-        let id = hub.comment_id();
-        hub.director_calls.push(DirectorCall::Post {
-            login: self.login.clone(),
-            repo: repo.to_owned(),
-            issue,
-            text: text.to_owned(),
-        });
-        hub.repos
-            .entry(key(repo))
-            .or_default()
-            .comments
-            .entry(issue)
-            .or_default()
-            .push(IssueComment {
-                id,
-                author: Some(self.login.clone()),
-                body: text.to_owned(),
-                created_at: stamp(id),
+        self.call(Op::DirectorPost, format!("{issue} {text}"), || {
+            let mut hub = self.lock();
+            hub.repo(repo)?;
+            let id = hub.comment_id();
+            hub.repos
+                .entry(key(repo))
+                .or_default()
+                .comments
+                .entry(issue)
+                .or_default()
+                .push(IssueComment {
+                    id,
+                    author: Some(self.login.clone()),
+                    body: text.to_owned(),
+                    created_at: stamp(id),
+                });
+            hub.director_calls.push(DirectorCall::Post {
+                login: self.login.clone(),
+                repo: repo.to_owned(),
+                issue,
+                text: text.to_owned(),
             });
-        Ok(format!(
-            "{}#issuecomment-{id}",
-            crate::factory::issue_url(repo, issue)
-        ))
+            Ok(format!(
+                "{}#issuecomment-{id}",
+                crate::factory::issue_url(repo, issue)
+            ))
+        })
     }
 
     fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
-        let hub = self.lock();
-        Ok(hub
-            .repo(repo)?
-            .comments
-            .get(&issue)
-            .cloned()
-            .unwrap_or_default())
+        self.call(Op::DirectorComments, issue.to_string(), || {
+            let hub = self.lock();
+            Ok(hub
+                .repo(repo)?
+                .comments
+                .get(&issue)
+                .cloned()
+                .unwrap_or_default())
+        })
     }
 
     fn move_label(
@@ -609,24 +633,38 @@ impl DirectorPoster for FakeDirector {
         from: State,
         to: State,
     ) -> Result<(), TrackerError> {
-        let mut hub = self.lock();
-        hub.director_calls.push(DirectorCall::MoveLabel {
-            login: self.login.clone(),
-            repo: repo.to_owned(),
-            issue,
-            from,
-            to,
-        });
-        let known = hub
-            .repos
-            .get_mut(&key(repo))
-            .and_then(|at| at.issues.get_mut(&issue))
-            .ok_or_else(not_found)?;
-        known.labels.retain(|label| label != from.label());
-        if !known.labels.iter().any(|label| label == to.label()) {
-            known.labels.push(to.label().to_owned());
+        if from == to {
+            return Ok(());
         }
-        Ok(())
+        self.call(
+            Op::DirectorMoveLabel,
+            format!("{issue} {} {}", from.label(), to.label()),
+            || {
+                let mut hub = self.lock();
+                let known = hub
+                    .repos
+                    .get_mut(&key(repo))
+                    .and_then(|at| at.issues.get_mut(&issue))
+                    .ok_or_else(not_found)?;
+                if !known.labels.iter().any(|label| label == from.label()) {
+                    return Err(super::write::not_carrying(repo, issue, from, to));
+                }
+                known
+                    .labels
+                    .retain(|label| !label.starts_with(State::PREFIX) || label == to.label());
+                if !known.labels.iter().any(|label| label == to.label()) {
+                    known.labels.push(to.label().to_owned());
+                }
+                hub.director_calls.push(DirectorCall::MoveLabel {
+                    login: self.login.clone(),
+                    repo: repo.to_owned(),
+                    issue,
+                    from,
+                    to,
+                });
+                Ok(())
+            },
+        )
     }
 }
 
@@ -2685,13 +2723,14 @@ mod fake_github_typed_calls {
             writes:
                 SetState, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, PutFile,
-                OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim;
+                OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
+                DirectorPost, DirectorMoveLabel;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, OpenPullRequestsOnHead, OpenPullRequestsClosing, Checks,
                 PullRequestFiles, ActionsChecks, DefaultBranch, BranchTip, FileAt, IssueComments,
-                LabelNames, NewestOwn,
+                LabelNames, NewestOwn, DirectorComments,
         )
         .filter(|(op, writes)| op.writes() != *writes)
         .map(|(op, _)| op)
