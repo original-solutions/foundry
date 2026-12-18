@@ -1568,6 +1568,16 @@ mod tests {
 
         #[tokio::test]
         async fn a_login_check_past_its_limit_is_stopped_with_every_process_it_started() {
+            stopped_with_every_process_it_started("").await;
+        }
+
+        #[tokio::test]
+        async fn a_login_check_slow_to_start_its_processes_is_stopped_with_every_one_past_its_limit()
+         {
+            stopped_with_every_process_it_started("sleep 1; ").await;
+        }
+
+        async fn stopped_with_every_process_it_started(pause: &str) {
             use std::os::unix::fs::PermissionsExt as _;
             let dir = tempfile::tempdir().unwrap();
             let gpid = dir.path().join("gpid");
@@ -1575,7 +1585,7 @@ mod tests {
             std::fs::write(
                 &claude,
                 format!(
-                    "#!/bin/sh\nsleep 7.318 & echo $! > \"{}\"; exec sleep 7.317\n",
+                    "#!/bin/sh\nsleep 7.318 & {pause}echo $! > \"{}\"; exec sleep 7.317\n",
                     gpid.display()
                 ),
             )

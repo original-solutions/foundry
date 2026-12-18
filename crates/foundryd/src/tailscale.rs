@@ -513,12 +513,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_cli_that_hangs_is_stopped_with_every_process_it_started() {
+        hung_cli_stopped_with_every_process_it_started("").await;
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_hangs_slow_to_start_its_processes_is_stopped_with_every_one() {
+        hung_cli_stopped_with_every_process_it_started("sleep 1; ").await;
+    }
+
+    async fn hung_cli_stopped_with_every_process_it_started(pause: &str) {
         let dir = tempfile::tempdir().unwrap();
         let gpid = dir.path().join("gpid");
         let cli = fake_cli(
             dir.path(),
             &format!(
-                "sleep 7.318 & echo $! > \"{}\"; exec sleep 7.317",
+                "sleep 7.318 & {pause}echo $! > \"{}\"; exec sleep 7.317",
                 gpid.display()
             ),
         );
