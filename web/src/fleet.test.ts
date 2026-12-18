@@ -671,6 +671,15 @@ describe("factoryRuns", () => {
     expect(at("w9", "fac/9-3-g1")).toMatchObject({ issue: 9, gate: true });
   });
 
+  it("carries the title the daemon sent for a live run, a held run and the run's gate workspaces", () => {
+    const statuses = factoryStatus("p1", { o__r__9__3: ["w1"] }, { o__r__12__1: { kind: "stuck", workspaces: ["w2"] }, o__r__14__1: { kind: "stuck", workspaces: ["w3"] } });
+    statuses.p1.runs[0] = { ...statuses.p1.runs[0], title: "fix the cart" };
+    statuses.p1.held_up[0] = { ...statuses.p1.held_up[0], title: "retry webhooks" };
+    const runOf = factoryRuns(statuses);
+    const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
+    expect([at("w1", "fac/9-3")?.title, at("w9", "fac/9-3-g1")?.title, at("w2", "fac/12-1")?.title, at("w3", "fac/14-1")?.title]).toEqual(["fix the cart", "fix the cart", "retry webhooks", undefined]);
+  });
+
   it("marks a gate workspace the run lists as its gate, and its build workspace as not", () => {
     const statuses = factoryStatus("p1", { "run-9-3": ["w1", "w9"] });
     const runOf = factoryRuns(statuses);

@@ -5,7 +5,7 @@ import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
 import { branchOf, locate, rows, type Located, type MachineView, type WorkspaceView } from "./fleet";
-import type { Destination } from "./jump";
+import { workOf, type Destination } from "./jump";
 import { addsSteps, words, type Glyph } from "./labels";
 import { topFiles } from "./lanes";
 import { MD, useMediaQuery } from "./media";
@@ -72,7 +72,7 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
   if (at.kind === "terminal") {
     if (!locate(machines, at.terminal)) return <Shell>{null}</Shell>;
     return (
-      <Shell label={`Preview of ${at.title}`}>
+      <Shell label={`Preview of ${at.path}`}>
         <TerminalPreview terminal={at.terminal} machines={machines} here={here} read={ready} />
       </Shell>
     );
@@ -254,6 +254,7 @@ function Shell({ label, children }: { label?: string; children: React.ReactNode 
 }
 
 function Head({ state, name, workspace, machine, many }: { state?: Pick<Located, "glyph" | "label" | "fullLabel">; name: string; workspace: WorkspaceView; machine: string; many: boolean }) {
+  const work = state && workOf(workspace.factory);
   return (
     <header className="space-y-1">
       {state && (
@@ -263,7 +264,11 @@ function Head({ state, name, workspace, machine, many }: { state?: Pick<Located,
         </p>
       )}
       <h3 className="text-base font-semibold text-neutral-50">
-        {state ? (
+        {work ? (
+          <>
+            <span className="font-flow-mono text-neutral-400">#{work.issue}</span> {work.title}
+          </>
+        ) : state ? (
           <>
             <span className="text-neutral-400">{workspace.name} /</span> {name}
           </>
@@ -271,6 +276,11 @@ function Head({ state, name, workspace, machine, many }: { state?: Pick<Located,
           name
         )}
       </h3>
+      {work && (
+        <p className="truncate font-flow-mono text-xs text-neutral-400">
+          {workspace.name} / {name}
+        </p>
+      )}
       <p className="truncate font-mono text-[11px] text-neutral-500">
         {workspace.project} · {branchOf(workspace)}
         {many && ` · ${machine}`}

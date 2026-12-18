@@ -457,8 +457,23 @@ function Panel({
                       <PlusIcon className="size-4 shrink-0 text-neutral-500" />
                     )}
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate">{d.title}</span>
-                      {(d.kind === "terminal" || d.kind === "settled") && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
+                      <span className="block truncate">
+                        {d.kind === "terminal" && d.work ? (
+                          <>
+                            <span className="font-flow-mono text-neutral-400">#{d.work.issue}</span> {d.work.title}
+                          </>
+                        ) : (
+                          d.title
+                        )}
+                      </span>
+                      {d.kind === "terminal" && (d.work || d.subtitle) && (
+                        <span className="block truncate text-xs text-neutral-500">
+                          {d.work && <span className="font-flow-mono">{d.path}</span>}
+                          {d.work && d.subtitle && " · "}
+                          {d.subtitle}
+                        </span>
+                      )}
+                      {d.kind === "settled" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                       {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
                       {(d.kind === "card" || d.kind === "found") && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                       {d.kind === "setting" && <span className="block truncate text-xs text-neutral-500">{d.setting.where}</span>}
@@ -484,7 +499,7 @@ function Panel({
                       <button
                         type="button"
                         tabIndex={-1}
-                        aria-label={`Actions for ${d.title}`}
+                        aria-label={`Actions for ${d.path}`}
                         title="What can be done with it (Tab)"
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={(event) => {

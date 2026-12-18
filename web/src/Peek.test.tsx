@@ -322,6 +322,18 @@ describe("the jump palette's preview", () => {
     expect(within(within(dialog).getByRole("region", { name: "Preview of far away" })).getByText(/in its worktree on fedcba9\./)).toBeDefined();
   });
 
+  it("heads a factory run's session with its issue and title, and its workspace and name under them", async () => {
+    const at = [workspace(OTHER, "w9", "fac/1759-1"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "working")];
+    const statuses = factoryStatus("p1", { o__r__1759__1: ["w9"] });
+    statuses.p1.runs[0] = { ...statuses.p1.runs[0], title: "fix: the cart total drops the discount" };
+    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
+    const { dialog, input } = await open(withFactory(fleet(at, twoMachines), statuses));
+    fireEvent.change(input, { target: { value: "cart" } });
+    const peek = within(dialog).getByRole("region", { name: "Preview of fac/1759-1 / opus" });
+    expect(within(peek).getByRole("heading", { level: 3 }).textContent).toBe("#1759 fix: the cart total drops the discount");
+    expect(within(peek).getByText("fac/1759-1 / opus")).toBeDefined();
+  });
+
   it("says a held-up run's stage on its ended session, with the whole reason on hover", async () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const at = [workspace(OTHER, "w9", "fac/1027-2"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "finished")];

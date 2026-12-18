@@ -116,6 +116,44 @@ describe("search", () => {
   });
 });
 
+describe("a factory run's terminals in the palette", () => {
+  const records = [
+    sample(ME, 1),
+    workspace(ME, "w1", "fac/1759-1"),
+    terminal(ME, "t1", "w1"),
+    session(ME, "s1", "w1", "t1", "working"),
+    terminal(ME, "t2", "w1", "running", { version: 2 }),
+    workspace(ME, "w2", "fix login"),
+    terminal(ME, "t3", "w2"),
+    session(ME, "s3", "w2", "t3", "working"),
+  ];
+  const run = () => {
+    const statuses = factoryStatus("p1", { o__r__1759__1: ["w1"] });
+    statuses.p1.runs[0] = { ...statuses.p1.runs[0], title: "fix: the cart total drops the discount" };
+    return destinations(withFactory(fleet(records, settings()), statuses));
+  };
+
+  it("names each by the run's issue and title, with its workspace and name as its path", () => {
+    expect(run().flatMap((d) => (d.kind === "terminal" ? [[d.title, d.path, d.work?.issue]] : []))).toEqual([
+      ["#1759 fix: the cart total drops the discount", "fac/1759-1 / opus", 1759],
+      ["fix login / opus", "fix login / opus", undefined],
+      ["#1759 fix: the cart total drops the discount", "fac/1759-1 / shell", 1759],
+    ]);
+  });
+
+  it("finds them by the words of the issue's title, and still by their workspace and name", () => {
+    expect(search(run(), "cart discount").map((d) => d.key)).toEqual(["t1", "t2"]);
+    expect(search(run(), "fac/1759-1 / shell").map((d) => d.key)).toEqual(["t2", "new-shell:w1"]);
+  });
+
+  it("keeps the workspace and name as the title when the run's title is empty", () => {
+    const statuses = factoryStatus("p1", {}, { o__r__1759__1: { kind: "stuck", workspaces: ["w1"] } });
+    const found = destinations(withFactory(fleet(records, settings()), statuses)).find((d) => d.key === "t1");
+    expect(found).toMatchObject({ title: "fac/1759-1 / opus", path: "fac/1759-1 / opus" });
+    expect(found).not.toHaveProperty("work");
+  });
+});
+
 describe("briefs in the palette", () => {
   it("finds a session by its title and shows the title under its name", () => {
     const withBriefs = fleet(

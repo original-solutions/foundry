@@ -20,7 +20,7 @@ export interface Command {
 }
 
 export type Destination =
-  | { kind: "terminal"; key: string; terminal: string; title: string; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string }
+  | { kind: "terminal"; key: string; terminal: string; title: string; path: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string }
   | { kind: "settled"; key: string; terminal: string; ended: Ended; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string }
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
@@ -47,6 +47,15 @@ function standingOf(glyph: Glyph, run: FactoryRun | undefined): Standing {
 function byStanding(open: Destination[]): Destination[] {
   const rank = (d: Destination) => (d.kind === "terminal" ? STANDINGS.indexOf(d.standing) * urgency.length + (d.standing === "need" ? urgency.indexOf(d.glyph) : 0) : 0);
   return [...open].sort((a, b) => rank(a) - rank(b));
+}
+
+export interface Work {
+  issue: number;
+  title: string;
+}
+
+export function workOf(run: FactoryRun | undefined): Work | undefined {
+  return run?.issue !== undefined && run.title ? { issue: run.issue, title: run.title } : undefined;
 }
 
 export interface FlowCards {
@@ -115,8 +124,11 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
     for (const w of machine.workspaces) {
       const where = `${w.name} ${w.project} ${branchOf(w)} ${machine.name}`;
       const numbers = numbersOf(w);
-      for (const r of rows(w))
-        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: `${w.name} / ${r.name}`, subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers}` });
+      const work = workOf(w.factory);
+      for (const r of rows(w)) {
+        const path = `${w.name} / ${r.name}`;
+        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `#${work.issue} ${work.title}` : path, path, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers} ${work?.title ?? ""}` });
+      }
       const title = `New shell in ${w.name}`;
       shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}` });
       if (rows(w).length === 0) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}…`, machine: machine.name, words: where });

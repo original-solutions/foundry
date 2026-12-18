@@ -3,12 +3,12 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, searchIssues, type AnyRecord, type FoundIssue, type IssueSearch } from "./api";
 import type { FlowBoard, FlowCard } from "./flow/place";
-import { fleet, type MachineView } from "./fleet";
+import { fleet, withFactory, type MachineView } from "./fleet";
 import { useSettledNow } from "./FleetView";
 import { JumpPalette } from "./JumpPalette";
 import { settingsToFind } from "./settingSpots";
 import { TerminalActions } from "./TerminalMenu";
-import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
 
 const machines = fleet(
@@ -302,6 +302,18 @@ describe("issues and pull requests in the palette", () => {
     const option = listed(dialog).getAllByRole("option")[0];
     expect(option.textContent).toContain("#1285 jump to an issue");
     expect(option.textContent).toContain("demo · Building · PR #1300");
+  });
+
+  it("reads a factory run's session by its issue and title, with its workspace and name under them, and acts on it by that name", async () => {
+    daemon();
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac/1759-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+    const statuses = factoryStatus("p1", { o__r__1759__1: ["w1"] });
+    statuses.p1.runs[0] = { ...statuses.p1.runs[0], title: "fix: the cart total drops the discount" };
+    const { dialog } = await show(undefined, withFactory(fleet(records, settings(), {}, [ME]), statuses));
+    const option = listed(dialog).getByRole("option", { name: /^#1759 fix: the cart total drops the discount/ });
+    expect(within(option).getByText("#1759")).toBeDefined();
+    expect(within(option).getByText("fac/1759-1 / opus")).toBeDefined();
+    expect(within(option).getByRole("button", { name: "Actions for fac/1759-1 / opus" })).toBeDefined();
   });
 
   it("opens a run card on the Flow board with its key in the search", async () => {

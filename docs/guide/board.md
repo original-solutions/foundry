@@ -100,9 +100,10 @@ The jump palette is how you reach any session or shell, and any view or action o
 
 ![The jump palette open over the Flow board: the Flow, Machines and Settings chips, the sessions and shells of the fleet, and a preview of the picked session on the right](images/board-jump.png)
 
-Type a few words. A row matches when it holds every word, in any of its workspace name, session or shell name, first prompt, state, project, branch or machine. So `storefront working` finds working sessions in that project.
+Type a few words. A row matches when it holds every word, in any of its workspace name, session or shell name, first prompt, factory issue title, state, project, branch or machine. So `storefront working` finds working sessions in that project.
 
 - The sessions and shells come first, grouped by what they need, whatever machine runs them: **Needs you** (waiting for you, stuck or failed, the ones waiting for you first), then **Working**, **Idle** and **Unreachable**. Each heading says how many it holds, and the first session that needs you is picked when the palette opens. A session in a live factory run never needs you, as on the board, so it sits under Working or Idle.
+- A session or shell the factory runs for an issue reads as that issue, its number and title, such as **#1759 fix: the cart total drops the discount when a coupon is removed**, with its workspace and name, such as `fac/1759-1 / opus`, under it. Type words from the issue's title to find it. The preview heads it the same way.
 - **Ended sessions** come after the live ones, each by its name, with its workspace (when you renamed it) and model below and how long ago it ended at the right, so two with the same name still tell apart. A session whose workspace you archived says so. `Enter` opens its page, where **Resume** picks it up again; on a wide screen the preview says until when you can resume it, and what is open in its workspace now.
 - `Up` and `Down` move through the list and `Enter` opens the picked terminal.
 - `Shift+Enter`, or `Shift` and a click, opens it beside the terminal you already have open, in a split. See [Two terminals side by side](sessions.md#two-terminals-side-by-side).
