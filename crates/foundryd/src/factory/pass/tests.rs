@@ -10231,6 +10231,95 @@ mod director {
             assert!(calls.contains(&Call::Archive { workspace }));
         }
 
+        fn archives_of(rig: &Rig, workspace: WorkspaceId) -> usize {
+            rig.worker
+                .inner
+                .calls()
+                .iter()
+                .filter(|call| **call == Call::Archive { workspace })
+                .count()
+        }
+
+        fn leaked_into(rig: &mut Rig, run: &RunId) -> WorkspaceId {
+            let leaked = stale_workspace(run);
+            let workspace = leaked.body.id;
+            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![leaked], None);
+            workspace
+        }
+
+        #[test]
+        fn a_non_drafting_records_name_is_not_looked_up_again_once_its_workspace_is_archived() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            put(&rig, me(), held(&run, 1, DirectorState::Drafted));
+            let first = leaked_into(&mut rig, &run);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(archives_of(&rig, first), 1);
+            let second = leaked_into(&mut rig, &run);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(archives_of(&rig, second), 0);
+        }
+
+        #[test]
+        fn a_director_workspace_whose_archive_failed_is_archived_again_next_pass() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            put(&rig, me(), held(&run, 1, DirectorState::Drafted));
+            let workspace = leaked_into(&mut rig, &run);
+            rig.worker
+                .inner
+                .on_archive(Err(WorkerError::Unreachable("the link went down".into())));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(archives_of(&rig, workspace), 1);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(archives_of(&rig, workspace), 2);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(archives_of(&rig, workspace), 2);
+        }
+
+        #[test]
+        fn a_record_checked_while_waiting_has_its_draft_workspace_archived_once_the_draft_ends() {
+            let mut rig = Rig::new();
+            let run = ready(&mut rig);
+            rig.fleet_settings(|f| f.max_gates = 0);
+            directed(&mut rig, DIRECTOR);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("waiting"));
+            rig.fleet_settings(|f| f.max_gates = 2);
+            directed(&mut rig, DIRECTOR);
+            let (_, workspace) = session_of(&rig, &run);
+            show(&mut rig, &run, None);
+            script(&rig, done(answer()));
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafted"));
+            assert_eq!(archives_of(&rig, workspace), 1);
+        }
+
+        #[test]
+        fn a_pass_that_loses_the_lease_after_a_draft_began_still_holds_its_gate_slot() {
+            let mut hit = 0;
+            for checks in 1..60 {
+                let mut rig = Rig::new();
+                let run = ready(&mut rig);
+                rig.fleet_settings(|f| f.max_gates = 1);
+                rig.guard_for(checks);
+                directed(&mut rig, DIRECTOR);
+                if state_of(&rig, &run).map(|s| s.0) != Some("drafting") {
+                    continue;
+                }
+                hit += 1;
+                let gates = rig
+                    .book
+                    .lock()
+                    .held
+                    .get(&project_id())
+                    .map(|held| held.gates)
+                    .unwrap_or(0);
+                assert_eq!(gates, 1, "lost after {checks} checks");
+            }
+            assert!(hit > 0);
+        }
+
         #[test]
         fn a_refused_placement_gives_its_slot_back_in_the_same_pass() {
             let mut rig = Rig::new();
