@@ -338,10 +338,18 @@ fn written_by_factory_or_git(file: &Path) -> bool {
         .components()
         .filter(|part| *part != Component::CurDir)
         .peekable();
-    if parts.peek() == Some(&Component::Normal(".factory".as_ref())) {
+    if parts.peek().is_some_and(|part| named(part, ".factory")) {
         return true;
     }
-    parts.any(|part| part == Component::Normal(".git".as_ref()))
+    parts.any(|part| named(&part, ".git"))
+}
+
+fn named(part: &Component, name: &str) -> bool {
+    matches!(part, Component::Normal(_))
+        && part
+            .as_os_str()
+            .to_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case(name))
 }
 
 fn sent_line(sent: &Sent) -> String {
