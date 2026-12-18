@@ -15,8 +15,6 @@ use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
-const FIELDS: [&str; 4] = ["needs_info", "stuck_retry", "answers_per_issue", "paused"];
-
 struct Held {
     coordinator: Arc<Coordinator>,
     store: Arc<Mutex<Store>>,
@@ -42,12 +40,8 @@ async fn save(
         .await?
         .director;
     let mut words = Map::from(kept.clone());
-    let changed = changes(&words, &sent)?;
-    if changed.is_empty() {
-        return Ok(Json(DirectorSaved { settings: kept }).into_response());
-    }
-    for (name, value) in &changed {
-        words.insert(name.clone(), value.clone());
+    for (name, value) in values(&words, &sent)? {
+        words.insert(name.to_owned(), value);
     }
     let settings = DirectorSettings::from(words);
     if settings.needs_info != NeedsInfoMode::Off && settings.needs_info != kept.needs_info {
@@ -66,7 +60,7 @@ async fn save(
         .coordinator
         .edit(Edit::SetDirector {
             settings: settings.clone(),
-            fields: changed.into_iter().map(|(name, _)| name).collect(),
+            fields: DirectorSettings::FIELDS.map(str::to_owned).to_vec(),
         })
         .await
     {
@@ -75,51 +69,55 @@ async fn save(
     }
 }
 
-fn changes(
+fn values(
     kept: &Map<String, Value>,
     sent: &Map<String, Value>,
-) -> Result<Vec<(String, Value)>, ApiError> {
+) -> Result<Vec<(&'static str, Value)>, ApiError> {
+    let fields = DirectorSettings::FIELDS;
     if let Some(other) = sent
         .iter()
-        .find(|(name, value)| !FIELDS.contains(&name.as_str()) && kept.get(*name) != Some(value))
+        .find(|(name, value)| !fields.contains(&name.as_str()) && kept.get(*name) != Some(value))
         .map(|(name, _)| name)
     {
+        let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
         return Err(unprocessable(format!(
-            "{other} is not a Director setting; send needs_info, stuck_retry, answers_per_issue \
-             and paused"
+            "{other} is not a Director setting; send {needs_info}, {stuck_retry}, \
+             {answers_per_issue} and {paused}"
         )));
     }
-    let checks = [
-        field::<NeedsInfoMode>(kept, sent, "needs_info", "off or draft"),
-        field::<StuckRetryMode>(kept, sent, "stuck_retry", "off, draft or send"),
-        field::<AnswersPerIssue>(
-            kept,
-            sent,
-            "answers_per_issue",
-            "a whole number from 1 to 5",
-        ),
-        field::<bool>(kept, sent, "paused", "true or false"),
-    ];
-    checks.into_iter().filter_map(Result::transpose).collect()
+    let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
+    Ok(vec![
+        field::<NeedsInfoMode>(kept, sent, needs_info, "off or draft")?,
+        field::<StuckRetryMode>(kept, sent, stuck_retry, "off, draft or send")?,
+        field::<AnswersPerIssue>(kept, sent, answers_per_issue, "a whole number from 1 to 5")?,
+        field::<bool>(kept, sent, paused, "true or false")?,
+    ])
 }
 
 fn field<T: DeserializeOwned + Serialize>(
     kept: &Map<String, Value>,
     sent: &Map<String, Value>,
-    name: &str,
+    name: &'static str,
     takes: &str,
-) -> Result<Option<(String, Value)>, ApiError> {
+) -> Result<(&'static str, Value), ApiError> {
     let value = sent
         .get(name)
         .ok_or_else(|| unprocessable_field(format!("{name} is missing; it takes {takes}"), name))?;
-    if kept.get(name) == Some(value) {
-        return Ok(None);
+    let unchanged = kept.get(name) == Some(value);
+    let read_back = || {
+        serde_json::from_value::<T>(value.clone())
+            .ok()
+            .and_then(|read| serde_json::to_value(read).ok())
+            .is_some_and(|back| back == *value)
+    };
+    if unchanged || read_back() {
+        Ok((name, value.clone()))
+    } else {
+        Err(unprocessable_field(
+            format!("{name} takes {takes}, not {value}"),
+            name,
+        ))
     }
-    serde_json::from_value::<T>(value.clone())
-        .ok()
-        .filter(|read| serde_json::to_value(read).is_ok_and(|back| back == *value))
-        .map(|_| Some((name.to_owned(), value.clone())))
-        .ok_or_else(|| unprocessable_field(format!("{name} takes {takes}, not {value}"), name))
 }
 
 #[cfg(test)]
@@ -300,7 +298,7 @@ mod tests {
                     .stamps
                     .iter()
                     .find(|(key, _)| key.setting().is_director())
-                    .map(|(_, stamp)| stamp.clone())
+                    .map(|(_, stamp)| *stamp)
             };
 
             let body = serde_json::to_value(&held).unwrap();
