@@ -466,13 +466,20 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use foundry_proto::factory::{DirectorState, RunId};
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::NeedsInfoMode;
 
-    use super::{First, Writer};
-    use crate::factory::ledger::testing::open_store;
+    use super::{First, NEWER, bury, settle};
+    use crate::factory::director_records::DirectorRecords;
+    use crate::factory::ledger::testing::{hiding, open_store, shown};
     use crate::factory::runs::progress::Seen;
+    use crate::store::Store;
+    use crate::store::factory::StoredDirector;
+
+    const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
     fn run() -> RunId {
         RunId::new("acme/app", 5, 1).unwrap()
@@ -495,38 +502,45 @@ mod tests {
         }
     }
 
+    fn records(store: &Arc<Mutex<Store>>, me: MachineId, generation: u64) -> DirectorRecords {
+        DirectorRecords::new(store.clone(), me, generation, shown())
+    }
+
+    fn held(store: &Arc<Mutex<Store>>, run: &RunId) -> StoredDirector {
+        store.lock().unwrap().director_record(run).unwrap().unwrap()
+    }
+
     #[test]
     fn a_record_past_waiting_is_neither_resettled_nor_buried() {
         let (_dir, store) = open_store();
         let me = MachineId::random();
         let run = run();
         let seen = approved();
-        let writer = Writer {
-            store: &store,
-            me,
-            generation: 3,
-        };
+        let records = records(&store, me, 3);
         assert!(
-            writer
-                .settle(
-                    &first(&run, &seen),
-                    DirectorState::LeftForPerson,
-                    Some("held".into())
-                )
-                .unwrap()
+            settle(
+                &records,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::LeftForPerson,
+                Some("held".into())
+            )
+            .unwrap()
         );
         assert!(
-            !writer
-                .settle(&first(&run, &seen), DirectorState::Waiting, None)
-                .unwrap()
+            !settle(
+                &records,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                None
+            )
+            .unwrap()
         );
-        assert!(!writer.bury(&run, "gone").unwrap());
-        let held = store
-            .lock()
-            .unwrap()
-            .director_record(&run)
-            .unwrap()
-            .unwrap();
+        assert!(!bury(&records, &run, "gone").unwrap());
+        let held = held(&store, &run);
         assert_eq!(held.record.state, DirectorState::LeftForPerson);
         assert_eq!(held.record.reason.as_deref(), Some("held"));
     }
@@ -537,37 +551,32 @@ mod tests {
         let me = MachineId::random();
         let run = run();
         let seen = approved();
-        let newer = Writer {
-            store: &store,
-            me,
-            generation: 4,
-        };
+        let newer = records(&store, me, 4);
         assert!(
-            newer
-                .settle(&first(&run, &seen), DirectorState::Waiting, None)
-                .unwrap()
+            settle(
+                &newer,
+                me,
+                4,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                None
+            )
+            .unwrap()
         );
-        let older = Writer {
-            store: &store,
-            me,
-            generation: 3,
-        };
+        let older = records(&store, me, 3);
         assert!(
-            !older
-                .settle(
-                    &first(&run, &seen),
-                    DirectorState::Waiting,
-                    Some("paused".into())
-                )
-                .unwrap()
+            !settle(
+                &older,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("paused".into())
+            )
+            .unwrap()
         );
-        assert!(!older.bury(&run, "gone").unwrap());
-        let held = store
-            .lock()
-            .unwrap()
-            .director_record(&run)
-            .unwrap()
-            .unwrap();
+        assert!(!bury(&older, &run, "gone").unwrap());
+        let held = held(&store, &run);
         assert_eq!(held.record.generation, 4);
         assert_eq!(held.record.state, DirectorState::Waiting);
         assert_eq!(held.record.reason, None);
@@ -579,20 +588,12 @@ mod tests {
         let me = MachineId::random();
         let run = run();
         let seen = approved();
-        let writer = Writer {
-            store: &store,
-            me,
-            generation: 3,
-        };
+        let records = records(&store, me, 3);
         let unread = First {
             text: None,
             ..first(&run, &seen)
         };
-        assert!(
-            !writer
-                .settle(&unread, DirectorState::Waiting, None)
-                .unwrap()
-        );
+        assert!(!settle(&records, me, 3, &unread, DirectorState::Waiting, None).unwrap());
         assert!(
             store
                 .lock()
@@ -601,5 +602,159 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_waiting_record_that_already_holds_the_state_and_reason_gets_no_new_version() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let three = records(&store, me, 3);
+        let paused = || Some("paused".to_string());
+        assert!(
+            settle(
+                &three,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                paused()
+            )
+            .unwrap()
+        );
+        let version = held(&store, &run).version;
+        assert!(
+            !settle(
+                &three,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                paused()
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).version, version);
+        assert!(
+            settle(
+                &three,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("refused".into())
+            )
+            .unwrap()
+        );
+        let moved = held(&store, &run);
+        assert!(moved.version > version);
+        assert_eq!(moved.record.reason.as_deref(), Some("refused"));
+        let later = records(&store, me, 4);
+        assert!(
+            settle(
+                &later,
+                me,
+                4,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("refused".into())
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).record.generation, 4);
+    }
+
+    #[test]
+    fn a_waiting_record_moves_to_left_for_person_and_is_written_by_its_first_settle() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = records(&store, me, 3);
+        assert!(
+            settle(
+                &records,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                None
+            )
+            .unwrap()
+        );
+        let written = held(&store, &run);
+        assert_eq!(written.owner, me);
+        assert_eq!(written.record.approved_by, "tomkaczocha");
+        assert_eq!(written.record.approved_at, "2026-12-18T09:00:00Z");
+        assert!(
+            settle(
+                &records,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::LeftForPerson,
+                Some("held".into())
+            )
+            .unwrap()
+        );
+        let moved = held(&store, &run);
+        assert_eq!(moved.record.state, DirectorState::LeftForPerson);
+        assert_eq!(moved.record.reason.as_deref(), Some("held"));
+    }
+
+    #[test]
+    fn a_waiting_record_is_buried_dead_with_its_reason() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = records(&store, me, 3);
+        settle(
+            &records,
+            me,
+            3,
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap();
+        assert!(bury(&records, &run, NEWER).unwrap());
+        let buried = held(&store, &run);
+        assert_eq!(buried.record.state, DirectorState::Dead);
+        assert_eq!(buried.record.reason.as_deref(), Some(NEWER));
+        assert!(!bury(&records, &run, NEWER).unwrap());
+        assert!(!bury(&records, &RunId::new("acme/app", 6, 1).unwrap(), NEWER).unwrap());
+    }
+
+    #[test]
+    fn a_secret_in_a_settled_reason_is_hidden_by_the_records() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
+        settle(
+            &records,
+            me,
+            3,
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            Some(format!("token {TOKEN} refused")),
+        )
+        .unwrap();
+        let first_reason = held(&store, &run).record.reason.unwrap();
+        assert!(!first_reason.contains(TOKEN), "{first_reason}");
+        settle(
+            &records,
+            me,
+            3,
+            &first(&run, &seen),
+            DirectorState::LeftForPerson,
+            Some(format!("held by {TOKEN}")),
+        )
+        .unwrap();
+        let moved = held(&store, &run).record.reason.unwrap();
+        assert!(!moved.contains(TOKEN), "{moved}");
     }
 }
