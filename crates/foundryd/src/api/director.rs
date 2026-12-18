@@ -22,9 +22,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub(crate) struct Files {
-    head: String,
-    run: String,
-    body: String,
+    pub(super) head: String,
+    pub(super) run: String,
+    pub(super) body: String,
 }
 
 #[derive(Debug)]
