@@ -126,9 +126,9 @@ impl ApiError {
                     WorkspaceError::NoToken(crate::git_auth::NoToken::Unset { .. }) => {
                         StatusCode::UNPROCESSABLE_ENTITY
                     }
-                    WorkspaceError::BranchExists(_) | WorkspaceError::BranchCheckedOut(_) => {
-                        StatusCode::CONFLICT
-                    }
+                    WorkspaceError::BranchExists(_)
+                    | WorkspaceError::BranchCheckedOut(_)
+                    | WorkspaceError::CommitsOnlyHere { .. } => StatusCode::CONFLICT,
                     WorkspaceError::Terminal(e) => terminal_status(e),
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 },

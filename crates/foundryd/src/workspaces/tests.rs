@@ -6833,6 +6833,72 @@ async fn a_branch_checkout_that_moves_a_local_branch_logs_the_commits_no_remote_
     let _ = again;
 }
 
+mod pull_request_create_under_one_fetch {
+    use super::*;
+
+    #[test]
+    fn a_count_of_commits_only_here_is_read_from_what_git_printed() {
+        assert_eq!(super::super::create::only_here_count("12\n").unwrap(), 12);
+        assert_eq!(super::super::create::only_here_count("0\n").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_count_of_commits_only_here_that_is_not_a_number_is_an_error_not_zero() {
+        let read = super::super::create::only_here_count("warning: something\n");
+        assert!(
+            matches!(
+                read,
+                Err(WorkspaceError::Git {
+                    command: "rev-list",
+                    ..
+                })
+            ),
+            "{read:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_factory_branch_create_moves_a_branch_holding_a_commit_no_remote_has_to_origins_tip()
+    {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        remote.push("feature", &[("F.md", "one\n")]);
+        let first = setup
+            .make(&remote, "first", existing("feature"), Provision::Own, None)
+            .await
+            .unwrap();
+        let worktree = setup.workspaces.worktree(first).await.unwrap();
+        git(
+            &worktree,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "only on this machine",
+            ],
+        );
+        setup.workspaces.archive(first, true).await.unwrap();
+        let only = setup.branch_at(remote.project, "feature");
+        remote.push("feature", &[("F.md", "two\n")]);
+        let tip = setup.remote_at(&remote, "refs/heads/feature");
+
+        let again = setup
+            .make(
+                &remote,
+                "again",
+                existing("feature"),
+                Provision::Own,
+                tag(remote.project, "run-1"),
+            )
+            .await;
+
+        assert!(again.is_ok(), "{again:?}");
+        assert_ne!(only.trim(), tip);
+        assert_eq!(setup.branch_at(remote.project, "feature").trim(), tip);
+    }
+}
+
 #[tokio::test]
 async fn a_marker_that_cannot_be_parsed_is_skipped_and_logged() {
     let setup = Setup::new();

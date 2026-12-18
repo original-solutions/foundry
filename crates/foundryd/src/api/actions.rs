@@ -15,7 +15,7 @@ use crate::placement::{Created, Refusal, Started, Want};
 use crate::secrets::redact;
 use crate::sessions::{StartChoice, Unsettled};
 use crate::sync::call::CallError;
-use crate::workspaces::{Checkout, PrHead, Restored, Setup, WorkspaceError};
+use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
 use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
 
@@ -216,28 +216,20 @@ async fn create_on_pull_request(
             ));
         }
     };
-    let only_here = api.workspaces.commits_only_here(project, &branch).await?;
-    if !only_here.commits.is_empty() {
-        let more = match only_here.more {
-            0 => String::new(),
-            more => format!(", and {more} more"),
-        };
-        return Err(ApiError::Rejected(
+    match api
+        .workspaces
+        .create_on_pull_request(project, name, branch.clone())
+        .await
+    {
+        Err(only_here @ WorkspaceError::CommitsOnlyHere { .. }) => Err(ApiError::Rejected(
             StatusCode::CONFLICT,
             format!(
-                "pull request #{pr} opens on branch {branch}, and this machine's branch {branch} \
-                 holds commits no remote has: {}{more}. Push them or delete the branch, then \
-                 open the pull request again",
-                only_here.commits.join("; ")
+                "pull request #{pr} opens on branch {branch}, and {only_here}. Push them or \
+                 delete the branch, then open the pull request again"
             ),
-        ));
+        )),
+        created => made(created),
     }
-    let checkout = Checkout::Branch { name: branch };
-    made(
-        api.workspaces
-            .create_with(project, name, checkout, Setup::Own, None)
-            .await,
-    )
 }
 
 fn ended(pr: u64, how: &str) -> ApiError {

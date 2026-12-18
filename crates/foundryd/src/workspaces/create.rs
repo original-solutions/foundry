@@ -6,12 +6,37 @@ use foundry_proto::ids::{ProjectId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
 use super::{
-    Branched, Checkout, FactoryTag, Inner, Marker, ONE_WORKER_PER_CORE, Plan, ReviewSetup,
-    SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused, carried_logins, fold,
-    is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh, worktrees_in,
+    Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,
+    ReviewSetup, SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused, carried_logins,
+    fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh, worktrees_in,
 };
 
+const ONLY_HERE_LISTED: usize = 10;
+
+fn only_here_range(was: &str) -> [&str; 4] {
+    [was, "--not", "--remotes", "--"]
+}
+
+struct OnlyHere {
+    commits: Vec<String>,
+    count: usize,
+}
+
+pub(super) fn only_here_count(printed: &str) -> Result<usize, WorkspaceError> {
+    printed
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| WorkspaceError::Git {
+            command: "rev-list",
+            stderr: format!(
+                "printed {:?} where a count of commits was due",
+                printed.trim()
+            ),
+        })
+}
+
 impl Inner {
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn create(
         &self,
         project: ProjectId,
@@ -20,6 +45,7 @@ impl Inner {
         provision: Setup,
         factory: Option<&FactoryTag>,
         login: Option<String>,
+        local: LocalCommits,
     ) -> Result<WorkspaceId, WorkspaceError> {
         match &checkout {
             Checkout::NewBranch {
@@ -118,6 +144,7 @@ impl Inner {
                 name,
                 &checkout,
                 landed_refs.as_ref(),
+                local,
             )
             .await?;
         let mut branched = None;
@@ -374,6 +401,29 @@ impl Inner {
         Ok(id)
     }
 
+    async fn only_here(&self, clone: &Path, was: &str) -> Result<OnlyHere, WorkspaceError> {
+        let mut counting = vec!["--count"];
+        counting.extend(only_here_range(was));
+        let count = only_here_count(&self.git(clone, "rev-list", counting).await?)?;
+        if count == 0 {
+            return Ok(OnlyHere {
+                commits: Vec::new(),
+                count,
+            });
+        }
+        let at_most = ONLY_HERE_LISTED.to_string();
+        let mut listing = vec!["-n", at_most.as_str(), "--format=%h %s"];
+        listing.extend(only_here_range(was));
+        let listed = self.git(clone, "log", listing).await?;
+        let commits = listed
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        Ok(OnlyHere { commits, count })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn plan(
         &self,
         project: ProjectId,
@@ -382,6 +432,7 @@ impl Inner {
         name: &str,
         checkout: &Checkout,
         landed: Option<&std::collections::BTreeMap<String, String>>,
+        local: LocalCommits,
     ) -> Result<Plan, WorkspaceError> {
         match checkout {
             Checkout::NewBranch { base, branch } => {
@@ -435,16 +486,29 @@ impl Inner {
                     return Err(WorkspaceError::BranchCheckedOut(name.clone()));
                 }
                 let was = self.rev(clone, &format!("refs/heads/{name}")).await?;
-                if let Some(was) = &was {
-                    let only_here = match self
-                        .git(
-                            clone,
-                            "log",
-                            ["--format=%h %s", was, "--not", "--remotes", "--"],
-                        )
-                        .await
-                    {
-                        Ok(listed) => listed,
+                match (&was, local) {
+                    (Some(was), LocalCommits::Refused) => {
+                        let only_here = self.only_here(clone, was).await?;
+                        if only_here.count > 0 {
+                            let more = only_here.count.saturating_sub(only_here.commits.len());
+                            return Err(WorkspaceError::CommitsOnlyHere {
+                                branch: name.clone(),
+                                commits: only_here.commits,
+                                more,
+                            });
+                        }
+                    }
+                    (Some(was), LocalCommits::Logged) => match self.only_here(clone, was).await {
+                        Ok(only_here) if only_here.count > 0 => {
+                            tracing::warn!(
+                                branch = %name,
+                                count = only_here.count,
+                                commits = ?only_here.commits,
+                                "a local branch is moved to origin's and holds commits no remote \
+                                 branch has; they stay in git until it collects them"
+                            );
+                        }
+                        Ok(_) => {}
                         Err(error) => {
                             tracing::warn!(
                                 branch = %name,
@@ -453,17 +517,9 @@ impl Inner {
                                 "a local branch is moved to origin's and the commits it holds \
                                  that no remote branch has could not be listed"
                             );
-                            String::new()
                         }
-                    };
-                    if !only_here.trim().is_empty() {
-                        tracing::warn!(
-                            branch = %name,
-                            commits = ?only_here.lines().collect::<Vec<_>>(),
-                            "a local branch is moved to origin's and holds commits no remote \
-                             branch has; they stay in git until it collects them"
-                        );
-                    }
+                    },
+                    (None, _) => {}
                 }
                 Ok(Plan::Existing {
                     branch: name.clone(),
