@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, sendWorkspaceFile, startSession, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
+import { ApiError, createWorkspace, sendWorkspaceFile, startSession, startShell, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
 import { onGithub } from "./integrations";
 import { placementsKey } from "./placement/placementsRead";
 
@@ -16,6 +16,7 @@ export interface CreateInput {
   prompt?: string;
   files?: File[];
   then?: string[];
+  pr?: number;
 }
 
 export function whereOf(machine: string | undefined): Placing {
@@ -35,6 +36,18 @@ export function withPaths(task: string, paths: string[]): string {
   return task === "" ? paths.join(" ") : `${task}\n\n${paths.join(" ")}`;
 }
 
+function saidAbout(workspace: { error?: string; warning?: string }): string[] {
+  return [workspace.error, workspace.warning].filter((said): said is string => Boolean(said));
+}
+
+function alsoSaid(said: string[]): string {
+  return said.map((s) => ` Also: ${s}`).join("");
+}
+
+function reasonOf(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
+}
+
 export async function sendThenStart(workspace: string, pick: SessionPick, prompt: string | undefined, files: File[], signal?: AbortSignal): Promise<string> {
   const paths: string[] = [];
   for (const file of files) {
@@ -43,12 +56,50 @@ export async function sendThenStart(workspace: string, pick: SessionPick, prompt
       paths.push(await sendWorkspaceFile(workspace, file, signal));
     } catch (error) {
       if (signal?.aborted) throw error;
-      const why = (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
-      throw new FileNotSent(`${file.name} could not be sent: ${why}`);
+      throw new FileNotSent(`${file.name} could not be sent: ${reasonOf(error)}`);
     }
   }
   signal?.throwIfAborted();
   return startSession(workspace, pick, paths.length > 0 ? withPaths(prompt ?? "", paths) : prompt);
+}
+
+async function firstFree<T>(names: string[], make: (name: string) => Promise<T>): Promise<T> {
+  for (const [i, name] of names.entries()) {
+    try {
+      return await make(name);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 409) || i === names.length - 1) throw error;
+    }
+  }
+  throw new Error("no workspace name to try");
+}
+
+const SHELL_NAME_TRIES = 5;
+
+export interface ShellFrom {
+  project: string;
+  name: string;
+  pr?: number;
+}
+
+export class ShellNotStarted extends Error {}
+
+export async function shellFrom({ project, name, pr }: ShellFrom, find: (project: string, name: string) => Promise<string | undefined> = async () => undefined): Promise<{ shell: string; warning: string | null }> {
+  const there = await find(project, name);
+  if (there !== undefined) return { shell: await startShell(there), warning: null };
+  const names = pr !== undefined ? [name] : Array.from({ length: SHELL_NAME_TRIES }, (_, i) => (i === 0 ? name : `${name}-${i + 1}`));
+  let made = name;
+  const workspace = await firstFree(names, (next) => {
+    made = next;
+    return createWorkspace({ project, base: "", name: next, where: { on: "here" }, pr });
+  });
+  if ("request" in workspace) throw new Error("the workspace waits for a machine");
+  const said = saidAbout(workspace);
+  try {
+    return { shell: await startShell(workspace.id), warning: said.join(" ") || null };
+  } catch (error) {
+    throw new ShellNotStarted(`The workspace ${made} was made, but its shell did not start: ${reasonOf(error)}.${alsoSaid(said)}`);
+  }
 }
 
 export async function makeWorkspace(
@@ -57,31 +108,25 @@ export async function makeWorkspace(
   { onName = () => {}, onSession = () => {} }: { onName?: (name: string) => void; onSession?: () => void } = {},
 ): Promise<{ session: string | null; warning: string | null }> {
   const where: Where = input.where.on === "choose" || input.where.on === "vims" ? { on: input.where.on, model: input.model, prompt: input.prompt } : input.where;
-  const names = [input.name, ...(input.then ?? [])];
-  let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
-  for (const [i, name] of names.entries()) {
+  const names = input.pr !== undefined ? [input.name] : [input.name, ...(input.then ?? [])];
+  const workspace = await firstFree(names, (name) => {
     onName(name);
-    try {
-      workspace = await createWorkspace({ project: input.project, base: input.base, name, where });
-      break;
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 409) || i === names.length - 1) throw error;
-    }
-  }
-  if (!workspace) throw new Error("no workspace name to try");
+    return createWorkspace({ project: input.project, base: input.base, name, where, pr: input.pr });
+  });
   if ("request" in workspace) {
     await client.invalidateQueries({ queryKey: placementsKey });
     return { session: null, warning: null };
   }
-  if (input.where.on === "vims") return { session: null, warning: [workspace.error, workspace.warning].filter(Boolean).join(" ") || null };
+  const said = saidAbout(workspace);
+  if (input.where.on === "vims") return { session: null, warning: said.join(" ") || null };
   onSession();
-  const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
+  const also = alsoSaid(said);
   let started: string;
   try {
     started = await sendThenStart(workspace.id, { model: input.model }, input.prompt, input.files ?? []);
   } catch (error) {
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${also}`);
-    throw new SessionNotStarted(`The workspace was made, but its session did not start: ${error instanceof Error ? error.message : error}.${also}`);
+    throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${also}`);
   }
-  return { session: started, warning: [workspace.error, workspace.warning].filter(Boolean).join(" ") || null };
+  return { session: started, warning: said.join(" ") || null };
 }

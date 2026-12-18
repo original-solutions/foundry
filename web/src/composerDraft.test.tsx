@@ -242,6 +242,23 @@ describe("composerDraft", () => {
   });
 });
 
+describe("composerDraft pull request from a card", () => {
+  it("drops the pull request when the draft moves to another project, and keeps it on its own", () => {
+    const store = createComposerDrafts();
+    store.open("task", { projectId: "p2", pr: 77 }, false);
+    store.change("task", { projectId: "p2" });
+    expect(store.read("task").pr).toBe(77);
+    store.change("task", { projectId: "p1" });
+    expect(store.read("task").pr).toBeUndefined();
+    store.open("task", { projectId: "p2", pr: 77 }, false);
+    store.pickProject("p2");
+    expect(store.read("task").pr).toBe(77);
+    store.pickProject("p9");
+    expect(store.read("task")).toMatchObject({ projectId: "p9" });
+    expect(store.read("task").pr).toBeUndefined();
+  });
+});
+
 describe("composerDraft shared default model", () => {
   it("starts drafts on the model the store was made with", () => {
     const store = createComposerDrafts("sonnet");

@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { json } from "./test-utils";
-import { FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
+import { FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, shellFrom, ShellNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
 import { settings } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -52,6 +52,121 @@ describe("makeWorkspace", () => {
       { project: "p1", base: "main", name: "b", machine: "m2" },
       { project: "p1", base: "main", name: "c", machine: "choose", model: "opus", prompt: "go" },
     ]);
+  });
+});
+
+describe("new work from a card's issue and pull request", () => {
+  function daemon(...creates: Response[]) {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        calls.push({ url, body: init.body === undefined ? undefined : JSON.parse(String(init.body)) });
+        if (url === "/api/workspaces") return creates.shift() ?? json(500, { error: "unexpected request" });
+        return json(201, { id: "s1" });
+      }),
+    );
+    return calls;
+  }
+
+  it("makes a workspace on a pull request under one name only, never the next", async () => {
+    const calls = daemon(json(409, { error: "taken" }));
+    await expect(makeWorkspace({ ...input, name: "pr-7", then: ["pr-7 2"], pr: 7 }, new QueryClient())).rejects.toMatchObject({ status: 409 });
+    expect(calls).toEqual([{ url: "/api/workspaces", body: { project: "p1", name: "pr-7", pr: 7 } }]);
+  });
+
+  it("starts a shell in a workspace made on this machine from the pull request", async () => {
+    const calls = daemon(json(201, { id: "w1" }));
+    expect(await shellFrom({ project: "p1", name: "pr-7", pr: 7 })).toEqual({ shell: "s1", warning: null });
+    expect(calls).toEqual([
+      { url: "/api/workspaces", body: { project: "p1", name: "pr-7", pr: 7 } },
+      { url: "/api/workspaces/w1/shells", body: undefined },
+    ]);
+  });
+
+  it("tries issue-<n>-2 up to issue-<n>-5 when the issue's name is taken, then starts the shell", async () => {
+    const calls = daemon(json(409, { error: "taken" }), json(409, { error: "taken" }), json(201, { id: "w3" }));
+    expect(await shellFrom({ project: "p1", name: "issue-9" })).toEqual({ shell: "s1", warning: null });
+    expect(calls.map((c) => c.body)).toEqual([
+      { project: "p1", base: "", name: "issue-9" },
+      { project: "p1", base: "", name: "issue-9-2" },
+      { project: "p1", base: "", name: "issue-9-3" },
+      undefined,
+    ]);
+    expect(calls[3].url).toBe("/api/workspaces/w3/shells");
+  });
+
+  it("gives up after issue-<n>-5 with the daemon's refusal", async () => {
+    const calls = daemon(...Array.from({ length: 6 }, () => json(409, { error: "taken" })));
+    await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toMatchObject({ status: 409 });
+    expect(calls.map((c) => (c.body as { name: string }).name)).toEqual(["issue-9", "issue-9-2", "issue-9-3", "issue-9-4", "issue-9-5"]);
+  });
+
+  it("passes on what the daemon said about the workspace it made along with the shell", async () => {
+    daemon(json(201, { id: "w1", error: "its setup did not start", warning: "the branch is behind" }));
+    expect(await shellFrom({ project: "p1", name: "pr-7", pr: 7 })).toEqual({ shell: "s1", warning: "its setup did not start the branch is behind" });
+  });
+
+  it("says the workspace was made, by name, when its shell does not start", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        return url === "/api/workspaces" ? json(201, { id: "w1", error: "its setup did not start" }) : json(503, { error: "the machine is busy" });
+      }),
+    );
+    await expect(shellFrom({ project: "p1", name: "pr-7", pr: 7 })).rejects.toThrow("The workspace pr-7 was made, but its shell did not start: the machine is busy. Also: its setup did not start");
+    expect(calls).toEqual(["/api/workspaces", "/api/workspaces/w1/shells"]);
+  });
+
+  it("names the workspace it made under the next name when the issue's name was taken and its shell does not start", async () => {
+    const calls: string[] = [];
+    const creates = [json(409, { error: "taken" }), json(201, { id: "w2" })];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        return url === "/api/workspaces" ? (creates.shift() ?? json(500, { error: "unexpected request" })) : json(503, { error: "the machine is busy" });
+      }),
+    );
+    await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toThrow("The workspace issue-9-2 was made, but its shell did not start: the machine is busy.");
+    expect(calls).toEqual(["/api/workspaces", "/api/workspaces", "/api/workspaces/w2/shells"]);
+  });
+
+  it("starts the shell in the workspace find names, asking it with the project and the name, and makes none", async () => {
+    const calls = daemon();
+    const find = vi.fn(async () => "w4");
+    expect(await shellFrom({ project: "p1", name: "issue-9" }, find)).toEqual({ shell: "s1", warning: null });
+    expect(find).toHaveBeenCalledWith("p1", "issue-9");
+    expect(calls).toEqual([{ url: "/api/workspaces/w4/shells", body: undefined }]);
+  });
+
+  it("makes the workspace when find names none", async () => {
+    const calls = daemon(json(201, { id: "w1" }));
+    expect(await shellFrom({ project: "p1", name: "pr-7", pr: 7 }, async () => undefined)).toEqual({ shell: "s1", warning: null });
+    expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w1/shells"]);
+  });
+
+  it("passes on the refusal of a shell in the workspace find names as it is, with nothing made", async () => {
+    stub(json(503, { error: "the machine is busy" }));
+    const failure = shellFrom({ project: "p1", name: "pr-7", pr: 7 }, async () => "w4");
+    await expect(failure).rejects.toMatchObject({ status: 503 });
+    await expect(failure).rejects.not.toBeInstanceOf(ShellNotStarted);
+  });
+
+  it("words a session that does not start with one period after the daemon's reason", async () => {
+    stub(json(201, { id: "w1" }), json(503, { error: "the machine is busy." }));
+    await expect(makeWorkspace(input, new QueryClient())).rejects.toThrow(/its session did not start: the machine is busy\.$/);
+  });
+
+  it("tries no other name for a pull request, and passes on any other refusal at once", async () => {
+    let calls = daemon(json(409, { error: "taken" }));
+    await expect(shellFrom({ project: "p1", name: "pr-7", pr: 7 })).rejects.toMatchObject({ status: 409 });
+    expect(calls).toHaveLength(1);
+    calls = daemon(json(422, { error: "pull request #7 is merged" }));
+    await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toThrow("pull request #7 is merged");
+    expect(calls).toHaveLength(1);
   });
 });
 
