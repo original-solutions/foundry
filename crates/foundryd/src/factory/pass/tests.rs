@@ -10571,7 +10571,9 @@ mod director {
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
             .with_director_poster(Arc::new(move || {
                 counted.fetch_add(1, Ordering::SeqCst);
-                Err(NoPoster::Never("the App is not installed on the repo".into()))
+                Err(NoPoster::Never(
+                    "the App is not installed on the repo".into(),
+                ))
             }));
         rig.hub.issue(5, &["factory:needs-info"]);
         rig.hub.issue(6, &["factory:needs-info"]);

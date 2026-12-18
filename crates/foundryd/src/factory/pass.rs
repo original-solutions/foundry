@@ -199,9 +199,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, DirectorRecord, DirectorState, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
-    GateInfraDetail, HeldDraft, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId,
-    RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
+    ActingAs, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp,
+    HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, StuckCode,
+    TurnMode, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings};
@@ -209,8 +209,7 @@ use foundry_proto::settings::{NeedsInfoMode, SharedSettings};
 use super::config::{self, ProjectConfig};
 use super::github::write::post_comment_if;
 use super::github::{
-    Blocker, Claim, Commenting, IssueSnapshot, IssueSummary, Listing, NoPoster, TrackerError,
-    newest_claim,
+    Blocker, Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
 };
 use super::lease::LeaseState;
 use super::ledger::Ledger;
@@ -220,7 +219,7 @@ use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
 use super::pressure;
 use super::runs::building::{self, BuildStep, LimitStep};
-use super::runs::directing::{self, First, Stopped, Writer};
+use super::runs::directing::{self, Director, Rounds};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
@@ -2478,7 +2477,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                     };
                     let reason = k.seen.stuck.clone().unwrap_or_default();
                     self.results.held_up.push(HeldUp {
-                        draft: self.draft_of(&run, k.seen.questions.clone()),
+                        draft: directing::shown(
+                            world.store,
+                            &world.project.id,
+                            &run,
+                            k.seen.questions.clone(),
+                            world.shared,
+                        ),
                         kind,
                         reason,
                         code: held_code(kind, &k.seen),
@@ -2598,6 +2603,41 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             })
             .collect();
+        let director = (world.shared.director.needs_info != NeedsInfoMode::Off).then(|| Director {
+            project: world.project,
+            guard: world.guard,
+            store: world.store,
+            me: world.me,
+            tracker: world.tracker,
+            settings: &world.shared.director,
+            refusal: config::director_refusal(
+                world.director,
+                &world.project.identity().logins,
+                world.arbiter,
+                &self.config.instructors,
+            )
+            .map(|refusal| refusal.to_string()),
+            snapshot: self.memo.snapshot.as_deref(),
+            endings: self
+                .memo
+                .finished
+                .iter()
+                .map(|(id, done)| {
+                    let ending = done.as_ref().map(|done| stuck_rounds::Ending {
+                        run: id.clone(),
+                        outcome: done.run.outcome,
+                        ms: done.ms,
+                    });
+                    (id.issue(), ending)
+                })
+                .collect(),
+            rounds: Rounds {
+                stuck_rounds: self.config.limits.stuck_rounds,
+                window_hours: self.config.limits.stuck_window_hours,
+                now_ms,
+            },
+            never: Default::default(),
+        });
         for (kind, state) in [
             (HeldUpKind::Stuck, State::Stuck),
             (HeldUpKind::NeedsInfo, State::NeedsInfo),
@@ -2607,13 +2647,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .filter(|(_, k)| *k == kind)
                 .map(|(done, _)| *done)
                 .collect();
-            let directing = kind == HeldUpKind::NeedsInfo
-                && world.shared.director.needs_info != NeedsInfoMode::Off;
-            let left_waiting = if directing {
-                self.waiting_records()
-            } else {
-                Vec::new()
-            };
+            let directing = director.as_ref().filter(|_| kind == HeldUpKind::NeedsInfo);
+            let left_waiting = directing.map(Director::waiting).unwrap_or_default();
             if of_kind.is_empty() && left_waiting.is_empty() {
                 continue;
             }
@@ -2656,8 +2691,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         })
                         .map(|events| read_progress(&events))
                         .ok();
-                    if directing && let Some(seen) = &progress {
-                        self.direct(&done.run.run, seen)?;
+                    if let (Some(director), Some(seen)) = (directing, &progress) {
+                        director
+                            .direct(&done.run.run, seen)
+                            .map_err(|_| Ended::Lost)?;
                     }
                     let title = Some(done.run.title.clone())
                         .filter(|title| !title.is_empty())
@@ -2666,9 +2703,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                         });
                     let reason = done.reason.clone().unwrap_or_default();
                     self.results.held_up.push(HeldUp {
-                        draft: self.draft_of(
+                        draft: directing::shown(
+                            world.store,
+                            &world.project.id,
                             &done.run.run,
                             progress.as_ref().and_then(|seen| seen.questions.clone()),
+                            world.shared,
                         ),
                         run: done.run.run.clone(),
                         kind,
@@ -2689,10 +2729,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                     });
                 }
             }
-            for record in &left_waiting {
-                if !labelled.contains(&record.run.issue()) {
-                    self.bury(&record.run)?;
-                }
+            if let Some(director) = directing {
+                director
+                    .sweep(&left_waiting, &labelled, &newest)
+                    .map_err(|_| Ended::Lost)?;
             }
         }
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
@@ -2701,169 +2741,6 @@ impl<'a, 'w> Pass<'a, 'w> {
         self.results.typical_minutes = typical_minutes(done.iter().copied());
         self.results.finished = done.into_iter().map(|done| done.run.clone()).collect();
         Ok(known)
-    }
-
-    fn director_writer(&self) -> Result<Writer<'a>, Ended> {
-        let world = self.world;
-        let generation = world.guard.check().map_err(|_| Ended::Lost)?;
-        Ok(Writer {
-            store: world.store,
-            me: world.me,
-            generation,
-        })
-    }
-
-    fn waiting_records(&self) -> Vec<DirectorRecord> {
-        let world = self.world;
-        let read = world
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_records(&world.project.repo);
-        match read {
-            Ok(records) => records
-                .into_iter()
-                .map(|held| held.record)
-                .filter(directing::waiting_on_the_label)
-                .collect(),
-            Err(error) => {
-                tracing::warn!(
-                    project = %world.project.id,
-                    "factory: the director records could not be read, so no waiting one is checked against its label: {error}"
-                );
-                Vec::new()
-            }
-        }
-    }
-
-    fn direct(&self, run: &RunId, seen: &Seen) -> Result<(), Ended> {
-        let world = self.world;
-        let issue = run.issue();
-        let read = world
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_records_of_issue(&world.project.repo, issue);
-        let records = match read {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(
-                    project = %world.project.id,
-                    run = %run,
-                    "factory: the issue's director records could not be read, so the stop is not directed this pass: {error}"
-                );
-                return Ok(());
-            }
-        };
-        if records
-            .iter()
-            .any(|held| held.record.run == *run && held.record.state != DirectorState::Waiting)
-        {
-            return Ok(());
-        }
-        let director = &world.shared.director;
-        let stopped = Stopped {
-            seen,
-            held: self.held_reason(issue),
-            answered: directing::answered(&records),
-            answers_per_issue: director.answers_per_issue.get(),
-        };
-        let (state, reason) = match directing::left_for_person(&stopped) {
-            Some(reason) => (DirectorState::LeftForPerson, Some(reason)),
-            None => {
-                let refusal = config::director_refusal(
-                    world.director,
-                    &world.project.identity().logins,
-                    world.arbiter,
-                    &self.config.instructors,
-                )
-                .map(|refusal| refusal.to_string());
-                let reason = directing::waiting_reason(director.paused, refusal, || {
-                    match world.tracker.director_poster() {
-                        Err(NoPoster::Never(reason)) => Some(reason),
-                        Ok(_) | Err(NoPoster::Later(_)) => None,
-                    }
-                });
-                (DirectorState::Waiting, reason)
-            }
-        };
-        let snapped = self
-            .memo
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.issue(issue));
-        let first = First {
-            run,
-            mode: director.needs_info,
-            text: snapped.map(|issue| (issue.title.as_str(), issue.body.as_str())),
-            seen,
-        };
-        let reason = reason.map(|reason| world.tracker.hide(&reason));
-        if let Err(error) = self.director_writer()?.settle(&first, state, reason) {
-            tracing::warn!(
-                project = %world.project.id,
-                run = %run,
-                "factory: the stop's director record was not written: {error}"
-            );
-        }
-        Ok(())
-    }
-
-    fn bury(&self, run: &RunId) -> Result<(), Ended> {
-        let world = self.world;
-        if let Err(error) = self.director_writer()?.bury(run, directing::LEFT_LABEL) {
-            tracing::warn!(
-                project = %world.project.id,
-                run = %run,
-                "factory: the waiting director record was not ended: {error}"
-            );
-        }
-        Ok(())
-    }
-
-    fn draft_of(&self, run: &RunId, questions: Option<String>) -> Option<HeldDraft> {
-        let world = self.world;
-        let read = world
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_record(run);
-        match read {
-            Ok(held) => {
-                held.and_then(|held| directing::draft_of(&held.record, questions, world.shared))
-            }
-            Err(error) => {
-                tracing::warn!(
-                    project = %world.project.id,
-                    run = %run,
-                    "factory: the run's director record could not be read, so it shows no draft: {error}"
-                );
-                None
-            }
-        }
-    }
-
-    fn endings_of(&self, issue: u64) -> Vec<Option<stuck_rounds::Ending>> {
-        self.memo
-            .finished
-            .iter()
-            .filter(|(id, _)| id.issue() == issue)
-            .map(|(id, done)| {
-                done.as_ref().map(|done| stuck_rounds::Ending {
-                    run: id.clone(),
-                    outcome: done.run.outcome,
-                    ms: done.ms,
-                })
-            })
-            .collect()
-    }
-
-    fn held_reason(&self, issue: u64) -> Option<String> {
-        let rounds = self.config.limits.stuck_rounds;
-        let hours = self.config.limits.stuck_window_hours;
-        let hold =
-            stuck_rounds::hold(&self.endings_of(issue), rounds, hours, self.ledger.now_ms())?;
-        Some(stuck_rounds::reason(&hold, rounds, hours))
     }
 
     /// Reads into the memo each run that is not in `unfinished` and not seen finished yet. A
@@ -2986,7 +2863,19 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.see_finished(&unfinished)?;
             *refreshed = true;
         }
-        let endings = self.endings_of(issue);
+        let endings: Vec<Option<stuck_rounds::Ending>> = self
+            .memo
+            .finished
+            .iter()
+            .filter(|(id, _)| id.issue() == issue)
+            .map(|(id, done)| {
+                done.as_ref().map(|done| stuck_rounds::Ending {
+                    run: id.clone(),
+                    outcome: done.run.outcome,
+                    ms: done.ms,
+                })
+            })
+            .collect();
         let hours = self.config.limits.stuck_window_hours;
         let Some(hold) = stuck_rounds::hold(&endings, rounds, hours, self.ledger.now_ms()) else {
             return Ok(None);

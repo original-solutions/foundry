@@ -1,15 +1,20 @@
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use foundry_proto::factory::{
     DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStop, FactoryBody,
     HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry, HostKind, RunId,
 };
-use foundry_proto::ids::MachineId;
-use foundry_proto::settings::{NeedsInfoMode, SharedSettings};
+use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings};
 
+use super::RunProject;
 use super::progress::Seen;
+use crate::factory::github::{Commenting, IssueSnapshot, NoPoster};
+use crate::factory::stuck_rounds::{self, Ending};
 use crate::factory::text::sha256;
-use crate::factory::worker::Target;
+use crate::factory::worker::{Guard, LeaseLost, Target};
 use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
 
@@ -24,6 +29,7 @@ pub const ANSWERED: &str = "The Director has already posted its answers on this 
 pub const ON_VIMS: &str = "The run was built on a Vims host.";
 pub const PAUSED: &str = "The Director is paused.";
 pub const LEFT_LABEL: &str = "The issue left factory:needs-info before a draft was made.";
+pub const NEWER: &str = "A newer run of the issue started before a draft was made.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum DirectingError {
@@ -167,6 +173,216 @@ impl Writer<'_> {
         match applied {
             Applied::Stored => Ok(()),
             applied => Err(DirectingError::NotStored { run, applied }),
+        }
+    }
+}
+
+pub struct Rounds {
+    pub stuck_rounds: u64,
+    pub window_hours: u64,
+    pub now_ms: u64,
+}
+
+pub struct Director<'a> {
+    pub project: &'a RunProject,
+    pub guard: &'a dyn Guard,
+    pub store: &'a Mutex<Store>,
+    pub me: MachineId,
+    pub tracker: &'a dyn Commenting,
+    pub settings: &'a DirectorSettings,
+    pub refusal: Option<String>,
+    pub snapshot: Option<&'a IssueSnapshot>,
+    pub endings: Vec<(u64, Option<Ending>)>,
+    pub rounds: Rounds,
+    pub never: OnceCell<Option<String>>,
+}
+
+impl Director<'_> {
+    pub fn waiting(&self) -> Vec<DirectorRecord> {
+        let read = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .director_records(&self.project.repo);
+        match read {
+            Ok(records) => records
+                .into_iter()
+                .map(|held| held.record)
+                .filter(waiting_on_the_label)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    "factory: the director records could not be read, so no waiting one is checked against its label: {error}"
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn direct(&self, run: &RunId, seen: &Seen) -> Result<(), LeaseLost> {
+        let issue = run.issue();
+        let read = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .director_records_of_issue(&self.project.repo, issue);
+        let records = match read {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the issue's director records could not be read, so the stop is not directed this pass: {error}"
+                );
+                return Ok(());
+            }
+        };
+        let own = records.iter().find(|held| held.record.run == *run);
+        if own.is_some_and(|held| held.record.state != DirectorState::Waiting) {
+            return Ok(());
+        }
+        let stopped = Stopped {
+            seen,
+            held: self.held(issue),
+            answered: answered(&records),
+            answers_per_issue: self.settings.answers_per_issue.get(),
+        };
+        let (state, reason) = match left_for_person(&stopped) {
+            Some(reason) => (DirectorState::LeftForPerson, Some(reason)),
+            None => (
+                DirectorState::Waiting,
+                waiting_reason(self.settings.paused, self.refusal.clone(), || self.never()),
+            ),
+        };
+        let text = if own.is_some() {
+            None
+        } else {
+            match self.text(run) {
+                Some(text) => Some(text),
+                None => return Ok(()),
+            }
+        };
+        let first = First {
+            run,
+            mode: self.settings.needs_info,
+            text: text
+                .as_ref()
+                .map(|(title, body)| (title.as_str(), body.as_str())),
+            seen,
+        };
+        let reason = reason.map(|reason| self.tracker.hide(&reason));
+        if let Err(error) = self.writer()?.settle(&first, state, reason) {
+            tracing::warn!(
+                project = %self.project.id,
+                run = %run,
+                "factory: the stop's director record was not written: {error}"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn sweep(
+        &self,
+        waiting: &[DirectorRecord],
+        labelled: &BTreeSet<u64>,
+        newest: &BTreeMap<u64, &RunId>,
+    ) -> Result<(), LeaseLost> {
+        for record in waiting {
+            let issue = record.run.issue();
+            let reason = if !labelled.contains(&issue) {
+                LEFT_LABEL
+            } else if newest
+                .get(&issue)
+                .is_some_and(|run| run.attempt() > record.run.attempt())
+            {
+                NEWER
+            } else {
+                continue;
+            };
+            if let Err(error) = self.writer()?.bury(&record.run, reason) {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %record.run,
+                    "factory: the waiting director record was not ended: {error}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn writer(&self) -> Result<Writer<'_>, LeaseLost> {
+        Ok(Writer {
+            store: self.store,
+            me: self.me,
+            generation: self.guard.check()?,
+        })
+    }
+
+    fn held(&self, issue: u64) -> Option<String> {
+        let endings: Vec<Option<Ending>> = self
+            .endings
+            .iter()
+            .filter(|(of, _)| *of == issue)
+            .map(|(_, ending)| ending.clone())
+            .collect();
+        let Rounds {
+            stuck_rounds,
+            window_hours,
+            now_ms,
+        } = self.rounds;
+        let hold = stuck_rounds::hold(&endings, stuck_rounds, window_hours, now_ms)?;
+        Some(stuck_rounds::reason(&hold, stuck_rounds, window_hours))
+    }
+
+    fn never(&self) -> Option<String> {
+        self.never
+            .get_or_init(|| match self.tracker.director_poster() {
+                Err(NoPoster::Never(reason)) => Some(reason),
+                Ok(_) | Err(NoPoster::Later(_)) => None,
+            })
+            .clone()
+    }
+
+    fn text(&self, run: &RunId) -> Option<(String, String)> {
+        let issue = run.issue();
+        if let Some(snapped) = self.snapshot.and_then(|snapshot| snapshot.issue(issue)) {
+            return Some((snapped.title.clone(), snapped.body.clone()));
+        }
+        match self.tracker.issue(&self.project.repo, issue) {
+            Ok(read) => Some((read.title, read.body)),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the issue's title and body could not be read, so the stop gets no director record this pass: {error}"
+                );
+                None
+            }
+        }
+    }
+}
+
+pub fn shown(
+    store: &Mutex<Store>,
+    project: &ProjectId,
+    run: &RunId,
+    questions: Option<String>,
+    shared: &SharedSettings,
+) -> Option<HeldDraft> {
+    let read = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .director_record(run);
+    match read {
+        Ok(held) => held.and_then(|held| draft_of(&held.record, questions, shared)),
+        Err(error) => {
+            tracing::warn!(
+                project = %project,
+                run = %run,
+                "factory: the run's director record could not be read, so it shows no draft: {error}"
+            );
+            None
         }
     }
 }
