@@ -8047,3 +8047,43 @@ mod review_session {
         assert!(rig.fake.calls().is_empty());
     }
 }
+
+mod director {
+    use super::*;
+    use crate::factory::worker::{DirectorRequest, DirectorStart};
+
+    #[test]
+    fn a_vims_host_refuses_a_director_start_and_a_state_read_with_no_vims_call() {
+        let rig = Rig::new();
+        let worker = rig.worker();
+        let start = DirectorStart {
+            run: "9-1-d1".into(),
+            project: project(),
+            effort: "high".into(),
+            head: "a".repeat(40),
+            request: DirectorRequest {
+                issue: 9,
+                title: "t".into(),
+                issue_body: "b".into(),
+                instructor_comments: Vec::new(),
+                other_comments: Vec::new(),
+                pull_request: None,
+                question: "q".into(),
+                learnings: Vec::new(),
+            },
+        };
+
+        let started = worker.start_director(build_id(), start);
+        let state = worker.director_state(build_id(), &"a".repeat(40));
+
+        for refused in [started.err(), state.err()] {
+            assert_eq!(
+                refused,
+                Some(WorkerError::Failed(
+                    "a Vims host runs no director session".into()
+                ))
+            );
+        }
+        assert!(rig.fake.calls().is_empty());
+    }
+}
