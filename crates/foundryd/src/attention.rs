@@ -3134,17 +3134,18 @@ mod tests {
             world.settings.overwritten.insert(
                 SettingKey::Director,
                 item(
-                    SettingValue::Director(DirectorSettings {
-                        paused: true,
-                        ..DirectorSettings::default()
-                    }),
-                    SettingValue::Director(DirectorSettings {
-                        needs_info: NeedsInfoMode::Draft,
-                        stuck_retry: StuckRetryMode::Send,
-                        answers_per_issue: AnswersPerIssue::new(3).unwrap(),
-                        paused: false,
-                        unread: None,
-                    }),
+                    SettingValue::Director(DirectorSettings::new(
+                        NeedsInfoMode::Off,
+                        StuckRetryMode::Off,
+                        AnswersPerIssue::default(),
+                        true,
+                    )),
+                    SettingValue::Director(DirectorSettings::new(
+                        NeedsInfoMode::Draft,
+                        StuckRetryMode::Send,
+                        AnswersPerIssue::new(3).unwrap(),
+                        false,
+                    )),
                 ),
             );
             let items = world.of(Kind::SettingOverwritten);

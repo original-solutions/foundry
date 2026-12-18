@@ -11358,22 +11358,46 @@ mod tests {
 
     mod director {
         use foundry_proto::messages::DIRECTOR_SINCE;
-        use foundry_proto::settings::{AnswersPerIssue, DirectorSettings, Family};
+        use foundry_proto::settings::{
+            AnswersPerIssue, DirectorSettings, Family, NeedsInfoMode, StuckRetryMode,
+        };
 
         use super::*;
 
         const BEFORE_DIRECTOR: u16 = DIRECTOR_SINCE - 1;
 
         fn director(answers: u8, paused: bool) -> DirectorSettings {
-            DirectorSettings {
-                answers_per_issue: AnswersPerIssue::new(answers).unwrap(),
+            DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(answers).unwrap(),
                 paused,
-                ..DirectorSettings::default()
-            }
+            )
         }
 
         fn set(settings: DirectorSettings) -> Edit {
-            Edit::SetDirector { settings }
+            Edit::SetDirector {
+                settings,
+                fields: Vec::new(),
+            }
+        }
+
+        fn later() -> serde_json::Value {
+            serde_json::json!({
+                "needs_info": "ask",
+                "stuck_retry": "draft",
+                "answers_per_issue": 9,
+                "paused": false,
+                "budget": 4,
+            })
+        }
+
+        fn read(json: &serde_json::Value) -> DirectorSettings {
+            serde_json::from_value(json.clone()).unwrap()
+        }
+
+        fn written(settings: &SharedSettings) -> serde_json::Value {
+            serde_json::to_value(&settings.director).unwrap()
         }
 
         fn held() -> SharedSettings {
@@ -11471,6 +11495,95 @@ mod tests {
             let cleared = numbered(&start, &set(DirectorSettings::default()), id(B));
             let out = merged(&paused_later, &cleared);
             assert_eq!(out.director, director(1, true));
+        }
+
+        #[test]
+        fn a_director_from_a_later_build_passes_through_every_merge_as_it_was_sent() {
+            let sent = later();
+            let held = numbered(&base(), &set(read(&sent)), id(A));
+            assert!(held.director.has_unread());
+            assert_eq!(written(&held), sent);
+
+            for protocol in [DIRECTOR_SINCE, BEFORE_DIRECTOR] {
+                let mut copy = held.for_protocol(protocol);
+                keep_family(&held, &mut copy, Family::Director);
+                assert!(copy.director.has_unread(), "{protocol}");
+                assert_eq!(written(&copy), sent, "{protocol}");
+                let out = with_copy(&held, protocol, held.for_protocol(protocol));
+                assert!(out.director.has_unread(), "{protocol}");
+                assert_eq!(written(&out), sent, "{protocol}");
+            }
+
+            let peer = numbered(&held, &set_project(1, "one"), id(B));
+            let out = merged(&held, &peer);
+            assert_eq!(project_named(&out, 1).as_deref(), Some("one"));
+            assert!(out.director.has_unread());
+            assert_eq!(written(&out), sent);
+
+            let stamp = Stamp { seq: 9, by: id(B) };
+            let key = StampKey::Setting(SettingKey::Director);
+            let mut put_here = base();
+            crate::coordinator::put(
+                &mut put_here,
+                &key,
+                Some(Value::Setting(SettingValue::Director(read(&sent)))),
+                stamp,
+            );
+            assert_eq!(written(&put_here), sent);
+
+            let start = base();
+            let ours = numbered(
+                &numbered(&start, &set_project(2, "two"), id(A)),
+                &set(read(&sent)),
+                id(A),
+            );
+            let theirs = numbered(&start, &set(director(2, false)), id(B));
+            let out = merged(&ours, &theirs);
+            assert!(out.director.has_unread());
+            assert_eq!(written(&out), sent);
+            match &out.overwritten[&SettingKey::Director].kept {
+                Some(SettingValue::Director(kept)) => {
+                    assert_eq!(serde_json::to_value(kept).unwrap(), sent);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn the_acting_machine_puts_only_the_named_fields_on_the_director_it_holds() {
+            let (_dir, coordinator) = alone();
+            let sent = later();
+            coordinator.edit(set(read(&sent))).await.unwrap();
+
+            let stale = DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(1).unwrap(),
+                true,
+            );
+            coordinator
+                .edit(Edit::SetDirector {
+                    settings: stale.clone(),
+                    fields: vec!["paused".to_owned()],
+                })
+                .await
+                .unwrap();
+            let held = lock(&coordinator.store).settings().unwrap();
+            let mut paused = sent.clone();
+            paused["paused"] = true.into();
+            assert!(held.director.has_unread());
+            assert_eq!(written(&held), paused);
+
+            coordinator
+                .edit(Edit::SetDirector {
+                    settings: stale,
+                    fields: vec!["answers_per_issue".to_owned()],
+                })
+                .await
+                .unwrap();
+            let held = lock(&coordinator.store).settings().unwrap();
+            paused["answers_per_issue"] = 1.into();
+            assert_eq!(written(&held), paused);
         }
     }
 }

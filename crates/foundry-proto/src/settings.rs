@@ -5743,13 +5743,12 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn director_on() -> DirectorSettings {
-        DirectorSettings {
-            needs_info: NeedsInfoMode::Off,
-            stuck_retry: StuckRetryMode::Off,
-            answers_per_issue: AnswersPerIssue::new(3).unwrap(),
-            paused: true,
-            unread: None,
-        }
+        DirectorSettings::new(
+            NeedsInfoMode::Off,
+            StuckRetryMode::Off,
+            AnswersPerIssue::new(3).unwrap(),
+            true,
+        )
     }
 
     pub(crate) fn settings_with_director() -> SharedSettings {
@@ -5768,13 +5767,12 @@ pub(crate) mod tests {
             SettingKey::Director,
             Overwritten {
                 kept: Some(SettingValue::Director(director_on())),
-                lost: Some(SettingValue::Director(DirectorSettings {
-                    needs_info: NeedsInfoMode::Draft,
-                    stuck_retry: StuckRetryMode::Send,
-                    answers_per_issue: AnswersPerIssue::new(5).unwrap(),
-                    paused: false,
-                    unread: None,
-                })),
+                lost: Some(SettingValue::Director(DirectorSettings::new(
+                    NeedsInfoMode::Draft,
+                    StuckRetryMode::Send,
+                    AnswersPerIssue::new(5).unwrap(),
+                    false,
+                ))),
                 lost_stamp: Stamp { seq: 65, by: vps },
             },
         );
@@ -5871,7 +5869,7 @@ pub(crate) mod tests {
                 let read: DirectorSettings = serde_json::from_value(words.clone()).unwrap();
                 assert_eq!(read.needs_info, NeedsInfoMode::Off, "{words}");
                 assert_eq!(read.stuck_retry, StuckRetryMode::Off, "{words}");
-                assert!(read.from_later_build(), "{words}");
+                assert!(read.has_unread(), "{words}");
                 assert!(!read.is_default(), "{words}");
             }
         }
@@ -5886,7 +5884,7 @@ pub(crate) mod tests {
                 "budget": 4,
             });
             let read: DirectorSettings = serde_json::from_value(sent.clone()).unwrap();
-            assert!(read.from_later_build());
+            assert!(read.has_unread());
             assert_eq!(read.needs_info, NeedsInfoMode::Off);
             assert_eq!(read.stuck_retry, StuckRetryMode::Draft);
             assert_eq!(read.answers_per_issue.get(), 5);
@@ -5904,6 +5902,127 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn one_field_this_build_cannot_read_leaves_the_others_as_they_were_sent() {
+            let read: DirectorSettings = serde_json::from_value(serde_json::json!({
+                "paused": true,
+                "needs_info": {"mode": "ask"},
+                "answers_per_issue": 3,
+                "stuck_retry": "send",
+            }))
+            .unwrap();
+            assert!(read.paused);
+            assert_eq!(read.needs_info, NeedsInfoMode::Off);
+            assert_eq!(read.answers_per_issue.get(), 3);
+            assert_eq!(read.stuck_retry, StuckRetryMode::Send);
+            assert!(read.has_unread());
+        }
+
+        #[test]
+        fn a_paused_this_build_cannot_read_reads_as_paused() {
+            for paused in [
+                serde_json::json!("yes"),
+                serde_json::json!(1),
+                serde_json::Value::Null,
+                serde_json::json!({"until": 4}),
+            ] {
+                let sent = serde_json::json!({"paused": paused});
+                let read: DirectorSettings = serde_json::from_value(sent.clone()).unwrap();
+                assert!(read.paused, "{sent}");
+                assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+            }
+            let read: DirectorSettings =
+                serde_json::from_value(serde_json::json!({"paused": false})).unwrap();
+            assert!(!read.paused);
+        }
+
+        #[test]
+        fn the_fields_an_edit_names_land_on_the_held_value_and_keep_what_this_build_cannot_read() {
+            let held: DirectorSettings = serde_json::from_value(serde_json::json!({
+                "needs_info": "ask",
+                "stuck_retry": "draft",
+                "answers_per_issue": 9,
+                "paused": false,
+                "budget": 4,
+            }))
+            .unwrap();
+            let sent = DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(2).unwrap(),
+                true,
+            );
+            let paused = sent.onto(&held, &["paused".to_owned()]);
+            assert!(paused.paused);
+            assert!(paused.has_unread());
+            assert_eq!(
+                serde_json::to_value(&paused).unwrap(),
+                serde_json::json!({
+                    "needs_info": "ask",
+                    "stuck_retry": "draft",
+                    "answers_per_issue": 9,
+                    "paused": true,
+                    "budget": 4,
+                })
+            );
+            let both = sent.onto(
+                &held,
+                &["answers_per_issue".to_owned(), "needs_info".to_owned()],
+            );
+            assert_eq!(
+                serde_json::to_value(&both).unwrap(),
+                serde_json::json!({
+                    "needs_info": "off",
+                    "stuck_retry": "draft",
+                    "answers_per_issue": 2,
+                    "paused": false,
+                    "budget": 4,
+                })
+            );
+            assert_eq!(sent.onto(&held, &[]), held);
+
+            let later: DirectorSettings =
+                serde_json::from_value(serde_json::json!({"budget": 7})).unwrap();
+            let budget = later.onto(&held, &["budget".to_owned()]);
+            assert_eq!(serde_json::to_value(&budget).unwrap()["budget"], 7);
+            let gone = sent.onto(&held, &["budget".to_owned()]);
+            assert!(serde_json::to_value(&gone).unwrap().get("budget").is_none());
+
+            let plain = DirectorSettings::default();
+            let onto_plain = sent.onto(&plain, &["paused".to_owned()]);
+            assert_eq!(
+                onto_plain,
+                DirectorSettings {
+                    paused: true,
+                    ..DirectorSettings::default()
+                }
+            );
+            assert!(!onto_plain.has_unread());
+        }
+
+        #[test]
+        fn a_field_changed_in_place_is_written_over_what_was_read_and_the_rest_kept() {
+            let mut held: DirectorSettings = serde_json::from_value(serde_json::json!({
+                "needs_info": "ask",
+                "answers_per_issue": 9,
+                "paused": false,
+                "budget": 4,
+            }))
+            .unwrap();
+            held.paused = true;
+            held.stuck_retry = StuckRetryMode::Send;
+            assert_eq!(
+                serde_json::to_value(&held).unwrap(),
+                serde_json::json!({
+                    "needs_info": "ask",
+                    "stuck_retry": "send",
+                    "answers_per_issue": 9,
+                    "paused": true,
+                    "budget": 4,
+                })
+            );
+        }
+
+        #[test]
         fn a_director_this_build_reads_whole_is_not_from_a_later_build() {
             let all = serde_json::json!({
                 "needs_info": "draft",
@@ -5912,12 +6031,12 @@ pub(crate) mod tests {
                 "paused": true,
             });
             let read: DirectorSettings = serde_json::from_value(all.clone()).unwrap();
-            assert!(!read.from_later_build());
+            assert!(!read.has_unread());
             assert_eq!(serde_json::to_value(&read).unwrap(), all);
 
             let some: DirectorSettings =
                 serde_json::from_value(serde_json::json!({"paused": true})).unwrap();
-            assert!(!some.from_later_build());
+            assert!(!some.has_unread());
             assert_eq!(
                 serde_json::to_value(&some).unwrap(),
                 serde_json::json!({
@@ -5927,7 +6046,7 @@ pub(crate) mod tests {
                     "paused": true,
                 })
             );
-            assert!(!DirectorSettings::default().from_later_build());
+            assert!(!DirectorSettings::default().has_unread());
         }
 
         #[test]
@@ -5973,7 +6092,7 @@ pub(crate) mod tests {
             assert_eq!(read.director.stuck_retry, StuckRetryMode::Off);
             assert_eq!(read.director.answers_per_issue.get(), 5);
             assert!(read.director.paused);
-            assert!(read.director.from_later_build());
+            assert!(read.director.has_unread());
             assert_eq!(read.machines, held.machines);
             assert_eq!(read.stamps, held.stamps);
         }
@@ -6025,9 +6144,39 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_director_edit_names_the_fields_it_changes_and_one_written_before_it_names_none() {
+            let edit = Edit::SetDirector {
+                settings: director_on(),
+                fields: vec!["paused".to_owned()],
+            };
+            assert_round_trip(&edit);
+            assert_eq!(
+                serde_json::to_value(&edit).unwrap()["fields"],
+                serde_json::json!(["paused"])
+            );
+            assert_eq!(
+                edit.value(),
+                EditValue::Sets(SettingValue::Director(director_on()))
+            );
+            let before: Edit = serde_json::from_value(serde_json::json!({
+                "kind": "set_director",
+                "settings": {"paused": true},
+            }))
+            .unwrap();
+            match before {
+                Edit::SetDirector { settings, fields } => {
+                    assert!(settings.paused);
+                    assert!(fields.is_empty());
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
         fn the_director_edit_sets_the_whole_setting() {
             let edit = Edit::SetDirector {
                 settings: director_on(),
+                fields: Vec::new(),
             };
             assert_eq!(edit.key(), StampKey::Setting(SettingKey::Director));
             assert_eq!(

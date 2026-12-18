@@ -253,13 +253,12 @@ mod tests {
             let (status, answer) = served.post(&body).await;
 
             assert_eq!(status, 200, "{answer}");
-            let wanted = DirectorSettings {
-                needs_info: NeedsInfoMode::Off,
-                stuck_retry: StuckRetryMode::Off,
-                answers_per_issue: AnswersPerIssue::new(4).unwrap(),
-                paused: true,
-                unread: None,
-            };
+            let wanted = DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(4).unwrap(),
+                true,
+            );
             assert_eq!(answer, serde_json::json!({ "settings": body }));
             let after = served.settings();
             assert_eq!(after.director, wanted);
@@ -319,24 +318,21 @@ mod tests {
         #[tokio::test]
         async fn a_mode_already_held_is_kept_so_pause_still_saves_beside_it() {
             let served = Served::new().await;
-            let held = DirectorSettings {
-                needs_info: NeedsInfoMode::Draft,
-                stuck_retry: StuckRetryMode::Draft,
-                ..DirectorSettings::default()
-            };
+            let held = DirectorSettings::new(
+                NeedsInfoMode::Draft,
+                StuckRetryMode::Draft,
+                AnswersPerIssue::default(),
+                false,
+            );
             served.hold(held.clone());
             let mut body = whole("paused", Value::Bool(true));
             body["needs_info"] = "draft".into();
             body["stuck_retry"] = "draft".into();
             let (status, answer) = served.post(&body).await;
             assert_eq!(status, 200, "{answer}");
-            assert_eq!(
-                served.settings().director,
-                DirectorSettings {
-                    paused: true,
-                    ..held
-                }
-            );
+            let mut paused = held.clone();
+            paused.paused = true;
+            assert_eq!(served.settings().director, paused);
 
             body["stuck_retry"] = "send".into();
             let (error, named) = served.refused(body.clone()).await;
@@ -352,33 +348,90 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_director_saved_by_a_later_build_is_not_overwritten_and_the_refusal_says_why() {
+        async fn a_save_onto_a_director_from_a_later_build_changes_only_what_it_sends_different() {
             let served = Served::new().await;
             let later = serde_json::json!({
                 "needs_info": "ask",
-                "stuck_retry": "off",
+                "stuck_retry": "draft",
                 "answers_per_issue": 9,
                 "paused": false,
+                "budget": 4,
             });
-            let held: DirectorSettings = serde_json::from_value(later.clone()).unwrap();
-            served.hold(held.clone());
-            for body in [
-                whole("paused", Value::Bool(true)),
-                whole("answers_per_issue", 2.into()),
-                whole("needs_info", "draft".into()),
-            ] {
-                let (status, answer) = served.post(&body).await;
-                assert_eq!(status, 409, "{body} answered {answer}");
-                assert_eq!(
-                    answer["error"],
-                    "A newer build of Foundry saved these Director settings, so this machine \
-                     cannot change them. Update this machine first.",
-                    "{body}"
-                );
-                let kept = served.settings().director;
-                assert_eq!(kept, held);
-                assert_eq!(serde_json::to_value(&kept).unwrap(), later);
-            }
+            served.hold(serde_json::from_value(later.clone()).unwrap());
+            let stored = || serde_json::to_value(served.settings().director).unwrap();
+
+            let mut pause = later.clone();
+            pause["paused"] = Value::Bool(true);
+            let (status, answer) = served.post(&pause).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(stored(), pause);
+            assert_eq!(answer["settings"], pause);
+
+            let form = serde_json::json!({
+                "needs_info": "ask",
+                "stuck_retry": "draft",
+                "answers_per_issue": 2,
+                "paused": true,
+            });
+            let (status, answer) = served.post(&form).await;
+            assert_eq!(status, 200, "{answer}");
+            let mut wanted = pause.clone();
+            wanted["answers_per_issue"] = 2.into();
+            assert_eq!(stored(), wanted);
+            assert_eq!(answer["settings"], wanted);
+
+            let mut off = form.clone();
+            off["needs_info"] = "off".into();
+            let (status, answer) = served.post(&off).await;
+            assert_eq!(status, 200, "{answer}");
+            wanted["needs_info"] = "off".into();
+            assert_eq!(stored(), wanted);
+
+            let mut budget = wanted.clone();
+            budget["budget"] = 5.into();
+            let (error, _) = served.refused(budget).await;
+            assert!(
+                error.contains("budget is not a Director setting"),
+                "{error}"
+            );
+            let mut ask = wanted.clone();
+            ask["needs_info"] = "ask".into();
+            let (error, named) = served.refused(ask).await;
+            assert_eq!(named, "needs_info", "{error}");
+            assert_eq!(stored(), wanted);
+        }
+
+        #[tokio::test]
+        async fn a_value_this_build_reads_as_another_is_kept_until_the_save_changes_it() {
+            let served = Served::new().await;
+            let odd = serde_json::json!({
+                "needs_info": "off",
+                "stuck_retry": "",
+                "answers_per_issue": 4.0,
+                "paused": false,
+            });
+            served.hold(serde_json::from_value(odd.clone()).unwrap());
+            let mut pause = odd.clone();
+            pause["paused"] = Value::Bool(true);
+            let (status, answer) = served.post(&pause).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                serde_json::to_value(served.settings().director).unwrap(),
+                pause
+            );
+
+            let (status, answer) = served
+                .post(&serde_json::json!({
+                    "needs_info": "off",
+                    "stuck_retry": "off",
+                    "answers_per_issue": 3,
+                    "paused": true,
+                }))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            let director = served.settings().director;
+            assert!(!director.has_unread(), "{director:?}");
+            assert_eq!(director.answers_per_issue.get(), 3);
         }
 
         #[tokio::test]
