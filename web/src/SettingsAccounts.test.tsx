@@ -170,10 +170,11 @@ describe("SettingsAccounts status lines", () => {
     expect(within(row).getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t9");
   });
 
-  it("shows Try again as text when the session it hit its limit in is not known", async () => {
+  it("leaves Try again off the at-limit line when the session it hit its limit in is not known", async () => {
     await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } })]);
-    expect(within(rows()[0]).queryByRole("link", { name: "Try again" })).toBeNull();
-    expect(within(rows()[0]).getByText("Try again")).toBeDefined();
+    const row = rows()[0];
+    expect(within(row).getByText("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.")).toBeDefined();
+    expect(within(row).queryByText("Try again")).toBeNull();
   });
 
   it("says where an identity is signed out, with Sign in again", async () => {
@@ -215,11 +216,16 @@ describe("SettingsAccounts status lines", () => {
     expect(messages.map((message) => message.childNodes.length)).toEqual([1, 1]);
   });
 
-  it("shows only the at-limit line when one sign-in is at limit and another is signed out", async () => {
-    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "a@x.dev", "signed_out")]);
-    const lines = within(rows()[0]).getAllByTestId("status-line");
-    expect(lines).toHaveLength(1);
-    expect(lines[0].textContent).toBe("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.Try again");
+  it("shows the at-limit line and then the signed-out line with Sign in again when one sign-in is at limit and another is signed out", async () => {
+    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "a@x.dev", "signed_out")], { records: [session("w4", "s9", "ws1", "t9")] });
+    const row = rows()[0];
+    const atLimit = within(row).getByText("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.");
+    const signedOut = within(row).getByText("Signed out on name-w5.");
+    expect(atLimit.compareDocumentPosition(signedOut) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Sign in again" }));
+    const modal = screen.getByTestId("add-claude-account-modal");
+    expect(within(modal).getByRole("radio", { name: "name-w5" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(modal).getByRole("button", { name: "Open sign-in terminal" }).hasAttribute("disabled")).toBe(false);
   });
 
   it("adds no status line while every sign-in is ready", async () => {

@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
 import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type FactoryWaiting, type ProjectFactory, type RunParts } from "./api";
 import { plural } from "./labels";
+import { localTimes } from "./localTimes";
 import { RETRY_EVERY } from "./poll";
 
 export const factoryKey = ["factory"] as const;
@@ -114,13 +115,13 @@ export function projectLine(entry: FactoryOverview["projects"][number], status: 
   if (status.holds) {
     const known = entry.status?.holds && entry.status.generation === status.generation ? entry.writer : null;
     const lines = [`Holds the lease at generation ${status.generation}${known ? `, on ${name(known)}` : ""}`];
-    if (status.idle) lines.push(`Idle: ${status.idle}`);
+    if (status.idle) lines.push(`Idle: ${localTimes(status.idle)}`);
     return lines;
   }
   const why = status.not_holding;
   if (why?.kind === "no_token") return [`Idle: this coordinator holds no token for ${why.login}`];
   if (why?.kind === "held_by") return [`Idle here: ${name(why.machine)} holds the lease at generation ${why.generation}`];
-  return [status.idle ? `Idle: ${status.idle}` : "Idle"];
+  return [status.idle ? `Idle: ${localTimes(status.idle)}` : "Idle"];
 }
 
 export interface Tally {

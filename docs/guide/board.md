@@ -186,7 +186,7 @@ Foundry archives a workspace with no session in it by itself once it has been qu
 
 ## Theme
 
-The sun or moon button on the connection error page switches between dark and light. In the jump palette, **Switch to light theme** or **Switch to dark theme** does the same, and [**Settings → Appearance**](settings.md) sets the same choice. Each shows a change made in the others at once. Dark is the default. The choice is kept in this browser.
+The sun or moon button on the connection error page switches between dark and light. In the jump palette, **Switch to light theme** or **Switch to dark theme** does the same, and [**Settings → Appearance**](settings.md) sets the same choice. Each shows a change made in the others at once. System is the default: Foundry follows the device until you pick Dark or Light. The choice is kept in this browser.
 
 ## When the connection drops
 

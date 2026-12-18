@@ -1,4 +1,4 @@
-# 118. The palette names a factory terminal by its issue
+# 119. The palette names a factory terminal by its issue
 
 Status: accepted, 2026-12-18
 

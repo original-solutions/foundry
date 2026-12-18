@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HeldUp, Project, SessionState } from "../api";
 import type { AttentionItem } from "../attention/attention";
@@ -393,6 +394,162 @@ describe("need you actions", () => {
     const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
     fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
+  });
+
+  describe("retry sent", () => {
+    const SENT = "Retry sent. The factory takes the issue up on its next pass.";
+    const REASON = "Gate failed twice: 2 blockers in the review";
+
+    function withLead(card: Placed, state: SessionState, said?: string): Placed {
+      const workspace = view({ id: "w9", name: "fac-42-1", sessions: [sessionView({ id: "s9", terminal: "t9", state, ...(said !== undefined && { said }) })] });
+      const machine = machineWith([workspace]);
+      const lead = row(state, { terminal: "t9", session: "s9", workspace: "w9", machine });
+      return { ...card, workspaces: [{ workspace, machine }], terminals: [lead], lead };
+    }
+
+    const stuckWithFailedLead = (items: AttentionItem[]) => withLead(heldCard(heldUp({ run: "o__r__42__1", reason: REASON }), items), "failed");
+
+    let swap: (card: Placed) => void = () => {};
+
+    function Swappable({ first, shell }: { first: Placed; shell: ShellValue }) {
+      const [card, setCard] = useState(first);
+      useEffect(() => {
+        swap = setCard;
+      }, []);
+      return (
+        <Shell.Provider value={shell}>
+          <FlowCard card={card} now={NOW} projects={projects} machines={[]} typical={undefined} />
+        </Shell.Provider>
+      );
+    }
+
+    async function showSwappable(card: Placed, shell: Partial<ShellValue> = {}) {
+      await renderApp(<Swappable first={card} shell={{ ...noShell, ...shell }} />, "/");
+      return () => screen.getByRole("article");
+    }
+
+    const sentLine = (card: HTMLElement) => within(card).queryAllByRole("status").find((e) => e.textContent === SENT) ?? null;
+
+    it("a held stuck run card with no item whose lead session failed gives the held run's reason in err, not Failed", async () => {
+      fakeDaemon({});
+      const card = await showCard(stuckWithFailedLead([]));
+      expectReason(card, REASON, "err");
+    });
+
+    it("a held needs-info run card whose lead session waits with a question gives the question", async () => {
+      fakeDaemon({});
+      const card = await showCard(withLead(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which login page?" }), []), "waiting_for_you", "Ship it now?"));
+      expectReason(card, "Ship it now?", "warn");
+    });
+
+    it("a held needs-info run card whose lead session waits in silence gives the held run's reason in warn", async () => {
+      fakeDaemon({});
+      const card = await showCard(withLead(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which login page?" }), []), "waiting_for_you"));
+      expectReason(card, "which login page?", "warn");
+    });
+
+    it("says the retry was sent once Retry answers and the item leaves the card, with no alert", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      expect(sentLine(card())).toBeNull();
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      act(() => swap(stuckWithFailedLead([])));
+      const line = sentLine(card());
+      expect(line?.tagName).toBe("P");
+      expect(line?.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "text-(--flow-muted)"]));
+      expectReason(card(), REASON, "err");
+      expect(within(card()).queryByRole("alert")).toBeNull();
+    });
+
+    it("keeps the sent line on a held card that has no action left once the item leaves", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const held = heldUp({ run: "o__r__42__1", reason: REASON });
+      const card = await showSwappable(heldCard(held, [item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      act(() => swap(heldCard(held, [])));
+      expect(within(card()).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(sentLine(card())).not.toBeNull();
+    });
+
+    it("shows no sent line while the retry is in flight", async () => {
+      let answer: (r: Response) => void = () => {};
+      fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+      expect(sentLine(card())).toBeNull();
+      act(() => answer(ok()));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+    });
+
+    it("shows no sent line after a refused Retry", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
+      const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+      await within(card).findByRole("alert");
+      expect(sentLine(card)).toBeNull();
+    });
+
+    it("shows no sent line after a Dismiss that went through", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
+      const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
+      fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+      await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss")).toBe(true));
+      await waitFor(() => expect((within(card).getByRole("button", { name: "Dismiss" }) as HTMLButtonElement).disabled).toBe(false));
+      expect(sentLine(card)).toBeNull();
+    });
+
+    it("shows no sent line after a Close terminal that went through", async () => {
+      const daemon = fakeDaemon({ "POST /api/terminals/:id/close": ok });
+      const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: "t1" })]));
+      fireEvent.click(within(card).getByRole("button", { name: "Close terminal" }));
+      await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/terminals/t1/close")).toBe(true));
+      await waitFor(() => expect((within(card).getByRole("button", { name: "Close terminal" }) as HTMLButtonElement).disabled).toBe(false));
+      expect(sentLine(card)).toBeNull();
+    });
+
+    it("drops the sent line once Dismiss is pressed on the card", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok, "POST /api/attention/:id/dismiss": ok });
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true }), item("setting_overwritten", { id: "d1" })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      fireEvent.click(within(card()).getByRole("button", { name: "Dismiss" }));
+      await waitFor(() => expect(sentLine(card())).toBeNull());
+    });
+
+    it("drops the sent line once Changes is pressed on the card", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const openChanges = vi.fn();
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]), { openChanges });
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      fireEvent.click(within(card()).getByRole("button", { name: "Changes" }));
+      expect(openChanges).toHaveBeenCalledWith("w9");
+      await waitFor(() => expect(sentLine(card())).toBeNull());
+    });
+
+    it("drops the sent line once Open is pressed on the card", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      act(() => swap(stuckWithFailedLead([])));
+      fireEvent.click(within(card()).getByRole("link", { name: "Open" }));
+      await waitFor(() => expect(sentLine(card())).toBeNull());
+    });
+
+    it("drops the sent line once the card leaves Need you, so it is gone when the card comes back", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      act(() => swap({ ...stuckWithFailedLead([]), column: "building" }));
+      expect(sentLine(card())).toBeNull();
+      act(() => swap(stuckWithFailedLead([])));
+      expect(sentLine(card())).toBeNull();
+    });
   });
 
   it("Dismiss posts the item's dismiss", async () => {

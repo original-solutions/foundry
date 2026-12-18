@@ -1,10 +1,10 @@
-# 120. The palette opens on a short list
+# 121. The palette opens on a short list
 
 Status: accepted, 2026-12-18
 
 ## Context
 
-With nothing typed the jump palette listed everything: on a real fleet about 45 live terminals, 30 ended sessions, 26 actions and 40 `New shell in …` rows, some 140 options. The `Show` row (ADR 0119) lists one part at a time, but `All` stayed a long scroll in which the parts after the live sessions were rarely reached, and the person opening the palette to glance at the fleet read a wall of rows.
+With nothing typed the jump palette listed everything: on a real fleet about 45 live terminals, 30 ended sessions, 26 actions and 40 `New shell in …` rows, some 140 options. The `Show` row (ADR 0120) lists one part at a time, but `All` stayed a long scroll in which the parts after the live sessions were rarely reached, and the person opening the palette to glance at the fleet read a wall of rows.
 
 ## Decision
 
