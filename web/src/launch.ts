@@ -44,6 +44,10 @@ function alsoSaid(said: string[]): string {
   return said.map((s) => ` Also: ${s}`).join("");
 }
 
+function reachIt(name: string): string {
+  return ` To archive it or open a shell in it, type ${name} in Jump to anything.`;
+}
+
 function reasonOf(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
 }
@@ -98,7 +102,7 @@ export async function shellFrom({ project, name, pr }: ShellFrom, find: (project
   try {
     return { shell: await startShell(workspace.id), warning: said.join(" ") || null };
   } catch (error) {
-    throw new ShellNotStarted(`The workspace ${made} was made, but its shell did not start: ${reasonOf(error)}.${alsoSaid(said)}`);
+    throw new ShellNotStarted(`The workspace ${made} was made, but its shell did not start: ${reasonOf(error)}.${reachIt(made)}${alsoSaid(said)}`);
   }
 }
 
@@ -109,7 +113,9 @@ export async function makeWorkspace(
 ): Promise<{ session: string | null; warning: string | null }> {
   const where: Where = input.where.on === "choose" || input.where.on === "vims" ? { on: input.where.on, model: input.model, prompt: input.prompt } : input.where;
   const names = input.pr !== undefined ? [input.name] : [input.name, ...(input.then ?? [])];
+  let made = input.name;
   const workspace = await firstFree(names, (name) => {
+    made = name;
     onName(name);
     return createWorkspace({ project: input.project, base: input.base, name, where, pr: input.pr });
   });
@@ -120,13 +126,13 @@ export async function makeWorkspace(
   const said = saidAbout(workspace);
   if (input.where.on === "vims") return { session: null, warning: said.join(" ") || null };
   onSession();
-  const also = alsoSaid(said);
+  const after = `${reachIt(made)}${alsoSaid(said)}`;
   let started: string;
   try {
     started = await sendThenStart(workspace.id, { model: input.model }, input.prompt, input.files ?? []);
   } catch (error) {
-    if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${also}`);
-    throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${also}`);
+    if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${after}`);
+    throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${after}`);
   }
   return { session: started, warning: said.join(" ") || null };
 }
