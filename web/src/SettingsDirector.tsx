@@ -1,4 +1,4 @@
-import { useId, useState, type FC } from "react";
+import { useEffect, useId, useRef, useState, type FC } from "react";
 import { refusedField } from "./api";
 import { numberIn } from "./dial";
 import { directorDefaults, saveDirector } from "./directorApi";
@@ -41,20 +41,36 @@ const answersWithin = (text: string) => {
 
 const failed = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
+type Send = (build: (held: DirectorSettings) => DirectorSettings) => Promise<DirectorSettings>;
+
 export const SettingsDirector: FC<PageProps> = ({ state }) => {
   const seq = state.settings.seq;
   const [answered, setAnswered] = useState<{ seq: number; settings: DirectorSettings }>();
   const saved = answered && answered.seq === seq ? answered.settings : (state.settings.director ?? directorDefaults);
-  const keep = (settings: DirectorSettings) => setAnswered({ seq, settings });
+  const latest = useRef(saved);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => {
+    latest.current = saved;
+  }, [saved]);
+  const send: Send = (build) => {
+    const run = queue.current.then(async () => {
+      const answer = await saveDirector(build(latest.current));
+      latest.current = answer;
+      setAnswered({ seq, settings: answer });
+      return answer;
+    });
+    queue.current = run.catch(() => undefined);
+    return run;
+  };
   return (
     <Page title="Director" intro="Drafts the answer to a run that stopped for you. You send, edit or leave each draft.">
-      <Pause saved={saved} onSaved={keep} />
-      <Form saved={saved} onSaved={keep} />
+      <Pause saved={saved} send={send} />
+      <Form saved={saved} send={send} />
     </Page>
   );
 };
 
-function Pause({ saved, onSaved }: { saved: DirectorSettings; onSaved: (settings: DirectorSettings) => void }) {
+function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
   const id = useId();
   const [pressed, setPressed] = useState<boolean>();
   const [error, setError] = useState<string>();
@@ -62,7 +78,7 @@ function Pause({ saved, onSaved }: { saved: DirectorSettings; onSaved: (settings
     setPressed(paused);
     setError(undefined);
     try {
-      onSaved(await saveDirector({ ...saved, paused }));
+      await send((held) => ({ ...held, paused }));
     } catch (e) {
       setError(failed(e, "Pause was not saved."));
     } finally {
@@ -110,7 +126,7 @@ function Modes<M extends Mode>({ name, offered, value, onChange }: { name: strin
   );
 }
 
-function Form({ saved, onSaved }: { saved: DirectorSettings; onSaved: (settings: DirectorSettings) => void }) {
+function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const now = texts(saved);
@@ -131,17 +147,16 @@ function Form({ saved, onSaved }: { saved: DirectorSettings; onSaved: (settings:
   };
 
   const save = async (): Promise<Refusal[]> => {
-    const next: DirectorSettings = {
+    const next = (held: DirectorSettings): DirectorSettings => ({
       needs_info: values.needs_info,
       stuck_retry: values.stuck_retry,
       answers_per_issue: numberIn(values.answers_per_issue),
-      paused: saved.paused,
-    };
+      paused: held.paused,
+    });
     const sent = Object.keys(draft.edits) as (keyof DirectorTexts)[];
     const settle = draft.send(sent);
     try {
-      const answer = await saveDirector(next);
-      onSaved(answer);
+      const answer = await send(next);
       const landed = texts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<DirectorTexts>);
       setRefusals([]);
