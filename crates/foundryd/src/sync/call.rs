@@ -19,7 +19,7 @@
 //! host's token needs the host's protocol, [`HOSTS_SINCE`], and the machine's own record must
 //! report that host's token flag, which a build that refuses the name never writes),
 //! [`HOSTS_SINCE`] for a project's host setting, [`FACTORY_CONFIG_SINCE`] for its factory config,
-//! [`DIRECTOR_SINCE`] for a director's start or state, [`MIN_PROTOCOL`] for every other. Any other is refused before a link opens, so the refusal
+//! [`MIN_PROTOCOL`] for every other. Any other is refused before a link opens, so the refusal
 //! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
@@ -100,8 +100,8 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
 /// machine's install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login,
 /// which an older machine does not serve, except that a secret that may be a host's token
 /// ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]); [`HOSTS_SINCE`] for a
-/// project's host setting; [`FACTORY_CONFIG_SINCE`] for its factory config; [`DIRECTOR_SINCE`]
-/// for a director's start or state; [`MIN_PROTOCOL`] for every other route. A secret's body that does not read as `{name}` fails closed: it needs the
+/// project's host setting; [`FACTORY_CONFIG_SINCE`] for its factory config; [`MIN_PROTOCOL`] for
+/// every other route. A secret's body that does not read as `{name}` fails closed: it needs the
 /// highest protocol any host's token needs. A machine at that protocol may still be a build that
 /// refuses the name, so [`Peers::call`] also asks its own record whether it holds the token's flag.
 fn needs(path: &str, body: &[u8]) -> u16 {
