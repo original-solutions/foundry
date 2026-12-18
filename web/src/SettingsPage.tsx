@@ -4,6 +4,7 @@ import { useFactoryOverview } from "./factory";
 import { useLanding } from "./landing";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAppearance } from "./SettingsAppearance";
+import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
 import { SettingsIntegrations } from "./SettingsIntegrations";
 import { SettingsKeyboard } from "./SettingsKeyboard";
@@ -29,6 +30,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
 
   const groups = navEntries({
     factory: overview?.settings,
+    director: state.settings.director,
     projects: state.settings.projects,
     projectFactory: state.settings.project_factory ?? {},
     machines,
@@ -82,6 +84,8 @@ function PageFor({ category, machine, integration, props }: { category: Category
   switch (category) {
     case "factory":
       return <SettingsFactory {...props} />;
+    case "director":
+      return <SettingsDirector {...props} />;
     case "projects":
       return <SettingsProjects {...props} />;
     case "schedules":

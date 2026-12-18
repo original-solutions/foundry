@@ -1,0 +1,186 @@
+import { useId, useState, type FC } from "react";
+import { refusedField } from "./api";
+import { numberIn } from "./dial";
+import { directorDefaults, saveDirector } from "./directorApi";
+import { Stepper } from "./FactoryDial";
+import type { DirectorSettings, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import { diff, type Field, type Refusal } from "./reviewDiff";
+import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { rove } from "./roving";
+import { Page, Row, Section, type PageProps } from "./SettingsRow";
+import { Switch } from "./Switch";
+
+interface DirectorTexts {
+  needs_info: NeedsInfoMode;
+  stuck_retry: StuckRetryMode;
+  answers_per_issue: string;
+}
+
+type Mode = NeedsInfoMode | StuckRetryMode;
+
+const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send" };
+
+const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off"];
+const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off"];
+
+const ANSWERS_MIN = 1;
+const ANSWERS_MAX = 5;
+
+const fields: Field<DirectorTexts>[] = [
+  { key: "needs_info", label: "Run needs info", show: (v) => modeText[v as Mode] ?? String(v) },
+  { key: "stuck_retry", label: "Stuck on a fault that is not the run's", show: (v) => modeText[v as Mode] ?? String(v) },
+  { key: "answers_per_issue", label: "Answers per issue", numeric: true },
+];
+
+const texts = (s: DirectorSettings): DirectorTexts => ({ needs_info: s.needs_info, stuck_retry: s.stuck_retry, answers_per_issue: String(s.answers_per_issue) });
+
+const answersWithin = (text: string) => {
+  const n = numberIn(text);
+  return Number.isInteger(n) ? String(Math.min(ANSWERS_MAX, Math.max(ANSWERS_MIN, n))) : text;
+};
+
+const failed = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
+
+export const SettingsDirector: FC<PageProps> = ({ state }) => {
+  const seq = state.settings.seq;
+  const [answered, setAnswered] = useState<{ seq: number; settings: DirectorSettings }>();
+  const saved = answered && answered.seq === seq ? answered.settings : (state.settings.director ?? directorDefaults);
+  const keep = (settings: DirectorSettings) => setAnswered({ seq, settings });
+  return (
+    <Page title="Director" intro="Drafts the answer to a run that stopped for you. You send, edit or leave each draft.">
+      <Pause saved={saved} onSaved={keep} />
+      <Form saved={saved} onSaved={keep} />
+    </Page>
+  );
+};
+
+function Pause({ saved, onSaved }: { saved: DirectorSettings; onSaved: (settings: DirectorSettings) => void }) {
+  const id = useId();
+  const [pressed, setPressed] = useState<boolean>();
+  const [error, setError] = useState<string>();
+  const press = async (paused: boolean) => {
+    setPressed(paused);
+    setError(undefined);
+    try {
+      onSaved(await saveDirector({ ...saved, paused }));
+    } catch (e) {
+      setError(failed(e, "Pause was not saved."));
+    } finally {
+      setPressed(undefined);
+    }
+  };
+  return (
+    <Row
+      label="Pause Director"
+      help="Drafts stay. Nothing is sent."
+      note={
+        error && (
+          <p role="alert" className="mt-1 text-xs text-red-400">
+            {error}
+          </p>
+        )
+      }
+    >
+      <Switch id={`${id}-pause`} label="Pause Director" checked={pressed ?? saved.paused} disabled={pressed !== undefined} tone="warn" onChange={(paused) => void press(paused)} />
+    </Row>
+  );
+}
+
+function Modes<M extends Mode>({ name, offered, value, onChange }: { name: string; offered: M[]; value: M; onChange: (mode: M) => void }) {
+  const shown = offered.includes(value) ? offered : [...offered, value];
+  return (
+    <div role="radiogroup" aria-label={name} onKeyDown={(event) => rove(event, "[role=radio]", "x")?.click()} className="inline-flex rounded-md border border-(--set-border) bg-(--set-card) p-0.5">
+      {shown.map((mode) => {
+        const on = mode === value;
+        return (
+          <button
+            key={mode}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            tabIndex={on ? 0 : -1}
+            onClick={() => onChange(mode)}
+            className={`min-w-14 rounded px-3 py-1 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--set-accent-text) max-sm:min-h-10 ${on ? "bg-(--set-raised) font-semibold text-(--set-text)" : "text-(--set-muted) hover:text-(--set-text)"}`}
+          >
+            {modeText[mode] ?? mode}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Form({ saved, onSaved }: { saved: DirectorSettings; onSaved: (settings: DirectorSettings) => void }) {
+  const id = useId();
+  const [refusals, setRefusals] = useState<Refusal[]>([]);
+  const now = texts(saved);
+  const draft = useReviewDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
+  const { values } = draft;
+  const changes = diff(now, values, fields);
+  const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
+  useLeaveGuard(changes.length > 0);
+
+  const set = <K extends keyof DirectorTexts>(key: K, value: DirectorTexts[K]) => {
+    setRefusals((r) => r.filter((x) => x.key !== key));
+    draft.set({ [key]: value } as Partial<DirectorTexts>);
+  };
+
+  const discard = () => {
+    draft.discard();
+    setRefusals([]);
+  };
+
+  const save = async (): Promise<Refusal[]> => {
+    const next: DirectorSettings = {
+      needs_info: values.needs_info,
+      stuck_retry: values.stuck_retry,
+      answers_per_issue: numberIn(values.answers_per_issue),
+      paused: saved.paused,
+    };
+    const sent = Object.keys(draft.edits) as (keyof DirectorTexts)[];
+    const settle = draft.send(sent);
+    try {
+      const answer = await saveDirector(next);
+      onSaved(answer);
+      const landed = texts(answer);
+      settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<DirectorTexts>);
+      setRefusals([]);
+      return [];
+    } catch (e) {
+      settle({});
+      const found = [{ key: refusedField(e, fields.map((f) => f.key)), message: failed(e, "The settings were not saved.") }];
+      setRefusals(found);
+      return found;
+    }
+  };
+
+  const mark = (key: keyof DirectorTexts) => {
+    const note = refusals.find((r) => r.key === key);
+    const isStale = stale.includes(key);
+    const shown = fields.find((f) => f.key === key)!.show?.(now[key]) ?? now[key];
+    return {
+      changed: changes.some((c) => c.key === key),
+      stale: isStale,
+      note: (note || isStale) && <p className={`mt-1 text-xs ${note ? "text-red-400" : "text-amber-300"}`}>{note ? note.message : `This changed elsewhere, to ${shown}, since you edited it.`}</p>,
+    };
+  };
+
+  return (
+    <>
+      <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first." className="mt-8">
+        <Row label="Run needs info" help="The run asked questions before building." {...mark("needs_info")}>
+          <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} onChange={(mode) => set("needs_info", mode)} />
+        </Row>
+        <Row label="Stuck on a fault that is not the run's" help="A server error from the model, or a required check that is red on main too. The factory writes the retry itself." {...mark("stuck_retry")}>
+          <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
+        </Row>
+      </Section>
+      <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
+        <Row label="Answers per issue" help="A run that stops again after the Director answered goes to you." htmlFor={`${id}-answers`} {...mark("answers_per_issue")}>
+          <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
+        </Row>
+      </Section>
+      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
+    </>
+  );
+}
