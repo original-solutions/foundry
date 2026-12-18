@@ -43,6 +43,9 @@ pub(super) fn breaks(
     if let Some(verdict) = account_verdict(held, edit) {
         return Ok(verdict);
     }
+    if let Some(verdict) = director_verdict(held, edit) {
+        return Ok(verdict);
+    }
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
@@ -315,6 +318,18 @@ fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
         }),
         _ => None,
     }
+}
+
+fn director_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
+    let Edit::SetDirector { settings, fields } = edit else {
+        return None;
+    };
+    (!fields.is_empty()).then(|| {
+        Verdict::Holds(Edit::SetDirector {
+            settings: settings.onto(&held.director, fields),
+            fields: Vec::new(),
+        })
+    })
 }
 
 fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {

@@ -82,7 +82,8 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
-    Day, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
+    Day, DirectorSettings, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp,
+    StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -559,6 +560,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 format!("the removed {} accounts", provider.as_str())
             }
             SettingKey::AccountDefaults => "the session defaults".to_owned(),
+            SettingKey::Director => "the Director setting".to_owned(),
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -1070,7 +1072,21 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             "{} {} at {} effort",
             defaults.provider, defaults.model, defaults.effort
         ),
+        Some(SettingValue::Director(director)) => director_line(director),
     }
+}
+
+fn director_line(director: &DirectorSettings) -> String {
+    let answers = director.answers_per_issue.get();
+    let noun = if answers == 1 { "answer" } else { "answers" };
+    let mut parts = Vec::new();
+    if director.paused {
+        parts.push("paused".to_owned());
+    }
+    parts.push(format!("needs info: {}", director.needs_info.as_str()));
+    parts.push(format!("retry: {}", director.stuck_retry.as_str()));
+    parts.push(format!("{answers} {noun} per issue"));
+    parts.join(" \u{b7} ")
 }
 
 fn identities<'a>(accounts: impl IntoIterator<Item = &'a IdentityKey>) -> String {
@@ -3167,6 +3183,53 @@ mod tests {
                 let what = find(key);
                 assert!(what.contains(text), "{what}");
             }
+        }
+    }
+
+    mod director {
+        use super::*;
+        use foundry_proto::settings::{
+            AnswersPerIssue, DirectorSettings, NeedsInfoMode, StuckRetryMode,
+        };
+
+        #[test]
+        fn an_overwritten_director_setting_is_named_with_both_of_its_values() {
+            let mut world = World::new();
+            let by = world.peer;
+            let item = |kept: SettingValue, lost: SettingValue| Overwritten {
+                kept: Some(kept),
+                lost: Some(lost),
+                lost_stamp: Stamp { seq: 2, by },
+            };
+            world.settings.overwritten.insert(
+                SettingKey::Director,
+                item(
+                    SettingValue::Director(DirectorSettings::new(
+                        NeedsInfoMode::Off,
+                        StuckRetryMode::Off,
+                        AnswersPerIssue::default(),
+                        true,
+                    )),
+                    SettingValue::Director(DirectorSettings::new(
+                        NeedsInfoMode::Draft,
+                        StuckRetryMode::Send,
+                        AnswersPerIssue::new(3).unwrap(),
+                        false,
+                    )),
+                ),
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(items[0].id.ends_with("director"), "{items:?}");
+            let what = &items[0].what;
+            assert!(
+                what.contains(
+                    "edited the Director setting: kept paused \u{b7} needs info: off \u{b7} \
+                     retry: off \u{b7} 1 answer per issue; replaced needs info: draft \u{b7} \
+                     retry: send \u{b7} 3 answers per issue"
+                ),
+                "{what}"
+            );
         }
     }
 

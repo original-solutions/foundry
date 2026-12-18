@@ -269,6 +269,39 @@ describe("need you alert head", () => {
     const card = await showCard(alertCard(item("placement_waiting")));
     expect(within(card).getByText("fleet")).toBeDefined();
   });
+
+  const issuePage = "https://github.com/example/tally-sheets/issues/2410";
+
+  it.each([
+    ["a run_stuck item that cannot be read", item("run_stuck", { id: "example__tally-sheets__2410__1:unreadable", project: "p0", issue_url: issuePage })],
+    ["a run_needs_info item", item("run_needs_info", { project: "p0", issue_url: issuePage })],
+    ["an item of an unknown kind", item("factory_from_later", { project: "p0", issue_url: issuePage })],
+  ])("links the issue of %s after the chip and the kind word, in a new tab", async (_, one) => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(one));
+    const link = within(card).getByRole("link", { name: "#2410" });
+    expect(link.getAttribute("href")).toBe(issuePage);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noreferrer");
+    expect(link.className.split(" ")).toEqual(expect.arrayContaining(["font-flow-mono", "text-[11px]", "text-(--flow-muted)", "hover:underline"]));
+    const chip = within(card).getByRole("button", { name: "Filter by foundry" });
+    const word = within(card).getByText("project");
+    expect(chip.compareDocumentPosition(word) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(word.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: /link to/ })).toBeNull();
+  });
+
+  it("shows no issue link when the item names no issue", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("factory_idle", { project: "p0", issue_url: null })));
+    expect(within(card).queryByRole("link", { name: /^#/ })).toBeNull();
+  });
+
+  it("shows no issue link when the item's issue_url is not a GitHub issue page", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("run_stuck", { project: "p0", issue_url: "https://gitlab.com/o/r/-/issues/3" })));
+    expect(within(card).queryByRole("link", { name: /^#/ })).toBeNull();
+  });
 });
 
 describe("need you cards with no item", () => {
