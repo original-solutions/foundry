@@ -8321,6 +8321,211 @@ mod tests {
         }
     }
 
+    mod director_login_older {
+        use foundry_proto::factory::ProjectFactory;
+        use foundry_proto::messages::DIRECTOR_SINCE;
+
+        use super::*;
+
+        const BEFORE_DIRECTOR: u16 = DIRECTOR_SINCE - 1;
+
+        fn portal() -> Project {
+            project(7, "portal")
+        }
+
+        fn factory(logins: &[&str], arbiter: &str, director: &str) -> ProjectFactory {
+            ProjectFactory {
+                on: !logins.is_empty(),
+                logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+                arbiter: arbiter.into(),
+                director: director.into(),
+                ..ProjectFactory::default()
+            }
+        }
+
+        fn edit_of(factory: ProjectFactory) -> Edit {
+            Edit::SetProjectFactory {
+                project: portal().id,
+                factory,
+            }
+        }
+
+        fn refusal_text(acting: MachineId, speaks: u16) -> String {
+            format!(
+                "cannot pass a project's Director login on to {acting}, the acting coordinator, \
+                 which speaks protocol {speaks}: the Director login needs protocol \
+                 {DIRECTOR_SINCE}"
+            )
+        }
+
+        #[test]
+        fn an_edit_naming_a_director_is_not_sent_to_an_acting_machine_below_director_since() {
+            let (_dir, coordinator) = alone();
+            let held = PoolMode::Ignore;
+            let naming = edit_of(factory(&["builder"], "", "boss"));
+            let blank = edit_of(factory(&["builder"], "", ""));
+            lock(&coordinator.speaks).insert(id(B), BEFORE_DIRECTOR);
+            assert_eq!(
+                coordinator.uncarried(id(B), &naming, held),
+                Some(BEFORE_DIRECTOR)
+            );
+            assert_eq!(coordinator.uncarried(id(B), &blank, held), None);
+            lock(&coordinator.speaks).insert(id(B), DIRECTOR_SINCE);
+            assert_eq!(coordinator.uncarried(id(B), &naming, held), None);
+        }
+
+        #[test]
+        fn an_edit_naming_a_director_held_back_is_refused_with_the_older_peer_text_forwarded_or_own()
+         {
+            let (_dir, coordinator) = alone();
+            let edit = edit_of(factory(&["builder"], "", "boss"));
+            for forwarded in [true, false] {
+                let error = coordinator.held_back(
+                    &edit,
+                    id(B),
+                    BEFORE_DIRECTOR,
+                    forwarded,
+                    PoolMode::Ignore,
+                );
+                let CoordinatorError::Refused { reason, field } = error else {
+                    panic!("{error:?}");
+                };
+                assert!(reason.starts_with(&coordinator.me.to_string()), "{reason}");
+                assert!(
+                    reason.ends_with(&refusal_text(id(B), BEFORE_DIRECTOR)),
+                    "{reason}"
+                );
+                assert!(!reason.contains("boss"), "{reason}");
+                assert_eq!(field, None);
+            }
+        }
+
+        #[test]
+        fn an_edit_with_no_director_is_held_back_by_nothing_the_director_adds() {
+            let (_dir, coordinator) = alone();
+            let edit = edit_of(factory(&["builder"], "", ""));
+            let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, PoolMode::Ignore);
+            assert!(
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
+                "{plain:?}"
+            );
+            assert_eq!(
+                passed_on_refusal_of(&edit, id(B), BEFORE_DIRECTOR, PoolMode::Ignore),
+                passed_on_refusal(
+                    &SettingKey::ProjectFactory(portal().id),
+                    id(B),
+                    BEFORE_DIRECTOR
+                )
+            );
+        }
+
+        async fn taken_from(
+            speaks: Option<u16>,
+            held: ProjectFactory,
+            sent: ProjectFactory,
+        ) -> (Result<Stamp, CoordinatorError>, ProjectFactory) {
+            let (_dir, coordinator) = alone_with(&[portal()]);
+            coordinator
+                .edit_from(None, Instant::now(), EditId::random(), edit_of(held))
+                .await
+                .unwrap();
+            let peer = MachineId::random();
+            if let Some(speaks) = speaks {
+                lock(&coordinator.speaks).insert(peer, speaks);
+            }
+            let made = coordinator
+                .edit_from(Some(peer), Instant::now(), EditId::random(), edit_of(sent))
+                .await;
+            let stored = coordinator.held().await.unwrap().project_factory[&portal().id].clone();
+            (made, stored)
+        }
+
+        fn refused(made: Result<Stamp, CoordinatorError>) -> (String, Option<String>) {
+            match made {
+                Err(CoordinatorError::Conflict { reason, field, .. }) => (reason, field),
+                other => panic!("not a rule refusal: {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_taken_from_a_peer_below_director_since_keeps_the_held_director() {
+            let held = factory(&["builder"], "judge", "boss");
+            let mut sent = factory(&["builder"], "judge", "");
+            sent.paused = true;
+            let (made, stored) = taken_from(Some(BEFORE_DIRECTOR), held, sent).await;
+            made.unwrap();
+            assert!(stored.paused);
+            assert_eq!(stored.director, "boss");
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_taken_from_a_peer_at_director_since_or_of_no_known_protocol_sets_what_it_says()
+         {
+            for speaks in [Some(DIRECTOR_SINCE), None] {
+                let held = factory(&["builder"], "", "boss");
+                let (made, stored) = taken_from(speaks, held, factory(&["builder"], "", "")).await;
+                made.unwrap();
+                assert_eq!(stored.director, "", "{speaks:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_kept_director_equal_to_one_of_the_edits_logins_in_any_case_is_refused_naming_director()
+         {
+            for logins in [&["builder", " BOSS "][..], &["Boss"][..]] {
+                let held = factory(&["builder"], "", "boss");
+                let (made, stored) =
+                    taken_from(Some(BEFORE_DIRECTOR), held.clone(), factory(logins, "", "")).await;
+                let (reason, field) = refused(made);
+                assert_eq!(field.as_deref(), Some(field::DIRECTOR), "{reason}");
+                assert!(reason.contains(&DIRECTOR_SINCE.to_string()), "{reason}");
+                assert!(!reason.to_lowercase().contains("boss"), "{reason}");
+                assert_eq!(stored, held);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_kept_director_equal_to_the_default_login_the_edit_took_is_refused_naming_director()
+         {
+            let held = factory(&[], "", "coord-bot");
+            let (made, stored) = taken_from(
+                Some(BEFORE_DIRECTOR),
+                held.clone(),
+                factory(&["Coord-Bot"], "", ""),
+            )
+            .await;
+            let (reason, field) = refused(made);
+            assert_eq!(field.as_deref(), Some(field::DIRECTOR), "{reason}");
+            assert_eq!(stored, held);
+        }
+
+        #[tokio::test]
+        async fn a_kept_director_equal_to_the_edits_arbiter_in_any_case_is_refused_naming_arbiter()
+        {
+            let held = factory(&["builder"], "judge", "boss");
+            let (made, stored) = taken_from(
+                Some(BEFORE_DIRECTOR),
+                held.clone(),
+                factory(&["builder"], " Boss ", ""),
+            )
+            .await;
+            let (reason, field) = refused(made);
+            assert_eq!(field.as_deref(), Some(field::ARBITER), "{reason}");
+            assert!(!reason.to_lowercase().contains("boss"), "{reason}");
+            assert_eq!(stored, held);
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_from_a_peer_below_director_since_with_no_director_held_goes_as_it_was_sent()
+         {
+            let sent = factory(&["boss"], "judge", "");
+            let (made, stored) =
+                taken_from(Some(BEFORE_DIRECTOR), factory(&[], "", ""), sent.clone()).await;
+            made.unwrap();
+            assert_eq!(stored, sent);
+        }
+    }
+
     mod relay_listing {
         use foundry_proto::factory::{
             FactoryBody, FactoryRecord, HostKind, HostSettings, RunEvent, RunId, VimsSettings,
