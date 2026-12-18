@@ -170,28 +170,69 @@ describe("a workspace with nothing open in the palette", () => {
     [ME],
   );
 
-  it("offers Archive for it once its name or archive is typed, never with an empty query or for a workspace with a terminal row", async () => {
+  it("offers Archive for it, asking first, once its name or the start of archive is typed, never with an empty query or for a workspace with a terminal row", async () => {
     daemon();
     const { dialog, input } = await show(undefined, quiet);
     expect(listed(dialog).queryByRole("option", { name: /^Archive/ })).toBeNull();
 
     fireEvent.change(input, { target: { value: "archive" } });
-    expect(listed(dialog).getAllByRole("option", { name: /^Archive/ }).map((o) => o.textContent)).toEqual(["Archive quiet one"]);
+    expect(listed(dialog).getAllByRole("option", { name: /^Archive/ }).map((o) => o.textContent)).toEqual(["Archive quiet one…"]);
+
+    fireEvent.change(input, { target: { value: "arch quiet" } });
+    expect(listed(dialog).getAllByRole("option", { name: /^Archive/ }).map((o) => o.textContent)).toEqual(["Archive quiet one…"]);
 
     fireEvent.change(input, { target: { value: "quiet" } });
-    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["New shell in quiet one", "Archive quiet one", "New task “quiet”"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["New shell in quiet one", "Archive quiet one…", "New task “quiet”"]);
   });
 
-  it("archives it from that row with today's archive", async () => {
-    const { calls } = fakeDaemon({ "/api/machine": () => json(200, { id: ME }) }, new Response(null, { status: 204 }));
+  it.each(["hive", "chive", "rc", "archived"])("offers no Archive row for %s, which only sits inside the word or runs past it", async (typed) => {
+    daemon();
     const { dialog, input } = await show(undefined, quiet);
-    fireEvent.change(input, { target: { value: "archive quiet" } });
+    fireEvent.change(input, { target: { value: typed } });
+
+    expect(listed(dialog).queryByRole("option", { name: /^Archive/ })).toBeNull();
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([`New task “${typed}”`]);
+  });
+
+  it.each(["archive", "archive quiet"])("asks before it archives on Enter for %s, and posts only once Archive is pressed", async (typed) => {
+    const { calls } = fakeDaemon({ "/api/machine": () => json(200, { id: ME }), "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] }) }, new Response(null, { status: 204 }));
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.change(input, { target: { value: typed } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    await waitFor(() => expect(calls).toEqual([{ url: "/api/workspaces/w2/archive", method: "POST", body: { force: false } }]));
+    const asked = await screen.findByRole("dialog", { name: "Archive quiet one?" });
     expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
-    expect((await screen.findByRole("status")).textContent).toMatch(/Archived quiet one.*quiet-one.*kept/);
     expect(dialog.isConnected).toBe(false);
+    expect(calls).toEqual([]);
+
+    fireEvent.click(within(asked).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/workspaces/w2/archive", method: "POST", body: { force: false } }]));
+    expect((await screen.findByRole("status")).textContent).toMatch(/Archived quiet one.*quiet-one.*kept/);
+  });
+
+  it("offers no Archive row while it opens beside", async () => {
+    daemon();
+    function Beside() {
+      return (
+        <TerminalActions current="t1" onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <JumpPalette machines={quiet} open onOpenChange={() => {}} onCreate={vi.fn()} current={{ terminal: "t1", title: "fix login / shell" }} besideOnly onBeside={vi.fn()} />
+        </TerminalActions>
+      );
+    }
+    await renderApp(withFleet(<Beside />, { machines: quiet }), "/terminals/t1");
+    const dialog = await screen.findByRole("dialog", { name: "Open beside fix login / shell" });
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "archive" } });
+
+    expect(listed(dialog).queryByRole("option", { name: /^Archive/ })).toBeNull();
+  });
+
+  it("offers no Archive row where nothing can act on a workspace", async () => {
+    daemon();
+    await renderApp(<JumpPalette machines={quiet} open onOpenChange={() => {}} onCreate={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "archive" } });
+
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["New task “archive”"]);
   });
 });
 

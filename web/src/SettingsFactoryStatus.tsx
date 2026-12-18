@@ -3,17 +3,8 @@ import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus
 import { projectLine } from "./factory";
 import { liveMachines, machineName, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
-import { type Spot, useLanding } from "./landing";
+import { projectSpot, readProject, useLanding } from "./landing";
 import { Section } from "./SettingsRow";
-
-const projectMark = "project:";
-
-export const projectSpot = (project: string) => `${projectMark}${project}`;
-
-const readProject = (hash: string): Spot | undefined => {
-  const at = hash.startsWith("#") ? hash.slice(1) : hash;
-  return at.startsWith(projectMark) && at.length > projectMark.length ? { mark: at, kept: false } : undefined;
-};
 
 export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 }) {
   const Heading = `h${level}` as const;

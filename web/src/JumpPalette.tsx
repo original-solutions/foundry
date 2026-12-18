@@ -4,7 +4,6 @@ import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { searchIssues, startShell, type FoundState, type Project } from "./api";
 import { couldNot, plural } from "./labels";
-import { archivesAtOnce } from "./ends";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
@@ -135,17 +134,14 @@ function Panel({
   const terminals = useTerminalActions();
   const actable = !!terminals && !besideOnly;
   const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
-  const stale = terminals?.stale;
   const all = useMemo(
     () => [
-      ...destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).flatMap((d): Destination[] => {
-        if (besideOnly && ((d.kind === "terminal" && d.terminal === current) || d.kind === "settled")) return [];
-        if (d.kind !== "archive") return [d];
-        return stale === undefined || besideOnly ? [] : [{ ...d, title: `${d.title}${archivesAtOnce(d.workspace, stale) ? "" : "…"}` }];
-      }),
+      ...destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
+        (d) => !(besideOnly && ((d.kind === "terminal" && d.terminal === current) || d.kind === "settled")) && !(d.kind === "archive" && !actable),
+      ),
       ...settingRows(settings),
     ],
-    [machines, commands, board, headings, projects, besideOnly, current, settings, stale],
+    [machines, commands, board, headings, projects, besideOnly, current, settings, actable],
   );
   const q = query.trim();
   const said = q.length > 60 ? `${q.slice(0, 60)}…` : q;
@@ -259,7 +255,7 @@ function Panel({
     }
     if (d.kind === "archive") {
       close();
-      terminals?.archive(d.workspace.id);
+      terminals?.archive(d.workspace.id, true);
       return;
     }
     shell.mutate(d.workspace, { onSuccess: show });

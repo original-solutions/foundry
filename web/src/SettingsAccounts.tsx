@@ -27,6 +27,7 @@ import {
 } from "./accounts";
 import type { AnyRecord } from "./api";
 import type { AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
+import { lostFocus } from "./Modal";
 import { pageAction, type PageProps } from "./SettingsRow";
 
 const edge = "linear-gradient(var(--set-border), var(--set-border))";
@@ -387,13 +388,13 @@ export function SettingsAccounts(props: PageProps) {
   useEffect(() => {
     const at = landing.current;
     if (at === undefined) return;
-    if (document.activeElement === null || document.activeElement === document.body) {
+    if (lostFocus()) {
       const target = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-landing]") ?? []).find((el) => el.dataset.landing === at.identity) ?? add.current;
       target?.focus();
     }
     if (pending) at.sent = true;
     else if (at.sent) landing.current = undefined;
-  });
+  }, [pending, shown]);
   const keys = [...enabled, ...disabled].map((i) => i.identity);
   const reorderTo = (from: IdentityKey, to: IdentityKey) => {
     const order = moved(fullOrder(shown, keys), from, to);

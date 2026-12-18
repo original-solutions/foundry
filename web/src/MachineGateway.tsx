@@ -17,11 +17,11 @@ const rowButton = `flex h-[30px] shrink-0 items-center rounded-md px-[11px] text
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed"; storing?: boolean } | null;
 
-function urlSource(machine: MachineView, held: MachineHeld | undefined, capabilities: Record<string, Capabilities>, here: string | undefined) {
+function urlSource(machine: MachineView, held: MachineHeld | undefined, here: string | undefined) {
   const gateway = held?.gateway;
   if (!gateway) return undefined;
   if (gateway.url !== undefined) return gateway.url;
-  return machine.id === here || capabilities[machine.id]?.start_choices === true ? "none" : undefined;
+  return machine.id === here ? "none" : undefined;
 }
 
 function Line({ result }: { result: Result }) {
@@ -65,7 +65,7 @@ function Option({ on, active, stop, label, disabled, onPick }: { on: boolean; ac
 export function MachineGateway(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string }) {
   const { machine, held, capabilities, here } = props;
   const id = useId();
-  const url = urlSource(machine, held, capabilities, here);
+  const url = urlSource(machine, held, here);
   const known = url !== undefined;
   const install = url === "install";
   const [saved, setSaved] = useState<{ stored: boolean; was: MachineHeld | undefined } | null>(null);

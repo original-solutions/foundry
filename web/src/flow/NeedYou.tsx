@@ -3,8 +3,9 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
 import { closable, dismissable, retryable, retryItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
+import { projectSpot } from "../landing";
+import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
-import { projectSpot } from "../SettingsFactoryStatus";
 import { flowAttentionKey } from "./attention";
 import type { FlowCard as Placed, FlowWorkspace } from "./place";
 import { stripLabel } from "./SlotsStrip";
@@ -225,7 +226,7 @@ export function NeedActions({ card }: { card: Placed }) {
     const button = pressed.current;
     if (busy || !button) return;
     pressed.current = null;
-    if (button.isConnected && (document.activeElement === null || document.activeElement === document.body)) button.focus();
+    if (button.isConnected && lostFocus()) button.focus();
   }, [busy, last]);
   if (acts.length === 0) return null;
   return (

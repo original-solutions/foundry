@@ -25,8 +25,8 @@ const OLD = { machine_settings: true, hosts: true };
 const WARNING = "A gateway is for upstreams you are permitted to call. Anthropic's Usage Policy prohibits services that route requests through consumer subscriptions. Foundry does not check what is behind it.";
 const NOTE = "While the gateway is on, this machine's sessions use it and the AI accounts list does not apply here. Model and effort defaults still do.";
 
-function show(over: { held?: MachineHeld; capabilities?: Record<string, Capabilities> } = {}) {
-  return renderApp(<MachineGateway machine={w4} held={"held" in over ? over.held : held("none")} capabilities={over.capabilities ?? { [OTHER]: NEW }} here={ME} />);
+function show(over: { held?: MachineHeld; capabilities?: Record<string, Capabilities>; here?: string } = {}) {
+  return renderApp(<MachineGateway machine={w4} held={"held" in over ? over.held : held("none")} capabilities={over.capabilities ?? { [OTHER]: NEW }} here={over.here ?? OTHER} />);
 }
 
 const section = () => screen.getByTestId("model-gateway-section");
@@ -66,7 +66,8 @@ describe("MachineGateway", () => {
 
   describe("a machine whose gateway is unknown", () => {
     for (const [what, over] of [
-      ["is too old to report its URL source", { held: held(), capabilities: { [OTHER]: OLD } }],
+      ["is a peer too old to send its URL source", { held: held(), capabilities: { [OTHER]: OLD }, here: ME }],
+      ["is a peer that sends no URL source and answers start choices, as v0.50 to v0.59 do with a URL set at install", { held: held(), capabilities: { [OTHER]: NEW }, here: ME }],
       ["reports no gateway", { held: { ...held(), gateway: null } }],
       ["has sent no held record yet", { held: undefined }],
     ] as const)
@@ -212,22 +213,22 @@ describe("MachineGateway", () => {
           <button type="button" onClick={() => setCapabilities(capabilities === online ? {} : online)}>
             flip
           </button>
-          <MachineGateway machine={w4} held={held("none")} capabilities={capabilities} here={ME} />
+          <MachineGateway machine={w4} held={held("stored")} capabilities={capabilities} here={ME} />
         </>
       );
     }
     await renderApp(<Harness />);
-    fireEvent.click(within(urlRow()).getByRole("button", { name: "Set" }));
+    fireEvent.click(within(urlRow()).getByRole("button", { name: "Replace" }));
     fireEvent.change(screen.getByLabelText("New gateway URL"), { target: { value: "https://typed.example" } });
     fireEvent.click(screen.getByRole("button", { name: "flip" }));
     expect(screen.queryByLabelText("New gateway URL")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "flip" }));
-    fireEvent.click(within(urlRow()).getByRole("button", { name: "Set" }));
+    fireEvent.click(within(urlRow()).getByRole("button", { name: "Replace" }));
     expect((screen.getByLabelText("New gateway URL") as HTMLInputElement).value).toBe("");
   });
 
   it("locks the switch and the URL row while the machine is offline", async () => {
-    await show({ held: held("stored"), capabilities: {} });
+    await show({ held: held("stored"), capabilities: {}, here: ME });
     expect((option("On · shown below") as HTMLButtonElement).disabled).toBe(true);
     expect((option("Off · default") as HTMLButtonElement).disabled).toBe(true);
     expect(within(urlRow()).queryByRole("button")).toBeNull();
@@ -351,7 +352,7 @@ describe("MachineGateway", () => {
             <button type="button" onClick={() => setUrl(url === "none" ? "stored" : "none")}>
               report
             </button>
-            <MachineGateway machine={w4} held={held(url)} capabilities={{ [OTHER]: NEW }} here={ME} />
+            <MachineGateway machine={w4} held={held(url)} capabilities={{ [OTHER]: NEW }} here={OTHER} />
           </>
         );
       }
@@ -382,7 +383,7 @@ describe("MachineGateway", () => {
           <button type="button" onClick={() => setRecord(undefined)}>
             report nothing
           </button>
-          <MachineGateway machine={w4} held={record} capabilities={{ [OTHER]: NEW }} here={ME} />
+          <MachineGateway machine={w4} held={record} capabilities={{ [OTHER]: NEW }} here={OTHER} />
         </>
       );
     }
@@ -445,7 +446,7 @@ describe("MachineGateway", () => {
             <button type="button" onClick={() => setRecord(held("stored"))}>
               report
             </button>
-            <MachineGateway machine={w4} held={record} capabilities={{ [OTHER]: NEW }} here={ME} />
+            <MachineGateway machine={w4} held={record} capabilities={{ [OTHER]: NEW }} here={OTHER} />
           </>
         );
       }

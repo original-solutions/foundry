@@ -37,6 +37,7 @@ export interface FlowCards {
 }
 
 const NUMBER = /^#?(\d+)$/;
+const ARCHIVE = "archive";
 
 export function numberQuery(query: string): string | undefined {
   return NUMBER.exec(query.trim())?.[1];
@@ -96,7 +97,7 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
         open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: `${w.name} / ${r.name}`, subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers}` });
       const title = `New shell in ${w.name}`;
       shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}` });
-      if (rows(w).length === 0) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}`, machine: machine.name, words: `Archive ${where}` });
+      if (rows(w).length === 0) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}…`, machine: machine.name, words: where });
     }
   }
   const done: Destination[] = commands.map((c) => ({ kind: "command", key: `command:${c.key}`, command: c, title: c.title, machine: "", words: `${c.title} ${c.also ?? ""}` }));
@@ -110,6 +111,7 @@ export function settingRows(settings: Setting[]): Destination[] {
 function matches(d: Destination, word: string): boolean {
   const digits = NUMBER.exec(word)?.[1];
   if (d.kind === "card" && digits !== undefined) return d.numbers.includes(digits);
+  if (d.kind === "archive" && ARCHIVE.startsWith(word)) return true;
   return d.words.toLowerCase().includes(word);
 }
 
