@@ -161,6 +161,7 @@ mod carry;
 pub use carry::carries;
 pub(crate) use carry::{answered, not_carried};
 mod changes;
+mod director;
 pub mod director_settings;
 mod error;
 mod events;
@@ -240,6 +241,7 @@ pub struct Api {
     events_every: Duration,
     rounds: review_round::Rounds,
     arbiters: arbiter::Rulings,
+    directors: director::Directors,
     state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
     events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
 }
@@ -267,6 +269,10 @@ impl Api {
             workspaces.clone(),
             sessions.clone(),
         )));
+        let directors = director::Directors::new(Arc::new(director::LiveHost::new(
+            workspaces.clone(),
+            sessions.clone(),
+        )));
         Self {
             store,
             peers,
@@ -282,6 +288,7 @@ impl Api {
             events_every: EVENTS_EVERY,
             rounds,
             arbiters,
+            directors,
             state_cache: Arc::default(),
             events_cache: Arc::default(),
         }

@@ -147,7 +147,7 @@ async fn remove(
         .collect();
     if !names.is_empty() {
         return Err(conflict(format!(
-            "{} still has live workspaces: {}; archive them first",
+            "{} still has live workspaces: {}; archive them first: type each name in Jump to anything and choose Archive",
             project.name,
             names.join(", ")
         )));
@@ -1131,6 +1131,29 @@ mod tests {
         assert_eq!(status, 503, "{body}");
         assert!(!body.contains("hunter2"), "{body}");
         assert_eq!(served.settings().projects.len(), 1);
+    }
+
+    mod archive_from_jump {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_remove_refused_for_live_workspaces_says_to_archive_each_from_jump_to_anything() {
+            let held = project("foundry", "/srv/foundry.git");
+            let id = held.id;
+            let served = Served::new(move |_, settings| settings.projects.push(held)).await;
+            served.workspace(MachineId::random(), id, "fix login", false);
+            let (status, body) = served
+                .post(&format!("/api/projects/{id}/remove"), None)
+                .await;
+            assert_eq!(status, 409, "{body}");
+            let error = error_of(&body);
+            assert!(
+                error.ends_with(
+                    "; archive them first: type each name in Jump to anything and choose Archive"
+                ),
+                "{error}"
+            );
+        }
     }
 
     mod factory_config {

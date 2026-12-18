@@ -41,9 +41,9 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, Call, FACTORY_CONFIG_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
-    MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE,
-    UPDATES_SINCE,
+    ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FORGET_SINCE, HOSTS_SINCE,
+    ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE,
+    SKILLS_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -124,6 +124,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
+        ["", "api", "workspaces", _, "factory", "director"]
+        | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
         _ => MIN_PROTOCOL,
     }
 }
@@ -781,6 +783,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(calling.await.unwrap().unwrap().status, 200);
+    }
+
+    #[test]
+    fn a_director_start_or_state_needs_director_since() {
+        use foundry_proto::messages::DIRECTOR_SINCE;
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            format!("/api/workspaces/{id}/factory/director"),
+            format!("/api/workspaces/{id}/factory/director/state"),
+        ] {
+            assert_eq!(needs(&path, b"{}"), DIRECTOR_SINCE, "{path}");
+        }
+        for other in [
+            format!("/api/workspaces/{id}/factory/arbiter"),
+            format!("/api/workspaces/{id}/factory/arbiter/state"),
+        ] {
+            assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL, "{other}");
+        }
     }
 
     #[test]
