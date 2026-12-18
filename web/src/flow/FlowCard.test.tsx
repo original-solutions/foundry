@@ -997,6 +997,11 @@ describe("flow card new work from its issue and pull request", () => {
   const layout = () => [...screen.getByRole("menu").children].map((child) => (child.getAttribute("role") === "separator" ? "---" : child.textContent));
   const hooks = { onNewTask: vi.fn(), onOpen: vi.fn() };
   const here = { "/api/machine": () => json(200, { id: ME }) };
+  const onPr = (number: number | null) => ({
+    ...here,
+    "POST /api/workspaces/:id/pr": () =>
+      json(200, { branch: "pr-77", pushed: true, unpushed: 0, pr: number === null ? null : { number, title: "t", url: `https://github.com/o/r/pull/${number}`, state: "open", draft: false, checks: "none", review: "none" }, unreachable: false }),
+  });
   const actions = (ui: ReactNode) =>
     withFleet(
       <TerminalActions onOpen={hooks.onOpen} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}} onNewTask={hooks.onNewTask}>
@@ -1223,7 +1228,7 @@ describe("flow card new work from its issue and pull request", () => {
 
   it("says a shell that does not start in this machine's workspace for the pull request could not start, and tries it again on the next pick", async () => {
     const made: MachineView = { ...studio, workspaces: [view({ id: "w9", name: "pr-77", branch: "pr-77" })] };
-    const daemon = fakeDaemon(here, json(503, { error: "the machine is busy" }), json(201, { id: "t9" }));
+    const daemon = fakeDaemon(onPr(77), json(503, { error: "the machine is busy" }), json(201, { id: "t9" }));
     const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), {
       wrap: (ui: ReactNode) =>
         withFleet(
@@ -1263,7 +1268,7 @@ describe("flow card new work from its issue and pull request", () => {
 
   it("starts the shell in this machine's workspace for the pull request when one is already there, and makes none", async () => {
     const made: MachineView = { ...studio, workspaces: [view({ id: "w9", name: "pr-77", branch: "pr-77" })] };
-    const daemon = fakeDaemon(here, json(201, { id: "t9" }));
+    const daemon = fakeDaemon(onPr(77), json(201, { id: "t9" }));
     const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), {
       wrap: (ui: ReactNode) =>
         withFleet(
@@ -1277,6 +1282,28 @@ describe("flow card new work from its issue and pull request", () => {
     await pick("New shell for PR #77");
     await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t9"));
     expect(daemon.calls).toEqual([{ url: "/api/workspaces/w9/shells", method: "POST", body: undefined }]);
+  });
+
+  it.each([
+    ["is on no pull request", null],
+    ["is on another pull request", 12],
+  ])("does not start the shell in this machine's pr-77 workspace when it %s, and says why the pull request's workspace was not made", async (_, number) => {
+    const made: MachineView = { ...studio, workspaces: [view({ id: "w9", name: "pr-77", branch: "main" })] };
+    const daemon = fakeDaemon(onPr(number), json(409, { error: "a workspace is already named pr-77" }));
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), {
+      wrap: (ui: ReactNode) =>
+        withFleet(
+          <TerminalActions onOpen={hooks.onOpen} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}} onNewTask={hooks.onNewTask}>
+            {ui}
+          </TerminalActions>,
+          { machines: [made] },
+        ),
+    });
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    expect((await screen.findByRole("alert")).textContent).toContain("a workspace is already named pr-77");
+    expect(daemon.calls).toEqual([{ url: "/api/workspaces", method: "POST", body: { project: "p0", name: "pr-77", pr: 77 } }]);
+    expect(hooks.onOpen).not.toHaveBeenCalled();
   });
 
   it("makes the pull request's workspace when the one of that name on this machine belongs to another project or another machine has it", async () => {
