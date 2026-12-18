@@ -819,6 +819,10 @@ mod tests {
                 "./.factory/director-body.md",
                 ".git/config",
                 "vendor/lib/.git/HEAD",
+                ".Factory/director-body.md",
+                ".FACTORY/director-result.txt",
+                "x/.GIT/HEAD",
+                ".Git/config",
             ] {
                 let mut asked = false;
                 assert_eq!(
