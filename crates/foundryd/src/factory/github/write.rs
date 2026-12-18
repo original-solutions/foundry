@@ -2834,3 +2834,155 @@ mod merge_from_the_board {
         assert!(closed.merge_pull_request(REPO, 9, SHA).is_err());
     }
 }
+
+#[cfg(test)]
+mod director {
+    use super::GhDirector;
+    use crate::factory::github::{
+        Answer, DirectorPoster, FakeTracker, IssueComment, MARKER, TrackerError,
+    };
+    use crate::factory::lifecycle::State;
+
+    const REPO: &str = "rawphp/softfac";
+    const TOKEN: &str = "ghp_directorTokenValue0123456789";
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| part.to_string()).collect()
+    }
+
+    fn director(answers: impl IntoIterator<Item = Answer>) -> GhDirector<FakeTracker> {
+        GhDirector::new("foundry-director", TOKEN, FakeTracker::answering(answers))
+    }
+
+    #[test]
+    fn a_post_is_one_call_with_the_text_as_given_and_answers_its_url() {
+        let poster = director([Answer::ok(
+            "https://github.com/rawphp/softfac/issues/6#issuecomment-41\n",
+        )]);
+        let text = "The answer.\n\n<!-- foundry-director 6-1 -->";
+        assert_eq!(
+            poster.post_comment(REPO, 6, text).unwrap(),
+            "https://github.com/rawphp/softfac/issues/6#issuecomment-41"
+        );
+        let calls = poster.gh.calls();
+        assert_eq!(
+            calls,
+            vec![args(&[
+                "api",
+                "repos/rawphp/softfac/issues/6/comments",
+                "--method",
+                "POST",
+                "--raw-field",
+                &format!("body={text}"),
+                "--jq",
+                ".html_url",
+            ])]
+        );
+        assert!(!calls[0].concat().contains(MARKER));
+    }
+
+    #[test]
+    fn a_post_that_answers_no_url_is_an_error() {
+        let poster = director([Answer::ok("  \n")]);
+        assert!(poster.post_comment(REPO, 6, "x").is_err());
+    }
+
+    #[test]
+    fn the_comments_are_one_paginated_read_with_id_author_and_text() {
+        let poster = director([Answer::ok(
+            "[{\"id\":7,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-12-18T10:00:00Z\",\"body\":\"a question\"}]",
+        )]);
+        assert_eq!(
+            poster.issue_comments(REPO, 6).unwrap(),
+            vec![IssueComment {
+                id: 7,
+                author: Some("rawphp".into()),
+                body: "a question".into(),
+                created_at: "2026-12-18T10:00:00Z".into(),
+            }]
+        );
+        assert_eq!(
+            poster.gh.calls(),
+            vec![args(&[
+                "api",
+                "repos/rawphp/softfac/issues/6/comments?per_page=100",
+                "--paginate",
+            ])]
+        );
+    }
+
+    #[test]
+    fn a_move_adds_the_one_factory_label_and_removes_the_other_in_one_edit() {
+        let poster = director([Answer::ok("")]);
+        poster
+            .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+            .unwrap();
+        assert_eq!(
+            poster.gh.calls(),
+            vec![args(&[
+                "issue",
+                "edit",
+                "6",
+                "--repo",
+                REPO,
+                "--add-label",
+                "factory:ready",
+                "--remove-label",
+                "factory:needs-info",
+            ])]
+        );
+    }
+
+    #[test]
+    fn a_move_to_the_label_it_has_makes_no_call() {
+        let poster = director([]);
+        poster
+            .move_label(REPO, 6, State::Ready, State::Ready)
+            .unwrap();
+        assert_eq!(poster.gh.calls(), Vec::<Vec<String>>::new());
+    }
+
+    #[test]
+    fn an_error_holding_the_token_has_it_replaced_on_every_call() {
+        let echo = format!("HTTP 401: Bad credentials for {TOKEN}");
+        let poster = director([
+            Answer::fail(1, echo.clone()),
+            Answer::fail(1, echo.clone()),
+            Answer::fail(1, echo.clone()),
+            Answer::fail(1, format!("HTTP 404: Not Found {TOKEN}")),
+        ]);
+        let errors: Vec<TrackerError> = vec![
+            poster.post_comment(REPO, 6, "x").unwrap_err(),
+            poster.issue_comments(REPO, 6).unwrap_err(),
+            poster
+                .move_label(REPO, 6, State::Stuck, State::Ready)
+                .unwrap_err(),
+            poster.post_comment(REPO, 6, "x").unwrap_err(),
+        ];
+        for error in errors {
+            let text = format!("{error} {error:?}");
+            assert!(!text.contains(TOKEN), "{text}");
+            assert!(text.contains("***"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_answers_hold_no_token() {
+        let poster = director([
+            Answer::ok(format!("https://x/{TOKEN}")),
+            Answer::ok(format!(
+                "[{{\"id\":7,\"user\":{{\"login\":\"rawphp\"}},\"body\":\"{TOKEN}\"}}]"
+            )),
+        ]);
+        assert_eq!(poster.post_comment(REPO, 6, "x").unwrap(), "https://x/***");
+        assert_eq!(poster.issue_comments(REPO, 6).unwrap()[0].body, "***");
+    }
+
+    #[test]
+    fn its_debug_form_names_the_login_and_not_the_token() {
+        let shown = format!("{:?}", director([]));
+        assert!(shown.contains("foundry-director"), "{shown}");
+        assert!(!shown.contains(TOKEN), "{shown}");
+        assert_eq!(director([]).login(), "foundry-director");
+    }
+}

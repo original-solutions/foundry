@@ -2930,3 +2930,77 @@ mod merge_from_the_board {
         assert!(pull.open);
     }
 }
+
+#[cfg(test)]
+mod fake_github_director {
+    use std::sync::Arc;
+
+    use super::{DirectorCall, FakeGitHub, FakeIssue};
+    use crate::factory::github::{Commenting, NoPoster};
+    use crate::factory::lifecycle::State;
+
+    const REPO: &str = "o/r";
+
+    fn hub() -> FakeGitHub {
+        let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
+        hub.add_repo(REPO, "main");
+        hub.put_issue(
+            REPO,
+            6,
+            FakeIssue {
+                title: "a question".into(),
+                labels: vec!["factory:needs-info".into(), "bug".into()],
+                ..FakeIssue::default()
+            },
+        );
+        hub
+    }
+
+    #[test]
+    fn a_hub_naming_no_director_never_posts() {
+        match hub().director_poster() {
+            Err(NoPoster::Never(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_director_s_posts_and_moves_are_recorded_with_its_login() {
+        let hub = hub();
+        hub.set_director(Some("foundry-director"));
+        let poster = hub.director_poster().unwrap();
+        assert_eq!(poster.login(), "foundry-director");
+        let url = poster.post_comment(REPO, 6, "The answer.").unwrap();
+        assert!(
+            url.starts_with("https://github.com/o/r/issues/6#issuecomment-"),
+            "{url}"
+        );
+        poster
+            .move_label(REPO, 6, State::NeedsInfo, State::Ready)
+            .unwrap();
+        assert_eq!(
+            hub.director_calls(),
+            vec![
+                DirectorCall::Post {
+                    login: "foundry-director".into(),
+                    repo: REPO.into(),
+                    issue: 6,
+                    text: "The answer.".into(),
+                },
+                DirectorCall::MoveLabel {
+                    login: "foundry-director".into(),
+                    repo: REPO.into(),
+                    issue: 6,
+                    from: State::NeedsInfo,
+                    to: State::Ready,
+                },
+            ]
+        );
+        assert_eq!(hub.labels(REPO, 6), vec!["bug", "factory:ready"]);
+        let comments = poster.issue_comments(REPO, 6).unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].author.as_deref(), Some("foundry-director"));
+        assert_eq!(comments[0].body, "The answer.");
+        assert!(url.ends_with(&comments[0].id.to_string()), "{url}");
+    }
+}

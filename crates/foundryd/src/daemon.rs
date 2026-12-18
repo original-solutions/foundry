@@ -1319,6 +1319,37 @@ mod tests {
         assert!(hidden.contains("HTTP 401"), "{hidden}");
     }
 
+    mod the_director_posting {
+        use super::*;
+        use crate::factory::github::{DirectorPostings as _, NoPoster};
+        use crate::secrets::Secrets as _;
+
+        fn retrier() -> FactoryRetrier {
+            let secrets = crate::secrets::MemorySecrets::default();
+            secrets
+                .set("github:foundry-director", "ghp_directorTokenValue01234567")
+                .unwrap();
+            let secrets: Arc<dyn crate::secrets::Secrets> = Arc::new(secrets);
+            FactoryRetrier {
+                trackers: crate::factory::Trackers::new(
+                    secrets.clone(),
+                    Arc::new(crate::clock::FakeClock::new()),
+                ),
+                secrets,
+            }
+        }
+
+        #[test]
+        fn beside_the_retrier_the_director_posts_as_the_login_it_is_given() {
+            let poster = retrier().director_posting("foundry-director")().unwrap();
+            assert_eq!(poster.login(), "foundry-director");
+            assert!(matches!(
+                retrier().director_posting("nobody")(),
+                Err(NoPoster::Never(_))
+            ));
+        }
+    }
+
     /// Marks nothing, for a test of the list that has no sessions.
     struct MarksNothing;
 
