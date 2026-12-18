@@ -3887,7 +3887,7 @@ pub(crate) mod tests {
                     HOST_SESSIONS_SINCE
                 }
                 FactoryBody::Account(_) => crate::messages::ACCOUNTS_SINCE,
-                FactoryBody::Director(_) => crate::messages::DIRECTOR_SINCE,
+                FactoryBody::Director(_) => crate::messages::DIRECTOR_RECORDS_SINCE,
                 _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
@@ -5577,6 +5577,7 @@ pub(crate) mod tests {
             assert_eq!(states.len(), 12);
             for (state, word) in states {
                 assert_eq!(state.name(), word);
+                assert_eq!(state.named().name(), word);
                 let record = DirectorRecord {
                     state: state.clone(),
                     reason: Some("the card says why".into()),
@@ -5708,7 +5709,7 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_director_record_is_keyed_by_its_run_and_generation_and_needs_director_since() {
+        fn a_director_record_is_keyed_by_its_run_and_generation_and_needs_director_records_since() {
             let record = FactoryRecord {
                 owner: MachineId::random(),
                 version: 5,
@@ -5718,7 +5719,7 @@ pub(crate) mod tests {
             assert_eq!(key.kind, "director");
             assert_eq!(key.id, "original-solutions__foundry__1722__2/3");
             assert_eq!(record.body.kind(), "director");
-            assert_eq!(record.body.since(), crate::messages::DIRECTOR_SINCE);
+            assert_eq!(record.body.since(), crate::messages::DIRECTOR_RECORDS_SINCE);
             let json = serde_json::to_value(&record).unwrap();
             assert_eq!(json["kind"], "director", "{json}");
             assert_eq!(json["body"]["generation"], 3, "{json}");

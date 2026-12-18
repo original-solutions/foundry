@@ -256,7 +256,7 @@ mod tests {
 
     use foundry_proto::factory::{
         DirectorCitation, DirectorDecision, DirectorDraft, DirectorLearning, DirectorRecord,
-        DirectorState, DirectorStop, RunId,
+        DirectorState, DirectorStateName, DirectorStop, RunId,
     };
     use foundry_proto::ids::{MachineId, WorkspaceId};
     use foundry_proto::settings::{NeedsInfoMode, StuckRetryMode};
@@ -265,7 +265,7 @@ mod tests {
     use super::{DirectorRecordError, DirectorRecords, Move, New};
     use crate::factory::ledger::testing::{hiding, open_store, shown};
     use crate::factory::text::sha256;
-    use crate::store::Store;
+    use crate::store::{Applied, Store};
 
     const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
@@ -313,7 +313,7 @@ mod tests {
         records
             .move_to(
                 stopped,
-                "waiting",
+                DirectorStateName::Waiting,
                 Move {
                     draft: Some(answer("Use the run and the generation.")),
                     ..Move::to(DirectorState::Drafted)
@@ -390,17 +390,25 @@ mod tests {
         records.write(new(stopped.clone())).unwrap();
         let before = version(&store, &stopped);
         let error = records
-            .move_to(&stopped, "drafted", Move::to(DirectorState::Sending))
+            .move_to(
+                &stopped,
+                DirectorStateName::Drafted,
+                Move::to(DirectorState::Sending),
+            )
             .unwrap_err();
         assert!(
-            matches!(&error, DirectorRecordError::NotIn { from, is, .. } if from == "drafted" && *is == "waiting"),
+            matches!(&error, DirectorRecordError::NotIn { from, is, .. } if *from == DirectorStateName::Drafted && *is == DirectorStateName::Waiting),
             "{error}"
         );
         assert_eq!(version(&store, &stopped), before);
         let read = records.read(&stopped).unwrap().unwrap();
         assert_eq!(read.record.state, DirectorState::Waiting);
         let error = records
-            .move_to(&run(8, 1), "waiting", Move::to(DirectorState::NotDrafted))
+            .move_to(
+                &run(8, 1),
+                DirectorStateName::Waiting,
+                Move::to(DirectorState::NotDrafted),
+            )
             .unwrap_err();
         assert!(
             matches!(error, DirectorRecordError::Missing { .. }),
@@ -417,7 +425,7 @@ mod tests {
         let moved = records
             .move_to(
                 &stopped,
-                "waiting",
+                DirectorStateName::Waiting,
                 Move {
                     reason: Some("placed on the quietest machine".into()),
                     ..Move::to(DirectorState::Drafting {
@@ -439,7 +447,11 @@ mod tests {
             Some("placed on the quietest machine")
         );
         let moved = records
-            .move_to(&stopped, "drafting", Move::to(DirectorState::NotDrafted))
+            .move_to(
+                &stopped,
+                DirectorStateName::Drafting,
+                Move::to(DirectorState::NotDrafted),
+            )
             .unwrap();
         assert_eq!(moved.state, DirectorState::NotDrafted);
         assert_eq!(moved.reason, None);
@@ -452,7 +464,11 @@ mod tests {
         let records = records(&store, me, 1);
         records.write(new(stopped.clone())).unwrap();
         let error = records
-            .move_to(&stopped, "waiting", Move::to(DirectorState::Drafted))
+            .move_to(
+                &stopped,
+                DirectorStateName::Waiting,
+                Move::to(DirectorState::Drafted),
+            )
             .unwrap_err();
         assert!(
             matches!(error, DirectorRecordError::NoDraft { .. }),
@@ -462,7 +478,7 @@ mod tests {
         records
             .move_to(
                 &stopped,
-                "drafted",
+                DirectorStateName::Drafted,
                 Move {
                     decision: Some(DirectorDecision::Director),
                     ..Move::to(DirectorState::Sending)
@@ -470,7 +486,11 @@ mod tests {
             )
             .unwrap();
         let error = records
-            .move_to(&stopped, "sending", Move::to(DirectorState::Posted))
+            .move_to(
+                &stopped,
+                DirectorStateName::Sending,
+                Move::to(DirectorState::Posted),
+            )
             .unwrap_err();
         assert!(
             matches!(error, DirectorRecordError::NoComment { .. }),
@@ -486,7 +506,7 @@ mod tests {
         records
             .move_to(
                 stopped,
-                "waiting",
+                DirectorStateName::Waiting,
                 Move {
                     draft: Some(answer("Use the run and the generation.")),
                     ..Move::to(DirectorState::Drafted)
@@ -509,7 +529,7 @@ mod tests {
         records
             .move_to(
                 &stopped,
-                "drafted",
+                DirectorStateName::Drafted,
                 Move {
                     decision: decision.clone(),
                     ..Move::to(DirectorState::Sending)
@@ -520,7 +540,7 @@ mod tests {
         let posted = records
             .move_to(
                 &stopped,
-                "sending",
+                DirectorStateName::Sending,
                 Move {
                     comment: comment.clone(),
                     ..Move::to(DirectorState::Posted)
@@ -533,7 +553,7 @@ mod tests {
         let readied = records
             .move_to(
                 &stopped,
-                "posted",
+                DirectorStateName::Posted,
                 Move::to(DirectorState::Readied { attempt: 2 }),
             )
             .unwrap();
@@ -564,7 +584,7 @@ mod tests {
         records
             .move_to(
                 &stopped,
-                "waiting",
+                DirectorStateName::Waiting,
                 Move {
                     draft: draft.clone(),
                     ..Move::to(DirectorState::Drafted)
@@ -572,7 +592,11 @@ mod tests {
             )
             .unwrap();
         let held = records
-            .move_to(&stopped, "drafted", Move::to(DirectorState::Held))
+            .move_to(
+                &stopped,
+                DirectorStateName::Drafted,
+                Move::to(DirectorState::Held),
+            )
             .unwrap();
         assert_eq!(held.draft, draft);
         assert_eq!(
@@ -584,6 +608,180 @@ mod tests {
     }
 
     #[test]
+    fn a_record_starts_waiting_not_drafted_or_drafting_and_no_later_state_is_written() {
+        let (_dir, store, me, _) = setup();
+        let records = records(&store, me, 1);
+        let starts = [
+            DirectorState::Waiting,
+            DirectorState::NotDrafted,
+            DirectorState::Drafting {
+                machine: me,
+                workspace: WorkspaceId::random(),
+            },
+        ];
+        for (attempt, state) in (1..).zip(starts) {
+            let written = records
+                .write(New {
+                    state: state.clone(),
+                    ..new(run(7, attempt))
+                })
+                .unwrap();
+            assert_eq!(written.state, state);
+        }
+        let later = [
+            DirectorState::Drafted,
+            DirectorState::LeftForPerson,
+            DirectorState::Left,
+            DirectorState::Sending,
+            DirectorState::Posted,
+            DirectorState::Readied { attempt: 2 },
+            DirectorState::Held,
+            DirectorState::Dead,
+            DirectorState::Refused,
+        ];
+        for state in later {
+            let named = state.named();
+            let error = records
+                .write(New {
+                    state,
+                    ..new(run(8, 1))
+                })
+                .unwrap_err();
+            assert!(
+                matches!(&error, DirectorRecordError::Starts { state, .. } if *state == named),
+                "{error}"
+            );
+            assert!(records.read(&run(8, 1)).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn a_draft_once_written_is_kept_and_a_second_is_refused_in_every_later_state() {
+        let (_dir, store, me, stopped) = setup();
+        let records = records(&store, me, 1);
+        let first = drafted(&records, &stopped);
+        let redraft = |from: DirectorStateName, to: DirectorState| {
+            let before = version(&store, &stopped);
+            let error = records
+                .move_to(
+                    &stopped,
+                    from,
+                    Move {
+                        draft: Some(answer("Something else.")),
+                        comment: Some("https://github.com/acme/app/issues/7#issuecomment-2".into()),
+                        ..Move::to(to)
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(error, DirectorRecordError::Drafted { .. }),
+                "{error}"
+            );
+            assert_eq!(version(&store, &stopped), before);
+            assert_eq!(
+                records.read(&stopped).unwrap().unwrap().record.draft,
+                first.draft
+            );
+        };
+        redraft(DirectorStateName::Drafted, DirectorState::Drafted);
+        records
+            .move_to(
+                &stopped,
+                DirectorStateName::Drafted,
+                Move {
+                    decision: Some(DirectorDecision::Sent { machine: me }),
+                    ..Move::to(DirectorState::Sending)
+                },
+            )
+            .unwrap();
+        redraft(DirectorStateName::Sending, DirectorState::Posted);
+        redraft(DirectorStateName::Sending, DirectorState::Drafted);
+        let record = records.read(&stopped).unwrap().unwrap().record;
+        assert_eq!(record.state, DirectorState::Sending);
+        assert_eq!(
+            record.decision,
+            Some(DirectorDecision::Sent { machine: me })
+        );
+        assert_eq!(record.comment, None);
+    }
+
+    #[test]
+    fn a_comment_once_posted_is_kept_and_a_second_is_refused() {
+        let (_dir, store, me, stopped) = setup();
+        let records = records(&store, me, 1);
+        drafted(&records, &stopped);
+        records
+            .move_to(
+                &stopped,
+                DirectorStateName::Drafted,
+                Move {
+                    decision: Some(DirectorDecision::Director),
+                    ..Move::to(DirectorState::Sending)
+                },
+            )
+            .unwrap();
+        let comment = Some("https://github.com/acme/app/issues/7#issuecomment-1".to_owned());
+        let posted = records
+            .move_to(
+                &stopped,
+                DirectorStateName::Sending,
+                Move {
+                    comment: comment.clone(),
+                    ..Move::to(DirectorState::Posted)
+                },
+            )
+            .unwrap();
+        let before = version(&store, &stopped);
+        let error = records
+            .move_to(
+                &stopped,
+                DirectorStateName::Posted,
+                Move {
+                    comment: Some("https://github.com/acme/app/issues/7#issuecomment-2".into()),
+                    ..Move::to(DirectorState::Readied { attempt: 2 })
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error, DirectorRecordError::Commented { .. }),
+            "{error}"
+        );
+        assert_eq!(version(&store, &stopped), before);
+        assert_eq!(records.read(&stopped).unwrap().unwrap().record, posted);
+        assert_eq!(posted.comment, comment);
+    }
+
+    #[test]
+    fn a_move_by_a_machine_that_does_not_own_the_record_at_the_same_generation_is_not_stored() {
+        let (_dir, store, owner, stopped) = setup();
+        let records = records(&store, owner, 1);
+        records.write(new(stopped.clone())).unwrap();
+        let before = records.read(&stopped).unwrap().unwrap();
+        let other = DirectorRecords::new(store.clone(), MachineId::random(), 1, shown());
+        let error = other
+            .move_to(
+                &stopped,
+                DirectorStateName::Waiting,
+                Move::to(DirectorState::NotDrafted),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                DirectorRecordError::NotStored {
+                    applied: Applied::NotOwner,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        let after = records.read(&stopped).unwrap().unwrap();
+        assert_eq!(after.owner, owner);
+        assert_eq!(after.version, before.version);
+        assert_eq!(after.record, before.record);
+    }
+
+    #[test]
     fn a_second_decision_is_refused_naming_the_one_that_stands() {
         let (_dir, store, me, stopped) = setup();
         let records = records(&store, me, 1);
@@ -591,7 +789,7 @@ mod tests {
         records
             .move_to(
                 &stopped,
-                "drafted",
+                DirectorStateName::Drafted,
                 Move {
                     decision: Some(DirectorDecision::Sent { machine: me }),
                     ..Move::to(DirectorState::Sending)
@@ -602,7 +800,7 @@ mod tests {
         let error = records
             .move_to(
                 &stopped,
-                "sending",
+                DirectorStateName::Sending,
                 Move {
                     decision: Some(DirectorDecision::Left { machine: me }),
                     ..Move::to(DirectorState::Left)
@@ -625,7 +823,7 @@ mod tests {
         records
             .move_to(
                 &stopped,
-                "drafted",
+                DirectorStateName::Drafted,
                 Move {
                     decision: Some(DirectorDecision::Sent { machine: me }),
                     ..Move::to(DirectorState::Sending)
@@ -633,14 +831,18 @@ mod tests {
             )
             .unwrap();
         let back = records
-            .move_to(&stopped, "sending", Move::to(DirectorState::Drafted))
+            .move_to(
+                &stopped,
+                DirectorStateName::Sending,
+                Move::to(DirectorState::Drafted),
+            )
             .unwrap();
         assert_eq!(back.decision, None);
         assert_eq!(back.draft, Some(answer("Use the run and the generation.")));
         let left = records
             .move_to(
                 &stopped,
-                "drafted",
+                DirectorStateName::Drafted,
                 Move {
                     decision: Some(DirectorDecision::Left { machine: me }),
                     ..Move::to(DirectorState::Left)
@@ -660,7 +862,7 @@ mod tests {
         let carried = new_coordinator
             .move_to(
                 &stopped,
-                "drafted",
+                DirectorStateName::Drafted,
                 Move {
                     decision: Some(DirectorDecision::Director),
                     ..Move::to(DirectorState::Sending)
@@ -677,7 +879,11 @@ mod tests {
         assert_eq!(read.owner, second);
         assert_eq!(read.record, carried);
         let error = old
-            .move_to(&stopped, "sending", Move::to(DirectorState::Drafted))
+            .move_to(
+                &stopped,
+                DirectorStateName::Sending,
+                Move::to(DirectorState::Drafted),
+            )
             .unwrap_err();
         assert!(
             matches!(
@@ -704,7 +910,11 @@ mod tests {
             records.write(new(stopped)).unwrap();
         }
         records
-            .move_to(&run(7, 1), "waiting", Move::to(DirectorState::NotDrafted))
+            .move_to(
+                &run(7, 1),
+                DirectorStateName::Waiting,
+                Move::to(DirectorState::NotDrafted),
+            )
             .unwrap();
         let of_issue: Vec<_> = records
             .of_issue("acme/app", 7)
@@ -735,7 +945,7 @@ mod tests {
         records
             .move_to(
                 &stopped,
-                "waiting",
+                DirectorStateName::Waiting,
                 Move {
                     draft: Some(DirectorDraft::Answer {
                         text: format!("Set the token to {TOKEN} and retry."),
@@ -755,7 +965,7 @@ mod tests {
         records
             .move_to(
                 &stopped,
-                "drafted",
+                DirectorStateName::Drafted,
                 Move {
                     decision: Some(DirectorDecision::SentEdited {
                         machine: me,
@@ -768,7 +978,7 @@ mod tests {
         records
             .move_to(
                 &stopped,
-                "sending",
+                DirectorStateName::Sending,
                 Move {
                     comment: Some(format!("https://github.com/acme/app/issues/7#{TOKEN}")),
                     ..Move::to(DirectorState::Posted)

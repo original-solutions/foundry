@@ -703,7 +703,18 @@ mod tests {
         #[test]
         fn the_director_settings_need_the_protocol_after_overflow_and_this_build_speaks_it() {
             assert_eq!(DIRECTOR_SINCE, OVERFLOW_SINCE + 1);
-            assert_eq!(PROTOCOL, DIRECTOR_SINCE);
+            const { assert!(PROTOCOL >= DIRECTOR_SINCE) };
+        }
+    }
+
+    mod director_records {
+        use super::super::*;
+
+        #[test]
+        fn the_director_record_needs_the_protocol_after_the_director_settings_and_this_build_speaks_it()
+         {
+            assert_eq!(DIRECTOR_RECORDS_SINCE, DIRECTOR_SINCE + 1);
+            assert_eq!(PROTOCOL, DIRECTOR_RECORDS_SINCE);
         }
     }
 
