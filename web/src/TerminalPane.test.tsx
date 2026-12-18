@@ -1509,6 +1509,16 @@ describe("Resume on a settled session's page", () => {
       expect(router.state.location.pathname).toBe("/terminals/t1");
     });
 
+    it("sends the forget again when it is asked again after a refusal", async () => {
+      const forgets = refusedThen(() => json(503, { error: "machine-2 is not answering" }));
+      await page(records());
+      fireEvent.click(within(await confirm()).getByRole("button", { name: "Forget" }));
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: "Forget" }));
+      fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Forget" }));
+      await vi.waitFor(() => expect(forgets).toHaveLength(2));
+    });
+
     it("shows Resume's reason again once Resume is pressed after a refused forget", async () => {
       refusedThen(() => json(503, { error: "machine-2 is not answering" }));
       await page(records());
