@@ -744,6 +744,40 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_reason_the_records_hide_is_unchanged_when_settled_again() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
+        let reason = || Some(format!("token {TOKEN} refused"));
+        assert!(
+            settle(
+                &records,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                reason()
+            )
+            .unwrap()
+        );
+        let before = held(&store, &run).version;
+        assert!(
+            !settle(
+                &records,
+                me,
+                3,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                reason()
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).version, before);
+    }
+
+    #[test]
     fn a_waiting_record_another_machine_holds_at_the_same_generation_is_an_error_not_unchanged() {
         let (_dir, store) = open_store();
         let owner = MachineId::random();
