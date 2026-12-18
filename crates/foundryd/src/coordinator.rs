@@ -100,8 +100,8 @@ mod merge;
 pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
     breaks, changes_pool, held_back_for_director, held_back_for_pool, held_back_for_relay,
-    held_pool, kept_director_refusal, names_director, passed_on_refusal_of, relay_refusal,
-    template_of, turns_relay_on,
+    held_pool, keep_director, names_director, passed_on_refusal_of, relay_refusal, template_of,
+    turns_relay_on,
 };
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
@@ -677,6 +677,27 @@ impl Coordinator {
         }
     }
 
+    fn broke(
+        &self,
+        id: EditId,
+        from: Option<MachineId>,
+        sent: Sent,
+        refusal: Refusal,
+        logged: &mut bool,
+    ) -> Option<CoordinatorError> {
+        if self.may_refuse(id, from, Cause::Here) || (from.is_none() && sent.is_none()) {
+            return Some(self.conflict(&refusal.why, refusal.field, refusal.runs));
+        }
+        if !*logged {
+            *logged = true;
+            tracing::warn!(
+                "coordinator: an edit another machine may have numbered breaks a project rule \
+                 here; waiting"
+            );
+        }
+        None
+    }
+
     /// Makes `edit`, sent under `id`, which `from` forwarded, or this machine's own when `None`;
     /// `arrived` is when it reached this machine. See [`Coordinator::run_edit`].
     #[cfg(test)]
@@ -771,49 +792,26 @@ impl Coordinator {
                 Err(error) => failed = Some((error, false)),
                 Ok(look) => {
                     read_logged = None;
-                    let kept = self.director_kept(
-                        from,
-                        &look.held,
-                        self.pool_kept(from, &look.held, edit.clone()),
-                    );
+                    let edit = self.pool_kept(from, &look.held, edit.clone());
                     let (next, on) = match queued {
                         Some(queued) => queued.turn(look.next),
                         None => (look.next, None),
                     };
-                    match (next, kept) {
-                        (Next::Wait, _) => {}
-                        (_, Err(Refusal { why, field, runs })) => {
-                            if self.may_refuse(id, from, Cause::Here) {
-                                return Err(self.conflict(&why, field, runs));
-                            }
-                            if !broke_logged {
-                                broke_logged = true;
-                                tracing::warn!(
-                                    "coordinator: an edit another machine may have numbered \
-                                     breaks a project rule here; waiting"
-                                );
-                            }
-                        }
+                    match next {
+                        Next::Wait => {}
                         // A failed write here is a cause to refuse; a failed read says nothing
                         // of the id. Any other failure ends only this machine's own edit that
                         // was never sent; otherwise it is logged and tried again.
-                        (Next::Number, Ok(edit)) => {
-                            match self.number_with(Some(id), &edit, &mut asked).await {
+                        Next::Number => {
+                            match self.number_with(Some(id), from, &edit, &mut asked).await {
                                 Ok(stamp) => return Ok(self.settled(id, stamp)),
                                 // A rule refusal follows the same rule as a failed write; this
                                 // machine's own edit never sent fails with it.
-                                Err(Unnumbered::Breaks(Refusal { why, field, runs })) => {
-                                    if self.may_refuse(id, from, Cause::Here)
-                                        || (from.is_none() && sent.is_none())
+                                Err(Unnumbered::Breaks(refusal)) => {
+                                    if let Some(error) =
+                                        self.broke(id, from, sent, refusal, &mut broke_logged)
                                     {
-                                        return Err(self.conflict(&why, field, runs));
-                                    }
-                                    if !broke_logged {
-                                        broke_logged = true;
-                                        tracing::warn!(
-                                            "coordinator: an edit another machine may have numbered \
-                                         breaks a project rule here; waiting"
-                                        );
+                                        return Err(error);
                                     }
                                 }
                                 Err(Unnumbered::Store { error, write }) => {
@@ -827,62 +825,78 @@ impl Coordinator {
                                 }
                             }
                         }
-                        (Next::Send(acting), Ok(edit)) => {
+                        Next::Send(acting) => {
                             let on_its_way = sent.is_some_and(|(to, link)| {
                                 to == acting && self.peers.is_open(acting, link)
                             });
                             if !on_its_way {
-                                let uncarried =
-                                    self.uncarried(acting, &edit, held_pool(&look.held));
-                                let result = match uncarried {
-                                    Some(speaks) => Err(Unsent::Older(speaks)),
-                                    None => self.peers.send_edit(acting, Some(id), &edit, on).await,
-                                };
-                                match result {
-                                    Ok(link) => {
-                                        sent = Some((acting, link));
-                                        self.sent_to(id, acting);
-                                        if let Some(queued) = queued {
-                                            queued.sent(acting, link);
+                                match self.director_kept(from, &look.held, edit) {
+                                    Err(refusal) => {
+                                        if let Some(error) =
+                                            self.broke(id, from, sent, refusal, &mut broke_logged)
+                                        {
+                                            return Err(error);
                                         }
                                     }
-                                    Err(Unsent::Unwritable(_))
-                                        if self.may_refuse(id, from, Cause::Here) =>
-                                    {
-                                        return Err(
-                                            self.refused("could not write it to pass it on")
-                                        );
+                                    Ok(edit) => {
+                                        let uncarried =
+                                            self.uncarried(acting, &edit, held_pool(&look.held));
+                                        let result = match uncarried {
+                                            Some(speaks) => Err(Unsent::Older(speaks)),
+                                            None => {
+                                                self.peers
+                                                    .send_edit(acting, Some(id), &edit, on)
+                                                    .await
+                                            }
+                                        };
+                                        match result {
+                                            Ok(link) => {
+                                                sent = Some((acting, link));
+                                                self.sent_to(id, acting);
+                                                if let Some(queued) = queued {
+                                                    queued.sent(acting, link);
+                                                }
+                                            }
+                                            Err(Unsent::Unwritable(_))
+                                                if self.may_refuse(id, from, Cause::Here) =>
+                                            {
+                                                return Err(self
+                                                    .refused("could not write it to pass it on"));
+                                            }
+                                            Err(Unsent::Unwritable(error)) => {
+                                                return Err(CoordinatorError::Unwritable(error));
+                                            }
+                                            Err(Unsent::Older(speaks))
+                                                if uncarried.is_some()
+                                                    && self.may_refuse(id, from, Cause::Here) =>
+                                            {
+                                                return Err(self.held_back(
+                                                    &edit,
+                                                    acting,
+                                                    speaks,
+                                                    true,
+                                                    held_pool(&look.held),
+                                                ));
+                                            }
+                                            Err(Unsent::NotLinked)
+                                                if sent.is_none() && from.is_none() =>
+                                            {
+                                                return Err(CoordinatorError::NotLinked(acting));
+                                            }
+                                            Err(Unsent::Older(speaks))
+                                                if sent.is_none() && from.is_none() =>
+                                            {
+                                                return Err(self.held_back(
+                                                    &edit,
+                                                    acting,
+                                                    speaks,
+                                                    false,
+                                                    held_pool(&look.held),
+                                                ));
+                                            }
+                                            Err(Unsent::NotLinked | Unsent::Older(_)) => {}
+                                        }
                                     }
-                                    Err(Unsent::Unwritable(error)) => {
-                                        return Err(CoordinatorError::Unwritable(error));
-                                    }
-                                    Err(Unsent::Older(speaks))
-                                        if uncarried.is_some()
-                                            && self.may_refuse(id, from, Cause::Here) =>
-                                    {
-                                        return Err(self.held_back(
-                                            &edit,
-                                            acting,
-                                            speaks,
-                                            true,
-                                            held_pool(&look.held),
-                                        ));
-                                    }
-                                    Err(Unsent::NotLinked) if sent.is_none() && from.is_none() => {
-                                        return Err(CoordinatorError::NotLinked(acting));
-                                    }
-                                    Err(Unsent::Older(speaks))
-                                        if sent.is_none() && from.is_none() =>
-                                    {
-                                        return Err(self.held_back(
-                                            &edit,
-                                            acting,
-                                            speaks,
-                                            false,
-                                            held_pool(&look.held),
-                                        ));
-                                    }
-                                    Err(Unsent::NotLinked | Unsent::Older(_)) => {}
                                 }
                             }
                         }
@@ -1052,7 +1066,7 @@ impl Coordinator {
     /// project rule in that copy and store ([`breaks`]) is not numbered; one with none is not
     /// checked. See [`Coordinator::number_with`].
     async fn number(&self, id: Option<EditId>, edit: &Edit) -> Result<Stamp, Unnumbered> {
-        self.number_with(id, edit, &mut None).await
+        self.number_with(id, None, edit, &mut None).await
     }
 
     /// [`Coordinator::number`], keeping in `answer` what Vims said of a turn-on, so a caller that
@@ -1066,11 +1080,13 @@ impl Coordinator {
     async fn number_with(
         &self,
         id: Option<EditId>,
+        from: Option<MachineId>,
         edit: &Edit,
         answer: &mut Option<(VimsAsk, Result<(), Refusal>)>,
     ) -> Result<Stamp, Unnumbered> {
         let me = self.me;
         let mut protocols = lock(&self.speaks).clone();
+        let sender_speaks = from.and_then(|from| protocols.get(&from).copied());
         protocols.extend(self.peers.protocols());
         let until = Instant::now() + self.ask_limit;
         let mut asks = 0;
@@ -1081,6 +1097,7 @@ impl Coordinator {
                 protocols: protocols.clone(),
                 now: self.wall.now(),
                 vims: answer.clone(),
+                sender_speaks,
             };
             let asked = on_store(&self.store, move |store| {
                 let held = store.settings().map_err(Unnumbered::read)?;
@@ -1244,21 +1261,8 @@ impl Coordinator {
         held: &SharedSettings,
         mut edit: Edit,
     ) -> Result<Edit, Refusal> {
-        let Some(speaks) = from
-            .and_then(|from| lock(&self.speaks).get(&from).copied())
-            .filter(|speaks| *speaks < DIRECTOR_SINCE)
-        else {
-            return Ok(edit);
-        };
-        if let Edit::SetProjectFactory { project, factory } = &mut edit {
-            factory.director = held
-                .project_factory
-                .get(project)
-                .map(|held| held.director.clone())
-                .unwrap_or_default();
-            if let Some(refusal) = kept_director_refusal(factory, speaks) {
-                return Err(refusal);
-            }
+        if let Some(speaks) = from.and_then(|from| lock(&self.speaks).get(&from).copied()) {
+            keep_director(held, &mut edit, speaks)?;
         }
         Ok(edit)
     }
@@ -1538,6 +1542,7 @@ struct Facts {
     /// What Vims answered for an ask, with what it was asked. It is used only for the ask the
     /// copy makes now.
     vims: Option<(VimsAsk, Result<(), Refusal>)>,
+    sender_speaks: Option<u16>,
 }
 
 fn note_link(store: &mut Store, peer: MachineId, speak: u16) -> Result<(), StoreError> {
@@ -4841,6 +4846,7 @@ mod tests {
             protocols: [(h.coordinator.me, HOSTS_SINCE)].into(),
             now: 0,
             vims,
+            sender_speaks: None,
         };
         let asks = match breaks(&store, &held, &turn_on("portal"), &rules(None)).unwrap() {
             Verdict::Ask(asks) => asks,
@@ -5652,6 +5658,7 @@ mod tests {
                 protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
                 now: NOW,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
@@ -7609,6 +7616,7 @@ mod tests {
                 protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
                 now: 0,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
@@ -9091,6 +9099,7 @@ mod tests {
                 protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
                 now: 0,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
@@ -9713,6 +9722,7 @@ mod tests {
                 protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
                 now: 0,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
@@ -10651,6 +10661,7 @@ mod tests {
                 protocols: [(id(A), ACCOUNTS_SINCE), (id(B), ACCOUNTS_SINCE)].into(),
                 now: 0,
                 vims: None,
+                sender_speaks: None,
             }
         }
 
