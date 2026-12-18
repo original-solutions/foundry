@@ -31,6 +31,7 @@ const SPEC_TOKENS: Record<string, string> = {
   "flow-accent-line": "#C8F06033",
   "flow-shadow": "#00000099",
   "flow-term-ok": "#6FD39B",
+  "flow-accent-text": "#C8F060",
 };
 
 const RELEASES: Record<string, { tag: string; url: string }> = {
@@ -92,14 +93,14 @@ function faces(source: string) {
 }
 
 describe("the Flow colour tokens", () => {
-  it("are the spec's twenty tokens on :root, names and values exact", () => {
-    const roots = blocks(css, ":root");
+  it("are the spec's twenty-one tokens on :root, names and values exact", () => {
+    const roots = blocks(css, ":root {");
     expect(roots).toHaveLength(1);
     const tokens = Object.fromEntries(
       [...declarations(roots[0])].filter(([name]) => name.startsWith("--flow-")).map(([name, value]) => [name.slice(2), value]),
     );
     expect(tokens).toEqual(SPEC_TOKENS);
-    expect(Object.keys(tokens)).toHaveLength(20);
+    expect(Object.keys(tokens)).toHaveLength(21);
   });
 });
 

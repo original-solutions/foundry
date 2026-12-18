@@ -102,8 +102,8 @@ describe("flow card box", () => {
 
 describe("flow card session rows", () => {
   const cases: [SessionState, string, string, string][] = [
-    ["working", "Working", "bg-(--flow-accent)", "text-(--flow-accent)"],
-    ["starting", "Starting", "bg-(--flow-accent)", "text-(--flow-accent)"],
+    ["working", "Working", "bg-(--flow-accent)", "text-(--flow-accent-text)"],
+    ["starting", "Starting", "bg-(--flow-accent)", "text-(--flow-accent-text)"],
     ["waiting_for_you", "Waiting for you", "bg-(--flow-warn)", "text-(--flow-warn)"],
     ["failed", "Failed", "bg-(--flow-err)", "text-(--flow-err)"],
     ["stuck", "Stuck", "bg-(--flow-err)", "text-(--flow-err)"],
@@ -146,7 +146,7 @@ describe("flow card session rows", () => {
       expect(within(first).getByText("Idle").className).toContain("text-(--flow-muted)");
       expect(within(first).getByText("14m")).toBeDefined();
       expect(within(second).getByText("gate")).toBeDefined();
-      expect(within(second).getByText("Working").className).toContain("text-(--flow-accent)");
+      expect(within(second).getByText("Working").className).toContain("text-(--flow-accent-text)");
       expect(dot(second).className).toContain("bg-(--flow-accent)");
       expect(within(second).getByText("14m")).toBeDefined();
       expect(card.textContent).not.toMatch(/Gate · attempt/);
@@ -1664,7 +1664,7 @@ describe("flow card activity row", () => {
     const css = readFileSync(join(import.meta.dirname, "flow.css"), "utf8").replace(/\s+/g, " ");
     expect(css).toMatch(/@keyframes flow-activity-turn \{ to \{ transform: rotate\(360deg\); \} \}/);
     expect(css).toMatch(/\.flow-activity-spin \{[^}]*animation: flow-activity-turn 1s linear infinite;/);
-    expect(css).toMatch(/\.flow-activity-spin path \{ fill: var\(--flow-accent\); \}/);
+    expect(css).toMatch(/\.flow-activity-spin path \{ fill: var\(--flow-accent-text\); \}/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.flow-activity-spin \{ animation: none; \} \}/);
     expect(css.match(/animation:/g)).toHaveLength(2);
     expect(css.match(/@keyframes/g)).toHaveLength(1);
