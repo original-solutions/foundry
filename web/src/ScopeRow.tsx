@@ -13,8 +13,9 @@ const STATES: [FoundState | "any", string][] = [
 
 export const scopeKey = onMac() ? "⌥" : "Alt ";
 
-export function scopeAt(event: { altKey: boolean; code: string }): Scope | undefined {
-  const n = event.altKey ? /^Digit([1-9])$/.exec(event.code)?.[1] : undefined;
+export function scopeAt(event: Pick<React.KeyboardEvent, "altKey" | "ctrlKey" | "metaKey" | "code" | "getModifierState">): Scope | undefined {
+  const plainAlt = event.altKey && !event.ctrlKey && !event.metaKey && !event.getModifierState("AltGraph");
+  const n = plainAlt ? /^Digit([1-9])$/.exec(event.code)?.[1] : undefined;
   return n === undefined ? undefined : SCOPES[Number(n) - 1]?.id;
 }
 

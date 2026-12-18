@@ -589,6 +589,16 @@ describe("issues and pull requests in the palette", () => {
     expect((input as HTMLInputElement).value).toBe("login");
   });
 
+  it("leaves AltGr and a digit to type its character, such as # on a French keyboard, and picks no part", async () => {
+    daemon();
+    const { dialog, input } = await showCards();
+    expect(fireEvent.keyDown(input, { key: "#", code: "Digit3", altKey: true, ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "{", code: "Digit4", altKey: true, ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "@", code: "Digit2", modifierAltGraph: true, altKey: true } as KeyboardEventInit)).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "3", code: "Digit3", altKey: true, metaKey: true })).toBe(true);
+    expect(pressed(dialog)).toEqual(["All"]);
+  });
+
   it("says nothing is under a part that holds no match, and Enter still makes a task of the words", async () => {
     daemon();
     const { dialog, input, onCreate } = await showCards();
