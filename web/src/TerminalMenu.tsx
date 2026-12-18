@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { closeTerminal, machineQuery, startShell, type Blockers } from "./api";
@@ -11,6 +11,8 @@ import { locate, type Located, type MachineView, type WorkspaceView } from "./fl
 import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { shellFrom, ShellNotStarted, type ShellFrom } from "./launch";
+
+const shellFromKey = ({ project, name }: ShellFrom) => `${project}/${name}`;
 
 interface Actions {
   current?: string;
@@ -111,23 +113,6 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onSuccess: actions.onOpen,
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
-  const shellsFrom = useRef(new Set<string>());
-  const shellFromCard = useMutation({
-    mutationKey: ["shell-from"],
-    mutationFn: async (from: ShellFrom) => {
-      const key = `${from.project}/${from.name}`;
-      try {
-        return await shellFrom(from);
-      } finally {
-        shellsFrom.current.delete(key);
-      }
-    },
-    onSuccess: ({ shell, warning }) => {
-      actions.onOpen(shell);
-      if (warning) setFailed(warning);
-    },
-    onError: (error) => setFailed(error instanceof ShellNotStarted ? error.message : couldNot("start a shell", error)),
-  });
   const { data: here } = useQuery(machineQuery);
   const { machines, stale } = useFleetView();
   const { current } = actions;
@@ -136,6 +121,28 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   useEffect(() => {
     machinesRef.current = machines;
     latest.current = actions;
+  });
+  const client = useQueryClient();
+  const shellsFrom = useRef(new Set<string>());
+  const shellFromCard = useMutation({
+    mutationKey: ["shell-from"],
+    mutationFn: async (from: ShellFrom) => {
+      try {
+        if (from.pr !== undefined) {
+          const me = await client.ensureQueryData(machineQuery);
+          const made = machinesRef.current.find((m) => m.id === me)?.workspaces.find((w) => w.projectId === from.project && w.name === from.name);
+          if (made) return { shell: await startShell(made.id), warning: null };
+        }
+        return await shellFrom(from);
+      } finally {
+        shellsFrom.current.delete(shellFromKey(from));
+      }
+    },
+    onSuccess: ({ shell, warning }) => {
+      actions.onOpen(shell);
+      if (warning) setFailed(warning);
+    },
+    onError: (error) => setFailed(error instanceof ShellNotStarted ? error.message : couldNot("start a shell", error)),
   });
   const handlers = useMemo(
     () => ({
@@ -179,7 +186,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       clear: (ids) => clearMutate(ids),
       shell: (workspace) => shellMutate(workspace),
       shellFrom: (from) => {
-        const key = `${from.project}/${from.name}`;
+        const key = shellFromKey(from);
         if (shellsFrom.current.has(key)) return;
         shellsFrom.current.add(key);
         shellFromMutate(from);

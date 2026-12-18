@@ -36,6 +36,18 @@ export function withPaths(task: string, paths: string[]): string {
   return task === "" ? paths.join(" ") : `${task}\n\n${paths.join(" ")}`;
 }
 
+function saidAbout(workspace: { error?: string; warning?: string }): string[] {
+  return [workspace.error, workspace.warning].filter((said): said is string => Boolean(said));
+}
+
+function alsoSaid(said: string[]): string {
+  return said.map((s) => ` Also: ${s}`).join("");
+}
+
+function reasonOf(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
+}
+
 export async function sendThenStart(workspace: string, pick: SessionPick, prompt: string | undefined, files: File[], signal?: AbortSignal): Promise<string> {
   const paths: string[] = [];
   for (const file of files) {
@@ -44,8 +56,7 @@ export async function sendThenStart(workspace: string, pick: SessionPick, prompt
       paths.push(await sendWorkspaceFile(workspace, file, signal));
     } catch (error) {
       if (signal?.aborted) throw error;
-      const why = (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
-      throw new FileNotSent(`${file.name} could not be sent: ${why}`);
+      throw new FileNotSent(`${file.name} could not be sent: ${reasonOf(error)}`);
     }
   }
   signal?.throwIfAborted();
@@ -81,12 +92,11 @@ export async function shellFrom({ project, name, pr }: ShellFrom): Promise<{ she
     return createWorkspace({ project, base: "", name: next, where: { on: "here" }, pr });
   });
   if ("request" in workspace) throw new Error("the workspace waits for a machine");
-  const said = [workspace.error, workspace.warning].filter(Boolean);
+  const said = saidAbout(workspace);
   try {
     return { shell: await startShell(workspace.id), warning: said.join(" ") || null };
   } catch (error) {
-    const why = (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
-    throw new ShellNotStarted(`The workspace ${made} was made, but its shell did not start: ${why}.${said.map((s) => ` Also: ${s}`).join("")}`);
+    throw new ShellNotStarted(`The workspace ${made} was made, but its shell did not start: ${reasonOf(error)}.${alsoSaid(said)}`);
   }
 }
 
@@ -105,9 +115,10 @@ export async function makeWorkspace(
     await client.invalidateQueries({ queryKey: placementsKey });
     return { session: null, warning: null };
   }
-  if (input.where.on === "vims") return { session: null, warning: [workspace.error, workspace.warning].filter(Boolean).join(" ") || null };
+  const said = saidAbout(workspace);
+  if (input.where.on === "vims") return { session: null, warning: said.join(" ") || null };
   onSession();
-  const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
+  const also = alsoSaid(said);
   let started: string;
   try {
     started = await sendThenStart(workspace.id, { model: input.model }, input.prompt, input.files ?? []);
@@ -115,5 +126,5 @@ export async function makeWorkspace(
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${also}`);
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${error instanceof Error ? error.message : error}.${also}`);
   }
-  return { session: started, warning: [workspace.error, workspace.warning].filter(Boolean).join(" ") || null };
+  return { session: started, warning: said.join(" ") || null };
 }
