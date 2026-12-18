@@ -123,3 +123,4 @@
 - [121. The palette opens on a short list](0121-the-palette-opens-on-a-short-list.md)
 - [122. The palette shows why a row matched](0122-the-palette-shows-why-a-row-matched.md)
 - [123. The palette lists what shows the typed words first](0123-the-palette-lists-what-shows-the-typed-words-first.md)
+- [124. The palette's preview reads a session's steps and changes through the machine that runs it](0124-the-palette-preview-reads-through-the-owner.md)

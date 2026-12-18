@@ -1,5 +1,5 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type AnyRecord, type Briefs, type Changes, type FoundIssue, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
@@ -28,11 +28,8 @@ const briefs: Briefs = {
   s1: { title: "Fix the login redirect", now: null, said: "Fixed it.\nThe redirect now keeps the query string." },
   s3: { title: "Tidy the docs", now: { kind: "tool", tool: "Read", text: "README.md" } },
 };
-const machines = fleet(
-  records,
-  settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] }),
-  briefs,
-);
+const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
+const machines = fleet(records, twoMachines, briefs);
 const now = Date.now();
 const trail: Mark[] = [
   { kind: "prompt", text: "Fix the login redirect", at: now - 60_000 },
@@ -66,6 +63,7 @@ beforeEach(() => {
       urls.push(url);
       if (url === "/api/sessions/s1/trail") return json(200, { steps: trail });
       if (url === "/api/sessions/s3/trail") return json(200, { steps: [] });
+      if (url === "/api/sessions/s9/trail") return json(200, { steps: trail });
       if (url.endsWith("/changes")) return json(200, changes);
       if (url === "/api/issues/search") return json(200, { items: onGithub, skipped: [] });
       throw new Error(`unexpected ${url}`);
@@ -272,18 +270,55 @@ describe("the jump palette's preview", () => {
     expect(within(peek).getByText(/A shell has no steps/)).toBeDefined();
   });
 
-  it("asks another machine for nothing, and says where it runs", async () => {
-    const { dialog, input } = await open();
+  it("reads another machine's session through that machine: its last turn and its workspace's changes", async () => {
+    const { dialog, input } = await open(fleet(records, twoMachines, briefs, [ME, OTHER]));
+    fireEvent.change(input, { target: { value: "far away" } });
+    const peek = within(dialog).getByRole("region", { name: "Preview of far away / opus" });
+    expect(await within(peek).findByText("1 command · 1 edit")).toBeDefined();
+    expect(await within(peek).findByText("+3")).toBeDefined();
+    expect(urls).toEqual(expect.arrayContaining(["/api/sessions/s9/trail", "/api/workspaces/w9/changes"]));
+    expect(peek.textContent).not.toMatch(/runs on laptop|unreachable/);
+  });
+
+  it("says an unreachable machine's session cannot be read until it is back, and asks it nothing", async () => {
+    const { dialog, input } = await open(fleet(records, twoMachines, briefs, [ME]));
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.change(input, { target: { value: "far away" } });
       const peek = within(dialog).getByRole("region", { name: "Preview of far away / opus" });
-      expect(within(peek).getByText(/runs on laptop/)).toBeDefined();
+      expect(within(peek).getByText("Its machine, laptop, is unreachable, so its steps and changes can't be read until it is back.")).toBeDefined();
       await act(() => vi.advanceTimersByTimeAsync(2 * PEEK_REST));
       expect(urls.filter((u) => u.includes("w9") || u.includes("s9"))).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("says how long a session has been in its state, and gives no time to one whose machine is unreachable", async () => {
+    const waiting = (state: "waiting_for_you" | "unreachable", online: string[]) =>
+      fleet(
+        [workspace(OTHER, "w9", "far away"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", state, { since: Date.now() - (2 * 60 + 17) * 60_000 })],
+        twoMachines,
+        {},
+        online,
+      );
+    const first = await open(waiting("waiting_for_you", [ME, OTHER]));
+    fireEvent.change(first.input, { target: { value: "far away" } });
+    const head = within(within(first.dialog).getByRole("region", { name: "Preview of far away / opus" })).getByText("Needs you").closest("p")!;
+    expect(head.textContent).toBe("Needs you for 2h 17m");
+    cleanup();
+    const second = await open(waiting("unreachable", [ME]));
+    fireEvent.change(second.input, { target: { value: "far away" } });
+    const away = within(within(second.dialog).getByRole("region", { name: "Preview of far away / opus" })).getByText("Unreachable").closest("p")!;
+    expect(away.textContent).toBe("Unreachable");
+  });
+
+  it("previews a new shell on another machine with its workspace's changes, read through that machine", async () => {
+    const { dialog, input } = await open(fleet(records, twoMachines, briefs, [ME, OTHER]));
+    fireEvent.change(input, { target: { value: "new shell far" } });
+    const peek = within(dialog).getByRole("region", { name: "Preview of far away" });
+    expect(await within(peek).findByText("+3")).toBeDefined();
+    expect(urls).toContain("/api/workspaces/w9/changes");
   });
 
   it("previews an Archive row as an archive that asks first, never as a new task", async () => {
@@ -314,7 +349,6 @@ describe("the jump palette's preview", () => {
 
   it("says a live factory run's stuck session is quiet, and a workspace on a commit by its commit", async () => {
     const at = [onCommit(OTHER, "w9", "far away"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "stuck")];
-    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
     const run = withFactory(fleet(at, twoMachines), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w9"] }));
     const { dialog, input } = await open(run);
     fireEvent.change(input, { target: { value: "far away" } });
@@ -329,7 +363,6 @@ describe("the jump palette's preview", () => {
     const at = [workspace(OTHER, "w9", "fac/1759-1"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "working")];
     const statuses = factoryStatus("p1", { o__r__1759__1: ["w9"] });
     statuses.p1.runs[0] = { ...statuses.p1.runs[0], title: "fix: the cart total drops the discount" };
-    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
     const { dialog, input } = await open(withFactory(fleet(at, twoMachines), statuses));
     fireEvent.change(input, { target: { value: "cart" } });
     const peek = within(dialog).getByRole("region", { name: "Preview of fac/1759-1 / opus" });
@@ -340,7 +373,6 @@ describe("the jump palette's preview", () => {
   it("says a held-up run's stage on its ended session, with the whole reason on hover", async () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const at = [workspace(OTHER, "w9", "fac/1027-2"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "finished")];
-    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
     const run = withFactory(fleet(at, twoMachines), factoryStatus("p1", {}, { "o__r__1027__2": { kind: "stuck", workspaces: ["w9"], reason } }));
     const { dialog, input } = await open(run);
     const option = within(dialog).getByRole("option", { name: /^fac\/1027-2 \/ opus/ });

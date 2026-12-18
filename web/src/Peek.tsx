@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { machineQuery } from "./api";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
+import { ageText } from "./flow/place";
 import { branchOf, locate, rows, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import { workOf, type Destination } from "./jump";
 import { addsSteps, words, type Glyph } from "./labels";
@@ -24,15 +24,15 @@ export function useWide(): boolean {
   return useMediaQuery(MD, false);
 }
 
-function TerminalPreview({ terminal, machines, here, read }: { terminal: string; machines: MachineView[]; here: string | undefined; read: boolean }) {
+function TerminalPreview({ terminal, machines, read }: { terminal: string; machines: MachineView[]; read: boolean }) {
   const found = locate(machines, terminal);
   if (!found) return null;
-  const mine = found.machine.id === here;
+  const away = found.machine.status === "offline";
   const row = rows(found.workspace).find((r) => r.terminal === terminal)!;
   const session = found.workspace.sessions.find((s) => s.terminal === terminal);
   return (
     <>
-      <Head state={found} name={found.name} workspace={found.workspace} machine={found.machine.name} many={machines.length > 1} />
+      <Head state={found} since={away ? undefined : row.since} name={found.name} workspace={found.workspace} machine={found.machine.name} many={machines.length > 1} />
       {session ? (
         <>
           {session.title && <Said heading="Asked">“{session.title}”</Said>}
@@ -41,7 +41,7 @@ function TerminalPreview({ terminal, machines, here, read }: { terminal: string;
               <Now step={row.now} className="whitespace-normal" />
             </Part>
           )}
-          {mine ? <LastTurn key={session.id} session={session.id} glyph={found.glyph} asked={session.title} read={read} /> : null}
+          {away ? null : <LastTurn key={session.id} session={session.id} glyph={found.glyph} asked={session.title} read={read} />}
           {row.said && (
             <Part heading="Claude said">
               <p className="line-clamp-8 border-l-2 border-sky-400/40 pl-2 text-xs leading-[1.125rem] whitespace-pre-line text-neutral-300">{row.said.replace(/\n{2,}/g, "\n")}</p>
@@ -51,7 +51,7 @@ function TerminalPreview({ terminal, machines, here, read }: { terminal: string;
       ) : (
         <p className="text-xs text-neutral-500">A shell has no steps. Open it to see its screen.</p>
       )}
-      {mine ? <Changed workspace={found.workspace.id} glyphs={rows(found.workspace).map((r) => r.glyph)} read={read} /> : <Elsewhere machine={found.machine.name} />}
+      {away ? <Unreachable machine={found.machine.name} /> : <Changed workspace={found.workspace.id} glyphs={rows(found.workspace).map((r) => r.glyph)} read={read} />}
     </>
   );
 }
@@ -67,21 +67,20 @@ function useRested(key: string | undefined, ms = PEEK_REST): string | undefined 
 
 export function Peek({ at, machines, acts = [] }: { at: Destination | undefined; machines: MachineView[]; acts?: Act[] }) {
   const rested = useRested(at?.key);
-  const { data: here } = useQuery(machineQuery);
   if (!at) return <Shell>{null}</Shell>;
   const ready = rested === at.key;
   if (at.kind === "terminal") {
     if (!locate(machines, at.terminal)) return <Shell>{null}</Shell>;
     return (
       <Shell label={`Preview of ${at.path}`}>
-        <TerminalPreview terminal={at.terminal} machines={machines} here={here} read={ready} />
+        <TerminalPreview terminal={at.terminal} machines={machines} read={ready} />
       </Shell>
     );
   }
   if (at.kind === "settled") {
     return (
       <Shell label={`Preview of ${at.title}`}>
-        <SettledPreview at={at} machines={machines} here={here} read={ready} />
+        <SettledPreview at={at} machines={machines} read={ready} />
         <TabLists acts={acts} />
       </Shell>
     );
@@ -98,7 +97,7 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
           Starts a shell in {workspace.name}, in its worktree on {branchOf(workspace)}.
         </p>
         <Terminals heading="Its terminals" workspace={workspace} />
-        {owner.id === here ? <Changed workspace={workspace.id} glyphs={all.map((r) => r.glyph)} read={ready} /> : <Elsewhere machine={owner.name} />}
+        {owner.status === "offline" ? <Unreachable machine={owner.name} /> : <Changed workspace={workspace.id} glyphs={all.map((r) => r.glyph)} read={ready} />}
       </Shell>
     );
   }
@@ -216,7 +215,7 @@ export function resumeText(at: Extract<Destination, { kind: "settled" }>): strin
   return at.unreachable ? `Its machine, ${at.machine}, is unreachable.` : `You can resume it until ${untilText(at.ended.until)}.`;
 }
 
-function SettledPreview({ at, machines, here, read }: { at: Extract<Destination, { kind: "settled" }>; machines: MachineView[]; here: string | undefined; read: boolean }) {
+function SettledPreview({ at, machines, read }: { at: Extract<Destination, { kind: "settled" }>; machines: MachineView[]; read: boolean }) {
   const s = at.ended;
   const owner = machines.find((m) => m.settled?.some((e) => e.id === s.id));
   const workspace = s.archived ? undefined : owner?.workspaces.find((w) => w.id === s.workspaceId);
@@ -245,7 +244,7 @@ function SettledPreview({ at, machines, here, read }: { at: Extract<Destination,
       </p>
       {s.archived && <p className="text-xs leading-5 text-neutral-400">Its workspace was archived. Its branch stays.</p>}
       {workspace && (rows(workspace).length > 0 ? <Terminals heading="Its workspace now" workspace={workspace} /> : <p className="text-xs text-neutral-500">Nothing is open in its workspace.</p>)}
-      {workspace && owner?.id === here && <Changed workspace={workspace.id} glyphs={rows(workspace).map((r) => r.glyph)} read={read} />}
+      {workspace && owner && owner.status !== "offline" && <Changed workspace={workspace.id} glyphs={rows(workspace).map((r) => r.glyph)} read={read} />}
       <p className="text-xs leading-5 text-neutral-500">Opens its page. Resume picks up its last conversation in a new terminal.</p>
     </>
   );
@@ -293,14 +292,17 @@ function Shell({ label, children }: { label?: string; children: React.ReactNode 
   );
 }
 
-function Head({ state, name, workspace, machine, many }: { state?: Pick<Located, "glyph" | "label" | "fullLabel">; name: string; workspace: WorkspaceView; machine: string; many: boolean }) {
+function Head({ state, since, name, workspace, machine, many }: { state?: Pick<Located, "glyph" | "label" | "fullLabel">; since?: number; name: string; workspace: WorkspaceView; machine: string; many: boolean }) {
   const work = state && workOf(workspace.factory);
   return (
     <header className="space-y-1">
       {state && (
         <p className={`flex items-center gap-2 text-xs font-medium ${glyphText[state.glyph]}`}>
           <StateGlyph glyph={state.glyph} />
-          <StateLabel of={state} />
+          <span>
+            <StateLabel of={state} />
+            {since !== undefined && <Lasted since={since} />}
+          </span>
         </p>
       )}
       <h3 className="text-base font-semibold text-neutral-50">
@@ -435,6 +437,11 @@ function Changed({ workspace, glyphs, read }: { workspace: string; glyphs: Glyph
   return <Part heading="Its workspace changed">{body}</Part>;
 }
 
-function Elsewhere({ machine }: { machine: string }) {
-  return <p className="text-xs text-neutral-500">It runs on {machine}. Its steps and changes are kept there; open it to see its screen.</p>;
+function Lasted({ since }: { since: number }) {
+  const now = useNow();
+  return <span className="font-normal text-neutral-500"> for {ageText(now - since)}</span>;
+}
+
+function Unreachable({ machine }: { machine: string }) {
+  return <p className="text-xs text-neutral-500">Its machine, {machine}, is unreachable, so its steps and changes can't be read until it is back.</p>;
 }
