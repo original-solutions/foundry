@@ -1,0 +1,282 @@
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::State;
+use axum::response::Response;
+use axum::routing::post;
+use foundry_proto::settings::{DirectorSettings, Edit};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use super::{ApiError, Body};
+use crate::coordinator::Coordinator;
+use crate::store::Store;
+
+struct Held {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+    Router::new()
+        .route("/api/director/settings", post(save))
+        .with_state(Arc::new(Held { coordinator, store }))
+}
+
+async fn save(
+    State(held): State<Arc<Held>>,
+    Body(sent): Body<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    let _ = (&held.coordinator, &held.store, sent);
+    Err(ApiError::Rejected(
+        axum::http::StatusCode::NOT_IMPLEMENTED,
+        "not built".to_owned(),
+    ))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorSaved {
+    settings: DirectorSettings,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::time::Duration;
+
+    use foundry_proto::hex::Hex;
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::{
+        AnswersPerIssue, Machine, NeedsInfoMode, SharedSettings, StuckRetryMode,
+    };
+    use futures::future::BoxFuture;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+    use crate::sync::{Conn, Dialer, Peers};
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+            Box::pin(async { Err(io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    struct Served {
+        _data: tempfile::TempDir,
+        store: Arc<Mutex<Store>>,
+        addr: std::net::SocketAddr,
+        _server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Served {
+        async fn new() -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.machines.push(Machine {
+                id: me,
+                name: "studio".into(),
+                address: "100.64.0.1".into(),
+                key: Hex::default(),
+            });
+            store.apply_settings(held).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            peers.coordinate(coordinator.clone());
+            let app = router(coordinator, store.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self {
+                _data: data,
+                store,
+                addr,
+                _server: server,
+            }
+        }
+
+        fn settings(&self) -> SharedSettings {
+            self.store.lock().unwrap().settings().unwrap()
+        }
+
+        async fn post(&self, body: &Value) -> (u16, Value) {
+            let body = body.to_string();
+            let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+            let request = format!(
+                "POST /api/director/settings HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                self.addr,
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                .await
+                .expect("the route answers in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            (
+                head.split(' ').nth(1).unwrap().parse().unwrap(),
+                serde_json::from_str(body).unwrap_or(Value::String(body.to_owned())),
+            )
+        }
+
+        async fn refused(&self, body: Value) -> (String, Value) {
+            let before = self.settings();
+            let (status, answer) = self.post(&body).await;
+            assert_eq!(status, 422, "{body} answered {answer}");
+            let after = self.settings();
+            assert_eq!(after.seq, before.seq, "{body} was sent");
+            assert_eq!(after.director, before.director, "{body} was saved");
+            (
+                answer["error"].as_str().unwrap_or_default().to_owned(),
+                answer["field"].clone(),
+            )
+        }
+    }
+
+    fn whole(field: &str, value: Value) -> Value {
+        let mut body = serde_json::json!({
+            "needs_info": "off",
+            "stuck_retry": "off",
+            "answers_per_issue": 1,
+            "paused": false,
+        });
+        body[field] = value;
+        body
+    }
+
+    mod director {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_save_stores_all_four_values_through_the_coordinator_and_answers_them() {
+            let served = Served::new().await;
+            let before = served.settings();
+            assert_eq!(before.director, DirectorSettings::default());
+
+            let body = serde_json::json!({
+                "needs_info": "off",
+                "stuck_retry": "off",
+                "answers_per_issue": 4,
+                "paused": true,
+            });
+            let (status, answer) = served.post(&body).await;
+
+            assert_eq!(status, 200, "{answer}");
+            let wanted = DirectorSettings {
+                needs_info: NeedsInfoMode::Off,
+                stuck_retry: StuckRetryMode::Off,
+                answers_per_issue: AnswersPerIssue::new(4).unwrap(),
+                paused: true,
+            };
+            assert_eq!(answer, serde_json::json!({ "settings": body }));
+            let after = served.settings();
+            assert_eq!(after.director, wanted);
+            assert!(after.seq > before.seq);
+            assert!(
+                after.stamps.keys().any(|key| key.setting().is_director()),
+                "{:?}",
+                after.stamps
+            );
+        }
+
+        #[tokio::test]
+        async fn a_save_back_to_the_defaults_reads_as_never_saved() {
+            let served = Served::new().await;
+            let paused = whole("paused", Value::Bool(true));
+            assert_eq!(served.post(&paused).await.0, 200);
+            let (status, answer) = served.post(&whole("paused", Value::Bool(false))).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.settings().director, DirectorSettings::default());
+        }
+
+        #[tokio::test]
+        async fn a_mode_word_it_does_not_know_is_422_naming_its_field() {
+            let served = Served::new().await;
+            for (field, value) in [
+                ("needs_info", Value::from("maybe")),
+                ("needs_info", Value::from("Off")),
+                ("needs_info", Value::from(1)),
+                ("stuck_retry", Value::from("always")),
+                ("stuck_retry", Value::Null),
+            ] {
+                let (error, named) = served.refused(whole(field, value.clone())).await;
+                assert_eq!(named, field, "{value}: {error}");
+                assert!(error.contains(field), "{value}: {error}");
+                assert!(!error.contains("not built yet"), "{value}: {error}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_needs_info_draft_is_422_because_the_draft_is_not_built_yet() {
+            let served = Served::new().await;
+            let (error, named) = served.refused(whole("needs_info", "draft".into())).await;
+            assert_eq!(named, "needs_info");
+            assert_eq!(error, "The draft is not built yet.");
+        }
+
+        #[tokio::test]
+        async fn a_retry_draft_or_send_is_422_because_the_retry_draft_is_not_built_yet() {
+            let served = Served::new().await;
+            for mode in ["draft", "send"] {
+                let (error, named) = served.refused(whole("stuck_retry", mode.into())).await;
+                assert_eq!(named, "stuck_retry", "{mode}");
+                assert_eq!(error, "The retry draft is not built yet.", "{mode}");
+            }
+        }
+
+        #[tokio::test]
+        async fn answers_per_issue_outside_one_to_five_is_422_naming_it() {
+            let served = Served::new().await;
+            for value in [
+                Value::from(0),
+                Value::from(6),
+                Value::from(-1),
+                Value::from(2.5),
+                Value::from("3"),
+            ] {
+                let (error, named) = served
+                    .refused(whole("answers_per_issue", value.clone()))
+                    .await;
+                assert_eq!(named, "answers_per_issue", "{value}: {error}");
+                assert!(error.contains("1 to 5"), "{value}: {error}");
+            }
+            for count in 1..=5 {
+                let (status, answer) = served.post(&whole("answers_per_issue", count.into())).await;
+                assert_eq!(status, 200, "{count}: {answer}");
+            }
+        }
+
+        #[tokio::test]
+        async fn paused_that_is_no_true_or_false_is_422_naming_it() {
+            let served = Served::new().await;
+            let (error, named) = served.refused(whole("paused", "yes".into())).await;
+            assert_eq!(named, "paused", "{error}");
+        }
+
+        #[tokio::test]
+        async fn the_four_values_are_sent_whole_and_nothing_else_is_taken() {
+            let served = Served::new().await;
+            for left_out in ["needs_info", "stuck_retry", "answers_per_issue", "paused"] {
+                let mut body = whole("paused", Value::Bool(true));
+                body.as_object_mut().unwrap().remove(left_out);
+                let (error, _) = served.refused(body).await;
+                assert!(error.contains(left_out), "{left_out}: {error}");
+            }
+            let mut body = whole("paused", Value::Bool(true));
+            body["learnings"] = Value::Bool(true);
+            let (error, _) = served.refused(body).await;
+            assert!(error.contains("learnings"), "{error}");
+        }
+    }
+}
