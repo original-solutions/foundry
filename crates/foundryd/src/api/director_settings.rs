@@ -1,37 +1,25 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use axum::Router;
 use axum::extract::State;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use foundry_proto::settings::{DirectorSettings, Edit};
+use axum::{Json, Router};
+use foundry_proto::settings::{
+    AnswersPerIssue, DirectorSettings, Edit, NeedsInfoMode, StuckRetryMode,
+};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use super::{ApiError, Body};
+use super::{ApiError, Body, edit_status, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
-use crate::store::Store;
 
-struct Held {
-    coordinator: Arc<Coordinator>,
-    store: Arc<Mutex<Store>>,
-}
+const FIELDS: [&str; 4] = ["needs_info", "stuck_retry", "answers_per_issue", "paused"];
 
-pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+pub fn router(coordinator: Arc<Coordinator>) -> Router {
     Router::new()
         .route("/api/director/settings", post(save))
-        .with_state(Arc::new(Held { coordinator, store }))
-}
-
-async fn save(
-    State(held): State<Arc<Held>>,
-    Body(sent): Body<Map<String, Value>>,
-) -> Result<Response, ApiError> {
-    let _ = (&held.coordinator, &held.store, sent);
-    Err(ApiError::Rejected(
-        axum::http::StatusCode::NOT_IMPLEMENTED,
-        "not built".to_owned(),
-    ))
+        .with_state(coordinator)
 }
 
 #[derive(Serialize)]
@@ -40,9 +28,65 @@ pub(crate) struct DirectorSaved {
     settings: DirectorSettings,
 }
 
+async fn save(
+    State(coordinator): State<Arc<Coordinator>>,
+    Body(sent): Body<Map<String, Value>>,
+) -> Result<Response, ApiError> {
+    let settings = director_from(sent)?;
+    match coordinator.edit(Edit::SetDirector { settings }).await {
+        Ok(_) => Ok(Json(DirectorSaved { settings }).into_response()),
+        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+    }
+}
+
+fn director_from(mut sent: Map<String, Value>) -> Result<DirectorSettings, ApiError> {
+    if let Some(other) = sent.keys().find(|key| !FIELDS.contains(&key.as_str())) {
+        return Err(unprocessable(format!(
+            "{other} is not a Director setting; send needs_info, stuck_retry, answers_per_issue \
+             and paused"
+        )));
+    }
+    let needs_info: NeedsInfoMode = field(&mut sent, "needs_info", "off or draft")?;
+    if needs_info != NeedsInfoMode::Off {
+        return Err(unprocessable_field(
+            "The draft is not built yet.".to_owned(),
+            "needs_info",
+        ));
+    }
+    let stuck_retry: StuckRetryMode = field(&mut sent, "stuck_retry", "off, draft or send")?;
+    if stuck_retry != StuckRetryMode::Off {
+        return Err(unprocessable_field(
+            "The retry draft is not built yet.".to_owned(),
+            "stuck_retry",
+        ));
+    }
+    let answers_per_issue: AnswersPerIssue =
+        field(&mut sent, "answers_per_issue", "a whole number from 1 to 5")?;
+    let paused: bool = field(&mut sent, "paused", "true or false")?;
+    Ok(DirectorSettings {
+        needs_info,
+        stuck_retry,
+        answers_per_issue,
+        paused,
+    })
+}
+
+fn field<T: DeserializeOwned>(
+    sent: &mut Map<String, Value>,
+    name: &str,
+    takes: &str,
+) -> Result<T, ApiError> {
+    let value = sent
+        .remove(name)
+        .ok_or_else(|| unprocessable_field(format!("{name} is missing; it takes {takes}"), name))?;
+    serde_json::from_value(value.clone())
+        .map_err(|_| unprocessable_field(format!("{name} takes {takes}, not {value}"), name))
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use foundry_proto::hex::Hex;
@@ -54,6 +98,7 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
+    use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
 
     struct NoDial;
@@ -89,7 +134,7 @@ mod tests {
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
             peers.coordinate(coordinator.clone());
-            let app = router(coordinator, store.clone());
+            let app = router(coordinator);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
