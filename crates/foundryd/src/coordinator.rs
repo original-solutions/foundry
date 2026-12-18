@@ -8389,13 +8389,13 @@ mod tests {
 
         use super::*;
 
-        const BEFORE_DIRECTOR: u16 = DIRECTOR_SETTINGS_SINCE - 1;
+        pub(super) const BEFORE_DIRECTOR: u16 = DIRECTOR_SETTINGS_SINCE - 1;
 
-        fn portal() -> Project {
+        pub(super) fn portal() -> Project {
             project(7, "portal")
         }
 
-        fn factory(logins: &[&str], arbiter: &str, director: &str) -> ProjectFactory {
+        pub(super) fn factory(logins: &[&str], arbiter: &str, director: &str) -> ProjectFactory {
             ProjectFactory {
                 on: !logins.is_empty(),
                 logins: logins.iter().map(|login| (*login).to_owned()).collect(),
@@ -8405,7 +8405,7 @@ mod tests {
             }
         }
 
-        fn edit_of(factory: ProjectFactory) -> Edit {
+        pub(super) fn edit_of(factory: ProjectFactory) -> Edit {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory,
@@ -8648,7 +8648,7 @@ mod tests {
             assert_eq!(stored, held);
         }
 
-        async fn acting_peer(
+        pub(super) async fn acting_peer(
             speaks: u16,
         ) -> (tempfile::TempDir, Arc<Coordinator>, MachineId, Conn) {
             let (dir, coordinator) = alone();
@@ -8698,7 +8698,7 @@ mod tests {
             (dir, coordinator, acting, there)
         }
 
-        fn sent_edits(there: &mut Conn) -> Vec<Edit> {
+        pub(super) fn sent_edits(there: &mut Conn) -> Vec<Edit> {
             let mut edits = Vec::new();
             while let Ok(text) = there.recv.try_recv() {
                 if let Ok(foundry_proto::messages::PeerMessage::Edit { edit, .. }) =
@@ -8815,6 +8815,226 @@ mod tests {
             };
             assert!(factory.paused);
             assert_eq!(factory.director, "boss");
+        }
+    }
+
+    mod director_login_kept {
+        use foundry_proto::factory::ProjectFactory;
+        use foundry_proto::messages::DIRECTOR_SETTINGS_SINCE;
+
+        use super::director_login_older::{
+            BEFORE_DIRECTOR, acting_peer, edit_of, factory, portal, sent_edits,
+        };
+        use super::*;
+
+        fn directed() -> SharedSettings {
+            numbered(&base(), &edit_of(factory(&["builder"], "", "boss")), id(A))
+        }
+
+        fn without_director(value: &mut ProjectFactory) {
+            value.director.clear();
+        }
+
+        fn as_older(settings: &SharedSettings) -> SharedSettings {
+            let mut copy = settings.for_protocol(BEFORE_DIRECTOR);
+            copy.project_factory.values_mut().for_each(without_director);
+            for item in copy.overwritten.values_mut() {
+                for value in [&mut item.kept, &mut item.lost].into_iter().flatten() {
+                    if let SettingValue::ProjectFactory(value) = value {
+                        without_director(value);
+                    }
+                }
+            }
+            copy
+        }
+
+        fn director_of(settings: &SharedSettings) -> &str {
+            &settings.project_factory[&portal().id].director
+        }
+
+        fn paused(director: &str) -> ProjectFactory {
+            let mut paused = factory(&["builder"], "", director);
+            paused.paused = true;
+            paused
+        }
+
+        fn off(director: &str) -> ProjectFactory {
+            let mut off = factory(&["builder"], "", director);
+            off.on = false;
+            off
+        }
+
+        #[test]
+        fn a_newer_factory_edit_numbered_by_a_peer_below_director_settings_since_keeps_the_held_director()
+         {
+            let held = directed();
+            let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            assert_eq!(director_of(&older), "");
+            let out = with_copy(&held, BEFORE_DIRECTOR, older.clone());
+            assert!(out.project_factory[&portal().id].paused);
+            assert_eq!(director_of(&out), "boss");
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            assert_eq!(out.seq, older.seq);
+        }
+
+        #[test]
+        fn a_factory_edit_numbered_by_a_peer_at_director_settings_since_sets_the_director_it_says()
+        {
+            let held = directed();
+            for director in ["", "newboss"] {
+                let newer = numbered(&held, &edit_of(paused(director)), id(B));
+                let out = with_copy(&held, DIRECTOR_SETTINGS_SINCE, newer);
+                assert_eq!(director_of(&out), director);
+            }
+        }
+
+        #[test]
+        fn a_project_factory_a_copy_below_director_settings_since_removes_stays_removed() {
+            let held = directed();
+            let key = StampKey::Setting(SettingKey::ProjectFactory(portal().id));
+            let mut older = as_older(&held);
+            older.seq = held.seq + 1;
+            older.project_factory.remove(&portal().id);
+            older.stamps.insert(
+                key,
+                Stamp {
+                    seq: older.seq,
+                    by: id(B),
+                },
+            );
+            older.seen.insert(id(B), older.seq);
+            older.factory_seen.insert(id(B), older.seq);
+            let out = with_copy(&held, BEFORE_DIRECTOR, older);
+            assert!(!out.project_factory.contains_key(&portal().id));
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_director_settings_since_that_differs_only_by_directors_merges_to_the_held_copy()
+         {
+            let mut held = directed();
+            let by = id(A);
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::ProjectFactory(portal().id)),
+                Stamp { seq: 2, by },
+            );
+            held.overwritten.insert(
+                SettingKey::ProjectFactory(portal().id),
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(factory(
+                        &["builder"],
+                        "",
+                        "boss",
+                    ))),
+                    lost: Some(SettingValue::ProjectFactory(paused("oldboss"))),
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            let copy = as_older(&held);
+            assert_ne!(copy, held);
+            let out = with_copy(&held, BEFORE_DIRECTOR, copy);
+            assert_eq!(out, held);
+        }
+
+        #[test]
+        fn a_kept_director_reaches_a_newer_machine_through_another_newer_one_that_took_the_older_copy()
+         {
+            let held = directed();
+            let older = numbered(&as_older(&held), &edit_of(off("")), id(B));
+            let at_c = with_copy(&held, BEFORE_DIRECTOR, older.clone());
+            let at_a = with_copy(&held, DIRECTOR_SETTINGS_SINCE, at_c.clone());
+            for out in [at_a, at_c] {
+                assert!(!out.project_factory[&portal().id].on);
+                assert_eq!(director_of(&out), "boss");
+            }
+        }
+
+        #[test]
+        fn only_an_edit_that_changes_the_held_director_is_not_sent_to_an_acting_machine_below_director_settings_since()
+         {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), BEFORE_DIRECTOR);
+            let held = directed();
+            let ask = |factory: ProjectFactory| {
+                let edit = edit_of(factory);
+                coordinator.uncarried(id(B), &edit, Held::of(&held, &edit))
+            };
+            assert_eq!(ask(paused("boss")), None);
+            assert_eq!(ask(off("boss")), None);
+            assert_eq!(ask(paused("newboss")), Some(BEFORE_DIRECTOR));
+            assert_eq!(ask(paused("")), Some(BEFORE_DIRECTOR));
+            lock(&coordinator.speaks).insert(id(B), DIRECTOR_SETTINGS_SINCE);
+            assert_eq!(ask(paused("newboss")), None);
+        }
+
+        #[test]
+        fn the_held_director_of_another_project_does_not_count_as_kept() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), BEFORE_DIRECTOR);
+            let held = directed();
+            let edit = Edit::SetProjectFactory {
+                project: project(8, "other").id,
+                factory: paused("boss"),
+            };
+            assert_eq!(
+                coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
+                Some(BEFORE_DIRECTOR)
+            );
+        }
+
+        #[test]
+        fn a_save_that_keeps_the_held_director_held_back_by_an_older_acting_machine_is_the_plain_older_refusal()
+         {
+            let (_dir, coordinator) = alone();
+            let held = directed();
+            let edit = edit_of(paused("boss"));
+            let plain =
+                coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, Held::of(&held, &edit));
+            assert!(
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
+                "{plain:?}"
+            );
+            assert_eq!(
+                passed_on_refusal_of(&edit, id(B), BEFORE_DIRECTOR, Held::of(&held, &edit)),
+                passed_on_refusal(
+                    &SettingKey::ProjectFactory(portal().id),
+                    id(B),
+                    BEFORE_DIRECTOR
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn a_save_that_keeps_the_director_while_a_machine_below_director_settings_since_acts_is_sent_on()
+         {
+            for (forwarded, sent) in [(false, paused("boss")), (true, off("boss"))] {
+                let (_dir, coordinator, _acting, mut there) = acting_peer(BEFORE_DIRECTOR).await;
+                let from = forwarded.then(MachineId::random);
+                if let Some(from) = from {
+                    lock(&coordinator.speaks).insert(from, DIRECTOR_SETTINGS_SINCE);
+                }
+                let running = Arc::clone(&coordinator);
+                let edit = edit_of(sent.clone());
+                let task = tokio::spawn(async move {
+                    running
+                        .edit_from(from, Instant::now(), EditId::random(), edit)
+                        .await
+                });
+                let until = Instant::now() + Duration::from_secs(5);
+                let edit = loop {
+                    if let Some(edit) = sent_edits(&mut there).pop() {
+                        break edit;
+                    }
+                    assert!(
+                        !task.is_finished(),
+                        "{forwarded}: the save ended unsent: {:?}",
+                        task.await
+                    );
+                    assert!(Instant::now() < until, "{forwarded}: never sent on");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                };
+                task.abort();
+                assert_eq!(edit, edit_of(sent), "{forwarded}");
+            }
         }
     }
 
