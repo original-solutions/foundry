@@ -10,7 +10,7 @@ import { matches, MD } from "./media";
 import { locate, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
-import { shellFrom, type ShellFrom } from "./launch";
+import { shellFrom, ShellNotStarted, type ShellFrom } from "./launch";
 
 interface Actions {
   current?: string;
@@ -114,8 +114,11 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   const shellFromCard = useMutation({
     mutationKey: ["shell-from"],
     mutationFn: shellFrom,
-    onSuccess: (id) => actions.onOpen(id),
-    onError: (error) => setFailed(couldNot("start a shell", error)),
+    onSuccess: ({ shell, warning }) => {
+      actions.onOpen(shell);
+      if (warning) setFailed(warning);
+    },
+    onError: (error) => setFailed(error instanceof ShellNotStarted ? error.message : couldNot("start a shell", error)),
   });
   const { data: here } = useQuery(machineQuery);
   const { machines, stale } = useFleetView();

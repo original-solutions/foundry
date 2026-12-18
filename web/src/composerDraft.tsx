@@ -14,6 +14,13 @@ export interface Draft {
 
 const freshOn = (model: string): Draft => ({ task: "", name: "", base: "", model });
 
+function onProject(draft: Draft, projectId: string): Draft {
+  if (draft.projectId === projectId) return draft;
+  const moved: Draft = { ...draft, projectId };
+  delete moved.pr;
+  return moved;
+}
+
 export interface ComposerDrafts {
   subscribe(listener: () => void): () => void;
   read(id: string): Draft;
@@ -49,7 +56,8 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
     read,
     change(id, part) {
       if (part.model !== undefined) chosen.add(id);
-      drafts.set(id, { ...read(id), ...part });
+      const was = read(id);
+      drafts.set(id, { ...(part.projectId === undefined ? was : onProject(was, part.projectId)), ...part });
       notify();
     },
     open(id, initial, keep) {
@@ -66,7 +74,7 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
     },
     pickProject(projectId) {
       added = projectId;
-      for (const [id, draft] of drafts) drafts.set(id, { ...draft, projectId });
+      for (const [id, draft] of drafts) drafts.set(id, onProject(draft, projectId));
       notify();
     },
     clear(id) {

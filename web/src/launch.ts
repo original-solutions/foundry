@@ -71,11 +71,23 @@ export interface ShellFrom {
   pr?: number;
 }
 
-export async function shellFrom({ project, name, pr }: ShellFrom): Promise<string> {
+export class ShellNotStarted extends Error {}
+
+export async function shellFrom({ project, name, pr }: ShellFrom): Promise<{ shell: string; warning: string | null }> {
   const names = pr !== undefined ? [name] : Array.from({ length: SHELL_NAME_TRIES }, (_, i) => (i === 0 ? name : `${name}-${i + 1}`));
-  const workspace = await firstFree(names, (next) => createWorkspace({ project, base: "", name: next, where: { on: "here" }, pr }));
+  let made = name;
+  const workspace = await firstFree(names, (next) => {
+    made = next;
+    return createWorkspace({ project, base: "", name: next, where: { on: "here" }, pr });
+  });
   if ("request" in workspace) throw new Error("the workspace waits for a machine");
-  return startShell(workspace.id);
+  const said = [workspace.error, workspace.warning].filter(Boolean);
+  try {
+    return { shell: await startShell(workspace.id), warning: said.join(" ") || null };
+  } catch (error) {
+    const why = (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
+    throw new ShellNotStarted(`The workspace ${made} was made, but its shell did not start: ${why}.${said.map((s) => ` Also: ${s}`).join("")}`);
+  }
 }
 
 export async function makeWorkspace(
