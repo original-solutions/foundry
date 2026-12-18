@@ -236,49 +236,79 @@ pub struct DirectorSettings {
     pub paused: bool,
     #[serde(skip)]
     #[cfg_attr(any(test, feature = "ts"), ts(skip))]
-    pub unread: Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>>,
+    unread: Option<std::sync::Arc<DirectorWords>>,
 }
 
+type DirectorWords = serde_json::Map<String, serde_json::Value>;
+
 impl DirectorSettings {
+    pub const fn new(
+        needs_info: NeedsInfoMode,
+        stuck_retry: StuckRetryMode,
+        answers_per_issue: AnswersPerIssue,
+        paused: bool,
+    ) -> Self {
+        Self {
+            needs_info,
+            stuck_retry,
+            answers_per_issue,
+            paused,
+            unread: None,
+        }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
-    pub fn from_later_build(&self) -> bool {
+    pub fn has_unread(&self) -> bool {
         self.unread.is_some()
     }
-}
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-struct DirectorWords {
-    needs_info: NeedsInfoMode,
-    stuck_retry: StuckRetryMode,
-    answers_per_issue: AnswersPerIssue,
-    paused: bool,
-}
-
-impl DirectorWords {
-    fn written(self) -> serde_json::Map<String, serde_json::Value> {
-        match serde_json::to_value(self) {
-            Ok(serde_json::Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
+    pub fn onto(&self, held: &Self, fields: &[String]) -> Self {
+        let sent = DirectorWords::from(self.clone());
+        let mut words = DirectorWords::from(held.clone());
+        for field in fields {
+            match sent.get(field) {
+                Some(value) => words.insert(field.clone(), value.clone()),
+                None => words.remove(field),
+            };
         }
+        Self::from(words)
+    }
+
+    fn read(sent: &DirectorWords) -> Self {
+        fn word<T: DeserializeOwned + Default>(sent: &DirectorWords, key: &str) -> T {
+            sent.get(key)
+                .and_then(|value| T::deserialize(value).ok())
+                .unwrap_or_default()
+        }
+        Self::new(
+            word(sent, "needs_info"),
+            word(sent, "stuck_retry"),
+            word(sent, "answers_per_issue"),
+            sent.get("paused")
+                .is_some_and(|paused| paused.as_bool() != Some(false)),
+        )
+    }
+
+    fn written(&self) -> DirectorWords {
+        [
+            ("needs_info", self.needs_info.as_str().into()),
+            ("stuck_retry", self.stuck_retry.as_str().into()),
+            ("answers_per_issue", self.answers_per_issue.get().into()),
+            ("paused", self.paused.into()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect()
     }
 }
 
-impl From<serde_json::Map<String, serde_json::Value>> for DirectorSettings {
-    fn from(sent: serde_json::Map<String, serde_json::Value>) -> Self {
-        let words: DirectorWords =
-            serde_json::from_value(serde_json::Value::Object(sent.clone())).unwrap_or_default();
-        let settings = Self {
-            needs_info: words.needs_info,
-            stuck_retry: words.stuck_retry,
-            answers_per_issue: words.answers_per_issue,
-            paused: words.paused,
-            unread: None,
-        };
-        let written = DirectorWords::from(&settings).written();
+impl From<DirectorWords> for DirectorSettings {
+    fn from(sent: DirectorWords) -> Self {
+        let settings = Self::read(&sent);
+        let written = settings.written();
         let read_whole = sent
             .iter()
             .all(|(key, value)| written.get(key) == Some(value));
@@ -289,23 +319,20 @@ impl From<serde_json::Map<String, serde_json::Value>> for DirectorSettings {
     }
 }
 
-impl From<&DirectorSettings> for DirectorWords {
-    fn from(settings: &DirectorSettings) -> Self {
-        Self {
-            needs_info: settings.needs_info,
-            stuck_retry: settings.stuck_retry,
-            answers_per_issue: settings.answers_per_issue,
-            paused: settings.paused,
-        }
-    }
-}
-
-impl From<DirectorSettings> for serde_json::Map<String, serde_json::Value> {
+impl From<DirectorSettings> for DirectorWords {
     fn from(settings: DirectorSettings) -> Self {
-        match settings.unread {
-            Some(unread) => std::sync::Arc::unwrap_or_clone(unread),
-            None => DirectorWords::from(&settings).written(),
+        let written = settings.written();
+        let Some(unread) = settings.unread else {
+            return written;
+        };
+        let mut words = std::sync::Arc::unwrap_or_clone(unread);
+        let read = DirectorSettings::read(&words).written();
+        for (key, value) in written {
+            if read.get(&key) != Some(&value) {
+                words.insert(key, value);
+            }
         }
+        words
     }
 }
 
@@ -1122,6 +1149,8 @@ pub enum Edit {
     },
     SetDirector {
         settings: DirectorSettings,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<String>,
     },
 }
 
@@ -1211,7 +1240,7 @@ impl Edit {
             Self::SetAccountDefaults { defaults } => {
                 EditValue::Sets(SettingValue::AccountDefaults(defaults.clone()))
             }
-            Self::SetDirector { settings } => {
+            Self::SetDirector { settings, .. } => {
                 EditValue::Sets(SettingValue::Director(settings.clone()))
             }
             Self::PauseSchedule { .. }

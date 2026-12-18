@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -42,15 +41,15 @@ async fn save(
     let kept = on_store(&held.store, |store| store.settings())
         .await?
         .director;
-    if kept.from_later_build() {
-        return Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            "A newer build of Foundry saved these Director settings, so this machine cannot \
-             change them. Update this machine first."
-                .to_owned(),
-        ));
+    let mut words = Map::from(kept.clone());
+    let changed = changes(&words, &sent)?;
+    if changed.is_empty() {
+        return Ok(Json(DirectorSaved { settings: kept }).into_response());
     }
-    let settings = director_from(sent)?;
+    for (name, value) in &changed {
+        words.insert(name.clone(), value.clone());
+    }
+    let settings = DirectorSettings::from(words);
     if settings.needs_info != NeedsInfoMode::Off && settings.needs_info != kept.needs_info {
         return Err(unprocessable_field(
             "The draft is not built yet.".to_owned(),
@@ -67,6 +66,7 @@ async fn save(
         .coordinator
         .edit(Edit::SetDirector {
             settings: settings.clone(),
+            fields: changed.into_iter().map(|(name, _)| name).collect(),
         })
         .await
     {
@@ -75,38 +75,50 @@ async fn save(
     }
 }
 
-fn director_from(mut sent: Map<String, Value>) -> Result<DirectorSettings, ApiError> {
-    if let Some(other) = sent.keys().find(|key| !FIELDS.contains(&key.as_str())) {
+fn changes(
+    kept: &Map<String, Value>,
+    sent: &Map<String, Value>,
+) -> Result<Vec<(String, Value)>, ApiError> {
+    if let Some(other) = sent
+        .iter()
+        .find(|(name, value)| !FIELDS.contains(&name.as_str()) && kept.get(*name) != Some(value))
+        .map(|(name, _)| name)
+    {
         return Err(unprocessable(format!(
             "{other} is not a Director setting; send needs_info, stuck_retry, answers_per_issue \
              and paused"
         )));
     }
-    let needs_info: NeedsInfoMode = field(&mut sent, "needs_info", "off or draft")?;
-    let stuck_retry: StuckRetryMode = field(&mut sent, "stuck_retry", "off, draft or send")?;
-    let answers_per_issue: AnswersPerIssue =
-        field(&mut sent, "answers_per_issue", "a whole number from 1 to 5")?;
-    let paused: bool = field(&mut sent, "paused", "true or false")?;
-    Ok(DirectorSettings {
-        needs_info,
-        stuck_retry,
-        answers_per_issue,
-        paused,
-        unread: None,
-    })
+    let checks = [
+        field::<NeedsInfoMode>(kept, sent, "needs_info", "off or draft"),
+        field::<StuckRetryMode>(kept, sent, "stuck_retry", "off, draft or send"),
+        field::<AnswersPerIssue>(
+            kept,
+            sent,
+            "answers_per_issue",
+            "a whole number from 1 to 5",
+        ),
+        field::<bool>(kept, sent, "paused", "true or false"),
+    ];
+    checks.into_iter().filter_map(Result::transpose).collect()
 }
 
 fn field<T: DeserializeOwned + Serialize>(
-    sent: &mut Map<String, Value>,
+    kept: &Map<String, Value>,
+    sent: &Map<String, Value>,
     name: &str,
     takes: &str,
-) -> Result<T, ApiError> {
+) -> Result<Option<(String, Value)>, ApiError> {
     let value = sent
-        .remove(name)
+        .get(name)
         .ok_or_else(|| unprocessable_field(format!("{name} is missing; it takes {takes}"), name))?;
+    if kept.get(name) == Some(value) {
+        return Ok(None);
+    }
     serde_json::from_value::<T>(value.clone())
         .ok()
-        .filter(|read| serde_json::to_value(read).is_ok_and(|back| back == value))
+        .filter(|read| serde_json::to_value(read).is_ok_and(|back| back == *value))
+        .map(|_| Some((name.to_owned(), value.clone())))
         .ok_or_else(|| unprocessable_field(format!("{name} takes {takes}, not {value}"), name))
 }
 
