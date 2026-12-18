@@ -44,6 +44,14 @@ fn run_key_range(repo: &str) -> Option<(String, String, String)> {
     Some((probe.repo().to_owned(), prefix.to_owned(), to))
 }
 
+fn issue_key_range(repo: &str, issue: u64) -> Option<(String, String, String)> {
+    let probe = RunId::new(repo, issue, 0).ok()?;
+    let prefix = probe.to_string();
+    let prefix = &prefix[..prefix.len() - "0".len()];
+    let to = format!("{}`", &prefix[..prefix.len() - 1]);
+    Some((probe.repo().to_owned(), prefix.to_owned(), to))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredDirector {
     pub owner: MachineId,
@@ -888,15 +896,10 @@ impl Store {
         repo: &str,
         issue: u64,
     ) -> Result<Vec<StoredDirector>, StoreError> {
-        let Ok(probe) = RunId::new(repo, issue, 0) else {
+        let Some((repo, from, to)) = issue_key_range(repo, issue) else {
             return Ok(Vec::new());
         };
-        let key = probe.to_string();
-        let from = &key[..key.len() - 1];
-        let to = format!("{}`", &from[..from.len() - 1]);
-        self.newest_directors(from, &to, |run| {
-            run.repo() == probe.repo() && run.issue() == issue
-        })
+        self.newest_directors(&from, &to, |run| run.repo() == repo && run.issue() == issue)
     }
 
     pub fn director_records(&self, repo: &str) -> Result<Vec<StoredDirector>, StoreError> {

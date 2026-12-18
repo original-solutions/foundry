@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecision, DirectorDraft, DirectorLearning, DirectorRecord,
-    DirectorState, DirectorStop, FactoryBody, RunId,
+    DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunId,
 };
 use foundry_proto::ids::MachineId;
 
@@ -22,14 +22,23 @@ pub enum DirectorRecordError {
          machine's {mine}"
     )]
     Superseded { run: RunId, held: u64, mine: u64 },
+    #[error("a director record cannot start {state}, as run {run}'s would")]
+    Starts {
+        run: RunId,
+        state: DirectorStateName,
+    },
     #[error("the director record of run {run} is {is}, not {from}")]
     NotIn {
         run: RunId,
-        from: String,
-        is: &'static str,
+        from: DirectorStateName,
+        is: DirectorStateName,
     },
     #[error("the director record of run {run} already holds the decision {stands}")]
     Decided { run: RunId, stands: &'static str },
+    #[error("the director record of run {run} already holds its draft")]
+    Drafted { run: RunId },
+    #[error("the director record of run {run} already holds its comment")]
+    Commented { run: RunId },
     #[error("the director record of run {run} cannot be drafted with no draft")]
     NoDraft { run: RunId },
     #[error("the director record of run {run} cannot be posted with no comment")]
@@ -103,6 +112,15 @@ impl DirectorRecords {
 
     pub fn write(&self, new: New<'_>) -> Result<DirectorRecord, DirectorRecordError> {
         let mut store = self.lock();
+        if !matches!(
+            new.state,
+            DirectorState::Waiting | DirectorState::NotDrafted | DirectorState::Drafting { .. }
+        ) {
+            return Err(DirectorRecordError::Starts {
+                run: new.run,
+                state: new.state.named(),
+            });
+        }
         if store.director_record(&new.run)?.is_some() {
             return Err(DirectorRecordError::Exists { run: new.run });
         }
@@ -126,7 +144,7 @@ impl DirectorRecords {
     pub fn move_to(
         &self,
         run: &RunId,
-        from: &str,
+        from: DirectorStateName,
         to: Move,
     ) -> Result<DirectorRecord, DirectorRecordError> {
         let mut store = self.lock();
@@ -141,12 +159,18 @@ impl DirectorRecords {
                 mine: self.generation,
             });
         }
-        if record.state.name() != from {
+        if record.state.named() != from {
             return Err(DirectorRecordError::NotIn {
                 run: run.clone(),
-                from: from.to_owned(),
-                is: record.state.name(),
+                from,
+                is: record.state.named(),
             });
+        }
+        if to.draft.is_some() && (record.draft.is_some() || record.decision.is_some()) {
+            return Err(DirectorRecordError::Drafted { run: run.clone() });
+        }
+        if to.comment.is_some() && record.comment.is_some() {
+            return Err(DirectorRecordError::Commented { run: run.clone() });
         }
         if record.state == DirectorState::Sending && to.to == DirectorState::Drafted {
             record.decision = None;

@@ -469,7 +469,7 @@ impl FactoryBody {
             Self::HostRun(_) => crate::messages::HOSTS_SINCE,
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
-            Self::Director(_) => crate::messages::DIRECTOR_SINCE,
+            Self::Director(_) => crate::messages::DIRECTOR_RECORDS_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -594,22 +594,67 @@ pub enum DirectorState {
     Refused,
 }
 
-impl DirectorState {
-    pub fn name(&self) -> &'static str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectorStateName {
+    Waiting,
+    NotDrafted,
+    Drafting,
+    Drafted,
+    LeftForPerson,
+    Left,
+    Sending,
+    Posted,
+    Readied,
+    Held,
+    Dead,
+    Refused,
+}
+
+impl DirectorStateName {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Waiting => "waiting",
             Self::NotDrafted => "not_drafted",
-            Self::Drafting { .. } => "drafting",
+            Self::Drafting => "drafting",
             Self::Drafted => "drafted",
             Self::LeftForPerson => "left_for_person",
             Self::Left => "left",
             Self::Sending => "sending",
             Self::Posted => "posted",
-            Self::Readied { .. } => "readied",
+            Self::Readied => "readied",
             Self::Held => "held",
             Self::Dead => "dead",
             Self::Refused => "refused",
         }
+    }
+}
+
+impl std::fmt::Display for DirectorStateName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl DirectorState {
+    pub fn named(&self) -> DirectorStateName {
+        match self {
+            Self::Waiting => DirectorStateName::Waiting,
+            Self::NotDrafted => DirectorStateName::NotDrafted,
+            Self::Drafting { .. } => DirectorStateName::Drafting,
+            Self::Drafted => DirectorStateName::Drafted,
+            Self::LeftForPerson => DirectorStateName::LeftForPerson,
+            Self::Left => DirectorStateName::Left,
+            Self::Sending => DirectorStateName::Sending,
+            Self::Posted => DirectorStateName::Posted,
+            Self::Readied { .. } => DirectorStateName::Readied,
+            Self::Held => DirectorStateName::Held,
+            Self::Dead => DirectorStateName::Dead,
+            Self::Refused => DirectorStateName::Refused,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.named().name()
     }
 }
 
