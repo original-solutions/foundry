@@ -1063,13 +1063,6 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     }
 }
 
-fn mode_word(value: &impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|word| word.as_str().map(str::to_owned))
-        .unwrap_or_default()
-}
-
 fn director_line(director: &DirectorSettings) -> String {
     let answers = director.answers_per_issue.get();
     let noun = if answers == 1 { "answer" } else { "answers" };
@@ -1077,8 +1070,8 @@ fn director_line(director: &DirectorSettings) -> String {
     if director.paused {
         parts.push("paused".to_owned());
     }
-    parts.push(format!("needs info: {}", mode_word(&director.needs_info)));
-    parts.push(format!("retry: {}", mode_word(&director.stuck_retry)));
+    parts.push(format!("needs info: {}", director.needs_info.as_str()));
+    parts.push(format!("retry: {}", director.stuck_retry.as_str()));
     parts.push(format!("{answers} {noun} per issue"));
     parts.join(" \u{b7} ")
 }

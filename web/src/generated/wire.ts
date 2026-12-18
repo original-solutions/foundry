@@ -86,7 +86,7 @@ export type ManualWorkspace = { workspace: WorkspaceId, owner: MachineId, vims_i
 
 export type Minute = number;
 
-export type NeedsInfoMode = "off" | "draft";
+export type NeedsInfoMode = "draft" | "off";
 
 export type NotHolding = { "kind": "no_token", login: string, } | { "kind": "held_by", machine: MachineId, generation: number, };
 
@@ -170,7 +170,7 @@ export type Stamp = { seq: number, by: MachineId, };
 
 export type StampKey = string;
 
-export type StuckRetryMode = "off" | "draft" | "send";
+export type StuckRetryMode = "draft" | "send" | "off";
 
 export type Terminal = { id: TerminalId, workspace: WorkspaceId, state: TerminalState, exit_code: number | null, };
 

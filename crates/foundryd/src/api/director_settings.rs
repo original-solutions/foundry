@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -11,15 +11,21 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use super::{ApiError, Body, edit_status, unprocessable, unprocessable_field};
+use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
+use crate::store::Store;
 
 const FIELDS: [&str; 4] = ["needs_info", "stuck_retry", "answers_per_issue", "paused"];
 
-pub fn router(coordinator: Arc<Coordinator>) -> Router {
+struct Held {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
         .route("/api/director/settings", post(save))
-        .with_state(coordinator)
+        .with_state(Arc::new(Held { coordinator, store }))
 }
 
 #[derive(Serialize)]
@@ -29,11 +35,26 @@ pub(crate) struct DirectorSaved {
 }
 
 async fn save(
-    State(coordinator): State<Arc<Coordinator>>,
+    State(held): State<Arc<Held>>,
     Body(sent): Body<Map<String, Value>>,
 ) -> Result<Response, ApiError> {
     let settings = director_from(sent)?;
-    match coordinator.edit(Edit::SetDirector { settings }).await {
+    let kept = on_store(&held.store, |store| store.settings())
+        .await?
+        .director;
+    if settings.needs_info != NeedsInfoMode::Off && settings.needs_info != kept.needs_info {
+        return Err(unprocessable_field(
+            "The draft is not built yet.".to_owned(),
+            "needs_info",
+        ));
+    }
+    if settings.stuck_retry != StuckRetryMode::Off && settings.stuck_retry != kept.stuck_retry {
+        return Err(unprocessable_field(
+            "The retry draft is not built yet.".to_owned(),
+            "stuck_retry",
+        ));
+    }
+    match held.coordinator.edit(Edit::SetDirector { settings }).await {
         Ok(_) => Ok(Json(DirectorSaved { settings }).into_response()),
         Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
     }
@@ -47,19 +68,7 @@ fn director_from(mut sent: Map<String, Value>) -> Result<DirectorSettings, ApiEr
         )));
     }
     let needs_info: NeedsInfoMode = field(&mut sent, "needs_info", "off or draft")?;
-    if needs_info != NeedsInfoMode::Off {
-        return Err(unprocessable_field(
-            "The draft is not built yet.".to_owned(),
-            "needs_info",
-        ));
-    }
     let stuck_retry: StuckRetryMode = field(&mut sent, "stuck_retry", "off, draft or send")?;
-    if stuck_retry != StuckRetryMode::Off {
-        return Err(unprocessable_field(
-            "The retry draft is not built yet.".to_owned(),
-            "stuck_retry",
-        ));
-    }
     let answers_per_issue: AnswersPerIssue =
         field(&mut sent, "answers_per_issue", "a whole number from 1 to 5")?;
     let paused: bool = field(&mut sent, "paused", "true or false")?;
@@ -71,7 +80,7 @@ fn director_from(mut sent: Map<String, Value>) -> Result<DirectorSettings, ApiEr
     })
 }
 
-fn field<T: DeserializeOwned>(
+fn field<T: DeserializeOwned + Serialize>(
     sent: &mut Map<String, Value>,
     name: &str,
     takes: &str,
@@ -79,8 +88,10 @@ fn field<T: DeserializeOwned>(
     let value = sent
         .remove(name)
         .ok_or_else(|| unprocessable_field(format!("{name} is missing; it takes {takes}"), name))?;
-    serde_json::from_value(value.clone())
-        .map_err(|_| unprocessable_field(format!("{name} takes {takes}, not {value}"), name))
+    serde_json::from_value::<T>(value.clone())
+        .ok()
+        .filter(|read| serde_json::to_value(read).is_ok_and(|back| back == value))
+        .ok_or_else(|| unprocessable_field(format!("{name} takes {takes}, not {value}"), name))
 }
 
 #[cfg(test)]

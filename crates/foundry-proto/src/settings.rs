@@ -131,24 +131,45 @@ pub struct SharedSettings {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsInfoMode {
-    #[default]
-    Off,
     Draft,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl NeedsInfoMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Draft => "draft",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum StuckRetryMode {
-    #[default]
-    Off,
     Draft,
     Send,
+    #[default]
+    #[serde(other)]
+    Off,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+impl StuckRetryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Draft => "draft",
+            Self::Send => "send",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-#[serde(try_from = "u8", into = "u8")]
+#[serde(into = "u8")]
 pub struct AnswersPerIssue(u8);
 
 impl AnswersPerIssue {
@@ -166,6 +187,10 @@ impl AnswersPerIssue {
     pub const fn get(self) -> u8 {
         self.0
     }
+
+    fn within(value: i64) -> Self {
+        Self(value.clamp(Self::FIRST.into(), Self::LAST.into()) as u8)
+    }
 }
 
 impl Default for AnswersPerIssue {
@@ -174,16 +199,19 @@ impl Default for AnswersPerIssue {
     }
 }
 
-impl TryFrom<u8> for AnswersPerIssue {
-    type Error = String;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::new(value).ok_or_else(|| {
-            format!(
-                "{value} is not a number of answers per issue ({} to {})",
-                Self::FIRST,
-                Self::LAST
-            )
+impl<'de> Deserialize<'de> for AnswersPerIssue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Read {
+            Count(i64),
+            Large(u64),
+            Other(serde::de::IgnoredAny),
+        }
+        Ok(match Read::deserialize(deserializer)? {
+            Read::Count(count) => Self::within(count),
+            Read::Large(count) => Self::within(i64::try_from(count).unwrap_or(i64::MAX)),
+            Read::Other(_) => Self::default(),
         })
     }
 }
@@ -5777,6 +5805,7 @@ pub(crate) mod tests {
                 ("6", 5),
                 ("255", 5),
                 ("1000", 5),
+                ("18446744073709551615", 5),
                 ("-1", 1),
                 ("2.5", 1),
                 (r#""3""#, 1),
@@ -5799,7 +5828,8 @@ pub(crate) mod tests {
 
         #[test]
         fn settings_from_a_later_build_with_a_new_mode_and_a_higher_count_still_load_whole() {
-            let mut json = serde_json::to_value(settings_with_director()).unwrap();
+            let held = settings_with_director();
+            let mut json = serde_json::to_value(&held).unwrap();
             json["director"] = serde_json::json!({
                 "needs_info": "send",
                 "stuck_retry": "always",
@@ -5815,7 +5845,8 @@ pub(crate) mod tests {
                     ..DirectorSettings::default()
                 }
             );
-            assert_eq!(read.machines, settings_with_director().machines);
+            assert_eq!(read.machines, held.machines);
+            assert_eq!(read.stamps, held.stamps);
         }
 
         #[test]
@@ -5826,7 +5857,11 @@ pub(crate) mod tests {
                     serde_json::Value::from(mode.as_str())
                 );
             }
-            for mode in [StuckRetryMode::Off, StuckRetryMode::Draft, StuckRetryMode::Send] {
+            for mode in [
+                StuckRetryMode::Off,
+                StuckRetryMode::Draft,
+                StuckRetryMode::Send,
+            ] {
                 assert_eq!(
                     serde_json::to_value(mode).unwrap(),
                     serde_json::Value::from(mode.as_str())
