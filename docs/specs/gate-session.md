@@ -205,7 +205,7 @@ Once a receipt failure is recorded for a commit, a check result for that same co
 
 The build session fixes the branch and pushes, or stops `FACTORY-STOP: stuck`. It does not settle. A stop that disputes open findings asks the arbiter for a ruling when the project names one (`arbiter.md`). The new commit drops the receipt, the suite result, and the review on the previous commit.
 
-A later `FACTORY-DONE` on the same commit, after a failed receipt, a red suite, or open findings, sticks the run with `gate-no-change`. No second receipt and no second review session.
+A later `FACTORY-DONE` on the same commit, after a failed receipt, a red suite, or open findings, sticks the run with `gate-no-change`. No second receipt and no second review session. After a send-back for failed required checks, the factory first reads the required checks on that commit again: when none of them is failed now, as after a CI re-run, the commit is gated again and does not stick. A read that fails decides nothing and is asked again next pass.
 
 | Event | Spends |
 |---|---|
@@ -255,6 +255,6 @@ It posts the results comment, including `review-gate: round <n>, 5/5`, moves the
 - Exit 0 with a posted 5/5, then a green re-read, marks ready on a CI attempt. A red re-read is sent back. A pending re-read waits inside the rest of `checks_minutes`, and at least 5 minutes, or `checks_minutes` when that is shorter.
 - A local attempt runs `provision` and `gate` once. The session starts only after exit 0. Ready does not read GitHub checks.
 - A write outside `.factory/`, or a commit in the gate worktree, sticks `gate-session-wrote`. The workspace is kept.
-- A second `FACTORY-DONE` on the same commit after a send-back sticks `gate-no-change`.
+- A second `FACTORY-DONE` on the same commit after a send-back sticks `gate-no-change`. After a send-back for failed required checks it sticks only when a fresh read still finds a required check failed on that commit; when they now pass or are pending, the commit is gated again.
 - With the default, the tenth receipt failure sticks `review-rounds-spent` with the failed blocks and no review URL. A red suite with no `gate_retries` left sticks with the gate reason.
 - A worker that does not serve the new read is not placed.

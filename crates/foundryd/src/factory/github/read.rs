@@ -1198,7 +1198,7 @@ pub fn checks<G: Gh + ?Sized>(
         "[.check_runs[] | {name, status, conclusion, html_url}]".into(),
     ];
     let runs: Vec<RawCheckRun> = gh_pages(gh, &args, "JSON arrays of check runs")?;
-    Ok(names
+    let statuses = names
         .iter()
         .map(|name| {
             let mut found: Option<CheckStatus> = None;
@@ -1229,7 +1229,8 @@ pub fn checks<G: Gh + ?Sized>(
                 url: None,
             })
         })
-        .collect())
+        .collect();
+    Ok(rerun_pending(gh, repo, statuses))
 }
 
 /// The most files GitHub lists for a pull request; a list this long may be cut short.
@@ -1340,7 +1341,7 @@ pub fn actions_checks<G: Gh + ?Sized>(
         "[.check_runs[] | {name, status, conclusion, html_url, app_id: .app.id}]".into(),
     ];
     let runs: Vec<RawActionsRun> = gh_pages(gh, &args, "JSON arrays of check runs")?;
-    Ok(names
+    let statuses = names
         .iter()
         .map(|name| {
             let mut found: Option<CheckStatus> = None;
@@ -1374,7 +1375,88 @@ pub fn actions_checks<G: Gh + ?Sized>(
                 url: None,
             })
         })
-        .collect())
+        .collect();
+    Ok(rerun_pending(gh, repo, statuses))
+}
+
+#[derive(serde::Deserialize)]
+struct RawAttempt {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    run_attempt: Option<u64>,
+}
+
+fn actions_job(repo: &str, url: &str) -> Option<(u64, u64)> {
+    let path = url.split(['?', '#']).next()?;
+    let parts: Vec<&str> = path
+        .strip_prefix(crate::git_auth::GITHUB_WEB)?
+        .split('/')
+        .collect();
+    let [owner, name, "actions", "runs", run, "job", job] = parts.as_slice() else {
+        return None;
+    };
+    if !format!("{owner}/{name}").eq_ignore_ascii_case(repo) {
+        return None;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(run) || !digits(job) {
+        return None;
+    }
+    Some((run.parse().ok()?, job.parse().ok()?))
+}
+
+fn attempt_of<G: Gh + ?Sized>(gh: &G, path: String) -> Option<(String, u64)> {
+    let args = vec![
+        "api".to_string(),
+        path,
+        "--jq".into(),
+        "{status, run_attempt}".into(),
+    ];
+    let raw: RawAttempt = gh_json(gh, &args, "an object with a status and an attempt").ok()?;
+    Some((raw.status?, raw.run_attempt?))
+}
+
+fn rerun_pending<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    statuses: Vec<CheckStatus>,
+) -> Vec<CheckStatus> {
+    let mut runs: std::collections::BTreeMap<u64, Option<(String, u64)>> =
+        std::collections::BTreeMap::new();
+    statuses
+        .into_iter()
+        .map(|status| {
+            if status.state != CheckState::Failed {
+                return status;
+            }
+            let Some((run, job)) = status.url.as_deref().and_then(|url| actions_job(repo, url))
+            else {
+                return status;
+            };
+            let latest = runs
+                .entry(run)
+                .or_insert_with(|| attempt_of(gh, format!("repos/{repo}/actions/runs/{run}")))
+                .clone();
+            let Some((run_status, run_attempt)) = latest else {
+                return status;
+            };
+            if !matches!(
+                run_status.as_str(),
+                "queued" | "in_progress" | "waiting" | "requested" | "pending"
+            ) {
+                return status;
+            }
+            match attempt_of(gh, format!("repos/{repo}/actions/jobs/{job}")) {
+                Some((_, job_attempt)) if run_attempt > job_attempt => CheckStatus {
+                    state: CheckState::Pending,
+                    conclusion: run_status,
+                    ..status
+                },
+                _ => status,
+            }
+        })
+        .collect()
 }
 
 /// The repo's default branch.
