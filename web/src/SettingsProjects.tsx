@@ -12,6 +12,7 @@ import { machineName, type MachineView } from "./fleet";
 import type { ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
+import { localTimes } from "./localTimes";
 import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -571,7 +572,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         <td colSpan={8} className="px-3 pb-3">
                           <div data-testid="vims-block" className="mt-1 border-t border-neutral-800 pt-3">
                             <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Vims</h4>
-                            {idle && <p className="mt-2 text-xs text-amber-300">{`Idle: ${idle}`}</p>}
+                            {idle && <p className="mt-2 text-xs text-amber-300">{`Idle: ${localTimes(idle)}`}</p>}
                             <Row
                               label="Overflow to Vims"
                               help="When no machine has room, build this project's issues on Vims. It needs a Vims template. A run stays on the host it started on."
