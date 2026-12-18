@@ -128,12 +128,10 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     mutationKey: ["shell-from"],
     mutationFn: async (from: ShellFrom) => {
       try {
-        if (from.pr !== undefined) {
+        return await shellFrom(from, async (project, name) => {
           const me = await client.ensureQueryData(machineQuery);
-          const made = machinesRef.current.find((m) => m.id === me)?.workspaces.find((w) => w.projectId === from.project && w.name === from.name);
-          if (made) return { shell: await startShell(made.id), warning: null };
-        }
-        return await shellFrom(from);
+          return machinesRef.current.find((m) => m.id === me)?.workspaces.find((w) => w.projectId === project && w.name === name)?.id;
+        });
       } finally {
         shellsFrom.current.delete(shellFromKey(from));
       }

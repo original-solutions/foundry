@@ -84,7 +84,9 @@ export interface ShellFrom {
 
 export class ShellNotStarted extends Error {}
 
-export async function shellFrom({ project, name, pr }: ShellFrom): Promise<{ shell: string; warning: string | null }> {
+export async function shellFrom({ project, name, pr }: ShellFrom, find: (project: string, name: string) => Promise<string | undefined> = async () => undefined): Promise<{ shell: string; warning: string | null }> {
+  const there = await find(project, name);
+  if (there !== undefined) return { shell: await startShell(there), warning: null };
   const names = pr !== undefined ? [name] : Array.from({ length: SHELL_NAME_TRIES }, (_, i) => (i === 0 ? name : `${name}-${i + 1}`));
   let made = name;
   const workspace = await firstFree(names, (next) => {
@@ -124,7 +126,7 @@ export async function makeWorkspace(
     started = await sendThenStart(workspace.id, { model: input.model }, input.prompt, input.files ?? []);
   } catch (error) {
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${also}`);
-    throw new SessionNotStarted(`The workspace was made, but its session did not start: ${error instanceof Error ? error.message : error}.${also}`);
+    throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${also}`);
   }
   return { session: started, warning: said.join(" ") || null };
 }
