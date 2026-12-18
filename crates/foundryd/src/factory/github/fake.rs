@@ -3235,3 +3235,24 @@ mod fake_github_director {
         assert_eq!(hub.director_calls().len(), 1);
     }
 }
+
+#[cfg(test)]
+mod director_without_its_token {
+    use std::sync::Arc;
+
+    use super::FakeGitHub;
+    use crate::factory::github::{Commenting, NoPoster};
+
+    #[test]
+    fn a_hub_naming_no_director_could_never_post_and_one_naming_a_director_could() {
+        let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
+        match hub.director_could_post() {
+            Err(NoPoster::Never(reason)) => {
+                assert_eq!(reason, "this fake names no director to post as")
+            }
+            other => panic!("{other:?}"),
+        }
+        hub.set_director(Some("foundry-director"));
+        hub.director_could_post().unwrap();
+    }
+}

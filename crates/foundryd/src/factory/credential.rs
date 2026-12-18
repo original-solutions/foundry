@@ -940,3 +940,137 @@ mod director {
         assert_eq!(poster.post_comment("o/r", 6, "x").unwrap(), "https://x/***");
     }
 }
+
+#[cfg(test)]
+mod director_without_its_token {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::Trackers;
+    use crate::clock::FakeClock;
+    use crate::factory::github::NoPoster;
+    use crate::secrets::{Edit, MemorySecrets, Secrets, SecretsError};
+
+    struct Counting {
+        inner: MemorySecrets,
+        values: Arc<AtomicUsize>,
+    }
+
+    impl Secrets for Counting {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            self.values.fetch_add(1, Ordering::SeqCst);
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.inner.set(name, value)
+        }
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.values.fetch_add(1, Ordering::SeqCst);
+            self.inner.update(name, edit)
+        }
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            self.inner.names()
+        }
+        fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
+            self.values.fetch_add(1, Ordering::SeqCst);
+            self.inner.entries()
+        }
+        fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+            self.values.fetch_add(1, Ordering::SeqCst);
+            self.inner.hidden()
+        }
+    }
+
+    fn counting(held: &[&str]) -> (Trackers, Arc<AtomicUsize>) {
+        let inner = MemorySecrets::default();
+        for name in held {
+            inner.set(name, "ghp_directorTokenValue0123456789").unwrap();
+        }
+        let values = Arc::new(AtomicUsize::new(0));
+        let secrets = Counting {
+            inner,
+            values: values.clone(),
+        };
+        (
+            Trackers::new(Arc::new(secrets), Arc::new(FakeClock::new())),
+            values,
+        )
+    }
+
+    fn never(answer: Result<(), NoPoster>) -> String {
+        match answer {
+            Err(NoPoster::Never(reason)) => reason,
+            other => panic!("expected a never, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_project_naming_no_director_login_never_posts_and_reads_no_secret_value() {
+        let (trackers, values) = counting(&["github:other-login"]);
+        assert_eq!(
+            never(trackers.director_posting("").could_post()),
+            "the project names no director login in Settings → Projects"
+        );
+        assert_eq!(values.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_director_login_with_no_secret_never_posts_and_reads_no_secret_value() {
+        let (trackers, values) = counting(&["github:other-login"]);
+        assert_eq!(
+            never(trackers.director_posting("foundry-director").could_post()),
+            "the fleet holds no secret github:foundry-director for the director"
+        );
+        assert_eq!(values.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_director_login_whose_secret_is_held_can_post_and_reads_no_secret_value() {
+        let (trackers, values) = counting(&["github:foundry-director", "github:other-login"]);
+        trackers
+            .director_posting("foundry-director")
+            .could_post()
+            .unwrap();
+        assert_eq!(values.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_login_that_is_no_github_login_never_posts_and_names_the_secret() {
+        let (trackers, values) = counting(&["github:bad login"]);
+        assert_eq!(
+            never(trackers.director_posting("bad login").could_post()),
+            "the fleet holds no secret github:bad login for the director"
+        );
+        assert_eq!(values.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_store_that_cannot_list_its_names_is_a_later_and_quotes_no_error() {
+        struct Unlistable;
+        impl Secrets for Unlistable {
+            fn get(&self, _: &str) -> Result<Option<String>, SecretsError> {
+                unreachable!()
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+                unreachable!()
+            }
+            fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
+                unreachable!()
+            }
+            fn names(&self) -> Result<Vec<String>, SecretsError> {
+                Err(SecretsError::Unreadable {
+                    path: std::path::PathBuf::from("/secret/ghp_leak"),
+                })
+            }
+        }
+        let trackers = Trackers::new(Arc::new(Unlistable), Arc::new(FakeClock::new()));
+        match trackers.director_posting("foundry-director").could_post() {
+            Err(NoPoster::Later(error)) => {
+                let text = format!("{error:?} {error}");
+                assert!(!text.contains("ghp_leak"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
