@@ -733,8 +733,11 @@ describe("flow card menu", () => {
     fireEvent.contextMenu(card);
     expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Open #42 on GitHub", "Copy link to #42", "Archive login-fix", "Stop"]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
-    fireEvent.click(screen.getByRole("button", { name: "Stop #42" }));
-    expect(screen.getByText("Stop run #42? It goes stuck on the holder's next pass.")).toBeDefined();
+    const dialog = screen.getByRole("dialog", { name: "Stop this run" });
+    expect(within(dialog).getByText("Stop run #42? It goes stuck on the holder's next pass.")).toBeDefined();
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Stop the run"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Stop this run" })).toBeNull();
   });
 
   it("adds Stop for a gating run, which is still at its building step", () => {

@@ -1,6 +1,6 @@
 import { createLink, useRouterState } from "@tanstack/react-router";
 import type { AnchorHTMLAttributes, ReactNode, Ref } from "react";
-import { type FlowNeeds, needsMark } from "./flow/FlowTopBar";
+import { type FlowNeeds, needsMark, releaseWaiting } from "./flow/FlowTopBar";
 import { offlineCount } from "./fleet";
 import { useFleetView } from "./FleetView";
 import { BoardIcon, MachinesIcon } from "./icons";
@@ -14,6 +14,7 @@ export function PhoneNav({ needs }: { needs: FlowNeeds }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const onFlow = useOnFlow();
   const offline = offlineCount(machines);
+  const release = releaseWaiting(machines);
   return (
     <nav aria-label="Home" data-fleet data-stale={stale || undefined} className="grid shrink-0 grid-cols-3 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
       <Tab
@@ -38,7 +39,15 @@ export function PhoneNav({ needs }: { needs: FlowNeeds }) {
         words={offline > 0 ? `${offline} offline` : undefined}
         mark={offline > 0 && <span aria-hidden="true" className="absolute -top-0.5 -right-1.5 size-2 rounded-full bg-red-400" />}
       />
-      <Tab to="/settings" name="Settings" on={!onFlow && path.startsWith("/settings")} icon={<SettingsIcon />} />
+      <Tab
+        to={release ? "/settings/$category" : "/settings"}
+        params={release ? { category: "machines" } : undefined}
+        name="Settings"
+        on={!onFlow && path.startsWith("/settings")}
+        icon={<SettingsIcon />}
+        words={release ? "release waiting" : undefined}
+        mark={release && <span aria-hidden="true" className="absolute -top-0.5 -right-1.5 size-2 rounded-full bg-(--flow-accent)" />}
+      />
     </nav>
   );
 }
@@ -53,9 +62,9 @@ function TabAnchor({ current, ref, ...props }: AnchorHTMLAttributes<HTMLAnchorEl
 
 const TabLink = createLink(TabAnchor);
 
-function Tab({ to, name, on, icon, words, mark }: { to: "/" | "/machines" | "/settings"; name: string; on: boolean; icon: ReactNode; words?: string; mark?: ReactNode }) {
+function Tab({ to, params, name, on, icon, words, mark }: { to: "/" | "/machines" | "/settings" | "/settings/$category"; params?: { category: string }; name: string; on: boolean; icon: ReactNode; words?: string; mark?: ReactNode }) {
   return (
-    <TabLink to={to} current={on} className={`${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
+    <TabLink to={to} params={params} current={on} className={`${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
       {on && <Underline />}
       <span className="relative [&>svg]:size-5">
         {icon}

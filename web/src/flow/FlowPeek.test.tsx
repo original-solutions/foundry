@@ -300,6 +300,12 @@ describe("flow peek workspace", () => {
     expect(within(drawer).getByText("2 sessions · login-fix")).toBeDefined();
   });
 
+  it("shows no live tag over No workspace on this fleet, though the event stream is connected", async () => {
+    const { drawer } = await peek(runCard({ step: "building" }, "building", { workspaces: [], terminals: [], lead: undefined }));
+    expect(within(drawer).getByText("No workspace on this fleet")).toBeDefined();
+    expect(within(drawer).queryByText("live")).toBeNull();
+  });
+
   it("drops live while the event stream is not connected", async () => {
     const { drawer } = await peek(placed(), { connected: false });
     expect(within(drawer).queryByText("live")).toBeNull();
@@ -525,8 +531,10 @@ describe("flow peek footer", () => {
   it("shows Stop with today's confirm for a live run", async () => {
     await peek(runCard({ step: "building" }, "building"));
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("button", { name: "Stop #42" })).toBeDefined();
+    const dialog = await screen.findByRole("dialog", { name: "Stop this run" });
+    expect(within(dialog).getByText("Stop run #42? It goes stuck on the holder's next pass.")).toBeDefined();
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" })));
+    expect(within(dialog).getByRole("button", { name: "Stop the run" })).toBeDefined();
   });
 
   it("shows Stop for a gating run, which is still at its building step", async () => {
@@ -601,6 +609,18 @@ describe("flow peek need you and merge", () => {
     const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: "gate red three times" }), [item("run_stuck")]));
     expect(reasonIn(drawer)?.textContent).toBe("gate red three times");
     expect(reasonIn(drawer)?.className).toContain("text-(--flow-err)");
+  });
+
+  it("keeps the reason's line breaks and links each bare web address in it, opening in a new tab", async () => {
+    const said = "the session stopped to wait for a person\nI found two ways to do this.\nSee https://github.com/o/r/issues/42.";
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: said }), [item("run_stuck")]));
+    const reason = reasonIn(drawer) as HTMLElement;
+    expect(reason.textContent).toBe(said);
+    expect(reason.className.split(" ")).toContain("whitespace-pre-line");
+    const link = within(reason).getByRole("link", { name: "https://github.com/o/r/issues/42" });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/issues/42");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
   it("shows the card's own buttons under the reason and above Workspace, and Retry on a retryable stuck run posts the retry", async () => {

@@ -33,7 +33,7 @@ import { upNext } from "./needing";
 import { SplitEnded } from "./SplitTasks";
 import type { ProjectFactory } from "./api";
 import { MachinesRoute, SettingsRoute, Shell } from "./pages";
-import { PageError } from "./PageError";
+import { PageError, WindowError } from "./PageError";
 
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
@@ -304,7 +304,7 @@ function UnmatchedFlow() {
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
   notFoundComponent: UnmatchedFlow,
-  errorComponent: PageError,
+  errorComponent: WindowError,
   component: () => (
     <FleetViewProvider>
       <ComposerDraftsProvider>

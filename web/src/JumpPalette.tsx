@@ -4,6 +4,7 @@ import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { searchIssues, startShell, type FoundState, type Project } from "./api";
 import { couldNot, plural } from "./labels";
+import { archivesAtOnce } from "./ends";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
@@ -11,7 +12,7 @@ import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows
 import { Peek, useWide } from "./Peek";
 import { pickSetting, type Setting } from "./settingSpots";
 import { StateGlyph, StateLabel } from "./StateGlyph";
-import { actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
+import { ARCHIVE_ICON, actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
 import { SettingsIcon } from "./ThemeButton";
 
 const SEARCH_AT_MOST = 200;
@@ -134,14 +135,17 @@ function Panel({
   const terminals = useTerminalActions();
   const actable = !!terminals && !besideOnly;
   const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
+  const stale = terminals?.stale;
   const all = useMemo(
     () => [
-      ...destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
-        (d) => !(besideOnly && ((d.kind === "terminal" && d.terminal === current) || d.kind === "settled")),
-      ),
+      ...destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).flatMap((d): Destination[] => {
+        if (besideOnly && ((d.kind === "terminal" && d.terminal === current) || d.kind === "settled")) return [];
+        if (d.kind !== "archive") return [d];
+        return stale === undefined || besideOnly ? [] : [{ ...d, title: `${d.title}${archivesAtOnce(d.workspace, stale) ? "" : "…"}` }];
+      }),
       ...settingRows(settings),
     ],
-    [machines, commands, board, headings, projects, besideOnly, current, settings],
+    [machines, commands, board, headings, projects, besideOnly, current, settings, stale],
   );
   const q = query.trim();
   const said = q.length > 60 ? `${q.slice(0, 60)}…` : q;
@@ -172,6 +176,8 @@ function Panel({
     const reason = answer?.skipped.find((s) => s.project === p.id)?.reason;
     return reason === undefined ? [] : [{ name: p.name, reason }];
   });
+  const skippedIds = new Set(answer?.skipped.map((s) => s.project) ?? []);
+  const searchedNone = answer !== undefined && (project ? skippedIds.has(project) : projects.every((p) => skippedIds.has(p.id)));
   const views = commands.filter((c) => c.group === "Go to");
   const strip = views.length > 0 && q === "" && !acting;
   const missing = found.length === 0 && !besideOnly ? numberQuery(query) : undefined;
@@ -251,6 +257,11 @@ function Panel({
       window.open(d.item.url, "_blank", "noopener,noreferrer");
       return;
     }
+    if (d.kind === "archive") {
+      close();
+      terminals?.archive(d.workspace.id);
+      return;
+    }
     shell.mutate(d.workspace, { onSuccess: show });
   };
   const run = (a: Act | undefined) => {
@@ -296,6 +307,7 @@ function Panel({
             onMouseDown={(event) => event.preventDefault()}
             onClick={leave}
             title="Back to the list (Esc)"
+            aria-label="Back to the list (Esc)"
             className="flex min-w-0 max-w-[55%] shrink-0 items-center gap-2 rounded-md border border-neutral-700 bg-neutral-800 py-1 pr-2 pl-1.5 text-xs text-neutral-100 hover:border-neutral-500"
           >
             <svg viewBox="0 0 16 16" className="size-3 shrink-0 text-neutral-400" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
@@ -440,6 +452,10 @@ function Panel({
                       <HashIcon className="size-4 shrink-0 text-neutral-500" />
                     ) : d.kind === "settled" ? (
                       <ClockIcon className="size-4 shrink-0 text-neutral-500" />
+                    ) : d.kind === "archive" ? (
+                      <span className="flex w-4 justify-center text-neutral-500">
+                        <Icon d={ARCHIVE_ICON} />
+                      </span>
                     ) : (
                       <PlusIcon className="size-4 shrink-0 text-neutral-500" />
                     )}
@@ -492,7 +508,7 @@ function Panel({
             missing !== undefined &&
             (searching ? (
               <p role="status" className="px-4 pb-4 pt-1 text-neutral-500">{`Searching GitHub for #${missing}…`}</p>
-            ) : failed || !wanted ? (
+            ) : failed || !wanted || searchedNone ? (
               <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} is on the Flow board.`}</p>
             ) : (
               <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} in ${filtered ?? "any project"}.`}</p>
@@ -549,6 +565,7 @@ function section(d: Destination | undefined): string | undefined {
   if (d.kind === "terminal") return "Sessions and shells";
   if (d.kind === "settled") return "Ended sessions";
   if (d.kind === "shell") return "New shell";
+  if (d.kind === "archive") return "Archive";
   if (d.kind === "card") return "Issues and pull requests";
   if (d.kind === "found") return "On GitHub";
   if (d.kind === "setting") return d.loose ? "More settings" : "Settings";

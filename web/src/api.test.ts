@@ -55,11 +55,11 @@ describe("the reads", () => {
     }
   });
 
-  it("each say the status when the daemon's answer is not JSON", async () => {
+  it("each say the status in a sentence when the daemon's answer is not JSON", async () => {
     for (const [, read] of reads) {
       answer(new Response("Bad Gateway", { status: 502 }));
       const error = await read().catch((e: unknown) => e);
-      expect((error as ApiError).message).toBe("request failed (502)");
+      expect((error as ApiError).message).toBe("The daemon answered 502 and gave no reason. Try again.");
       expect((error as ApiError).status).toBe(502);
     }
   });

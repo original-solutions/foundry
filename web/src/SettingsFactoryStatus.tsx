@@ -1,9 +1,19 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type PoolLine, type PoolMode, type PoolState, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { projectLine } from "./factory";
 import { liveMachines, machineName, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
+import { type Spot, useLanding } from "./landing";
 import { Section } from "./SettingsRow";
+
+const projectMark = "project:";
+
+export const projectSpot = (project: string) => `${projectMark}${project}`;
+
+const readProject = (hash: string): Spot | undefined => {
+  const at = hash.startsWith("#") ? hash.slice(1) : hash;
+  return at.startsWith(projectMark) && at.length > projectMark.length ? { mark: at, kept: false } : undefined;
+};
 
 export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 }) {
   const Heading = `h${level}` as const;
@@ -100,7 +110,7 @@ function Project({ entry, status, settings, mode, name }: { entry: FactoryOvervi
   const factory = effectiveFactory(entry, settings);
   const foreign = status?.foreign ?? [];
   return (
-    <section aria-label={entry.name} className="mt-3 rounded-lg border border-neutral-800 p-3">
+    <section aria-label={entry.name} data-land={projectSpot(entry.id)} className="mt-3 rounded-lg border border-neutral-800 p-3">
       <h4 className="font-medium text-neutral-100">{entry.name}</h4>
       {projectLine({ ...entry, factory }, status, name).map((line) => (
         <p key={line} className="mt-2 text-sm text-neutral-300">
@@ -130,21 +140,25 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
   const projects = overview?.projects ?? [];
   const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);
   const mode = overview?.settings.pool ?? "ignore";
+  const root = useRef<HTMLDivElement>(null);
+  useLanding(root, "factory-status", readProject);
   return (
-    <Section title="Status" className="mt-8 pb-8">
-      {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
-      {projects.map((entry) => (
-        <Project key={entry.id} entry={entry} status={state.factory?.[entry.id] ?? entry.status ?? undefined} settings={state.settings} mode={mode} name={name} />
-      ))}
-      {refused.length > 0 && (
-        <div className="mt-3">
-          <List label="Workspaces the tidy will not archive" level={4}>
-            {refused.map((r) => (
-              <li key={r.key}>{r.line}</li>
-            ))}
-          </List>
-        </div>
-      )}
-    </Section>
+    <div ref={root}>
+      <Section title="Status" className="mt-8 pb-8">
+        {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
+        {projects.map((entry) => (
+          <Project key={entry.id} entry={entry} status={state.factory?.[entry.id] ?? entry.status ?? undefined} settings={state.settings} mode={mode} name={name} />
+        ))}
+        {refused.length > 0 && (
+          <div className="mt-3">
+            <List label="Workspaces the tidy will not archive" level={4}>
+              {refused.map((r) => (
+                <li key={r.key}>{r.line}</li>
+              ))}
+            </List>
+          </div>
+        )}
+      </Section>
+    </div>
   );
 }

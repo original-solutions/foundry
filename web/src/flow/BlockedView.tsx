@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { type Ref, useLayoutEffect, useRef } from "react";
 import type { Project } from "../api";
 import { letters } from "../face";
 import { LucideChevronLeft, LucideChevronRight, LucideLock } from "./icons";
@@ -42,9 +42,10 @@ function Chip({ card, projects }: { card: FlowCard; projects: Project[] }) {
   return <span className={`rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`}>{letters(projects[at].name)}</span>;
 }
 
-export function BlockedRow({ count, onOpen }: { count: number; onOpen: () => void }) {
+export function BlockedRow({ count, onOpen, ref }: { count: number; onOpen: () => void; ref?: Ref<HTMLButtonElement> }) {
   return (
     <button
+      ref={ref}
       type="button"
       aria-label={`${count} blocked, waiting on other issues`}
       onClick={onOpen}
