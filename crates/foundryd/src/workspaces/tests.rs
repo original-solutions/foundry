@@ -6836,6 +6836,27 @@ async fn a_branch_checkout_that_moves_a_local_branch_logs_the_commits_no_remote_
 mod pull_request_create_under_one_fetch {
     use super::*;
 
+    #[test]
+    fn a_count_of_commits_only_here_is_read_from_what_git_printed() {
+        assert_eq!(super::super::create::only_here_count("12\n").unwrap(), 12);
+        assert_eq!(super::super::create::only_here_count("0\n").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_count_of_commits_only_here_that_is_not_a_number_is_an_error_not_zero() {
+        let read = super::super::create::only_here_count("warning: something\n");
+        assert!(
+            matches!(
+                read,
+                Err(WorkspaceError::Git {
+                    command: "rev-list",
+                    ..
+                })
+            ),
+            "{read:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_factory_branch_create_moves_a_branch_holding_a_commit_no_remote_has_to_origins_tip()
     {
