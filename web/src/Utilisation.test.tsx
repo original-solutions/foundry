@@ -149,7 +149,7 @@ describe("Utilisation", () => {
   });
 
   it("says the same for a carried call the owner does not carry", async () => {
-    stub((id) => (id === "m2" ? json(400, { error: "a carried call names a route that is not carried" }) : json(200, body([0]))));
+    stub((id) => (id === "m2" ? json(400, { error: "the other machine does not take this request", reason: "not_carried" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
     const row = await screen.findByRole("row", { name: "laptop" });
     expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();

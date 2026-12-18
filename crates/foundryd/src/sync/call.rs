@@ -1235,7 +1235,7 @@ mod tests {
         assert_eq!(status, 400);
         let json: serde_json::Value = serde_json::from_slice(&unhex(&body).unwrap()).unwrap();
         assert_eq!(
-            json["error"], "a carried call names a route that is not carried",
+            json["error"], "the other machine does not take this request",
             "{json}"
         );
         assert_eq!(json["reason"], "not_carried", "{json}");

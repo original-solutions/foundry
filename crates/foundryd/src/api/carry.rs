@@ -687,6 +687,14 @@ mod tests {
         assert_eq!(review, Some(Worker::Review(w)));
         let state = at(format!("/api/workspaces/{id}/factory/review/state"));
         assert_eq!(state, Some(Worker::ReviewState(w)));
+        for path in [
+            "/api/skills/bundle",
+            "/api/factory/room",
+            "/api/issues/search",
+        ] {
+            assert!(carries(path), "{path}");
+            assert!(matches!(target(path), Some(Target::View)), "{path}");
+        }
         for other in [
             "/api/state".to_owned(),
             format!("/api/workspaces/{id}"),
@@ -711,6 +719,9 @@ mod tests {
             "/api/workspaces/not-an-id/factory/review/state".to_owned(),
             format!("/api/workspaces/{id}/factory/review/more"),
             format!("/api/workspaces/{id}/factory/review/state/more"),
+            "/api/issues".to_owned(),
+            "/api/issues/search/more".to_owned(),
+            "/api/issues/search?q=a".to_owned(),
         ] {
             assert!(target(&other).is_none(), "{other}");
         }

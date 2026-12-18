@@ -1963,4 +1963,65 @@ mod tests {
             assert!(gh.calls().is_empty());
         }
     }
+
+    mod carried_from_a_peer {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_search_a_peer_carries_here_passes_the_carry_check_and_gets_the_handlers_answer()
+        {
+            let caller = MachineId::random();
+            let gh = searching(vec![issue("rawphp/softfac", 1759, "Palette", "open")]);
+            let keys = Arc::new(Keys::default().login("alice", &gh));
+            let id = ProjectId::random();
+            let served = Served::new(&keys, |held| {
+                one_project(held, id);
+                held.machines.push(Machine {
+                    id: caller,
+                    name: "laptop".into(),
+                    address: "100.64.0.3".into(),
+                    key: Hex::default(),
+                });
+            })
+            .await;
+            served.peers.serve_calls(served.addr, crate::api::carries);
+            let (near, far) = Conn::pair();
+            tokio::spawn({
+                let peers = served.peers.clone();
+                async move { peers.accept(far).await }
+            });
+            let Conn { send, mut recv } = near;
+            let open = PeerMessage::Call {
+                protocol: PROTOCOL,
+                machine: caller,
+                call: foundry_proto::messages::Call {
+                    path: "/api/issues/search".to_owned(),
+                    content_type: Some("application/json".to_owned()),
+                    body: Hex::of(json!({ "q": "palette" }).to_string().as_bytes()),
+                },
+            };
+            send.send(serde_json::to_string(&open).unwrap())
+                .await
+                .unwrap();
+            let answer = loop {
+                let text = tokio::time::timeout(Duration::from_secs(20), recv.recv())
+                    .await
+                    .expect("the call is answered in time")
+                    .expect("an answer");
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                if frame["type"] == "answer" {
+                    break frame;
+                }
+            };
+            let hex = answer["body"].as_str().unwrap();
+            let body: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(answer["status"], 200, "{body}");
+            assert_eq!(items_of(&body), [(id.to_string(), 1759)]);
+            assert_eq!(gh.searches(), ["palette repo:rawphp/softfac"]);
+        }
+    }
 }
